@@ -72,11 +72,18 @@ TEST(cutcell_merge_groups_reach_a_cell_that_is_not_small) {
         bodies.push_back({"circle", circle_polygon(1.0 + off, 1.0 - 0.7 * off, 0.29), generate_cartesian_mesh(2.0, 2.0, 50, 50)});
     for (const int n : {120, 240, 480})
         bodies.push_back({"NACA 0012", place_airfoil(naca4("0012"), 1.0, 4.0, 0.75, 0.5), generate_cartesian_mesh(2.0, 1.0, n, n / 2)});
+    {   // a wedge whose nose lies on a grid node (100 cells per unit): edges through cell corners leave cells with no fluid area
+        Polygon2D wedge;
+        const double t = std::tan(10.0 * std::acos(-1.0) / 180.0);
+        wedge.pts = {{0.75, 1.0}, {1.75, 1.0 - t}, {1.75, 1.0 + t}};
+        bodies.push_back({"wedge, nose on a node", wedge, generate_cartesian_mesh(4.0, 2.0, 400, 200)});
+    }
     for (const Body& b : bodies) {
         const CutGeometry g = build_cut_geometry(b.m, b.poly);
         int small = 0, far = 0;
         for (const int c : g.cut) {
             const double a = g.alpha[c];
+            CHECK(a > kCutMinFraction);   // a cut cell always has fluid area
             if (a >= kCutMergeFraction) {
                 CHECK(g.root[c] == c);
                 continue;

@@ -15,6 +15,8 @@ namespace fv {
 
 // Small cut cells (fluid fraction below this) are merged with a neighbour; a fixed constant, not a parameter.
 constexpr double kCutMergeFraction = 0.5;
+// A crossed cell with less fluid than this fraction counts as solid (an edge through a corner leaves no fluid area); fixed.
+constexpr double kCutMinFraction = 1e-9;
 
 // The cut-cell geometry of one body on one uniform 2-D mesh.
 struct CutGeometry {

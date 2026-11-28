@@ -81,10 +81,18 @@ double outside_length(const Polygon2D& body, int axis, double x, double y, doubl
     std::vector<double> ts = {0.0, 1.0};
     const double fixed = axis == 0 ? y : x, start = axis == 0 ? x : y;
     const int fa = 1 - axis;   // the coordinate that is constant along the segment
+    std::vector<std::array<double, 2>> along_edges;   // body edges lying on the segment's line: their span (in t)
     for (size_t k = 0; k < n; ++k) {
         const P& a = pts[k];
         const P& b = pts[(k + 1) % n];
         const double da = a[fa] - fixed, db = b[fa] - fixed;
+        if (da == 0.0 && db == 0.0) {   // collinear with the face: the overlap is wall, closed on both sides
+            const double ta = (a[axis] - start) / len, tb = (b[axis] - start) / len;
+            along_edges.push_back({std::min(ta, tb), std::max(ta, tb)});
+            for (const double t : {ta, tb})
+                if (t > 0.0 && t < 1.0) ts.push_back(t);
+            continue;
+        }
         if ((da > 0.0) == (db > 0.0) || da == db) continue;   // the edge does not cross the line of the segment
         const double s = da / (da - db);
         const double along = a[axis] + s * (b[axis] - a[axis]);
@@ -97,6 +105,9 @@ double outside_length(const Polygon2D& body, int axis, double x, double y, doubl
         const double t0 = ts[k], t1 = ts[k + 1];
         if (t1 <= t0) continue;
         const double tm = 0.5 * (t0 + t1);
+        bool on_wall = false;
+        for (const auto& e : along_edges) on_wall = on_wall || (tm > e[0] && tm < e[1]);
+        if (on_wall) continue;
         const double px = axis == 0 ? x + tm * len : x, py = axis == 0 ? y : y + tm * len;
         if (!body.contains(px, py)) out += (t1 - t0);
     }
@@ -158,6 +169,9 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
                 const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
                 double t0, t1;
                 if (!clip_segment(a, b, x0, x0 + dx, y0, y0 + dy, t0, t1)) continue;
+                // an edge on a face of the cell (grid-aligned) is the wall of the cell its outward normal (ey, -ex) points into
+                if (ex == 0.0 && (a[0] == x0 || a[0] == x0 + dx) && (a[0] == x0 ? ey <= 0.0 : ey >= 0.0)) continue;
+                if (ey == 0.0 && (a[1] == y0 || a[1] == y0 + dy) && (a[1] == y0 ? ex >= 0.0 : ex <= 0.0)) continue;
                 const int c = m.cell(i, j);
                 const double s = t1 - t0;
                 // out of the fluid = into the body = minus the outward normal (ey, -ex) of a counter-clockwise edge
@@ -185,8 +199,13 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
             if (crossed[c] && wlen[c] > 0.0) {
                 const double solid = area_in_box(pts, x0, x0 + dx, y0, y0 + dy);
-                g.alpha[c] = std::max(0.0, 1.0 - solid / (dx * dy));
-                g.cut.push_back(c);
+                const double a = 1.0 - solid / (dx * dy);
+                if (a > kCutMinFraction) {
+                    g.alpha[c] = a;
+                    g.cut.push_back(c);
+                } else {
+                    g.alpha[c] = 0.0;   // crossed but with no fluid to speak of (an edge through a corner, a vertex on a grid line): solid
+                }
             } else if (body.contains(m.xc(i), m.yc(j))) {
                 g.alpha[c] = 0.0;
             }
@@ -204,20 +223,20 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             const int l = i > 0 ? m.cell(i - 1, j) : -1, r = i < nx ? m.cell(i, j) : -1;
             const bool cutside = (l >= 0 && g.cut_index(l) >= 0) || (r >= 0 && g.cut_index(r) >= 0);
             const int f = m.xface(i, j);
-            if (cutside)
+            if ((l >= 0 && g.alpha[l] == 0.0) || (r >= 0 && g.alpha[r] == 0.0))
+                g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
+            else if (cutside)
                 g.beta[f] = outside_length(body, 1, m.x0 + i * dx, m.y0 + j * dy, dy);
-            else if ((l >= 0 && g.alpha[l] == 0.0) || (r >= 0 && g.alpha[r] == 0.0))
-                g.beta[f] = 0.0;
         }
     for (int j = cj0; j <= cj1 + 1 && j <= ny; ++j)
         for (int i = ci0; i <= ci1; ++i) {   // y-faces
             const int b = j > 0 ? m.cell(i, j - 1) : -1, t = j < ny ? m.cell(i, j) : -1;
             const bool cutside = (b >= 0 && g.cut_index(b) >= 0) || (t >= 0 && g.cut_index(t) >= 0);
             const int f = m.yface(i, j);
-            if (cutside)
+            if ((b >= 0 && g.alpha[b] == 0.0) || (t >= 0 && g.alpha[t] == 0.0))
+                g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
+            else if (cutside)
                 g.beta[f] = outside_length(body, 0, m.x0 + i * dx, m.y0 + j * dy, dx);
-            else if ((b >= 0 && g.alpha[b] == 0.0) || (t >= 0 && g.alpha[t] == 0.0))
-                g.beta[f] = 0.0;
         }
 
     // the wall vector of each cut cell closes its faces (minus their sum): one rounding, whatever the number of edges inside it
