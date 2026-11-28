@@ -511,7 +511,7 @@ SimParams SimParams::from(const Params& p) {
         if (s.use_amr) throw std::invalid_argument("ibm_wall = cut is not available with use_amr (for now)");
         if (s.use_viscous) throw std::invalid_argument("ibm_wall = cut is inviscid only (for now): use_viscous = false");
         if (s.ibm_moving()) throw std::invalid_argument("ibm_wall = cut needs a static body (for now)");
-        if (s.ibm_curvature) throw std::invalid_argument("ibm_curvature belongs to the ghost-cell wall (ibm_wall = ghost)");
+        if (s.ibm_curvature) throw std::invalid_argument("ibm_wall = cut always uses the curved-wall ghost values: leave ibm_curvature out");
         if (s.fourth_flux()) throw std::invalid_argument("ibm_wall = cut needs flux_quadrature = midpoint (for now)");
         if (s.positivity_fallback) throw std::invalid_argument("ibm_wall = cut is not available with positivity_fallback (for now)");
     }

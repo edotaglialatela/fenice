@@ -296,7 +296,9 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 std::printf("[IBM] Cut-cell wall: %zu cut cells, %d small ones merged into %zu groups, %zu cells reconstructed from their "
                             "centroids\n", cut_->cut.size(), small, cut_groups_.size(), cut_band_.size());
         }
-        ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature);
+        // the cut-cell wall always fills its ghost cells (the values its reconstruction reads inside the body) with the curved-wall rule:
+        // with a zero normal pressure gradient the band gradients are biased at every curved wall (supersonic vortex: order 1.6 -> 2)
+        ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature || p.ibm_cut());
         if (verbose)
             std::printf("[IBM] Ghost-cell wall (%s): %d ghost cells, loads on the true surface\n", p.use_viscous ? "no-slip" : "slip",
                         ibm->ghost_count());
