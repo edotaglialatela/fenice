@@ -1,0 +1,100 @@
+// Cut-cell geometry: fluid fractions, apertures, closure of each cut cell, merge groups
+// Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
+#include "test_common.hpp"
+
+#include "fv/CutCell.hpp"
+
+namespace {
+
+double polygon_area(const Polygon2D& p) {
+    double a = 0.0;
+    const size_t n = p.pts.size();
+    for (size_t k = 0; k < n; ++k) a += p.pts[k][0] * p.pts[(k + 1) % n][1] - p.pts[(k + 1) % n][0] * p.pts[k][1];
+    return 0.5 * std::abs(a);
+}
+
+// Length of the vertical segment x = x0, y in [y0, y0 + L] outside the exact circle
+double outside_circle_vertical(double x0, double y0, double L, double cx, double cy, double r) {
+    const double dx = x0 - cx;
+    if (std::abs(dx) >= r) return L;
+    const double h = std::sqrt(r * r - dx * dx), lo = std::max(y0, cy - h), hi = std::min(y0 + L, cy + h);
+    return L - std::max(0.0, hi - lo);
+}
+
+}  // namespace
+
+TEST(cutcell_circle_areas_apertures_and_closure) {
+    // An off-centre circle on a mesh: the fluid areas sum to the domain minus the polygon's area (to roundoff), the apertures of the
+    // x-faces match the exact circle up to the polygon's own error, and every cut cell closes (faces + wall = 0) to roundoff.
+    const Mesh m = generate_cartesian_mesh(2.0, 2.0, 64, 64);
+    const double cx = 1.03, cy = 0.97, r = 0.37;
+    const Polygon2D body = circle_polygon(cx, cy, r);
+    const CutGeometry g = build_cut_geometry(m, body);
+    double fluid = 0.0;
+    for (int c = 0; c < m.num_cells(); ++c) fluid += g.alpha[c] * m.cell_area();
+    const double want = 4.0 - polygon_area(body);
+    std::printf("    %zu cut cells; fluid area %.15f vs %.15f\n", g.cut.size(), fluid, want);
+    CHECK(std::abs(fluid - want) < 1e-12);
+    CHECK(g.cut.size() > 60);
+    double worst_ap = 0.0;
+    for (int j = 0; j < m.ny; ++j)
+        for (int i = 0; i <= m.nx; ++i) {
+            const double exact = outside_circle_vertical(m.x0 + i * m.dx, m.y0 + j * m.dy, m.dy, cx, cy, r);
+            worst_ap = std::max(worst_ap, std::abs(g.beta[m.xface(i, j)] * m.dy - exact));
+        }
+    const double poly_err = r * (1.0 - std::cos(std::acos(-1.0) / kCutCircleSides));   // the polygon's distance from the circle
+    std::printf("    worst x-face wetted length vs the exact circle: %.3e (polygon error %.3e)\n", worst_ap, poly_err);
+    CHECK(worst_ap < 40.0 * poly_err);   // a chord nearly tangent to the circle amplifies the radial error
+    double worst = 0.0, worst_e = 0.0;
+    for (const double d : cut_closure_defects(m, g)) worst = std::max(worst, d);
+    for (const double d : cut_closure_defects(m, g, true)) worst_e = std::max(worst_e, d);
+    std::printf("    closure defect: wall vector %.3e, clipped edges %.3e\n", worst, worst_e);
+    CHECK(worst < 1e-16);
+    CHECK(worst_e * 2.0 * (m.dx + m.dy) < 1e-14 * m.Lx);   // the edges agree up to the rounding of the coordinates
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        const double a = g.alpha[g.cut[k]];
+        CHECK(a > 0.0 && a < 1.0);
+        CHECK(g.wall_len[k] > 0.0);
+    }
+}
+
+TEST(cutcell_merge_groups_reach_a_cell_that_is_not_small) {
+    // Circles at several offsets and an airfoil at incidence (a sharp trailing edge): every small cut cell has a root that is not
+    // small and has fluid, the roots are wetted neighbours or reachable through small cells, and the cells that are not small are
+    // their own root.
+    struct Body {
+        const char* name;
+        Polygon2D poly;
+        Mesh m;
+    };
+    std::vector<Body> bodies;
+    for (const double off : {0.0, 0.013, 0.031})
+        bodies.push_back({"circle", circle_polygon(1.0 + off, 1.0 - 0.7 * off, 0.29), generate_cartesian_mesh(2.0, 2.0, 50, 50)});
+    for (const int n : {120, 240, 480})
+        bodies.push_back({"NACA 0012", place_airfoil(naca4("0012"), 1.0, 4.0, 0.75, 0.5), generate_cartesian_mesh(2.0, 1.0, n, n / 2)});
+    for (const Body& b : bodies) {
+        const CutGeometry g = build_cut_geometry(b.m, b.poly);
+        int small = 0, far = 0;
+        for (const int c : g.cut) {
+            const double a = g.alpha[c];
+            if (a >= kCutMergeFraction) {
+                CHECK(g.root[c] == c);
+                continue;
+            }
+            ++small;
+            const int r = g.root[c];
+            CHECK(r != c);
+            CHECK(g.alpha[r] >= kCutMergeFraction);
+            const int ic = c % b.m.nx, jc = c / b.m.nx, ir = r % b.m.nx, jr = r / b.m.nx;
+            if (std::abs(ic - ir) + std::abs(jc - jr) > 1) ++far;
+        }
+        double worst = 0.0, worst_e = 0.0;
+        for (const double d : cut_closure_defects(b.m, g)) worst = std::max(worst, d);
+        for (const double d : cut_closure_defects(b.m, g, true)) worst_e = std::max(worst_e, d);
+        std::printf("    %s on %dx%d: %zu cut cells, %d small (%d merged beyond a neighbour), closure %.1e (edges %.1e)\n", b.name,
+                    b.m.nx, b.m.ny, g.cut.size(), small, far, worst, worst_e);
+        CHECK(small > 0);
+        CHECK(worst < 1e-16);
+        CHECK(worst_e * 2.0 * (b.m.dx + b.m.dy) < 1e-14 * b.m.Lx);   // the edges agree up to the rounding of the coordinates
+    }
+}

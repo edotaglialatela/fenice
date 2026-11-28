@@ -1,0 +1,295 @@
+// Cut-cell geometry of a 2-D body on the uniform mesh (see CutCell.hpp).
+#include "fv/CutCell.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <stdexcept>
+#include <string>
+
+namespace fv {
+
+namespace {
+
+using P = std::array<double, 2>;
+
+double signed_area(const std::vector<P>& pts) {
+    double a = 0.0;
+    const size_t n = pts.size();
+    for (size_t k = 0; k < n; ++k) {
+        const P& p = pts[k];
+        const P& q = pts[(k + 1) % n];
+        a += p[0] * q[1] - q[0] * p[1];
+    }
+    return 0.5 * a;
+}
+
+// Sutherland-Hodgman: the part of polygon `in` on the side  s * (coord - c) <= 0  of an axis-aligned line (axis 0: x, 1: y).
+std::vector<P> clip_half(const std::vector<P>& in, int axis, double c, double s) {
+    std::vector<P> out;
+    const size_t n = in.size();
+    if (n == 0) return out;
+    for (size_t k = 0; k < n; ++k) {
+        const P& a = in[k];
+        const P& b = in[(k + 1) % n];
+        const double da = s * (a[axis] - c), db = s * (b[axis] - c);
+        const bool ina = da <= 0.0, inb = db <= 0.0;
+        if (ina) out.push_back(a);
+        if (ina != inb) {
+            const double t = da / (da - db);
+            P x = {a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])};
+            x[axis] = c;   // exactly on the line
+            out.push_back(x);
+        }
+    }
+    return out;
+}
+
+// Area of the body polygon inside the box [x0, x1] x [y0, y1] (non-convex polygons are fine: the clip window is convex).
+double area_in_box(const std::vector<P>& poly, double x0, double x1, double y0, double y1) {
+    std::vector<P> p = clip_half(poly, 0, x0, -1.0);
+    p = clip_half(p, 0, x1, 1.0);
+    p = clip_half(p, 1, y0, -1.0);
+    p = clip_half(p, 1, y1, 1.0);
+    return std::abs(signed_area(p));
+}
+
+// Liang-Barsky: the part [t0, t1] of segment a + t (b - a), t in [0, 1], inside the box; false if none (or a single point).
+bool clip_segment(const P& a, const P& b, double x0, double x1, double y0, double y1, double& t0, double& t1) {
+    t0 = 0.0;
+    t1 = 1.0;
+    const double d[2] = {b[0] - a[0], b[1] - a[1]};
+    const double lo[2] = {x0, y0}, hi[2] = {x1, y1};
+    for (int ax = 0; ax < 2; ++ax) {
+        if (d[ax] == 0.0) {
+            if (a[ax] < lo[ax] || a[ax] > hi[ax]) return false;
+            continue;
+        }
+        double ta = (lo[ax] - a[ax]) / d[ax], tb = (hi[ax] - a[ax]) / d[ax];
+        if (ta > tb) std::swap(ta, tb);
+        t0 = std::max(t0, ta);
+        t1 = std::min(t1, tb);
+        if (t0 >= t1) return false;
+    }
+    return true;
+}
+
+// Length of the axis-aligned segment from (x, y) of length `len` along `axis` that lies outside the body (even-odd rule).
+double outside_length(const Polygon2D& body, int axis, double x, double y, double len) {
+    const std::vector<P>& pts = body.pts;
+    const size_t n = pts.size();
+    std::vector<double> ts = {0.0, 1.0};
+    const double fixed = axis == 0 ? y : x, start = axis == 0 ? x : y;
+    const int fa = 1 - axis;   // the coordinate that is constant along the segment
+    for (size_t k = 0; k < n; ++k) {
+        const P& a = pts[k];
+        const P& b = pts[(k + 1) % n];
+        const double da = a[fa] - fixed, db = b[fa] - fixed;
+        if ((da > 0.0) == (db > 0.0) || da == db) continue;   // the edge does not cross the line of the segment
+        const double s = da / (da - db);
+        const double along = a[axis] + s * (b[axis] - a[axis]);
+        const double t = (along - start) / len;
+        if (t > 0.0 && t < 1.0) ts.push_back(t);
+    }
+    std::sort(ts.begin(), ts.end());
+    double out = 0.0;
+    for (size_t k = 0; k + 1 < ts.size(); ++k) {
+        const double t0 = ts[k], t1 = ts[k + 1];
+        if (t1 <= t0) continue;
+        const double tm = 0.5 * (t0 + t1);
+        const double px = axis == 0 ? x + tm * len : x, py = axis == 0 ? y : y + tm * len;
+        if (!body.contains(px, py)) out += (t1 - t0);
+    }
+    return out;
+}
+
+}  // namespace
+
+int CutGeometry::cut_index(int c) const {
+    const auto it = std::lower_bound(cut.begin(), cut.end(), c);
+    return (it != cut.end() && *it == c) ? static_cast<int>(it - cut.begin()) : -1;
+}
+
+Polygon2D circle_polygon(double cx, double cy, double r) {
+    Polygon2D p;
+    p.pts.reserve(kCutCircleSides);
+    const double pi = std::acos(-1.0);
+    for (int k = 0; k < kCutCircleSides; ++k) {
+        const double a = 2.0 * pi * k / kCutCircleSides;
+        p.pts.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
+    }
+    return p;
+}
+
+CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
+    if (m.is3d()) throw std::invalid_argument("build_cut_geometry: 2-D meshes only");
+    if (body_in.pts.size() < 3) throw std::invalid_argument("build_cut_geometry: the body needs at least three vertices");
+    Polygon2D body = body_in;
+    if (signed_area(body.pts) < 0.0) std::reverse(body.pts.begin(), body.pts.end());   // counter-clockwise: the right normal points out
+    const std::vector<P>& pts = body.pts;
+    const size_t nv = pts.size();
+    const int nx = m.nx, ny = m.ny;
+    const double dx = m.dx, dy = m.dy;
+
+    CutGeometry g;
+    g.alpha.assign(static_cast<size_t>(m.num_cells()), 1.0);
+    g.beta.assign(static_cast<size_t>(m.num_faces()), 1.0);
+
+    // the cells each edge crosses: walk the edge's bounding box of cells and clip (exact topology: a cell is cut iff an edge crosses it)
+    std::vector<std::array<double, 2>> wvec(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
+    std::vector<std::array<double, 2>> wmid(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
+    std::vector<double> wlen(static_cast<size_t>(m.num_cells()), 0.0);
+    std::vector<char> crossed(static_cast<size_t>(m.num_cells()), 0);
+    double bx0 = pts[0][0], bx1 = bx0, by0 = pts[0][1], by1 = by0;
+    for (size_t k = 0; k < nv; ++k) {
+        const P& a = pts[k];
+        const P& b = pts[(k + 1) % nv];
+        bx0 = std::min(bx0, a[0]);
+        bx1 = std::max(bx1, a[0]);
+        by0 = std::min(by0, a[1]);
+        by1 = std::max(by1, a[1]);
+        const int i0 = std::max(0, static_cast<int>(std::floor((std::min(a[0], b[0]) - m.x0) / dx)) - 1);
+        const int i1 = std::min(nx - 1, static_cast<int>(std::floor((std::max(a[0], b[0]) - m.x0) / dx)) + 1);
+        const int j0 = std::max(0, static_cast<int>(std::floor((std::min(a[1], b[1]) - m.y0) / dy)) - 1);
+        const int j1 = std::min(ny - 1, static_cast<int>(std::floor((std::max(a[1], b[1]) - m.y0) / dy)) + 1);
+        const double ex = b[0] - a[0], ey = b[1] - a[1];
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
+                double t0, t1;
+                if (!clip_segment(a, b, x0, x0 + dx, y0, y0 + dy, t0, t1)) continue;
+                const int c = m.cell(i, j);
+                const double s = t1 - t0;
+                // out of the fluid = into the body = minus the outward normal (ey, -ex) of a counter-clockwise edge
+                wvec[c][0] += -ey * s;
+                wvec[c][1] += ex * s;
+                const double L = s * std::hypot(ex, ey);
+                const double tm = 0.5 * (t0 + t1);
+                wmid[c][0] += L * (a[0] + tm * ex);
+                wmid[c][1] += L * (a[1] + tm * ey);
+                wlen[c] += L;
+                crossed[c] = 1;
+            }
+    }
+    if (bx0 < m.x0 || bx1 > m.x0 + m.Lx || by0 < m.y0 || by1 > m.y0 + m.Ly)
+        throw std::invalid_argument("build_cut_geometry: the body must lie inside the domain");
+
+    // fractions: cut cells by area, the others fluid or solid by their centre (only cells inside the body's box can be solid)
+    const int ci0 = std::max(0, static_cast<int>(std::floor((bx0 - m.x0) / dx)) - 1);
+    const int ci1 = std::min(nx - 1, static_cast<int>(std::floor((bx1 - m.x0) / dx)) + 1);
+    const int cj0 = std::max(0, static_cast<int>(std::floor((by0 - m.y0) / dy)) - 1);
+    const int cj1 = std::min(ny - 1, static_cast<int>(std::floor((by1 - m.y0) / dy)) + 1);
+    for (int j = cj0; j <= cj1; ++j)
+        for (int i = ci0; i <= ci1; ++i) {
+            const int c = m.cell(i, j);
+            const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
+            if (crossed[c] && wlen[c] > 0.0) {
+                const double solid = area_in_box(pts, x0, x0 + dx, y0, y0 + dy);
+                g.alpha[c] = std::max(0.0, 1.0 - solid / (dx * dy));
+                g.cut.push_back(c);
+            } else if (body.contains(m.xc(i), m.yc(j))) {
+                g.alpha[c] = 0.0;
+            }
+        }
+    std::sort(g.cut.begin(), g.cut.end());
+    for (const int c : g.cut) {
+        g.wall_vec_edges.push_back(wvec[c]);
+        g.wall_len.push_back(wlen[c]);
+        g.wall_mid.push_back({wmid[c][0] / wlen[c], wmid[c][1] / wlen[c]});
+    }
+
+    // apertures: faces of cut cells by intersection with the body; faces between two uncut cells open unless a side is solid
+    for (int j = cj0; j <= cj1; ++j)
+        for (int i = ci0; i <= ci1 + 1 && i <= nx; ++i) {   // x-faces
+            const int l = i > 0 ? m.cell(i - 1, j) : -1, r = i < nx ? m.cell(i, j) : -1;
+            const bool cutside = (l >= 0 && g.cut_index(l) >= 0) || (r >= 0 && g.cut_index(r) >= 0);
+            const int f = m.xface(i, j);
+            if (cutside)
+                g.beta[f] = outside_length(body, 1, m.x0 + i * dx, m.y0 + j * dy, dy);
+            else if ((l >= 0 && g.alpha[l] == 0.0) || (r >= 0 && g.alpha[r] == 0.0))
+                g.beta[f] = 0.0;
+        }
+    for (int j = cj0; j <= cj1 + 1 && j <= ny; ++j)
+        for (int i = ci0; i <= ci1; ++i) {   // y-faces
+            const int b = j > 0 ? m.cell(i, j - 1) : -1, t = j < ny ? m.cell(i, j) : -1;
+            const bool cutside = (b >= 0 && g.cut_index(b) >= 0) || (t >= 0 && g.cut_index(t) >= 0);
+            const int f = m.yface(i, j);
+            if (cutside)
+                g.beta[f] = outside_length(body, 0, m.x0 + i * dx, m.y0 + j * dy, dx);
+            else if ((b >= 0 && g.alpha[b] == 0.0) || (t >= 0 && g.alpha[t] == 0.0))
+                g.beta[f] = 0.0;
+        }
+
+    // the wall vector of each cut cell closes its faces (minus their sum): one rounding, whatever the number of edges inside it
+    for (const int c : g.cut) {
+        const int i = c % nx, j = c / nx;
+        g.wall_vec.push_back({-(g.beta[m.xface(i + 1, j)] * dy - g.beta[m.xface(i, j)] * dy),
+                              -(g.beta[m.yface(i, j + 1)] * dx - g.beta[m.yface(i, j)] * dx)});
+    }
+
+    // merge groups: a small cut cell joins the neighbour across its most wetted face that is not small; failing that, the nearest
+    // cell that is not small reachable through wetted faces (breadth first)
+    g.root.resize(static_cast<size_t>(m.num_cells()));
+    for (int c = 0; c < m.num_cells(); ++c) g.root[c] = c;
+    const auto small = [&](int c) { return g.alpha[c] > 0.0 && g.alpha[c] < kCutMergeFraction; };
+    const auto wetted = [&](int c, std::vector<std::pair<int, double>>& nb) {   // (neighbour, wetted length) with fluid in it
+        nb.clear();
+        const int i = c % nx, j = c / nx;
+        const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
+        const int ns[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
+        const double ls[4] = {dy, dy, dx, dx};
+        for (int s = 0; s < 4; ++s)
+            if (ns[s] >= 0 && g.beta[fs[s]] > 0.0 && g.alpha[ns[s]] > 0.0) nb.push_back({ns[s], g.beta[fs[s]] * ls[s]});
+    };
+    std::vector<std::pair<int, double>> nb;
+    for (const int c : g.cut) {
+        if (!small(c)) continue;
+        wetted(c, nb);
+        int best = -1;
+        double bw = -1.0;
+        for (const auto& [n, w] : nb)
+            if (!small(n) && w > bw) {
+                best = n;
+                bw = w;
+            }
+        if (best < 0) {   // breadth first through wetted (small) cells
+            std::deque<int> q = {c};
+            std::vector<int> seen = {c};
+            while (!q.empty() && best < 0) {
+                const int u = q.front();
+                q.pop_front();
+                wetted(u, nb);
+                std::sort(nb.begin(), nb.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+                for (const auto& [n, w] : nb) {
+                    if (std::find(seen.begin(), seen.end(), n) != seen.end()) continue;
+                    if (!small(n)) {
+                        best = n;
+                        break;
+                    }
+                    seen.push_back(n);
+                    q.push_back(n);
+                }
+            }
+        }
+        if (best < 0)
+            throw std::runtime_error("build_cut_geometry: a small cut cell (cell " + std::to_string(c) +
+                                     ") is cut off from every cell that is not small");
+        g.root[c] = best;
+    }
+    return g;
+}
+
+std::vector<double> cut_closure_defects(const Mesh& m, const CutGeometry& g, bool edges) {
+    std::vector<double> out;
+    out.reserve(g.cut.size());
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        const int c = g.cut[k], i = c % m.nx, j = c / m.nx;
+        const std::array<double, 2>& v = edges ? g.wall_vec_edges[k] : g.wall_vec[k];
+        const double sx = g.beta[m.xface(i + 1, j)] * m.dy - g.beta[m.xface(i, j)] * m.dy + v[0];
+        const double sy = g.beta[m.yface(i, j + 1)] * m.dx - g.beta[m.yface(i, j)] * m.dx + v[1];
+        out.push_back(std::hypot(sx, sy) / (2.0 * (m.dx + m.dy)));
+    }
+    return out;
+}
+
+}  // namespace fv
