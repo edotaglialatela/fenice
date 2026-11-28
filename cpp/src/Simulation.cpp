@@ -291,9 +291,10 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 }
                 cut_groups_[group_of[r]].push_back(c);
             }
+            cut_band_setup();
             if (verbose)
-                std::printf("[IBM] Cut-cell wall: %zu cut cells, %d small ones merged into %zu groups\n", cut_->cut.size(), small,
-                            cut_groups_.size());
+                std::printf("[IBM] Cut-cell wall: %zu cut cells, %d small ones merged into %zu groups, %zu cells reconstructed from their "
+                            "centroids\n", cut_->cut.size(), small, cut_groups_.size(), cut_band_.size());
         }
         ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature);
         if (verbose)
@@ -1042,6 +1043,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         if (mu) {
             ProfileScope ps(Section::Reconstruct);
             mu->reconstruct(UL_, UR_, *Uc, nx, ny, mh);
+            if (cut_) cut_reconstruct(m, *Uc);   // the cut band: from where the averages sit
         }
         if (predictor_dt > 0.0) {
             ProfileScope ps(Section::Reconstruct);
@@ -1093,7 +1095,6 @@ void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruc
     const CutGeometry& g = *cut_;
     const int nx = m.nx, ny = m.ny;
     const double dx = m.dx, dy = m.dy, area = m.cell_area();
-    const Limiter lim = mu ? mu->limiter() : Limiter::VanLeer;
     double fx = 0.0, fy = 0.0, mz = 0.0;
     for (size_t k = 0; k < g.cut.size(); ++k) {
         const int c = g.cut[k], i = c % nx, j = c / nx;
@@ -1103,13 +1104,10 @@ void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruc
         const State Wc = fluid.cons_to_prim(U[c]);
         State Ww = Wc;
         const double xm = g.wall_mid[k][0], ym = g.wall_mid[k][1];
-        if (mu) {
-            const State Wl = fluid.cons_to_prim(U[i > 0 ? c - 1 : c]), Wr = fluid.cons_to_prim(U[i < nx - 1 ? c + 1 : c]);
-            const State Wb = fluid.cons_to_prim(U[j > 0 ? c - nx : c]), Wt = fluid.cons_to_prim(U[j < ny - 1 ? c + nx : c]);
-            const double ox = (xm - m.xc(i)) / dx, oy = (ym - m.yc(j)) / dy;   // offsets in cells
+        if (mu && cut_grad_) {   // the band gradient, from the fluid centroid to the midpoint of the wall
+            const int b = cut_band_of_[c];
             State W = Wc;
-            for (int q = 0; q < kNVar; ++q)
-                W[q] = Wc[q] + ox * apply_limiter(lim, Wc[q] - Wl[q], Wr[q] - Wc[q]) + oy * apply_limiter(lim, Wc[q] - Wb[q], Wt[q] - Wc[q]);
+            for (int q = 0; q < kNVar; ++q) W[q] = cut_W_[b][q] + cut_gx_[b][q] * (xm - cut_band_[b].x) + cut_gy_[b][q] * (ym - cut_band_[b].y);
             if (W[0] > 0.0 && W[3] > 0.0) Ww = W;   // the cell's own state where the extrapolation would leave the physical states
         }
         // the wall: the reflective Riemann problem along its normal (out of the fluid); its normal momentum flux is the wall pressure,
@@ -1142,6 +1140,150 @@ void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruc
         }
     }
     cut_loads_ = {fx, fy, mz};
+}
+
+void Simulation::cut_band_setup() {
+    const CutGeometry& g = *cut_;
+    const Mesh& m = mesh;
+    const int nx = m.nx, ny = m.ny;
+    const auto pos = [&](int c, double& x, double& y) {
+        const int k = g.cut_index(c);
+        x = k >= 0 ? g.centroid[k][0] : m.xc(c % nx);
+        y = k >= 0 ? g.centroid[k][1] : m.yc(c / nx);
+    };
+    cut_band_of_.assign(static_cast<size_t>(m.num_cells()), -1);
+    std::vector<int> cells;
+    for (const int c : g.cut) {
+        cells.push_back(c);
+        const int i = c % nx, j = c / nx;
+        const int nbs[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
+        for (const int n : nbs)
+            if (n >= 0 && g.alpha[n] > 0.0) cells.push_back(n);
+    }
+    std::sort(cells.begin(), cells.end());
+    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    cut_band_.clear();
+    for (const int c : cells) {
+        CutBandCell b;
+        b.cell = c;
+        pos(c, b.x, b.y);
+        const int i = c % nx, j = c / nx;
+        double a = 0.0, bb = 0.0, cc = 0.0;
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int di = -1; di <= 1; ++di) {
+                if (di == 0 && dj == 0) continue;
+                const int ii = i + di, jj = j + dj;
+                if (ii < 0 || ii >= nx || jj < 0 || jj >= ny) continue;
+                const int n = m.cell(ii, jj);
+                double x, y;
+                pos(n, x, y);   // a solid neighbour is a ghost cell, its value sits at its centre
+                const double ddx = x - b.x, ddy = y - b.y, w = 1.0 / (ddx * ddx + ddy * ddy);
+                b.nb[b.n] = n;
+                b.dx[b.n] = ddx;
+                b.dy[b.n] = ddy;
+                b.w[b.n] = w;
+                ++b.n;
+                a += w * ddx * ddx;
+                bb += w * ddx * ddy;
+                cc += w * ddy * ddy;
+            }
+        const double det = a * cc - bb * bb;
+        b.inv[0] = cc / det;
+        b.inv[1] = -bb / det;
+        b.inv[2] = a / det;
+        cut_band_of_[c] = static_cast<int>(cut_band_.size());
+        cut_band_.push_back(b);
+    }
+}
+
+void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
+    const CutGeometry& g = *cut_;
+    const int nx = m.nx, ny = m.ny, nb = static_cast<int>(cut_band_.size());
+    cut_W_.resize(cut_band_.size());
+    cut_gx_.resize(cut_band_.size());
+    cut_gy_.resize(cut_band_.size());
+    // the points where a band cell's state is needed: its faces' wetted midpoints (and, for a cut cell, its wall midpoint)
+    const auto face_point = [&](int f, double& x, double& y) {
+        if (f < m.num_xfaces()) {
+            const int i = f % (nx + 1), j = f / (nx + 1);
+            x = m.x0 + i * m.dx;
+            y = m.y0 + (j + g.face_mid[f]) * m.dy;
+        } else {
+            const int r = f - m.num_xfaces(), i = r % nx, j = r / nx;
+            x = m.x0 + (i + g.face_mid[f]) * m.dx;
+            y = m.y0 + j * m.dy;
+        }
+    };
+    for (int k = 0; k < nb; ++k) {
+        const CutBandCell& b = cut_band_[k];
+        const State W = fluid.cons_to_prim(U[b.cell]);
+        State gx{}, gy{}, lo = W, hi = W;
+        for (int e = 0; e < b.n; ++e) {
+            const State Wn = fluid.cons_to_prim(U[b.nb[e]]);
+            for (int q = 0; q < kNVar; ++q) {
+                const double d = Wn[q] - W[q];
+                gx[q] += b.w[e] * b.dx[e] * d;
+                gy[q] += b.w[e] * b.dy[e] * d;
+                lo[q] = std::min(lo[q], Wn[q]);
+                hi[q] = std::max(hi[q], Wn[q]);
+            }
+        }
+        for (int q = 0; q < kNVar; ++q) {
+            const double rx = gx[q], ry = gy[q];
+            gx[q] = b.inv[0] * rx + b.inv[1] * ry;
+            gy[q] = b.inv[1] * rx + b.inv[2] * ry;
+        }
+        // Barth-Jespersen: no value at a face or wall point leaves the range of the neighbours
+        const int c = b.cell, i = c % nx, j = c / nx;
+        const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
+        double px[5], py[5];
+        int np = 0;
+        for (const int f : fs) {
+            if (g.beta[f] <= 0.0) continue;
+            face_point(f, px[np], py[np]);
+            ++np;
+        }
+        const int kc = g.cut_index(c);
+        if (kc >= 0) {
+            px[np] = g.wall_mid[kc][0];
+            py[np] = g.wall_mid[kc][1];
+            ++np;
+        }
+        for (int q = 0; q < kNVar; ++q) {
+            double phi = 1.0;
+            for (int t = 0; t < np; ++t) {
+                const double d = gx[q] * (px[t] - b.x) + gy[q] * (py[t] - b.y);
+                if (d > 0.0) phi = std::min(phi, (hi[q] - W[q]) / d);
+                else if (d < 0.0) phi = std::min(phi, (lo[q] - W[q]) / d);
+            }
+            gx[q] *= phi;
+            gy[q] *= phi;
+        }
+        cut_W_[k] = W;
+        cut_gx_[k] = gx;
+        cut_gy_[k] = gy;
+    }
+    // the face states of the faces of band cells: each side that is a band cell, from its centroid to the face's wetted midpoint
+    const auto value_at = [&](int bi, double x, double y) {
+        State W = cut_W_[bi];
+        for (int q = 0; q < kNVar; ++q) W[q] += cut_gx_[bi][q] * (x - cut_band_[bi].x) + cut_gy_[bi][q] * (y - cut_band_[bi].y);
+        if (!(W[0] > 0.0 && W[3] > 0.0)) W = cut_W_[bi];
+        return fluid.prim_to_cons(W);
+    };
+    for (int k = 0; k < nb; ++k) {
+        const int c = cut_band_[k].cell, i = c % nx, j = c / nx;
+        const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
+        const bool right_side[4] = {true, false, true, false};   // the cell is on the right (upper) side of its left (bottom) face
+        for (int s = 0; s < 4; ++s) {
+            const int f = fs[s];
+            if (g.beta[f] <= 0.0) continue;
+            if ((s == 0 && i == 0) || (s == 1 && i == nx - 1) || (s == 2 && j == 0) || (s == 3 && j == ny - 1)) continue;   // domain sides keep theirs
+            double x, y;
+            face_point(f, x, y);
+            (right_side[s] ? UR_ : UL_)[f] = value_at(k, x, y);
+        }
+    }
+    cut_grad_ = true;
 }
 
 void Simulation::cut_merge(Field& R) const {

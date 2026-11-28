@@ -45,13 +45,31 @@ std::vector<P> clip_half(const std::vector<P>& in, int axis, double c, double s)
     return out;
 }
 
-// Area of the body polygon inside the box [x0, x1] x [y0, y1] (non-convex polygons are fine: the clip window is convex).
-double area_in_box(const std::vector<P>& poly, double x0, double x1, double y0, double y1) {
+// Area of the body polygon inside the box [x0, x1] x [y0, y1] (non-convex polygons are fine: the clip window is convex), and the
+// centroid of that part (cx, cy; the box centre when the area is zero).
+double area_in_box(const std::vector<P>& poly, double x0, double x1, double y0, double y1, double& cx, double& cy) {
     std::vector<P> p = clip_half(poly, 0, x0, -1.0);
     p = clip_half(p, 0, x1, 1.0);
     p = clip_half(p, 1, y0, -1.0);
     p = clip_half(p, 1, y1, 1.0);
-    return std::abs(signed_area(p));
+    double a2 = 0.0, sx = 0.0, sy = 0.0;
+    const size_t n = p.size();
+    for (size_t k = 0; k < n; ++k) {
+        const P& u = p[k];
+        const P& v = p[(k + 1) % n];
+        const double cr = u[0] * v[1] - v[0] * u[1];
+        a2 += cr;
+        sx += (u[0] + v[0]) * cr;
+        sy += (u[1] + v[1]) * cr;
+    }
+    if (a2 == 0.0) {
+        cx = 0.5 * (x0 + x1);
+        cy = 0.5 * (y0 + y1);
+        return 0.0;
+    }
+    cx = sx / (3.0 * a2);
+    cy = sy / (3.0 * a2);
+    return std::abs(0.5 * a2);
 }
 
 // Liang-Barsky: the part [t0, t1] of segment a + t (b - a), t in [0, 1], inside the box; false if none (or a single point).
@@ -75,7 +93,7 @@ bool clip_segment(const P& a, const P& b, double x0, double x1, double y0, doubl
 }
 
 // Length of the axis-aligned segment from (x, y) of length `len` along `axis` that lies outside the body (even-odd rule).
-double outside_length(const Polygon2D& body, int axis, double x, double y, double len) {
+double outside_length(const Polygon2D& body, int axis, double x, double y, double len, double& tmid) {
     const std::vector<P>& pts = body.pts;
     const size_t n = pts.size();
     std::vector<double> ts = {0.0, 1.0};
@@ -100,7 +118,7 @@ double outside_length(const Polygon2D& body, int axis, double x, double y, doubl
         if (t > 0.0 && t < 1.0) ts.push_back(t);
     }
     std::sort(ts.begin(), ts.end());
-    double out = 0.0;
+    double out = 0.0, mom = 0.0;
     for (size_t k = 0; k + 1 < ts.size(); ++k) {
         const double t0 = ts[k], t1 = ts[k + 1];
         if (t1 <= t0) continue;
@@ -109,8 +127,12 @@ double outside_length(const Polygon2D& body, int axis, double x, double y, doubl
         for (const auto& e : along_edges) on_wall = on_wall || (tm > e[0] && tm < e[1]);
         if (on_wall) continue;
         const double px = axis == 0 ? x + tm * len : x, py = axis == 0 ? y : y + tm * len;
-        if (!body.contains(px, py)) out += (t1 - t0);
+        if (!body.contains(px, py)) {
+            out += (t1 - t0);
+            mom += (t1 - t0) * tm;
+        }
     }
+    tmid = out > 0.0 ? mom / out : 0.5;
     return out;
 }
 
@@ -145,12 +167,14 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
     CutGeometry g;
     g.alpha.assign(static_cast<size_t>(m.num_cells()), 1.0);
     g.beta.assign(static_cast<size_t>(m.num_faces()), 1.0);
+    g.face_mid.assign(static_cast<size_t>(m.num_faces()), 0.5);
 
     // the cells each edge crosses: walk the edge's bounding box of cells and clip (exact topology: a cell is cut iff an edge crosses it)
     std::vector<std::array<double, 2>> wvec(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
     std::vector<std::array<double, 2>> wmid(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
     std::vector<double> wlen(static_cast<size_t>(m.num_cells()), 0.0);
     std::vector<char> crossed(static_cast<size_t>(m.num_cells()), 0);
+    std::vector<std::array<double, 2>> fcen(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
     double bx0 = pts[0][0], bx1 = bx0, by0 = pts[0][1], by1 = by0;
     for (size_t k = 0; k < nv; ++k) {
         const P& a = pts[k];
@@ -198,11 +222,15 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             const int c = m.cell(i, j);
             const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
             if (crossed[c] && wlen[c] > 0.0) {
-                const double solid = area_in_box(pts, x0, x0 + dx, y0, y0 + dy);
+                double bcx, bcy;
+                const double solid = area_in_box(pts, x0, x0 + dx, y0, y0 + dy, bcx, bcy);
                 const double a = 1.0 - solid / (dx * dy);
                 if (a > kCutMinFraction) {
                     g.alpha[c] = a;
                     g.cut.push_back(c);
+                    // the fluid part's centroid: the square's minus the body part's, weighted by their areas
+                    const double fa = dx * dy - solid;
+                    fcen[c] = {((x0 + 0.5 * dx) * dx * dy - bcx * solid) / fa, ((y0 + 0.5 * dy) * dx * dy - bcy * solid) / fa};
                 } else {
                     g.alpha[c] = 0.0;   // crossed but with no fluid to speak of (an edge through a corner, a vertex on a grid line): solid
                 }
@@ -213,6 +241,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
     std::sort(g.cut.begin(), g.cut.end());
     for (const int c : g.cut) {
         g.wall_vec_edges.push_back(wvec[c]);
+        g.centroid.push_back(fcen[c]);
         g.wall_len.push_back(wlen[c]);
         g.wall_mid.push_back({wmid[c][0] / wlen[c], wmid[c][1] / wlen[c]});
     }
@@ -226,7 +255,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             if ((l >= 0 && g.alpha[l] == 0.0) || (r >= 0 && g.alpha[r] == 0.0))
                 g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
             else if (cutside)
-                g.beta[f] = outside_length(body, 1, m.x0 + i * dx, m.y0 + j * dy, dy);
+                g.beta[f] = outside_length(body, 1, m.x0 + i * dx, m.y0 + j * dy, dy, g.face_mid[f]);
         }
     for (int j = cj0; j <= cj1 + 1 && j <= ny; ++j)
         for (int i = ci0; i <= ci1; ++i) {   // y-faces
@@ -236,7 +265,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             if ((b >= 0 && g.alpha[b] == 0.0) || (t >= 0 && g.alpha[t] == 0.0))
                 g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
             else if (cutside)
-                g.beta[f] = outside_length(body, 0, m.x0 + i * dx, m.y0 + j * dy, dx);
+                g.beta[f] = outside_length(body, 0, m.x0 + i * dx, m.y0 + j * dy, dx, g.face_mid[f]);
         }
 
     // the wall vector of each cut cell closes its faces (minus their sum): one rounding, whatever the number of edges inside it

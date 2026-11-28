@@ -36,6 +36,25 @@ TEST(cutcell_circle_areas_apertures_and_closure) {
     std::printf("    %zu cut cells; fluid area %.15f vs %.15f\n", g.cut.size(), fluid, want);
     CHECK(std::abs(fluid - want) < 1e-12);
     CHECK(g.cut.size() > 60);
+    // first moment of the fluid: full cells at their centres, cut cells at their fluid centroids = the domain's minus the polygon's (whose
+    // centroid is the circle's centre)
+    double mx = 0.0, my = 0.0;
+    for (int c = 0; c < m.num_cells(); ++c) {
+        if (g.alpha[c] == 0.0) continue;
+        const int k = g.cut_index(c);
+        const double x = k >= 0 ? g.centroid[k][0] : m.xc(c % m.nx), y = k >= 0 ? g.centroid[k][1] : m.yc(c / m.nx);
+        mx += g.alpha[c] * m.cell_area() * x;
+        my += g.alpha[c] * m.cell_area() * y;
+    }
+    const double pa = polygon_area(body);
+    std::printf("    first moment of the fluid: %.3e, %.3e off\n", mx - (4.0 * 1.0 - pa * cx), my - (4.0 * 1.0 - pa * cy));
+    CHECK(std::abs(mx - (4.0 - pa * cx)) < 1e-12);
+    CHECK(std::abs(my - (4.0 - pa * cy)) < 1e-12);
+    for (size_t k = 0; k < g.cut.size(); ++k) {   // a centroid lies in its cell
+        const int c = g.cut[k];
+        CHECK(std::abs(g.centroid[k][0] - m.xc(c % m.nx)) <= 0.5 * m.dx + 1e-12);
+        CHECK(std::abs(g.centroid[k][1] - m.yc(c / m.nx)) <= 0.5 * m.dy + 1e-12);
+    }
     double worst_ap = 0.0;
     for (int j = 0; j < m.ny; ++j)
         for (int i = 0; i <= m.nx; ++i) {

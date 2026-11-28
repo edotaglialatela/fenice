@@ -177,6 +177,21 @@ public:
     std::unique_ptr<CutGeometry> cut_;
     std::vector<std::vector<int>> cut_groups_;
     std::array<double, 3> cut_loads_{};
+    // The reconstruction of the cut band (the cut cells and their fluid neighbours) from where the averages sit: per band cell its
+    // position (fluid centroid or centre), its 3 x 3 neighbours, the inverse of its least-squares matrix; and, per residual, the cell's
+    // primitive state and its limited gradient (x, y) (valid once cut_reconstruct ran in that residual).
+    struct CutBandCell {
+        int cell = 0;
+        double x = 0.0, y = 0.0;
+        int nb[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        double dx[8] = {}, dy[8] = {}, w[8] = {};
+        int n = 0;
+        double inv[3] = {0.0, 0.0, 0.0};   // the inverse of [[a, b], [b, c]] as (a', b', c')
+    };
+    std::vector<CutBandCell> cut_band_;
+    std::vector<int> cut_band_of_;   // cell -> band index, -1 outside
+    std::vector<State> cut_W_, cut_gx_, cut_gy_;
+    bool cut_grad_ = false;
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
     // A prescribed motion on an adaptive mesh: the pose the factory builds the body at (geo, the geometry of the last body update; the engine, the
     // band and every leaf classification follow it) and the pivot. Shared with the factory and the velocity function of the engine.
@@ -267,6 +282,10 @@ private:
     // the residuals of each merge group made one (after the sources), and the states of each group made one (the initial state).
     void cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S);
     void cut_merge(Field& R) const;
+    // ibm_wall = "cut": the band of the reconstruction (setup), and the face states of every face of a band cell from the band gradients at
+    // the face's wetted midpoint (after the regular reconstruction, before the Riemann solves).
+    void cut_band_setup();
+    void cut_reconstruct(const Mesh& m, const Field& U);
     void cut_merge_states(Field& U) const;
     std::vector<State> Usaved_;   // states of the body cells while the ghost-wall forcing is applied in place
     struct InPlaceForcing;

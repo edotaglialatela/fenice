@@ -34,6 +34,10 @@ struct CutGeometry {
     std::vector<std::array<double, 2>> wall_vec_edges;
     std::vector<double> wall_len;
     std::vector<std::array<double, 2>> wall_mid;
+    // Per cut cell (order of `cut`): the centroid of its fluid part, where its average sits (the reconstruction starts from there).
+    std::vector<std::array<double, 2>> centroid;
+    // Per face: the midpoint of its wetted part as a fraction of the face from its lower end (0.5 for a whole face), where its flux is taken.
+    std::vector<double> face_mid;
     // Merge group of every cell: the cell itself, or for a small cut cell (alpha < kCutMergeFraction) the cell whose state it shares (a
     // cut or fluid cell that is not small). Several small cells may share one root.
     std::vector<int> root;
