@@ -182,6 +182,7 @@ const std::vector<ParamSpec>& parameter_table() {
     // ibm_method: retired (the ghost-cell wall is the only wall); auto and ghost are still read, mask is an error (SimParams::from)
     {"ibm_method", "ibm", nullptr},
     {"ibm_curvature", "ibm", "false"},
+    {"ibm_wall", "ibm", "ghost"},
     {"ibm_vx", "ibm", "0.0"},
     {"ibm_vy", "ibm", "0.0"},
     {"ibm_vz", "ibm", "0.0"},
@@ -319,6 +320,7 @@ SimParams SimParams::from(const Params& p) {
                                         "wall (remove the key)");
     }
     s.ibm_curvature = p.flag("ibm_curvature");
+    s.ibm_wall = lower(p.str("ibm_wall", "ghost"));
     s.ibm_vx = p.num("ibm_vx", 0.0);
     s.ibm_vy = p.num("ibm_vy", 0.0);
     s.ibm_vz = p.num("ibm_vz", 0.0);
@@ -503,6 +505,16 @@ SimParams SimParams::from(const Params& p) {
         throw std::invalid_argument("ibm_shape = Airfoil needs ibm_file (a Selig or Lednicer coordinate file)");
     if (s.use_ibm && airfoil && !(s.ibm_chord > 0.0)) throw std::invalid_argument("ibm_chord must be positive");
     if (s.use_ibm && s.nz > 1 && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is 2-D only (for now)");
+    if (s.ibm_wall != "ghost" && s.ibm_wall != "cut") throw std::invalid_argument("ibm_wall must be ghost or cut, not '" + s.ibm_wall + "'");
+    if (s.ibm_cut()) {   // the conservative wall, stage 1: a static 2-D body on the uniform mesh, inviscid
+        if (s.nz > 1) throw std::invalid_argument("ibm_wall = cut is 2-D only (for now)");
+        if (s.use_amr) throw std::invalid_argument("ibm_wall = cut is not available with use_amr (for now)");
+        if (s.use_viscous) throw std::invalid_argument("ibm_wall = cut is inviscid only (for now): use_viscous = false");
+        if (s.ibm_moving()) throw std::invalid_argument("ibm_wall = cut needs a static body (for now)");
+        if (s.ibm_curvature) throw std::invalid_argument("ibm_curvature belongs to the ghost-cell wall (ibm_wall = ghost)");
+        if (s.fourth_flux()) throw std::invalid_argument("ibm_wall = cut needs flux_quadrature = midpoint (for now)");
+        if (s.positivity_fallback) throw std::invalid_argument("ibm_wall = cut is not available with positivity_fallback (for now)");
+    }
     if (!(s.ibm_omega_from >= 0.0) || !(s.ibm_omega_until >= 0.0)) throw std::invalid_argument("ibm_omega_from and ibm_omega_until must be >= 0");
     if ((s.ibm_omega_until > 0.0 || s.ibm_omega_from > 0.0) && s.ibm_omega == 0.0 && s.ibm_omega_x == 0.0 && s.ibm_omega_y == 0.0)
         throw std::invalid_argument("ibm_omega_from / ibm_omega_until need a rotation (ibm_omega)");

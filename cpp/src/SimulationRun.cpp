@@ -44,10 +44,22 @@ using namespace sim_detail;
 
 std::array<double, 3> Simulation::volume_averages(const Field& Up, long long n_global) const {
     double sums[3] = {0.0, 0.0, 0.0};
-    for (const State& c : Up) {
-        sums[0] += c[0];
-        sums[1] += 0.5 * (c[1] * c[1] + c[2] * c[2] + c[4] * c[4]) / c[0];
-        sums[2] += c[3];
+    if (cut_ && Up.size() == cut_->alpha.size()) {
+        // the cut-cell wall: the inventory it conserves, each cell weighted by its fluid fraction (the body's cells count zero)
+        for (size_t k = 0; k < Up.size(); ++k) {
+            const double a = cut_->alpha[k];
+            if (a == 0.0) continue;
+            const State& c = Up[k];
+            sums[0] += a * c[0];
+            sums[1] += a * 0.5 * (c[1] * c[1] + c[2] * c[2] + c[4] * c[4]) / c[0];
+            sums[2] += a * c[3];
+        }
+    } else {
+        for (const State& c : Up) {
+            sums[0] += c[0];
+            sums[1] += 0.5 * (c[1] * c[1] + c[2] * c[2] + c[4] * c[4]) / c[0];
+            sums[2] += c[3];
+        }
     }
 #ifdef FV_USE_MPI
     int init = 0;
@@ -133,6 +145,7 @@ inline std::array<double, 3> residual_norms(const ResSums& s) {
 
 std::array<double, 3> Simulation::ibm_loads(const Mesh& m, const ImmersedBoundary& ib, const Field& U,
                                             const Field& R) const {
+    if (cut_) return cut_loads_;   // the cut-cell wall: the wall pressures of the residual of this state, summed over the wall
     const std::vector<char>& solid = ib.mask();
     const double vol = m.is3d() ? m.cell_volume() : m.cell_area();
     double fx = 0.0, fy = 0.0, mz = 0.0;

@@ -264,6 +264,37 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         }
         if (ibm->solid_count() == 0)
             std::printf("[WARNING] The IBM body covers no cell: check its size and position\n");
+        if (p.ibm_cut()) {
+            // the conservative wall: the cells the wall crosses keep their fluid part; only the cells with no fluid in them are solid,
+            // so the ghost fill (the values the reconstruction stencils read inside the body) and the solid reset never touch them
+            if (parse_time_scheme(p.time_scheme) == TimeSchemeType::MusclHancock)
+                throw std::invalid_argument("ibm_wall = cut is not available with MUSCL-Hancock (for now): time_scheme = SSP Runge-Kutta 2");
+#ifdef FV_USE_MPI
+            int init = 0, size = 1;
+            MPI_Initialized(&init);
+            if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
+            if (size > 1) throw std::invalid_argument("ibm_wall = cut runs on one process (for now)");
+#endif
+            cut_ = std::make_unique<CutGeometry>(build_cut_geometry(mesh, ibm->boundary_polygon()));
+            std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
+            for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
+            ibm->set_mask(solid);
+            std::vector<int> group_of(static_cast<size_t>(mesh.num_cells()), -1);
+            int small = 0;
+            for (const int c : cut_->cut) {
+                const int r = cut_->root[c];
+                if (r == c) continue;
+                ++small;
+                if (group_of[r] < 0) {
+                    group_of[r] = static_cast<int>(cut_groups_.size());
+                    cut_groups_.push_back({r});
+                }
+                cut_groups_[group_of[r]].push_back(c);
+            }
+            if (verbose)
+                std::printf("[IBM] Cut-cell wall: %zu cut cells, %d small ones merged into %zu groups\n", cut_->cut.size(), small,
+                            cut_groups_.size());
+        }
         ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature);
         if (verbose)
             std::printf("[IBM] Ghost-cell wall (%s): %d ghost cells, loads on the true surface\n", p.use_viscous ? "no-slip" : "slip",
@@ -619,6 +650,7 @@ void Simulation::initialize_field() {
 
     // A fresh start (also resume without a checkpoint) is forced; a restored state already is
     if (p.use_ibm && start_step == 0 && !cells) ibm->apply_forcing(U, fluid);
+    if (cut_ && start_step == 0) cut_merge_states(U);   // a merge group starts from one state (its volume average)
     if (!cells) return;
 
     if (p.use_hot_start) {
@@ -820,6 +852,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         guard.set(ib, const_cast<Field*>(&U_in), &Usaved_);
     }
     const int nx = m.nx, ny = m.ny, nxf = m.num_xfaces();
+    const bool fused = fused_enabled() && !cut_;   // the cut-cell wall reads the stored face fluxes: the two-pass path (the same bits)
     constexpr int D = kHaloDepth;
 
     TangentialHalos th;
@@ -827,7 +860,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     // with a reconstruction every face between two cells is overwritten below: only the sides need their first-order states
     {
         ProfileScope ps(Section::Boundary);
-        bm.apply_boundary_conditions(*Uc, UL_, UR_, halos ? &th : nullptr, !(mu ? true : fused_enabled()));
+        bm.apply_boundary_conditions(*Uc, UL_, UR_, halos ? &th : nullptr, !(mu ? true : fused));
     }
 
     Halos mh;
@@ -978,22 +1011,22 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         rhs_sources.apply_uniform(m, *Uc, hsrc_, scheme->stage_time);
         hsrc = &hsrc_;
     }
-    if (mu && predictor_dt > 0.0 && fused_recon(*mu, fourth, fb_active_)) {
+    if (mu && predictor_dt > 0.0 && fused && fused_recon(*mu, fourth, fb_active_)) {
         // MUSCL-Hancock in one pass over rows: states, predictor, Riemann solves and flux balance (the two-pass path below gives the same bits)
         ProfileScope ps(Section::Flux);
         long long stayed = 0;
         S = mu->hancock_residual_2d(riemann, UL_, UR_, *Uc, m, mh, predictor_dt, wrap_x, wrap_y, R, &stayed, hsrc);
         hancock_reverted_ += stayed;
-    } else if (mu && predictor_dt == 0.0 && fused_recon(*mu, fourth, fb_active_)) {
+    } else if (mu && predictor_dt == 0.0 && fused && fused_recon(*mu, fourth, fb_active_)) {
         // reconstruction, Riemann solver and flux balance in one pass over rows of faces: the face fluxes are not stored
         ProfileScope ps(Section::Flux);
         S = mu->muscl_residual_2d(riemann, UL_, UR_, *Uc, m, mh, R);
-    } else if (fourth && fused_enabled()) {
+    } else if (fourth && fused) {
         // flux_quadrature = fourth: reconstruction, point values, Riemann solves, correction and balance in one pass over rows
         ProfileScope ps(Section::Flux);
         const bool per[2] = {per_x, per_y};
         S = mu->fourth_order_residual_2d(riemann, UL_, UR_, *Uc, m, mh, per, R);
-    } else if (!mu && fused_enabled()) {
+    } else if (!mu && fused) {
         ProfileScope ps(Section::Flux);   // first order: the same pass, the states of the faces are the cells
         S = riemann.first_order_residual_2d(UL_, UR_, *Uc, m, R);
     } else {
@@ -1034,6 +1067,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
                 for (int q = 0; q < kNVar; ++q)
                     r[q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[q] * dxl - fb[q] * dxl)) * inv_area;
             }
+        if (cut_) cut_fluxes(m, *Uc, mu, R, S);   // the cells the wall crosses: their wetted faces and the wall
     }
     if (ns) {
         const double s_visc = viscous_into(R);
@@ -1047,7 +1081,97 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             for (int q = 0; q < kNVar; ++q) R[c][q] = R[c][q] + (*hsrc)[c][q];
     } else if (!rhs_sources.empty())
         rhs_sources.apply_uniform(m, *Uc, R, scheme ? scheme->stage_time : 0.0);
+    if (cut_) cut_merge(R);   // a merge group moves as one cell
     return S;
+}
+
+// ---------------------------------------------------------------------------
+// Cut-cell wall (ibm_wall = "cut"): conservative fluxes of the cells the wall crosses
+// ---------------------------------------------------------------------------
+
+void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S) {
+    const CutGeometry& g = *cut_;
+    const int nx = m.nx, ny = m.ny;
+    const double dx = m.dx, dy = m.dy, area = m.cell_area();
+    const Limiter lim = mu ? mu->limiter() : Limiter::VanLeer;
+    double fx = 0.0, fy = 0.0, mz = 0.0;
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        const int c = g.cut[k], i = c % nx, j = c / nx;
+        const int xl = m.xface(i, j), xr = m.xface(i + 1, j), yb = m.yface(i, j), yt = m.yface(i, j + 1);
+        const double bl = g.beta[xl] * dy, br = g.beta[xr] * dy, bb = g.beta[yb] * dx, bt = g.beta[yt] * dx;
+        // the state at the wall: the cell's primitive state, with a reconstruction its limited slopes to the midpoint of the wall
+        const State Wc = fluid.cons_to_prim(U[c]);
+        State Ww = Wc;
+        const double xm = g.wall_mid[k][0], ym = g.wall_mid[k][1];
+        if (mu) {
+            const State Wl = fluid.cons_to_prim(U[i > 0 ? c - 1 : c]), Wr = fluid.cons_to_prim(U[i < nx - 1 ? c + 1 : c]);
+            const State Wb = fluid.cons_to_prim(U[j > 0 ? c - nx : c]), Wt = fluid.cons_to_prim(U[j < ny - 1 ? c + nx : c]);
+            const double ox = (xm - m.xc(i)) / dx, oy = (ym - m.yc(j)) / dy;   // offsets in cells
+            State W = Wc;
+            for (int q = 0; q < kNVar; ++q)
+                W[q] = Wc[q] + ox * apply_limiter(lim, Wc[q] - Wl[q], Wr[q] - Wc[q]) + oy * apply_limiter(lim, Wc[q] - Wb[q], Wt[q] - Wc[q]);
+            if (W[0] > 0.0 && W[3] > 0.0) Ww = W;   // the cell's own state where the extrapolation would leave the physical states
+        }
+        // the wall: the reflective Riemann problem along its normal (out of the fluid); its normal momentum flux is the wall pressure,
+        // the mass and energy through the wall are zero by construction (a static slip wall)
+        const double wx = g.wall_vec[k][0], wy = g.wall_vec[k][1], L = std::hypot(wx, wy);
+        double pw = Ww[3];
+        if (L > 0.0) {
+            const double nxw = wx / L, nyw = wy / L;
+            const double un = Ww[1] * nxw + Ww[2] * nyw, ut = -Ww[1] * nyw + Ww[2] * nxw;
+            const State in = fluid.prim_to_cons({Ww[0], un, ut, Ww[3], 0.0}), mirror = fluid.prim_to_cons({Ww[0], -un, ut, Ww[3], 0.0});
+            double smax = 0.0;
+            pw = riemann.face_flux(in, mirror, 0, smax)[1];
+            S = std::max(S, smax);
+        }
+        State out;
+        for (int q = 0; q < kNVar; ++q)
+            out[q] = (F_[xr][q] * br - F_[xl][q] * bl) + (F_[yt][q] * bt - F_[yb][q] * bb);
+        out[1] += pw * wx;
+        out[2] += pw * wy;
+        const double vol = g.alpha[c] * area;
+        for (int q = 0; q < kNVar; ++q) R[c][q] = -out[q] / vol;
+        // the force of the fluid on the body (into the body along the wall vector) and its moment about the body's centre
+        fx += pw * wx;
+        fy += pw * wy;
+        mz += (xm - p.ibm_cx) * pw * wy - (ym - p.ibm_cy) * pw * wx;
+        // the time step: a cut cell that is not merged has a smaller area (at least half a cell)
+        if (cut_->root[c] == c && g.alpha[c] < 1.0) {
+            const double a = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2]) + fluid.sound_speed(Wc[3], Wc[0]);
+            S = std::max(S, a / g.alpha[c]);
+        }
+    }
+    cut_loads_ = {fx, fy, mz};
+}
+
+void Simulation::cut_merge(Field& R) const {
+    const double area = mesh.cell_area();
+    for (const std::vector<int>& grp : cut_groups_) {
+        State sum{};
+        double vol = 0.0;
+        for (const int c : grp) {
+            const double v = cut_->alpha[c] * area;
+            for (int q = 0; q < kNVar; ++q) sum[q] += R[c][q] * v;
+            vol += v;
+        }
+        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
+        for (const int c : grp) R[c] = sum;
+    }
+}
+
+void Simulation::cut_merge_states(Field& U) const {
+    const double area = mesh.cell_area();
+    for (const std::vector<int>& grp : cut_groups_) {
+        State sum{};
+        double vol = 0.0;
+        for (const int c : grp) {
+            const double v = cut_->alpha[c] * area;
+            for (int q = 0; q < kNVar; ++q) sum[q] += U[c][q] * v;
+            vol += v;
+        }
+        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
+        for (const int c : grp) U[c] = sum;
+    }
 }
 
 double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib,

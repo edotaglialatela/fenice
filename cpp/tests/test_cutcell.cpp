@@ -98,3 +98,29 @@ TEST(cutcell_merge_groups_reach_a_cell_that_is_not_small) {
         CHECK(worst_e * 2.0 * (b.m.dx + b.m.dy) < 1e-14 * b.m.Lx);   // the edges agree up to the rounding of the coordinates
     }
 }
+
+TEST(cutcell_wall_keeps_a_gas_at_rest) {
+    // ibm_wall = cut: a uniform gas at rest round a cylinder and round an airfoil has a zero residual in every cell the wall crosses and
+    // in their neighbours (the faces and the wall of a cut cell close; the wall pressure of the reflective problem at rest is the cell's)
+    for (const char* shape : {"Cylinder", "NACA 0012"}) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"use_viscous", "false"}, {"ibm_wall", "cut"}, {"ibm_shape", shape}, {"ibm_chord", "0.6"},
+                                                       {"ibm_aoa", "7"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
+                                                       {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+                false);
+        Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0})), R;
+        s.residual(U, R);
+        const Mesh& m = s.mesh;
+        double worst = 0.0;
+        int near = 0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const double xc = m.xc(c % m.nx), yc = m.yc(c / m.nx);
+            if (std::abs(xc - 1.0) > 0.45 || std::abs(yc - 1.0) > 0.3) continue;   // round the body (the inlet side is not at rest)
+            ++near;
+            for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(R[c][q]));
+        }
+        std::printf("    %s: %d cells round the body, worst residual at rest %.3e\n", shape, near, worst);
+        CHECK(near > 100);
+        CHECK(worst < 1e-10);   // p = 100: one rounding of the momentum flux is ~1e-14 / cell area
+    }
+}

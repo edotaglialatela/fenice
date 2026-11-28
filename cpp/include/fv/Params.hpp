@@ -106,6 +106,8 @@ struct SimParams {
     bool ibm_cm_offset() const { return ibm_cm_x != 0.0 || ibm_cm_y != 0.0; }
     bool ibm_moving() const { return ibm_dynamic() || ibm_vx != 0.0 || ibm_vy != 0.0 || ibm_vz != 0.0 || ibm_omega != 0.0 || ibm_omega_x != 0.0 || ibm_omega_y != 0.0; }
     bool ibm_curvature = false;  // slip wall only: curvature pressure correction of the ghost cells (dp/dn = rho kappa u_t^2)
+    std::string ibm_wall = "ghost";   // "ghost": the ghost-cell wall; "cut": the conservative cut-cell wall (2-D, static, inviscid, serial)
+    bool ibm_cut() const { return use_ibm && ibm_wall == "cut"; }
     double reynolds;             // > 0: sets mu = rho_in u_in L / reynolds (L: chord or diameter)
     std::string muscl_limiter;   // limiter of reconstruction = muscl
     double weno_epsilon = 1e-6;   // WENO smoothness-indicator regularisation, relative to the stencil data (eps = weno_epsilon * mean(c^2))

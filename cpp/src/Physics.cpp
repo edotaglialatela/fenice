@@ -11,6 +11,7 @@
 #include <omp.h>
 #endif
 
+#include "fv/CutCell.hpp"
 #include "fv/MemoryBytes.hpp"
 #include "fv/Profile.hpp"
 #include "fv/ViscousBound.hpp"
@@ -952,6 +953,18 @@ int ImmersedBoundary::solid_count() const {
     int n = 0;
     for (char m : mask_) n += m ? 1 : 0;
     return n;
+}
+
+void ImmersedBoundary::set_mask(const std::vector<char>& mask) {
+    if (ghost_on_) throw std::logic_error("ImmersedBoundary::set_mask: call it before enable_ghost_cells");
+    if (sparse_ || mask.size() != mask_.size()) throw std::invalid_argument("ImmersedBoundary::set_mask: a dense mask of the same mesh");
+    mask_ = mask;
+}
+
+Polygon2D ImmersedBoundary::boundary_polygon() const {
+    if (shape_ == Shape::Circle) return circle_polygon(cx_, cy_, r_);
+    if (shape_ == Shape::Polygon) return poly_;
+    throw std::logic_error("ImmersedBoundary::boundary_polygon: a 2-D body built from its geometry (circle or polygon)");
 }
 
 void ImmersedBoundary::apply_forcing(Field& U, const EOS& eos) const {

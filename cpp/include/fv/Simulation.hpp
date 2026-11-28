@@ -14,6 +14,7 @@
 #include "fv/CellMesh.hpp"
 #include "fv/CellParallel.hpp"
 #include "fv/CellRemesh.hpp"
+#include "fv/CutCell.hpp"
 #include "fv/IO.hpp"
 #include "fv/Params.hpp"
 #include "fv/Physics.hpp"
@@ -171,6 +172,11 @@ public:
     void load_boundary_functions();
     void update_boundary_values(double stage_time, BoundaryManager& manager) const;
     std::unique_ptr<ImmersedBoundary> ibm;                      // optional obstacle
+    // ibm_wall = "cut": the cut-cell geometry of the body (null for the ghost-cell wall), its merge groups (root first, then the small
+    // cells that share its state), and the force and moment of the wall on the body from the last residual.
+    std::unique_ptr<CutGeometry> cut_;
+    std::vector<std::vector<int>> cut_groups_;
+    std::array<double, 3> cut_loads_{};
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
     // A prescribed motion on an adaptive mesh: the pose the factory builds the body at (geo, the geometry of the last body update; the engine, the
     // band and every leaf classification follow it) and the pivot. Shared with the factory and the velocity function of the engine.
@@ -257,6 +263,11 @@ private:
 
     // Scratch buffers reused across residual evaluations
     Field UL_, UR_, F_, Upad_;
+    // ibm_wall = "cut": the residual of each cut cell rebuilt from its wetted faces and the wall pressure (after the flux divergence),
+    // the residuals of each merge group made one (after the sources), and the states of each group made one (the initial state).
+    void cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S);
+    void cut_merge(Field& R) const;
+    void cut_merge_states(Field& U) const;
     std::vector<State> Usaved_;   // states of the body cells while the ghost-wall forcing is applied in place
     struct InPlaceForcing;
     PaddedFrame frame_;   // 2-D viscous sweep: ghost ring of the padded state (Upad_ is the 3-D padded state)

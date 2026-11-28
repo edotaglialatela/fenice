@@ -160,6 +160,11 @@ public:
 
     // Number of solid cells.
     int solid_count() const;
+    // Replace the solid mask (dense, same mesh) before enable_ghost_cells: the cut-cell wall makes solid only the cells with no fluid
+    // in them, so the ghost fill and the solid reset never overwrite a cell the wall crosses.
+    void set_mask(const std::vector<char>& mask);
+    // The boundary of a 2-D body as a closed polygon: the polygon itself, or the regular polygon of a circle (circle_polygon).
+    Polygon2D boundary_polygon() const;
     // Solid mask, one entry per cell (1 = solid).
     const std::vector<char>& mask() const { return mask_; }
 
