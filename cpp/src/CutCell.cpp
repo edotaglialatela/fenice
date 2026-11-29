@@ -195,6 +195,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
     std::vector<std::array<double, 2>> wmid(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
     std::vector<double> wlen(static_cast<size_t>(m.num_cells()), 0.0);
     std::vector<char> crossed(static_cast<size_t>(m.num_cells()), 0);
+    std::vector<char> thin(static_cast<size_t>(m.num_cells()), 0), incut(static_cast<size_t>(m.num_cells()), 0);
     std::vector<std::array<double, 2>> fcen(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
     std::vector<std::array<double, 3>> fmom(static_cast<size_t>(m.num_cells()), {0.0, 0.0, 0.0});
     double bx0 = pts[0][0], bx1 = bx0, by0 = pts[0][1], by1 = by0;
@@ -250,6 +251,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
                 if (a > kCutMinFraction) {
                     g.alpha[c] = a;
                     g.cut.push_back(c);
+                    incut[c] = 1;
                     // the fluid part's centroid: the square's minus the body part's, weighted by their areas
                     const double fa = dx * dy - solid;
                     fcen[c] = {((x0 + 0.5 * dx) * dx * dy - bcx * solid) / fa, ((y0 + 0.5 * dy) * dx * dy - bcy * solid) / fa};
@@ -259,10 +261,53 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
                     fmom[c] = {(dx * dx * dx * dy / 3.0 - bm[0]) / fa - lx * lx, (dx * dx * dy * dy / 4.0 - bm[1]) / fa - lx * ly,
                                (dx * dy * dy * dy / 3.0 - bm[2]) / fa - ly * ly};
                 } else {
-                    g.alpha[c] = 0.0;   // crossed but with no fluid to speak of (an edge through a corner, a vertex on a grid line): solid
+                    // crossed with too little fluid (a sliver under a wall that runs along a grid line, an edge through a corner): solid;
+                    // its fluid goes with it, and its wetted faces become the wall of the cells beyond them (below)
+                    g.alpha[c] = 0.0;
+                    thin[c] = 1;
+                    g.removed.push_back(c);
+                    const double fa = dx * dy - solid;
+                    if (fa > 0.0) {
+                        g.removed_area += fa;
+                        g.removed_moment[0] += (x0 + 0.5 * dx) * dx * dy - bcx * solid;
+                        g.removed_moment[1] += (y0 + 0.5 * dy) * dx * dy - bcy * solid;
+                    }
                 }
             } else if (body.contains(m.xc(i), m.yc(j))) {
                 g.alpha[c] = 0.0;
+            }
+        }
+    // the wall of the fluid cells next to a sliver made solid: the wetted part of their face toward it (a whole cell next to one becomes a
+    // cut cell with fluid fraction 1), so every cell still closes and the wall keeps its pressure there
+    for (int j = std::max(0, cj0 - 1); j <= std::min(ny - 1, cj1 + 1); ++j)
+        for (int i = std::max(0, ci0 - 1); i <= std::min(nx - 1, ci1 + 1); ++i) {
+            const int c = m.cell(i, j);
+            if (!(g.alpha[c] > 0.0)) continue;
+            const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
+            bool walled = false;
+            // the four faces: (neighbour, axis of the face's segment (1: along y), its lower end, its length, outward normal)
+            const int nbs[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
+            const double fx0[4] = {x0, x0 + dx, x0, x0}, fy0[4] = {y0, y0, y0, y0 + dy};
+            const double nxo[4] = {-1.0, 1.0, 0.0, 0.0}, nyo[4] = {0.0, 0.0, -1.0, 1.0};
+            for (int s = 0; s < 4; ++s) {
+                if (nbs[s] < 0 || !thin[nbs[s]]) continue;
+                const bool xf = s < 2;
+                double mid = 0.5;
+                const double w = outside_length(body, xf ? 1 : 0, fx0[s], fy0[s], xf ? dy : dx, mid) * (xf ? dy : dx);
+                if (!(w > 0.0)) continue;
+                const double px = xf ? fx0[s] : fx0[s] + mid * dx, py = xf ? fy0[s] + mid * dy : fy0[s];
+                wvec[c][0] += nxo[s] * w;
+                wvec[c][1] += nyo[s] * w;
+                wmid[c][0] += w * px;
+                wmid[c][1] += w * py;
+                wlen[c] += w;
+                walled = true;
+            }
+            if (walled && !incut[c]) {
+                g.cut.push_back(c);
+                incut[c] = 1;
+                fcen[c] = {m.xc(i), m.yc(j)};
+                fmom[c] = {dx * dx / 12.0, 0.0, dy * dy / 12.0};
             }
         }
     std::sort(g.cut.begin(), g.cut.end());

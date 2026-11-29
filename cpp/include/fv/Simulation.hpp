@@ -172,10 +172,9 @@ public:
     void load_boundary_functions();
     void update_boundary_values(double stage_time, BoundaryManager& manager) const;
     std::unique_ptr<ImmersedBoundary> ibm;                      // optional obstacle
-    // ibm_wall = "cut": the cut-cell geometry of the body (null for the ghost-cell wall), its merge groups (root first, then the small
-    // cells that share its state), and the force and moment of the wall on the body from the last residual.
+    // ibm_wall = "cut": the cut-cell geometry of the body (null for the ghost-cell wall), and the force and moment of the wall on the body
+    // from the last residual.
     std::unique_ptr<CutGeometry> cut_;
-    std::vector<std::vector<int>> cut_groups_;
     std::array<double, 3> cut_loads_{};
     // The reconstruction of the cut band (the cut cells and their fluid neighbours) from where the averages sit: per band cell its
     // position (fluid centroid or centre), its 3 x 3 neighbours, the inverse of its least-squares matrix; and, per residual, the cell's
@@ -205,6 +204,30 @@ public:
     };
     std::vector<CutBandCell> cut_band_;
     std::vector<int> cut_band_of_;   // cell -> band index, -1 outside
+    // Weighted state redistribution of the small cut cells (volume below half a cell), applied to every stage's forward-Euler part.
+    // A small cell's neighbourhood is itself and the neighbours toward the fluid along its wall normal (the nearer direction first, then
+    // the other and the diagonal: a 2 x 2 block), or its 3 x 3 block when those do not reach half a cell. The cell keeps the weight alpha
+    // in its own neighbourhood, the others enter with beta (so the neighbourhood counts like half a cell); every cell gets alpha times its
+    // own neighbourhood's linear state plus the mean of beta times the others' at its position (conservative to roundoff, a uniform and
+    // a linear state unchanged).
+    struct CutSrd {
+        int cell = 0;
+        int nm = 0;
+        int mem[8] = {0, 0, 0, 0, 0, 0, 0, 0};   // the other members
+        double beta = 0.0, vhat = 0.0, x = 0.0, y = 0.0;   // weight of the others, weighted volume and centroid
+        int nk = 0;
+        int k[24] = {};   // the cells whose neighbourhoods give the gradient (the 3 x 3 block, or up to 5 x 5)
+        double dx[24] = {}, dy[24] = {}, w[24] = {};
+        double inv[3] = {0.0, 0.0, 0.0};
+        bool grad = false;
+    };
+    std::vector<CutSrd> cut_srd_;
+    std::vector<int> cut_srd_of_, cut_srd_count_;   // cell -> its small neighbourhood (-1: none); neighbourhoods a cell is in
+    std::vector<double> cut_srd_alpha_;             // a cell's weight in its own neighbourhood (1 unless others hold it)
+    std::vector<int> cut_srd_touched_, cut_srd_slot_;   // the cells the redistribution changes, and cell -> its slot there (-1: none)
+    std::vector<State> cut_srd_Q_, cut_srd_gx_, cut_srd_gy_, cut_srd_acc_;
+    void cut_srd_setup();
+    void cut_redistribute(Field& U);
     std::vector<std::array<double, 6>> cut_H_;   // per band cell: the quadratic fit's H of u then v (xx, xy, yy), zero for a linear fit
     int cut_linear_ = 0;                         // use_viscous: walled band cells whose quadratic fit is ill-posed (they keep the linear one)
     // per band cell: the primitive state, its limited gradient (the convective face states) and its unlimited one (the viscous fluxes)
@@ -298,10 +321,8 @@ private:
 
     // Scratch buffers reused across residual evaluations
     Field UL_, UR_, F_, Upad_;
-    // ibm_wall = "cut": the residual of each cut cell rebuilt from its wetted faces and the wall pressure (after the flux divergence),
-    // the residuals of each merge group made one (after the sources), and the states of each group made one (the initial state).
+    // ibm_wall = "cut": the residual of each cut cell rebuilt from its wetted faces and the wall pressure (after the flux divergence).
     void cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S);
-    void cut_merge(Field& R) const;
     // ibm_wall = "cut": the band of the reconstruction (setup), and the face states of every face of a band cell from the band gradients at
     // the face's wetted midpoint (after the regular reconstruction, before the Riemann solves).
     void cut_band_setup();
@@ -312,7 +333,6 @@ private:
     // band's residual before it is in cut_Rpre_); the faces it shares with ordinary cells keep the sweep's own formula, so both sides get
     // the same flux. Adds the wall shear to cut_loads_; returns the time-step speed of the cut cells.
     double cut_viscous(const Mesh& m, const Field& U, Field& R);
-    void cut_merge_states(Field& U) const;
     std::vector<State> Usaved_;   // states of the body cells while the ghost-wall forcing is applied in place
     struct InPlaceForcing;
     PaddedFrame frame_;   // 2-D viscous sweep: ghost ring of the padded state (Upad_ is the 3-D padded state)

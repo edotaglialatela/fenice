@@ -279,22 +279,13 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
             for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
             ibm->set_mask(solid);
-            std::vector<int> group_of(static_cast<size_t>(mesh.num_cells()), -1);
-            int small = 0;
-            for (const int c : cut_->cut) {
-                const int r = cut_->root[c];
-                if (r == c) continue;
-                ++small;
-                if (group_of[r] < 0) {
-                    group_of[r] = static_cast<int>(cut_groups_.size());
-                    cut_groups_.push_back({r});
-                }
-                cut_groups_[group_of[r]].push_back(c);
-            }
             cut_band_setup();
+            cut_srd_setup();
+            // every stage's new state: the small cells' states redistributed over their neighbourhoods
+            scheme->post_stage = [this](Field& Us) { cut_redistribute(Us); };
             if (verbose)
-                std::printf("[IBM] Cut-cell wall: %zu cut cells, %d small ones merged into %zu groups, %zu cells reconstructed from their "
-                            "centroids with the wall in the fit (%d from the ghost values)\n", cut_->cut.size(), small, cut_groups_.size(),
+                std::printf("[IBM] Cut-cell wall: %zu cut cells, %zu small ones redistributed, %zu cells reconstructed from their "
+                            "centroids with the wall in the fit (%d from the ghost values)\n", cut_->cut.size(), cut_srd_.size(),
                             cut_band_.size(), cut_fallback_);
             if (verbose && p.use_viscous)
                 std::printf("[IBM] Cut-cell wall: no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut_linear_);
@@ -656,7 +647,6 @@ void Simulation::initialize_field() {
 
     // A fresh start (also resume without a checkpoint) is forced; a restored state already is
     if (p.use_ibm && start_step == 0 && !cells) ibm->apply_forcing(U, fluid);
-    if (cut_ && start_step == 0) cut_merge_states(U);   // a merge group starts from one state (its volume average)
     if (!cells) return;
 
     if (p.use_hot_start) {
@@ -1094,7 +1084,6 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             for (int q = 0; q < kNVar; ++q) R[c][q] = R[c][q] + (*hsrc)[c][q];
     } else if (!rhs_sources.empty())
         rhs_sources.apply_uniform(m, *Uc, R, scheme ? scheme->stage_time : 0.0);
-    if (cut_) cut_merge(R);   // a merge group moves as one cell
     return S;
 }
 
@@ -1230,7 +1219,8 @@ void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruc
         fx += pw * wx;
         fy += pw * wy;
         mz += (xm - p.ibm_cx) * pw * wy - (ym - p.ibm_cy) * pw * wx;
-        // the time step: a cut cell that is not merged has a smaller area (at least half a cell)
+        // the time step: a cut cell that is not redistributed has a smaller area (at least half a cell); a small one takes the step of
+        // its neighbourhood (state redistribution)
         if (cut_->root[c] == c && g.alpha[c] < 1.0) {
             const double a = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2]) + fluid.sound_speed(Wc[3], Wc[0]);
             S = std::max(S, a / g.alpha[c]);
@@ -1378,8 +1368,8 @@ void Simulation::cut_band_setup() {
             }
         }
         // use_viscous: the quadratic velocity fit, in units of h. A neighbour's row matches its average (its own second moments), a wall
-        // row the value u = 0 at the wall midpoint; the cell's own wall, if the cell is not merged, is an exact constraint (a merged
-        // cell carries its group's average, so it is a row like the others)
+        // row the value u = 0 at the wall midpoint; the cell's own wall is an exact constraint, except in a small cell (its centroid may
+        // be a sliver's width from the wall: an exact u = 0 there makes a wall shear that does not shrink with the cell)
         if (b.walled && p.use_viscous) {
             const auto moments_of = [&](int n, double* mn) {
                 const int kn = g.cut_index(n);
@@ -1636,34 +1626,234 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
     cut_grad_ = true;
 }
 
-void Simulation::cut_merge(Field& R) const {
-    const double area = mesh.cell_area();
-    for (const std::vector<int>& grp : cut_groups_) {
-        State sum{};
-        double vol = 0.0;
-        for (const int c : grp) {
-            const double v = cut_->alpha[c] * area;
-            for (int q = 0; q < kNVar; ++q) sum[q] += R[c][q] * v;
-            vol += v;
+void Simulation::cut_srd_setup() {
+    const CutGeometry& g = *cut_;
+    const Mesh& m = mesh;
+    const int nx = m.nx, ny = m.ny, n = m.num_cells();
+    const double area = m.cell_area(), vt = kCutMergeFraction * area;
+    const auto pos = [&](int c, double& x, double& y) {
+        const int k = g.cut_index(c);
+        x = k >= 0 ? g.centroid[k][0] : m.xc(c % nx);
+        y = k >= 0 ? g.centroid[k][1] : m.yc(c / nx);
+    };
+    const auto fluid_at = [&](int ii, int jj) { return ii >= 0 && ii < nx && jj >= 0 && jj < ny && g.alpha[m.cell(ii, jj)] > 0.0; };
+    cut_srd_.clear();
+    cut_srd_of_.assign(static_cast<size_t>(n), -1);
+    cut_srd_count_.assign(static_cast<size_t>(n), 1);   // every cell is in its own neighbourhood
+    cut_srd_alpha_.assign(static_cast<size_t>(n), 1.0);
+    // the neighbourhoods: along the wall normal toward the fluid (the nearer direction, then the other and the diagonal), else the 3 x 3 block
+    for (size_t kc = 0; kc < g.cut.size(); ++kc) {
+        const int c = g.cut[kc];
+        if (!(g.alpha[c] * area < vt)) continue;
+        CutSrd e;
+        e.cell = c;
+        const int i = c % nx, j = c / nx;
+        const double L = std::hypot(g.wall_vec[kc][0], g.wall_vec[kc][1]);
+        const double nfx = L > 0.0 ? -g.wall_vec[kc][0] / L : 0.0, nfy = L > 0.0 ? -g.wall_vec[kc][1] / L : 0.0;
+        const int sx = nfx >= 0.0 ? 1 : -1, sy = nfy >= 0.0 ? 1 : -1;
+        const bool xfirst = std::abs(nfx) >= std::abs(nfy);
+        double vol = g.alpha[c] * area;
+        const auto add = [&](int ii, int jj) {
+            const int k = m.cell(ii, jj);
+            e.mem[e.nm++] = k;
+            vol += g.alpha[k] * area;
+        };
+        const int fi = xfirst ? i + sx : i, fj = xfirst ? j : j + sy, si = xfirst ? i : i + sx, sj = xfirst ? j + sy : j;
+        const bool first = fluid_at(fi, fj), second = fluid_at(si, sj);
+        if (first) add(fi, fj);
+        if (vol < vt && second) {
+            add(si, sj);
+            if (first && fluid_at(i + sx, j + sy)) add(i + sx, j + sy);   // the 2 x 2 block, not an L
         }
-        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
-        for (const int c : grp) R[c] = sum;
+        if (vol < vt) {   // the 3 x 3 block
+            e.nm = 0;
+            for (int dj = -1; dj <= 1; ++dj)
+                for (int di = -1; di <= 1; ++di)
+                    if ((di != 0 || dj != 0) && fluid_at(i + di, j + dj)) e.mem[e.nm++] = m.cell(i + di, j + dj);
+        }
+        cut_srd_of_[c] = static_cast<int>(cut_srd_.size());
+        cut_srd_.push_back(e);
+    }
+    for (const CutSrd& e : cut_srd_)
+        for (int t = 0; t < e.nm; ++t) ++cut_srd_count_[e.mem[t]];
+    // the weights: beta brings the neighbourhood to half a cell (at most 1); alpha keeps every cell's total weight 1 (conservation)
+    for (CutSrd& e : cut_srd_) {
+        double vo = 0.0;
+        for (int t = 0; t < e.nm; ++t) vo += g.alpha[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
+        e.beta = vo > 0.0 ? std::min(1.0, (vt - g.alpha[e.cell] * area) / vo) : 0.0;
+        for (int t = 0; t < e.nm; ++t) cut_srd_alpha_[e.mem[t]] -= e.beta / cut_srd_count_[e.mem[t]];
+    }
+    for (CutSrd& e : cut_srd_) {
+        double xc, yc;
+        pos(e.cell, xc, yc);
+        const double vc = cut_srd_alpha_[e.cell] * g.alpha[e.cell] * area;
+        e.vhat = vc;
+        double sx = vc * xc, sy = vc * yc;
+        for (int t = 0; t < e.nm; ++t) {
+            const double v = e.beta * g.alpha[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
+            double x, y;
+            pos(e.mem[t], x, y);
+            e.vhat += v;
+            sx += v * x;
+            sy += v * y;
+        }
+        e.x = sx / e.vhat;
+        e.y = sy / e.vhat;
+    }
+    // the gradient of a neighbourhood: least squares over the neighbourhoods of the fluid cells of the 3 x 3 block round the small cell,
+    // about the weighted centroids; where they do not reach half a cell from it in a direction the block is widened to five cells in
+    // that direction, and the gradient is dropped (first order) if that does not do either
+    for (CutSrd& e : cut_srd_) {
+        const int i = e.cell % nx, j = e.cell / nx;
+        double a = 0.0, b = 0.0, cc = 0.0, ex = 0.0, ey = 0.0;
+        for (int rx = 1, ry = 1, pass = 0; pass < 2; ++pass) {
+        if (pass == 1) {
+            if (ex > 0.5 * m.dx && ey > 0.5 * m.dy) break;
+            rx = ex > 0.5 * m.dx ? 1 : 2;
+            ry = ey > 0.5 * m.dy ? 1 : 2;
+            e.nk = 0;
+            a = b = cc = ex = ey = 0.0;
+        }
+        for (int dj = -ry; dj <= ry; ++dj)
+            for (int di = -rx; di <= rx; ++di) {
+                if ((di == 0 && dj == 0) || !fluid_at(i + di, j + dj)) continue;
+                const int k = m.cell(i + di, j + dj);
+                double x, y;
+                const int sk = cut_srd_of_[k];
+                if (sk >= 0) {
+                    x = cut_srd_[sk].x;
+                    y = cut_srd_[sk].y;
+                } else {
+                    pos(k, x, y);
+                }
+                const double ddx = x - e.x, ddy = y - e.y, d2 = ddx * ddx + ddy * ddy;
+                if (!(d2 > 0.0)) continue;
+                e.k[e.nk] = k;
+                e.dx[e.nk] = ddx;
+                e.dy[e.nk] = ddy;
+                e.w[e.nk] = 1.0 / d2;
+                a += e.w[e.nk] * ddx * ddx;
+                b += e.w[e.nk] * ddx * ddy;
+                cc += e.w[e.nk] * ddy * ddy;
+                ex = std::max(ex, std::abs(ddx));
+                ey = std::max(ey, std::abs(ddy));
+                ++e.nk;
+            }
+        }
+        const double det = a * cc - b * b;
+        e.grad = ex > 0.5 * m.dx && ey > 0.5 * m.dy && det > kCutWellPosed * (a + cc) * (a + cc);
+        if (e.grad) {
+            e.inv[0] = cc / det;
+            e.inv[1] = -b / det;
+            e.inv[2] = a / det;
+        }
+    }
+    // the cells the redistribution writes
+    cut_srd_touched_.clear();
+    cut_srd_slot_.assign(static_cast<size_t>(n), -1);
+    const auto touch = [&](int c) {
+        if (cut_srd_slot_[c] >= 0) return;
+        cut_srd_slot_[c] = static_cast<int>(cut_srd_touched_.size());
+        cut_srd_touched_.push_back(c);
+    };
+    for (const CutSrd& e : cut_srd_) {
+        touch(e.cell);
+        for (int t = 0; t < e.nm; ++t) touch(e.mem[t]);
     }
 }
 
-void Simulation::cut_merge_states(Field& U) const {
-    const double area = mesh.cell_area();
-    for (const std::vector<int>& grp : cut_groups_) {
-        State sum{};
-        double vol = 0.0;
-        for (const int c : grp) {
-            const double v = cut_->alpha[c] * area;
-            for (int q = 0; q < kNVar; ++q) sum[q] += U[c][q] * v;
-            vol += v;
+void Simulation::cut_redistribute(Field& U) {
+    if (cut_srd_.empty()) return;
+    const CutGeometry& g = *cut_;
+    const Mesh& m = mesh;
+    const int nx = m.nx, ns = static_cast<int>(cut_srd_.size());
+    const double area = m.cell_area();
+    const auto pos = [&](int c, double& x, double& y) {
+        const int k = g.cut_index(c);
+        x = k >= 0 ? g.centroid[k][0] : m.xc(c % nx);
+        y = k >= 0 ? g.centroid[k][1] : m.yc(c / nx);
+    };
+    // the neighbourhood averages, from the states before the redistribution
+    cut_srd_Q_.resize(cut_srd_.size());
+    cut_srd_gx_.resize(cut_srd_.size());
+    cut_srd_gy_.resize(cut_srd_.size());
+    for (int s = 0; s < ns; ++s) {
+        const CutSrd& e = cut_srd_[s];
+        const double vc = cut_srd_alpha_[e.cell] * g.alpha[e.cell] * area;
+        State sum;
+        for (int q = 0; q < kNVar; ++q) sum[q] = vc * U[e.cell][q];
+        for (int t = 0; t < e.nm; ++t) {
+            const double v = e.beta * g.alpha[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
+            for (int q = 0; q < kNVar; ++q) sum[q] += v * U[e.mem[t]][q];
         }
-        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
-        for (const int c : grp) U[c] = sum;
+        for (int q = 0; q < kNVar; ++q) cut_srd_Q_[s][q] = sum[q] / e.vhat;
     }
+    const auto nb_value = [&](int k) -> const State& {
+        const int sk = cut_srd_of_[k];
+        return sk >= 0 ? cut_srd_Q_[sk] : U[k];
+    };
+    // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
+    for (int s = 0; s < ns; ++s) {
+        const CutSrd& e = cut_srd_[s];
+        const State& Q = cut_srd_Q_[s];
+        State gx{}, gy{}, lo = Q, hi = Q;
+        if (e.grad) {
+            for (int t = 0; t < e.nk; ++t) {
+                const State& Vk = nb_value(e.k[t]);
+                for (int q = 0; q < kNVar; ++q) {
+                    const double d = Vk[q] - Q[q];
+                    gx[q] += e.w[t] * e.dx[t] * d;
+                    gy[q] += e.w[t] * e.dy[t] * d;
+                    lo[q] = std::min(lo[q], Vk[q]);
+                    hi[q] = std::max(hi[q], Vk[q]);
+                }
+            }
+            double px[9], py[9];
+            pos(e.cell, px[0], py[0]);
+            for (int t = 0; t < e.nm; ++t) pos(e.mem[t], px[t + 1], py[t + 1]);
+            for (int q = 0; q < kNVar; ++q) {
+                const double rx = gx[q], ry = gy[q];
+                gx[q] = e.inv[0] * rx + e.inv[1] * ry;
+                gy[q] = e.inv[1] * rx + e.inv[2] * ry;
+                double phi = 1.0;
+                for (int t = 0; t <= e.nm; ++t) {
+                    const double d = gx[q] * (px[t] - e.x) + gy[q] * (py[t] - e.y);
+                    if (d > 0.0) phi = std::min(phi, (hi[q] - Q[q]) / d);
+                    else if (d < 0.0) phi = std::min(phi, (lo[q] - Q[q]) / d);
+                }
+                gx[q] *= phi;
+                gy[q] *= phi;
+            }
+        }
+        cut_srd_gx_[s] = gx;
+        cut_srd_gy_[s] = gy;
+    }
+    // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
+    cut_srd_acc_.resize(cut_srd_touched_.size());
+    for (size_t t = 0; t < cut_srd_touched_.size(); ++t) {
+        const int c = cut_srd_touched_[t];
+        const int sc = cut_srd_of_[c];
+        State own = U[c];
+        if (sc >= 0) {
+            double x, y;
+            pos(c, x, y);
+            for (int q = 0; q < kNVar; ++q)
+                own[q] = cut_srd_Q_[sc][q] + cut_srd_gx_[sc][q] * (x - cut_srd_[sc].x) + cut_srd_gy_[sc][q] * (y - cut_srd_[sc].y);
+        }
+        for (int q = 0; q < kNVar; ++q) cut_srd_acc_[t][q] = cut_srd_alpha_[c] * own[q];
+    }
+    for (int s = 0; s < ns; ++s) {
+        const CutSrd& e = cut_srd_[s];
+        for (int t = 0; t < e.nm; ++t) {
+            const int c = e.mem[t];
+            double x, y;
+            pos(c, x, y);
+            const double wgt = e.beta / cut_srd_count_[c];
+            State& acc = cut_srd_acc_[cut_srd_slot_[c]];
+            for (int q = 0; q < kNVar; ++q) acc[q] += wgt * (cut_srd_Q_[s][q] + cut_srd_gx_[s][q] * (x - e.x) + cut_srd_gy_[s][q] * (y - e.y));
+        }
+    }
+    for (size_t t = 0; t < cut_srd_touched_.size(); ++t) U[cut_srd_touched_[t]] = cut_srd_acc_[t];
 }
 
 double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
@@ -1815,8 +2005,9 @@ double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
         fx -= tx;
         fy -= ty;
         mz -= (g.wall_mid[kc][0] - p.ibm_cx) * ty - (g.wall_mid[kc][1] - p.ibm_cy) * tx;
-        // the time step: a cut cell that is not merged has a smaller area, its viscous eigenvalue grows as 1 / alpha
-        if (g.root[c] == c && g.alpha[c] < 1.0) {
+        // the time step: a cut cell that is not redistributed has a smaller area, its viscous eigenvalue grows as 1 / alpha; a small one
+        // takes the step of a whole cell (the weighted state redistribution holds it)
+        if (cut_srd_of_[c] < 0 && g.alpha[c] < 1.0) {
             const State& W = cut_W_[k];
             const double s = viscous_speed_bound(std::max(std::abs(W[1]), std::abs(W[2])), fluid.sound_speed(W[3], W[0]), L, inv_h2,
                                                  viscous_nu_eff(mu, k_cond, fluid.gamma, W[0]));

@@ -83,8 +83,9 @@ TEST(cutcell_circle_areas_apertures_and_closure) {
     const CutGeometry g = build_cut_geometry(m, body);
     double fluid = 0.0;
     for (int c = 0; c < m.num_cells(); ++c) fluid += g.alpha[c] * m.cell_area();
-    const double want = 4.0 - polygon_area(body);
-    std::printf("    %zu cut cells; fluid area %.15f vs %.15f\n", g.cut.size(), fluid, want);
+    const double want = 4.0 - polygon_area(body) - g.removed_area;   // the slivers made solid take their fluid with them
+    std::printf("    %zu cut cells, %zu slivers made solid (%.2e of a cell); fluid area %.15f vs %.15f\n", g.cut.size(), g.removed.size(),
+                g.removed_area / m.cell_area(), fluid, want);
     CHECK(std::abs(fluid - want) < 1e-12);
     CHECK(g.cut.size() > 60);
     // first moment of the fluid: full cells at their centres, cut cells at their fluid centroids = the domain's minus the polygon's (whose
@@ -98,17 +99,20 @@ TEST(cutcell_circle_areas_apertures_and_closure) {
         my += g.alpha[c] * m.cell_area() * y;
     }
     const double pa = polygon_area(body);
-    std::printf("    first moment of the fluid: %.3e, %.3e off\n", mx - (4.0 * 1.0 - pa * cx), my - (4.0 * 1.0 - pa * cy));
-    CHECK(std::abs(mx - (4.0 - pa * cx)) < 1e-12);
-    CHECK(std::abs(my - (4.0 - pa * cy)) < 1e-12);
+    const double wx_ = 4.0 - pa * cx - g.removed_moment[0], wy_ = 4.0 - pa * cy - g.removed_moment[1];
+    std::printf("    first moment of the fluid: %.3e, %.3e off\n", mx - wx_, my - wy_);
+    CHECK(std::abs(mx - wx_) < 1e-12);
+    CHECK(std::abs(my - wy_) < 1e-12);
     for (size_t k = 0; k < g.cut.size(); ++k) {   // a centroid lies in its cell
         const int c = g.cut[k];
         CHECK(std::abs(g.centroid[k][0] - m.xc(c % m.nx)) <= 0.5 * m.dx + 1e-12);
         CHECK(std::abs(g.centroid[k][1] - m.yc(c / m.nx)) <= 0.5 * m.dy + 1e-12);
     }
     double worst_ap = 0.0;
+    const auto removed = [&](int c) { return std::find(g.removed.begin(), g.removed.end(), c) != g.removed.end(); };
     for (int j = 0; j < m.ny; ++j)
         for (int i = 0; i <= m.nx; ++i) {
+            if ((i > 0 && removed(m.cell(i - 1, j))) || (i < m.nx && removed(m.cell(i, j)))) continue;   // closed with its sliver
             const double exact = outside_circle_vertical(m.x0 + i * m.dx, m.y0 + j * m.dy, m.dy, cx, cy, r);
             worst_ap = std::max(worst_ap, std::abs(g.beta[m.xface(i, j)] * m.dy - exact));
         }
@@ -205,7 +209,8 @@ TEST(cutcell_wall_keeps_a_gas_at_rest) {
 }
 
 TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
-    // ibm_wall = cut, use_viscous: a square turned by 20 degrees, whose lower edge is a straight wall across the mesh lines; the profile
+    // ibm_wall = cut, use_viscous: a square turned by 27 degrees (no sliver cell along the middle of its lower edge on this mesh), whose
+    // lower edge is a straight wall across the mesh lines; the profile
     // u = (gamma d + kappa d^2) t (d the distance from the edge into the fluid, t its direction), with the exact cell averages. The no-slip
     // quadratic fit reproduces it, the face stresses are exact at the wetted midpoints and the wall stress at the wall midpoint, so the
     // viscous momentum residual of each cut cell along the middle of the edge is mu laplacian(u) = 2 mu kappa t; for the linear shear
@@ -224,7 +229,7 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
     for (int run = 0; run < 2; ++run) {
         Simulation s;
         s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"ibm_shape", "Airfoil"}, {"ibm_file", fpath.c_str()},
-                                                       {"ibm_chord", "0.8"}, {"ibm_aoa", "20"}, {"ibm_cx", "2"}, {"ibm_cy", "0.8"},
+                                                       {"ibm_chord", "0.8"}, {"ibm_aoa", "27"}, {"ibm_cx", "2"}, {"ibm_cy", "0.8"},
                                                        {"nx", "320"}, {"ny", "160"}, {"use_mpi", "false"}, {"mu", run ? "1e-3" : "2e-3"},
                                                        {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
@@ -264,8 +269,13 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
         for (size_t k = 0; k < g.cut.size(); ++k) {
             const int c = g.cut[k];
             const double wx = g.wall_mid[k][0] - ax, wy = g.wall_mid[k][1] - ay, along = (wx * tx + wy * ty) / len;
-            // on the edge, far from the corners, and in no merge group (a group's residual is shared with its other cells)
-            if (std::abs(wx * nxi + wy * nyi) < 0.5 * h && along > 0.25 && along < 0.75 && g.root[c] == c && members[c] == 1)
+            // on the edge, far from the corners, and in no merge group (a group's residual is shared with its other cells); not within two
+            // cells of a sliver made solid (its wall sits on a grid face, off the line by up to kCutMinFraction of a cell)
+            bool near_removed = false;
+            for (const int r : g.removed)
+                if (std::abs(r % m.nx - c % m.nx) <= 2 && std::abs(r / m.nx - c / m.nx) <= 2) near_removed = true;
+            if (std::abs(wx * nxi + wy * nyi) < 0.5 * h && along > 0.25 && along < 0.75 && g.root[c] == c && members[c] == 1 &&
+                !near_removed)
                 picked.push_back(c);
         }
     }
@@ -284,6 +294,65 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
     CHECK(worst < 1e-9);
     CHECK(worst_e < 1e-10);
     }
+}
+
+TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states) {
+    // ibm_wall = cut: the weighted redistribution of the small cut cells' states keeps sum(alpha U) to roundoff for any state, leaves a
+    // uniform state unchanged and reproduces a linear one (the averages at the centroids) in every cell it touches
+    Simulation s;
+    s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
+                                                   {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+            false);
+    const Mesh& m = s.mesh;
+    const CutGeometry& g = *s.cut_;
+    CHECK(!s.cut_srd_.empty());
+    const auto inventory = [&](const Field& U) {
+        State t{};
+        for (int c = 0; c < m.num_cells(); ++c)
+            for (int q = 0; q < kNVar; ++q) t[q] += g.alpha[c] * U[c][q];
+        return t;
+    };
+    // an arbitrary state: a smooth one plus a cell-to-cell jitter (the small cells' raw updates are far from smooth)
+    Field U(static_cast<size_t>(m.num_cells()));
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> jit(0.8, 1.2);
+    for (int c = 0; c < m.num_cells(); ++c) {
+        U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+        for (int q = 0; q < 4; ++q) U[c][q] *= jit(rng);
+    }
+    const State before = inventory(U);
+    s.cut_redistribute(U);
+    const State after = inventory(U);
+    double worst = 0.0;
+    for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(after[q] - before[q]) / (std::abs(before[q]) + 1.0));
+    // a uniform state
+    Field V(static_cast<size_t>(m.num_cells()), s.fluid.prim_to_cons({1.3, 0.4, -0.2, 90.0, 0.0}));
+    const Field V0 = V;
+    s.cut_redistribute(V);
+    double worst_u = 0.0;
+    for (int c = 0; c < m.num_cells(); ++c)
+        for (int q = 0; q < kNVar; ++q) worst_u = std::max(worst_u, std::abs(V[c][q] - V0[c][q]) / (std::abs(V0[c][q]) + 1.0));
+    // a linear state, the averages at the positions (centroids)
+    Field L(static_cast<size_t>(m.num_cells()));
+    for (int c = 0; c < m.num_cells(); ++c) {
+        const int k = g.cut_index(c);
+        const double x = k >= 0 ? g.centroid[k][0] : m.xc(c % m.nx), y = k >= 0 ? g.centroid[k][1] : m.yc(c / m.nx);
+        for (int q = 0; q < kNVar; ++q) L[c][q] = 1.0 + 0.3 * x - 0.2 * y + q;
+    }
+    const Field L0 = L;
+    s.cut_redistribute(L);
+    int exact = 0, members = 0;
+    for (const int c : s.cut_srd_touched_) {
+        ++members;
+        double d = 0.0;
+        for (int q = 0; q < kNVar; ++q) d = std::max(d, std::abs(L[c][q] - L0[c][q]));
+        if (d < 1e-13) ++exact;
+    }
+    std::printf("    %zu small cells: inventory change %.2e, uniform state change %.2e, linear state exact at %d of %d members\n",
+                s.cut_srd_.size(), worst, worst_u, exact, members);
+    CHECK(worst < 1e-14);
+    CHECK(worst_u < 1e-15);
+    CHECK(exact == members);
 }
 
 TEST(cutcell_viscous_wall_conserves_mass_and_energy) {

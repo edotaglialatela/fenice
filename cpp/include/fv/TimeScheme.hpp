@@ -71,6 +71,11 @@ public:
 
     double cfl;   // CFL number
 
+    // Applied to every stage's forward-Euler part (U_stage + dt R) before the stage's combination with the step's start, in step() of
+    // Euler, SSP-RK2 and SSP-RK3 without a guard: the state redistribution of a cut-cell wall. Empty: nothing, and the schemes run the
+    // code they always had.
+    std::function<void(Field&)> post_stage;
+
     // The residual of the state the next step() starts from, evaluated by the caller (the monitor row) at the stage time now set, with the
     // wave speed `s` it returned. The first stage of that step takes it (swapped in, `R` is left with stale content) instead of evaluating
     // it again: the same bits, one residual less. It serves one step() and is dropped by it; a scheme with a stage guard evaluates its

@@ -58,6 +58,14 @@ void axpy(Field& out, const Field& a, double s, const Field& b) {
         for (int q = 0; q < kNVar; ++q) out[c][q] = a[c][q] + s * b[c][q];
 }
 
+// out = a * u0 + b * e: a stage's combination with its (redistributed) forward-Euler part e
+void euler_combine(Field& out, const Field& u0, double a, const Field& e, double b) {
+    const int n = isize(out);
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int c = 0; c < n; ++c)
+        for (int q = 0; q < kNVar; ++q) out[c][q] = a * u0[c][q] + b * e[c][q];
+}
+
 // out = a * u0 + b * (v + dt * R) into a separate field: the guarded stages keep their inputs for a repeat. The expression is that of
 // ssp_combine / ssp3_combine, so a stage nothing was repaired in has the same bits as the unguarded one.
 void stage_combine(Field& out, const Field& u0, double a, const Field& v, double b, double dt, const Field& R) {
@@ -123,6 +131,7 @@ StepResult ExplicitEuler::step(Field& U, const ResidualFn& res, double min_delta
         return {dt, s};
     }
     axpy(U, U, dt, R1_);
+    if (post_stage) post_stage(U);
     return {dt, s};
 }
 
@@ -167,6 +176,7 @@ StepResult SSPRK2::step(Field& U, const ResidualFn& res, double min_delta, doubl
         res(U, R1_);
         axpy(tmp_, U, dt, R1_);
     });
+    if (post_stage) post_stage(tmp_);
     stage_time = t + dt;
     const double s2 = res(tmp_, R2_);
     if (guard_) {
@@ -176,6 +186,12 @@ StepResult SSPRK2::step(Field& U, const ResidualFn& res, double min_delta, doubl
             stage_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_);
         });
         U.swap(g_);
+        return {dt, std::max(s1, s2)};
+    }
+    if (post_stage) {   // the stage's forward-Euler part redistributed, then the combination
+        axpy(g_, tmp_, dt, R2_);
+        post_stage(g_);
+        euler_combine(U, U, 0.5, g_, 0.5);
         return {dt, std::max(s1, s2)};
     }
     ssp_combine(U, tmp_, dt, R2_);
@@ -230,6 +246,7 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
         res(U, R1_);
         axpy(tmp_, U, dt, R1_);
     });
+    if (post_stage) post_stage(tmp_);
     stage_time = t + dt;
     const double s2 = res(tmp_, R2_);
     if (guard_) {
@@ -239,6 +256,10 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
             stage_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_);
         });
         tmp_.swap(g_);
+    } else if (post_stage) {
+        axpy(g_, tmp_, dt, R2_);
+        post_stage(g_);
+        euler_combine(tmp_, U, 0.75, g_, 0.25);
     } else {
         ssp3_combine(tmp_, U, 0.75, tmp_, 0.25, dt, R2_);
     }
@@ -251,6 +272,12 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
             stage_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
         });
         U.swap(g_);
+        return {dt, std::max(s1, std::max(s2, s3))};
+    }
+    if (post_stage) {
+        axpy(g_, tmp_, dt, R3_);
+        post_stage(g_);
+        euler_combine(U, U, 1.0 / 3.0, g_, 2.0 / 3.0);
         return {dt, std::max(s1, std::max(s2, s3))};
     }
     ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
