@@ -15,9 +15,12 @@ namespace fv {
 
 // Small cut cells (fluid fraction below this) have their state redistributed over a neighbourhood; a fixed constant, not a parameter.
 constexpr double kCutMergeFraction = 0.5;
-// A crossed cell with less fluid than this fraction counts as solid (a sliver under a wall that runs along a grid line, an edge through
-// a corner: its explicit viscous update is not stable); its wetted faces become the wall of the fluid cells beyond them; fixed.
-constexpr double kCutMinFraction = 0.05;
+// A crossed cell with less fluid than this fraction counts as solid (an edge through a corner leaves no fluid area); its wetted faces
+// become the wall of the fluid cells beyond them; fixed.
+constexpr double kCutMinFraction = 1e-9;
+// A cut cell with less fluid than this fraction is a sliver (under a wall that runs nearly along a grid line): it is linked to its
+// partner (root) as one control volume, one state and one fit, its own faces and wall kept; fixed.
+constexpr double kCutLinkFraction = 0.05;
 
 // The cut-cell geometry of one body on one uniform 2-D mesh.
 struct CutGeometry {

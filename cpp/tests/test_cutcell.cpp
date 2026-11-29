@@ -353,6 +353,24 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
     CHECK(worst < 1e-14);
     CHECK(worst_u < 1e-15);
     CHECK(exact == members);
+    // the slivers linked to their masters (this mesh has them at the poles, where the wall runs along grid lines): after a stage's
+    // redistribution each sliver holds its master's state, and the inventory is kept (the master counts with its slivers' volume)
+    int linked = 0;
+    for (const int r : s.cut_link_) linked += r >= 0 ? 1 : 0;
+    Field W = U;
+    s.cut_link_states(W);
+    const State w0 = inventory(W);
+    s.scheme->post_stage(W);
+    const State w1 = inventory(W);
+    double worst_l = 0.0, worst_s = 0.0;
+    for (int q = 0; q < kNVar; ++q) worst_l = std::max(worst_l, std::abs(w1[q] - w0[q]) / (std::abs(w0[q]) + 1.0));
+    for (int c = 0; c < m.num_cells(); ++c)
+        if (s.cut_link_[c] >= 0)
+            for (int q = 0; q < kNVar; ++q) worst_s = std::max(worst_s, std::abs(W[c][q] - W[s.cut_link_[c]][q]));
+    std::printf("    %d linked slivers: inventory change after a stage's redistribution %.2e, sliver vs master %.1e\n", linked, worst_l, worst_s);
+    CHECK(linked > 0);
+    CHECK(worst_l < 1e-14);
+    CHECK(worst_s == 0.0);
 }
 
 TEST(cutcell_viscous_wall_conserves_mass_and_energy) {

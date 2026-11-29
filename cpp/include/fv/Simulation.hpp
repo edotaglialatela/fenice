@@ -228,6 +228,15 @@ public:
     std::vector<State> cut_srd_Q_, cut_srd_gx_, cut_srd_gy_, cut_srd_acc_;
     void cut_srd_setup();
     void cut_redistribute(Field& U);
+    // Slivers (fluid fraction below kCutLinkFraction) linked to their partner as one control volume: per cell its master (-1: none),
+    // the groups (master first), the master's fluid fraction with its slivers'. The residuals of a group are made one (volume weighted,
+    // after the sources), its states one (after every stage and at the start), and a sliver's fit is its master's.
+    std::vector<int> cut_link_;
+    std::vector<std::vector<int>> cut_link_groups_;
+    std::vector<double> cut_link_alpha_;
+    void cut_link_setup();
+    void cut_link_residuals(Field& R) const;
+    void cut_link_states(Field& U, bool from_master = false) const;   // the volume average, or (after a redistribution) the master's
     std::vector<std::array<double, 6>> cut_H_;   // per band cell: the quadratic fit's H of u then v (xx, xy, yy), zero for a linear fit
     int cut_linear_ = 0;                         // use_viscous: walled band cells whose quadratic fit is ill-posed (they keep the linear one)
     // per band cell: the primitive state, its limited gradient (the convective face states) and its unlimited one (the viscous fluxes)

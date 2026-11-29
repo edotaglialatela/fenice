@@ -279,13 +279,18 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
             for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
             ibm->set_mask(solid);
+            cut_link_setup();
             cut_band_setup();
             cut_srd_setup();
-            // every stage's new state: the small cells' states redistributed over their neighbourhoods
-            scheme->post_stage = [this](Field& Us) { cut_redistribute(Us); };
+            // every stage's new state: the small cells' states redistributed over their neighbourhoods, a sliver's state its master's
+            scheme->post_stage = [this](Field& Us) {
+                cut_redistribute(Us);
+                cut_link_states(Us, true);
+            };
             if (verbose)
-                std::printf("[IBM] Cut-cell wall: %zu cut cells, %zu small ones redistributed, %zu cells reconstructed from their "
-                            "centroids with the wall in the fit (%d from the ghost values)\n", cut_->cut.size(), cut_srd_.size(),
+                std::printf("[IBM] Cut-cell wall: %zu cut cells, %zu small ones redistributed, %zu slivers linked, %zu cells reconstructed "
+                            "from their centroids with the wall in the fit (%d from the ghost values)\n", cut_->cut.size(), cut_srd_.size(),
+                            static_cast<size_t>(std::count_if(cut_link_.begin(), cut_link_.end(), [](int v) { return v >= 0; })),
                             cut_band_.size(), cut_fallback_);
             if (verbose && p.use_viscous)
                 std::printf("[IBM] Cut-cell wall: no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut_linear_);
@@ -647,6 +652,7 @@ void Simulation::initialize_field() {
 
     // A fresh start (also resume without a checkpoint) is forced; a restored state already is
     if (p.use_ibm && start_step == 0 && !cells) ibm->apply_forcing(U, fluid);
+    if (cut_ && start_step == 0) cut_link_states(U);   // a linked sliver starts from its control volume's average
     if (!cells) return;
 
     if (p.use_hot_start) {
@@ -1084,6 +1090,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             for (int q = 0; q < kNVar; ++q) R[c][q] = R[c][q] + (*hsrc)[c][q];
     } else if (!rhs_sources.empty())
         rhs_sources.apply_uniform(m, *Uc, R, scheme ? scheme->stage_time : 0.0);
+    if (cut_) cut_link_residuals(R);   // a sliver and its master move as one control volume
     return S;
 }
 
@@ -1272,6 +1279,7 @@ void Simulation::cut_band_setup() {
                     if (ii < 0 || ii >= nx || jj < 0 || jj >= ny) continue;
                     const int n = m.cell(ii, jj);
                     if (fluid_only && g.alpha[n] == 0.0) continue;
+                    if (cut_link_[n] >= 0) continue;   // a linked sliver: its state is its master's, not an average at its own centroid
                     double x, y;
                     pos(n, x, y);   // a solid neighbour is a ghost cell, its value sits at its centre
                     const double ddx = x - b.x, ddy = y - b.y, w = 1.0 / (ddx * ddx + ddy * ddy);
@@ -1290,6 +1298,8 @@ void Simulation::cut_band_setup() {
         // the walls of the cut cells of the block (the cell's own included: `own`)
         b.nw = 0;
         int own = -1;
+        bool mine[9] = {};
+        double wl[9] = {};
         for (int dj = -1; dj <= 1; ++dj)
             for (int di = -1; di <= 1; ++di) {
                 const int ii = i + di, jj = j + dj;
@@ -1309,7 +1319,12 @@ void Simulation::cut_band_setup() {
                 b.wdy[b.nw] = ddy;
                 b.wv[b.nw] = 1.0 / (d * d);
                 b.wk[b.nw] = ibm->wall_curvature(wx, wy, bnx, bny, 1.5 * h);
-                if (di == 0 && dj == 0) own = b.nw;
+                // the walls of the cell's own control volume: its own and its linked slivers'
+                if ((di == 0 && dj == 0) || cut_link_[m.cell(ii, jj)] == c) {
+                    if (own < 0) own = b.nw;
+                    mine[b.nw] = true;
+                    wl[b.nw] = g.wall_len[k];
+                }
                 ++b.nw;
             }
         // density and pressure: one normal-gradient row per wall (weight 1, the weight of a neighbour one gradient length away)
@@ -1401,16 +1416,28 @@ void Simulation::cut_band_setup() {
             }
             for (int e = 0; e < b.nw; ++e) {
                 row(b.wdx[e], b.wdy[e], zero, rw[e]);
-                ww[e] = e == own && constrained ? 0.0 : b.wv[e] * h2;
+                ww[e] = mine[e] && constrained ? 0.0 : b.wv[e] * h2;
                 for (int p0 = 0; p0 < 5; ++p0)
                     for (int p1 = 0; p1 < 5; ++p1) N[p0 * 5 + p1] += ww[e] * rw[e][p0] * rw[e][p1];
+            }
+            // the constraint: u = 0 at the length-weighted midpoint of the control volume's walls (its own and its linked slivers')
+            double rcon[5] = {};
+            if (constrained) {
+                double sl = 0.0, sx = 0.0, sy = 0.0;
+                for (int e = 0; e < b.nw; ++e)
+                    if (mine[e]) {
+                        sl += wl[e];
+                        sx += wl[e] * b.wdx[e];
+                        sy += wl[e] * b.wdy[e];
+                    }
+                row(sx / sl, sy / sl, zero, rcon);
             }
             const int nk = constrained ? 6 : 5;
             double K[36] = {}, Ki[36];
             for (int p0 = 0; p0 < 5; ++p0)
                 for (int p1 = 0; p1 < 5; ++p1) K[p0 * nk + p1] = N[p0 * 5 + p1];
             if (constrained)
-                for (int p0 = 0; p0 < 5; ++p0) K[p0 * nk + 5] = K[5 * nk + p0] = rw[own][p0];
+                for (int p0 = 0; p0 < 5; ++p0) K[p0 * nk + 5] = K[5 * nk + p0] = rcon[p0];
             b.quad = invert_n(nk, K, Ki, kCutQuadWellPosed);
             if (b.quad) {
                 for (int e = 0; e < b.n; ++e) {
@@ -1436,6 +1463,15 @@ void Simulation::cut_band_setup() {
         cut_band_.push_back(b);
     }
     cut_fallback_ = fallback;
+    // a linked sliver evaluates its master's fit: the same position and second moments (cut_fit and cut_reconstruct copy the rest)
+    for (CutBandCell& b : cut_band_) {
+        const int r = cut_link_[b.cell];
+        if (r < 0) continue;
+        const CutBandCell& mb = cut_band_[cut_band_of_[r]];
+        b.x = mb.x;
+        b.y = mb.y;
+        for (int q = 0; q < 3; ++q) b.M[q] = mb.M[q];
+    }
 }
 
 void Simulation::cut_fit(const Mesh& m, const Field& U) {
@@ -1543,6 +1579,16 @@ void Simulation::cut_fit(const Mesh& m, const Field& U) {
         cut_ugx_[k] = gx;
         cut_ugy_[k] = gy;
     }
+    // a linked sliver: its master's fit (one control volume, one fit)
+    for (int k = 0; k < nb; ++k) {
+        const int r = cut_link_[cut_band_[k].cell];
+        if (r < 0) continue;
+        const int km = cut_band_of_[r];
+        cut_W_[k] = cut_W_[km];
+        cut_ugx_[k] = cut_ugx_[km];
+        cut_ugy_[k] = cut_ugy_[km];
+        cut_H_[k] = cut_H_[km];
+    }
 }
 
 void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
@@ -1603,6 +1649,12 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
         cut_gx_[k] = gx;
         cut_gy_[k] = gy;
     }
+    for (int k = 0; k < nb; ++k) {   // a linked sliver: its master's limited gradient
+        const int r = cut_link_[cut_band_[k].cell];
+        if (r < 0) continue;
+        cut_gx_[k] = cut_gx_[cut_band_of_[r]];
+        cut_gy_[k] = cut_gy_[cut_band_of_[r]];
+    }
     // the face states of the faces of band cells: each side that is a band cell, from its centroid to the face's wetted midpoint
     const auto value_at = [&](int bi, double x, double y) {
         State W = cut_W_[bi];
@@ -1626,6 +1678,60 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
     cut_grad_ = true;
 }
 
+void Simulation::cut_link_setup() {
+    const CutGeometry& g = *cut_;
+    const int n = mesh.num_cells();
+    cut_link_.assign(static_cast<size_t>(n), -1);
+    cut_link_alpha_ = g.alpha;
+    cut_link_groups_.clear();
+    std::vector<int> group_of(static_cast<size_t>(n), -1);
+    for (const int c : g.cut) {
+        if (!(g.alpha[c] < kCutLinkFraction)) continue;
+        const int r = g.root[c];   // not small (at least half a cell), so never a sliver
+        cut_link_[c] = r;
+        cut_link_alpha_[r] += g.alpha[c];
+        if (group_of[r] < 0) {
+            group_of[r] = static_cast<int>(cut_link_groups_.size());
+            cut_link_groups_.push_back({r});
+        }
+        cut_link_groups_[group_of[r]].push_back(c);
+    }
+}
+
+void Simulation::cut_link_residuals(Field& R) const {
+    const double area = mesh.cell_area();
+    for (const std::vector<int>& grp : cut_link_groups_) {
+        State sum{};
+        double vol = 0.0;
+        for (const int c : grp) {
+            const double v = cut_->alpha[c] * area;
+            for (int q = 0; q < kNVar; ++q) sum[q] += R[c][q] * v;
+            vol += v;
+        }
+        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
+        for (const int c : grp) R[c] = sum;
+    }
+}
+
+void Simulation::cut_link_states(Field& U, bool from_master) const {
+    const double area = mesh.cell_area();
+    for (const std::vector<int>& grp : cut_link_groups_) {
+        if (from_master) {   // after the redistribution, which gave the master the volume of the whole control volume
+            for (size_t t = 1; t < grp.size(); ++t) U[grp[t]] = U[grp[0]];
+            continue;
+        }
+        State sum{};
+        double vol = 0.0;
+        for (const int c : grp) {
+            const double v = cut_->alpha[c] * area;
+            for (int q = 0; q < kNVar; ++q) sum[q] += U[c][q] * v;
+            vol += v;
+        }
+        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
+        for (const int c : grp) U[c] = sum;
+    }
+}
+
 void Simulation::cut_srd_setup() {
     const CutGeometry& g = *cut_;
     const Mesh& m = mesh;
@@ -1636,7 +1742,10 @@ void Simulation::cut_srd_setup() {
         x = k >= 0 ? g.centroid[k][0] : m.xc(c % nx);
         y = k >= 0 ? g.centroid[k][1] : m.yc(c / nx);
     };
-    const auto fluid_at = [&](int ii, int jj) { return ii >= 0 && ii < nx && jj >= 0 && jj < ny && g.alpha[m.cell(ii, jj)] > 0.0; };
+    // a fluid cell that is not a linked sliver (a sliver's state is its master's)
+    const auto fluid_at = [&](int ii, int jj) {
+        return ii >= 0 && ii < nx && jj >= 0 && jj < ny && g.alpha[m.cell(ii, jj)] > 0.0 && cut_link_[m.cell(ii, jj)] < 0;
+    };
     cut_srd_.clear();
     cut_srd_of_.assign(static_cast<size_t>(n), -1);
     cut_srd_count_.assign(static_cast<size_t>(n), 1);   // every cell is in its own neighbourhood
@@ -1644,7 +1753,7 @@ void Simulation::cut_srd_setup() {
     // the neighbourhoods: along the wall normal toward the fluid (the nearer direction, then the other and the diagonal), else the 3 x 3 block
     for (size_t kc = 0; kc < g.cut.size(); ++kc) {
         const int c = g.cut[kc];
-        if (!(g.alpha[c] * area < vt)) continue;
+        if (!(cut_link_alpha_[c] * area < vt) || cut_link_[c] >= 0) continue;
         CutSrd e;
         e.cell = c;
         const int i = c % nx, j = c / nx;
@@ -1652,11 +1761,11 @@ void Simulation::cut_srd_setup() {
         const double nfx = L > 0.0 ? -g.wall_vec[kc][0] / L : 0.0, nfy = L > 0.0 ? -g.wall_vec[kc][1] / L : 0.0;
         const int sx = nfx >= 0.0 ? 1 : -1, sy = nfy >= 0.0 ? 1 : -1;
         const bool xfirst = std::abs(nfx) >= std::abs(nfy);
-        double vol = g.alpha[c] * area;
+        double vol = cut_link_alpha_[c] * area;
         const auto add = [&](int ii, int jj) {
             const int k = m.cell(ii, jj);
             e.mem[e.nm++] = k;
-            vol += g.alpha[k] * area;
+            vol += cut_link_alpha_[k] * area;
         };
         const int fi = xfirst ? i + sx : i, fj = xfirst ? j : j + sy, si = xfirst ? i : i + sx, sj = xfirst ? j + sy : j;
         const bool first = fluid_at(fi, fj), second = fluid_at(si, sj);
@@ -1679,18 +1788,18 @@ void Simulation::cut_srd_setup() {
     // the weights: beta brings the neighbourhood to half a cell (at most 1); alpha keeps every cell's total weight 1 (conservation)
     for (CutSrd& e : cut_srd_) {
         double vo = 0.0;
-        for (int t = 0; t < e.nm; ++t) vo += g.alpha[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
-        e.beta = vo > 0.0 ? std::min(1.0, (vt - g.alpha[e.cell] * area) / vo) : 0.0;
+        for (int t = 0; t < e.nm; ++t) vo += cut_link_alpha_[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
+        e.beta = vo > 0.0 ? std::min(1.0, (vt - cut_link_alpha_[e.cell] * area) / vo) : 0.0;
         for (int t = 0; t < e.nm; ++t) cut_srd_alpha_[e.mem[t]] -= e.beta / cut_srd_count_[e.mem[t]];
     }
     for (CutSrd& e : cut_srd_) {
         double xc, yc;
         pos(e.cell, xc, yc);
-        const double vc = cut_srd_alpha_[e.cell] * g.alpha[e.cell] * area;
+        const double vc = cut_srd_alpha_[e.cell] * cut_link_alpha_[e.cell] * area;
         e.vhat = vc;
         double sx = vc * xc, sy = vc * yc;
         for (int t = 0; t < e.nm; ++t) {
-            const double v = e.beta * g.alpha[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
+            const double v = e.beta * cut_link_alpha_[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
             double x, y;
             pos(e.mem[t], x, y);
             e.vhat += v;
@@ -1779,11 +1888,11 @@ void Simulation::cut_redistribute(Field& U) {
     cut_srd_gy_.resize(cut_srd_.size());
     for (int s = 0; s < ns; ++s) {
         const CutSrd& e = cut_srd_[s];
-        const double vc = cut_srd_alpha_[e.cell] * g.alpha[e.cell] * area;
+        const double vc = cut_srd_alpha_[e.cell] * cut_link_alpha_[e.cell] * area;
         State sum;
         for (int q = 0; q < kNVar; ++q) sum[q] = vc * U[e.cell][q];
         for (int t = 0; t < e.nm; ++t) {
-            const double v = e.beta * g.alpha[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
+            const double v = e.beta * cut_link_alpha_[e.mem[t]] * area / cut_srd_count_[e.mem[t]];
             for (int q = 0; q < kNVar; ++q) sum[q] += v * U[e.mem[t]][q];
         }
         for (int q = 0; q < kNVar; ++q) cut_srd_Q_[s][q] = sum[q] / e.vhat;
@@ -1963,6 +2072,7 @@ double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
         for (int s = 0; s < 4; ++s) {
             const int f = fs[s], n = ns4[s];
             if (!(g.beta[f] > 0.0)) continue;
+            if (cut_link_[c] == n || cut_link_[n] == c) continue;   // inside a sliver's control volume: no flux (it would cancel)
             const bool xface = s < 2, upper = s == 1 || s == 3;   // upper: the cell is on the left / bottom of the face
             const int kn = cut_band_of_[n];
             const double sign = upper ? 1.0 : -1.0;
@@ -2006,12 +2116,13 @@ double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
         fy -= ty;
         mz -= (g.wall_mid[kc][0] - p.ibm_cx) * ty - (g.wall_mid[kc][1] - p.ibm_cy) * tx;
         // the time step: a cut cell that is not redistributed has a smaller area, its viscous eigenvalue grows as 1 / alpha; a small one
-        // takes the step of a whole cell (the weighted state redistribution holds it)
-        if (cut_srd_of_[c] < 0 && g.alpha[c] < 1.0) {
+        // takes the step of a whole cell (the weighted state redistribution holds it), a linked sliver that of its control volume (its master's,
+        // with the sliver's fluid)
+        if (cut_srd_of_[c] < 0 && cut_link_[c] < 0 && cut_link_alpha_[c] < 1.0) {
             const State& W = cut_W_[k];
             const double s = viscous_speed_bound(std::max(std::abs(W[1]), std::abs(W[2])), fluid.sound_speed(W[3], W[0]), L, inv_h2,
                                                  viscous_nu_eff(mu, k_cond, fluid.gamma, W[0]));
-            S = std::max(S, s / g.alpha[c]);
+            S = std::max(S, s / cut_link_alpha_[c]);
         }
     }
     for (int k = 0; k < nb; ++k) {
