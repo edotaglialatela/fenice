@@ -187,11 +187,19 @@ public:
         double dx[8] = {}, dy[8] = {}, w[8] = {};
         int n = 0;
         double inv[3] = {0.0, 0.0, 0.0};   // the inverse of [[a, b], [b, c]] as (a', b', c')
+        // the wall-constrained fit (walled): fluid neighbours only, plus the walls of the cut cells of the 3 x 3 block. Per wall: the unit
+        // normal into the fluid, the offset of its midpoint from the centroid, the weight of its zero normal velocity, its curvature
+        bool walled = false;
+        int nw = 0;
+        double wnx[9] = {}, wny[9] = {}, wdx[9] = {}, wdy[9] = {}, wv[9] = {}, wk[9] = {};
+        double invs[3] = {0.0, 0.0, 0.0};   // density and pressure: the neighbours plus one normal-gradient row per wall
+        double invv[16] = {};               // velocity (du/dx, du/dy, dv/dx, dv/dy): the neighbours plus u.n = 0 at each wall midpoint
     };
     std::vector<CutBandCell> cut_band_;
     std::vector<int> cut_band_of_;   // cell -> band index, -1 outside
     std::vector<State> cut_W_, cut_gx_, cut_gy_;
     bool cut_grad_ = false;
+    int cut_fallback_ = 0;   // band cells whose fluid neighbours do not span the plane: they keep the ghost-value stencil
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
     // A prescribed motion on an adaptive mesh: the pose the factory builds the body at (geo, the geometry of the last body update; the engine, the
     // band and every leaf classification follow it) and the pivot. Shared with the factory and the velocity function of the engine.

@@ -294,7 +294,8 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cut_band_setup();
             if (verbose)
                 std::printf("[IBM] Cut-cell wall: %zu cut cells, %d small ones merged into %zu groups, %zu cells reconstructed from their "
-                            "centroids\n", cut_->cut.size(), small, cut_groups_.size(), cut_band_.size());
+                            "centroids with the wall in the fit (%d from the ghost values)\n", cut_->cut.size(), small, cut_groups_.size(),
+                            cut_band_.size(), cut_fallback_);
         }
         // the cut-cell wall always fills its ghost cells (the values its reconstruction reads inside the body) with the curved-wall rule:
         // with a zero normal pressure gradient the band gradients are biased at every curved wall (supersonic vortex: order 1.6 -> 2)
@@ -1093,6 +1094,39 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
 // Cut-cell wall (ibm_wall = "cut"): conservative fluxes of the cells the wall crosses
 // ---------------------------------------------------------------------------
 
+// The wall-constrained fit of the cut band (fixed constants, not parameters): the zero-normal-velocity row of a wall counts with weight
+// 1 / d^2, d the distance from the centroid to the wall midpoint but at least kCutWallMinDistance cells (a wall through the centroid
+// must not swamp the neighbours); a block whose fluid neighbours do not span the plane (relative determinant below kCutWellPosed)
+// keeps the ghost-value stencil; the curvature balance is weighted as in the curved-wall ghost rule (0 from |u_n| = kCutCurvAlpha |u_t|).
+static const double kCutWallMinDistance = 0.5, kCutWellPosed = 1e-3, kCutCurvAlpha = 0.2;
+
+// Inverse of the symmetric positive 4 x 4 matrix M (row major) by Gauss-Jordan with partial pivoting; false if it is singular.
+static bool invert4(const double* M, double* out) {
+    double A[4][8];
+    for (int r = 0; r < 4; ++r)
+        for (int col = 0; col < 8; ++col) A[r][col] = col < 4 ? M[r * 4 + col] : (col - 4 == r ? 1.0 : 0.0);
+    double scale = 0.0;
+    for (int r = 0; r < 4; ++r) scale = std::max(scale, std::abs(A[r][r]));
+    for (int col = 0; col < 4; ++col) {
+        int piv = col;
+        for (int r = col + 1; r < 4; ++r)
+            if (std::abs(A[r][col]) > std::abs(A[piv][col])) piv = r;
+        if (!(std::abs(A[piv][col]) > 1e-12 * scale)) return false;
+        if (piv != col)
+            for (int k = 0; k < 8; ++k) std::swap(A[piv][k], A[col][k]);
+        const double d = A[col][col];
+        for (int k = 0; k < 8; ++k) A[col][k] /= d;
+        for (int r = 0; r < 4; ++r) {
+            if (r == col) continue;
+            const double f = A[r][col];
+            for (int k = 0; k < 8; ++k) A[r][k] -= f * A[col][k];
+        }
+    }
+    for (int r = 0; r < 4; ++r)
+        for (int col = 0; col < 4; ++col) out[r * 4 + col] = A[r][col + 4];
+    return true;
+}
+
 void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S) {
     const CutGeometry& g = *cut_;
     const int nx = m.nx, ny = m.ny;
@@ -1121,8 +1155,27 @@ void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruc
             const double un = Ww[1] * nxw + Ww[2] * nyw, ut = -Ww[1] * nyw + Ww[2] * nxw;
             const State in = fluid.prim_to_cons({Ww[0], un, ut, Ww[3], 0.0}), mirror = fluid.prim_to_cons({Ww[0], -un, ut, Ww[3], 0.0});
             double smax = 0.0;
-            pw = riemann.face_flux(in, mirror, 0, smax)[1];
+            const double pstar = riemann.face_flux(in, mirror, 0, smax)[1];
             S = std::max(S, smax);
+            // the wall pressure: the star pressure of the reflective problem where a shock reaches the wall, the reconstructed wall
+            // pressure elsewhere (the star pressure's acoustic term rho c u_n turns the small normal velocity of a smooth flow at the wall
+            // into entropy). The sensor and its threshold are the shock-face blend's: the largest relative pressure jump across the cell's
+            // wetted faces and across the wall itself (|p* - p_w|, an impact before the faces see it); shock_blend = 0: always the star pressure
+            double phi = 1.0;
+            const double t = p.shock_blend;
+            if (t > 0.0) {
+                const double pc = Wc[3] + fluid.p_inf;
+                double s = std::abs(pstar - Ww[3]) / std::min(pstar + fluid.p_inf, Ww[3] + fluid.p_inf);
+                const int nbs[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
+                const double bs[4] = {bl, br, bb, bt};
+                for (int e = 0; e < 4; ++e) {
+                    if (nbs[e] < 0 || !(bs[e] > 0.0)) continue;
+                    const double pn = fluid.cons_to_prim(U[nbs[e]])[3] + fluid.p_inf;
+                    s = std::max(s, std::abs(pn - pc) / std::min(pn, pc));
+                }
+                phi = s > t ? std::min((s - t) / t, 1.0) : 0.0;
+            }
+            pw = Ww[3] + phi * (pstar - Ww[3]);
         }
         State out;
         for (int q = 0; q < kNVar; ++q)
@@ -1165,37 +1218,103 @@ void Simulation::cut_band_setup() {
     std::sort(cells.begin(), cells.end());
     cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
     cut_band_.clear();
+    const double h = std::min(m.dx, m.dy);
+    int fallback = 0;
     for (const int c : cells) {
         CutBandCell b;
         b.cell = c;
         pos(c, b.x, b.y);
         const int i = c % nx, j = c / nx;
-        double a = 0.0, bb = 0.0, cc = 0.0;
+        // the neighbours of the 3 x 3 block (fluid only: the wall rows replace the ghost values), and their normal matrix
+        const auto gather = [&](bool fluid_only, double& a, double& bb, double& cc) {
+            b.n = 0;
+            a = bb = cc = 0.0;
+            for (int dj = -1; dj <= 1; ++dj)
+                for (int di = -1; di <= 1; ++di) {
+                    if (di == 0 && dj == 0) continue;
+                    const int ii = i + di, jj = j + dj;
+                    if (ii < 0 || ii >= nx || jj < 0 || jj >= ny) continue;
+                    const int n = m.cell(ii, jj);
+                    if (fluid_only && g.alpha[n] == 0.0) continue;
+                    double x, y;
+                    pos(n, x, y);   // a solid neighbour is a ghost cell, its value sits at its centre
+                    const double ddx = x - b.x, ddy = y - b.y, w = 1.0 / (ddx * ddx + ddy * ddy);
+                    b.nb[b.n] = n;
+                    b.dx[b.n] = ddx;
+                    b.dy[b.n] = ddy;
+                    b.w[b.n] = w;
+                    ++b.n;
+                    a += w * ddx * ddx;
+                    bb += w * ddx * ddy;
+                    cc += w * ddy * ddy;
+                }
+        };
+        double a, bb, cc;
+        gather(true, a, bb, cc);
+        // the walls of the cut cells of the block (the cell's own included)
+        b.nw = 0;
         for (int dj = -1; dj <= 1; ++dj)
             for (int di = -1; di <= 1; ++di) {
-                if (di == 0 && dj == 0) continue;
                 const int ii = i + di, jj = j + dj;
                 if (ii < 0 || ii >= nx || jj < 0 || jj >= ny) continue;
-                const int n = m.cell(ii, jj);
-                double x, y;
-                pos(n, x, y);   // a solid neighbour is a ghost cell, its value sits at its centre
-                const double ddx = x - b.x, ddy = y - b.y, w = 1.0 / (ddx * ddx + ddy * ddy);
-                b.nb[b.n] = n;
-                b.dx[b.n] = ddx;
-                b.dy[b.n] = ddy;
-                b.w[b.n] = w;
-                ++b.n;
-                a += w * ddx * ddx;
-                bb += w * ddx * ddy;
-                cc += w * ddy * ddy;
+                const int k = g.cut_index(m.cell(ii, jj));
+                if (k < 0) continue;
+                const double L = std::hypot(g.wall_vec[k][0], g.wall_vec[k][1]);
+                if (!(L > 0.0)) continue;
+                const double nxf = -g.wall_vec[k][0] / L, nyf = -g.wall_vec[k][1] / L;   // into the fluid
+                const double ddx = g.wall_mid[k][0] - b.x, ddy = g.wall_mid[k][1] - b.y;
+                const double d = std::max(std::hypot(ddx, ddy), kCutWallMinDistance * h);
+                double wx, wy, bnx, bny;
+                ibm->closest_wall_point(g.wall_mid[k][0], g.wall_mid[k][1], wx, wy, bnx, bny);
+                b.wnx[b.nw] = nxf;
+                b.wny[b.nw] = nyf;
+                b.wdx[b.nw] = ddx;
+                b.wdy[b.nw] = ddy;
+                b.wv[b.nw] = 1.0 / (d * d);
+                b.wk[b.nw] = ibm->wall_curvature(wx, wy, bnx, bny, 1.5 * h);
+                ++b.nw;
             }
-        const double det = a * cc - bb * bb;
-        b.inv[0] = cc / det;
-        b.inv[1] = -bb / det;
-        b.inv[2] = a / det;
+        // density and pressure: one normal-gradient row per wall (weight 1, the weight of a neighbour one gradient length away)
+        double sa = a, sb = bb, sc = cc;
+        for (int e = 0; e < b.nw; ++e) {
+            sa += b.wnx[e] * b.wnx[e];
+            sb += b.wnx[e] * b.wny[e];
+            sc += b.wny[e] * b.wny[e];
+        }
+        // velocity: the four gradient components, coupled by u.n = 0 at each wall midpoint
+        double M[16] = {};
+        M[0] = M[10] = a;
+        M[1] = M[4] = M[11] = M[14] = bb;
+        M[5] = M[15] = cc;
+        for (int e = 0; e < b.nw; ++e) {
+            const double r[4] = {b.wnx[e] * b.wdx[e], b.wnx[e] * b.wdy[e], b.wny[e] * b.wdx[e], b.wny[e] * b.wdy[e]};
+            for (int p0 = 0; p0 < 4; ++p0)
+                for (int p1 = 0; p1 < 4; ++p1) M[p0 * 4 + p1] += b.wv[e] * r[p0] * r[p1];
+        }
+        const double det = a * cc - bb * bb, sdet = sa * sc - sb * sb;
+        // the fluid-only fit needs neighbours that span the plane; where they do not (a sliver at a sharp edge) the cell keeps the
+        // ghost-value stencil
+        b.walled = b.nw > 0 && det > kCutWellPosed * (a + cc) * (a + cc) && invert4(M, b.invv);
+        if (b.walled) {
+            b.inv[0] = cc / det;
+            b.inv[1] = -bb / det;
+            b.inv[2] = a / det;
+            b.invs[0] = sc / sdet;
+            b.invs[1] = -sb / sdet;
+            b.invs[2] = sa / sdet;
+        } else {
+            ++fallback;
+            b.nw = 0;
+            gather(false, a, bb, cc);
+            const double d0 = a * cc - bb * bb;
+            b.inv[0] = cc / d0;
+            b.inv[1] = -bb / d0;
+            b.inv[2] = a / d0;
+        }
         cut_band_of_[c] = static_cast<int>(cut_band_.size());
         cut_band_.push_back(b);
     }
+    cut_fallback_ = fallback;
 }
 
 void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
@@ -1230,10 +1349,48 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
                 hi[q] = std::max(hi[q], Wn[q]);
             }
         }
-        for (int q = 0; q < kNVar; ++q) {
-            const double rx = gx[q], ry = gy[q];
-            gx[q] = b.inv[0] * rx + b.inv[1] * ry;
-            gy[q] = b.inv[1] * rx + b.inv[2] * ry;
+        if (b.walled) {
+            // the slip wall in the fit: zero normal velocity at each wall midpoint, and the normal momentum balance
+            // dp/dn = rho kappa u_t^2 (the density at constant entropy along the normal), weighted as in the curved-wall ghost rule
+            double rv[4] = {gx[1], gy[1], gx[2], gy[2]};
+            for (int e = 0; e < b.nw; ++e) {
+                const double nxf = b.wnx[e], nyf = b.wny[e];
+                const double un = W[1] * nxf + W[2] * nyf, tx = W[1] - un * nxf, ty = W[2] - un * nyf;
+                const double rhs = -b.wv[e] * un;
+                rv[0] += rhs * nxf * b.wdx[e];
+                rv[1] += rhs * nxf * b.wdy[e];
+                rv[2] += rhs * nyf * b.wdx[e];
+                rv[3] += rhs * nyf * b.wdy[e];
+                const double ut = std::sqrt(tx * tx + ty * ty);
+                const double wgt = std::max(0.0, 1.0 - std::abs(un) / (kCutCurvAlpha * ut + 1e-300));
+                const double dpdn = wgt * W[0] * b.wk[e] * (tx * tx + ty * ty);
+                const double cs = fluid.sound_speed(W[3], W[0]);
+                gx[3] += nxf * dpdn;
+                gy[3] += nyf * dpdn;
+                gx[0] += nxf * dpdn / (cs * cs);
+                gy[0] += nyf * dpdn / (cs * cs);
+            }
+            for (const int q : {0, 3}) {
+                const double rx = gx[q], ry = gy[q];
+                gx[q] = b.invs[0] * rx + b.invs[1] * ry;
+                gy[q] = b.invs[1] * rx + b.invs[2] * ry;
+            }
+            double z[4] = {};
+            for (int p0 = 0; p0 < 4; ++p0)
+                for (int p1 = 0; p1 < 4; ++p1) z[p0] += b.invv[p0 * 4 + p1] * rv[p1];
+            gx[1] = z[0];
+            gy[1] = z[1];
+            gx[2] = z[2];
+            gy[2] = z[3];
+            const double rx = gx[4], ry = gy[4];
+            gx[4] = b.inv[0] * rx + b.inv[1] * ry;
+            gy[4] = b.inv[1] * rx + b.inv[2] * ry;
+        } else {
+            for (int q = 0; q < kNVar; ++q) {
+                const double rx = gx[q], ry = gy[q];
+                gx[q] = b.inv[0] * rx + b.inv[1] * ry;
+                gy[q] = b.inv[1] * rx + b.inv[2] * ry;
+            }
         }
         // Barth-Jespersen: no value at a face or wall point leaves the range of the neighbours
         const int c = b.cell, i = c % nx, j = c / nx;

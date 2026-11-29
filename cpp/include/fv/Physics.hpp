@@ -229,6 +229,9 @@ public:
     std::vector<int> surface_inputs(int part, int parts) const;
     // Closest point of the body surface to (x, y) and the outward unit normal there (2-D; geometry constructors only).
     void closest_wall_point(double x, double y, double& wx, double& wy, double& nx, double& ny) const;
+    // Curvature of the wall at the wall point (wx, wy) with outward normal (nx, ny), signed (convex > 0): 1 / r for a circle; for a
+    // polygon the turning of the normal over the arc between the wall points w away along the tangent (zero on a straight edge).
+    double wall_curvature(double wx, double wy, double nx, double ny, double w) const;
     // The same in 3-D: a sphere, or a cylinder / section extruded along z (then wz = z and the normal has no z-component).
     void closest_wall_point3(double x, double y, double z, double& wx, double& wy, double& wz, double& nx, double& ny, double& nz) const;
     // True for a body built from its geometry (a shape or a polygon), false for a mask-only one.
@@ -374,7 +377,6 @@ private:
     mutable bool forced_built_ = false;
     bool make_probe(const Mesh& m, double x, double y, Probe& pr, int layer = 0) const;   // bilinear in the layer `layer`
     bool make_probe3(const Mesh& m, double x, double y, double z, Probe& pr) const;       // trilinear (sphere)
-    double wall_curvature(double wx, double wy, double nx, double ny, double w) const;   // signed, convex > 0   // false: no fluid cell around (x, y)
 };
 
 }   // namespace fv
