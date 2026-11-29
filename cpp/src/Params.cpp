@@ -506,10 +506,9 @@ SimParams SimParams::from(const Params& p) {
     if (s.use_ibm && airfoil && !(s.ibm_chord > 0.0)) throw std::invalid_argument("ibm_chord must be positive");
     if (s.use_ibm && s.nz > 1 && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is 2-D only (for now)");
     if (s.ibm_wall != "ghost" && s.ibm_wall != "cut") throw std::invalid_argument("ibm_wall must be ghost or cut, not '" + s.ibm_wall + "'");
-    if (s.ibm_cut()) {   // the conservative wall, stage 1: a static 2-D body on the uniform mesh, inviscid
+    if (s.ibm_cut()) {   // the conservative wall: a static 2-D body on the uniform mesh (slip, or no-slip adiabatic with use_viscous)
         if (s.nz > 1) throw std::invalid_argument("ibm_wall = cut is 2-D only (for now)");
         if (s.use_amr) throw std::invalid_argument("ibm_wall = cut is not available with use_amr (for now)");
-        if (s.use_viscous) throw std::invalid_argument("ibm_wall = cut is inviscid only (for now): use_viscous = false");
         if (s.ibm_moving()) throw std::invalid_argument("ibm_wall = cut needs a static body (for now)");
         if (s.ibm_curvature) throw std::invalid_argument("ibm_wall = cut always uses the curved-wall ghost values: leave ibm_curvature out");
         if (s.fourth_flux()) throw std::invalid_argument("ibm_wall = cut needs flux_quadrature = midpoint (for now)");

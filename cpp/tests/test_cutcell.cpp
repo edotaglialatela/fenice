@@ -128,9 +128,11 @@ TEST(cutcell_merge_groups_reach_a_cell_that_is_not_small) {
 TEST(cutcell_wall_keeps_a_gas_at_rest) {
     // ibm_wall = cut: a uniform gas at rest round a cylinder and round an airfoil has a zero residual in every cell the wall crosses and
     // in their neighbours (the faces and the wall of a cut cell close; the wall pressure of the reflective problem at rest is the cell's)
+    // (with use_viscous the no-slip wall too: the fit of a gas at rest has zero velocity gradients, so no stress)
+    for (const char* visc : {"false", "true"})
     for (const char* shape : {"Cylinder", "NACA 0012"}) {
         Simulation s;
-        s.setup(params_for("IBM Flow over Cylinder", {{"use_viscous", "false"}, {"ibm_wall", "cut"}, {"ibm_shape", shape}, {"ibm_chord", "0.6"},
+        s.setup(params_for("IBM Flow over Cylinder", {{"use_viscous", visc}, {"ibm_wall", "cut"}, {"ibm_shape", shape}, {"ibm_chord", "0.6"},
                                                        {"ibm_aoa", "7"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
                                                        {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
@@ -145,8 +147,105 @@ TEST(cutcell_wall_keeps_a_gas_at_rest) {
             ++near;
             for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(R[c][q]));
         }
-        std::printf("    %s: %d cells round the body, worst residual at rest %.3e\n", shape, near, worst);
+        std::printf("    %s%s: %d cells round the body, worst residual at rest %.3e\n", shape, visc[0] == 't' ? " (no-slip)" : "", near, worst);
         CHECK(near > 100);
         CHECK(worst < 1e-10);   // p = 100: one rounding of the momentum flux is ~1e-14 / cell area
+    }
+}
+
+TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
+    // ibm_wall = cut, use_viscous: a square turned by 20 degrees, whose lower edge is a straight wall across the mesh lines; the shear
+    // u = gamma d t (d the distance from the edge into the fluid, t its direction) has a uniform stress, and every average sits where
+    // the fit puts it (a linear field: the value at the centroid), so the no-slip fit is exact and the viscous momentum residual of each
+    // cut cell along the middle of the edge is zero (its faces' stresses and the wall shear balance), its energy residual the dissipation
+    // mu gamma^2 (the wall does no work). The viscous part is the difference of two residuals that differ only in the viscosity.
+    const fs::path file = tmp_dir() / "cut_square.dat";
+    std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
+    const std::string fpath = file.string();
+    const double gam = 10.0, dmu = 1e-3;
+    Field R[2];
+    std::vector<int> picked;
+    double h = 0.0;
+    std::vector<double> alpha;
+    for (int run = 0; run < 2; ++run) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"ibm_shape", "Airfoil"}, {"ibm_file", fpath.c_str()},
+                                                       {"ibm_chord", "0.8"}, {"ibm_aoa", "20"}, {"ibm_cx", "2"}, {"ibm_cy", "0.8"},
+                                                       {"nx", "320"}, {"ny", "160"}, {"use_mpi", "false"}, {"mu", run ? "1e-3" : "2e-3"},
+                                                       {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+                false);
+        const Mesh& m = s.mesh;
+        const CutGeometry& g = *s.cut_;
+        const auto& P = s.ibm->boundary_polygon().pts;
+        const double ax = P[0][0], ay = P[0][1], ex = P[1][0] - ax, ey = P[1][1] - ay, len = std::hypot(ex, ey), tx = ex / len, ty = ey / len;
+        double nxi = -ty, nyi = tx, mx = 0.0, my = 0.0;   // the normal into the fluid: away from the square's centre
+        for (const auto& q : P) {
+            mx += q[0] / P.size();
+            my += q[1] / P.size();
+        }
+        if ((mx - ax) * nxi + (my - ay) * nyi > 0.0) {
+            nxi = -nxi;
+            nyi = -nyi;
+        }
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int k = g.cut_index(c);
+            const double x = k >= 0 ? g.centroid[k][0] : m.xc(c % m.nx), y = k >= 0 ? g.centroid[k][1] : m.yc(c / m.nx);
+            const double d = (x - ax) * nxi + (y - ay) * nyi;
+            U[c] = s.fluid.prim_to_cons({1.0, gam * d * tx, gam * d * ty, 100.0, 0.0});
+        }
+        s.residual(U, R[run]);
+        if (run) continue;
+        h = std::min(m.dx, m.dy);
+        alpha = g.alpha;
+        std::vector<int> members(static_cast<size_t>(m.num_cells()), 0);
+        for (const int c : g.cut) ++members[g.root[c]];
+        for (size_t k = 0; k < g.cut.size(); ++k) {
+            const int c = g.cut[k];
+            const double wx = g.wall_mid[k][0] - ax, wy = g.wall_mid[k][1] - ay, along = (wx * tx + wy * ty) / len;
+            // on the edge, far from the corners, and in no merge group (a group's residual is shared with its other cells)
+            if (std::abs(wx * nxi + wy * nyi) < 0.5 * h && along > 0.25 && along < 0.75 && g.root[c] == c && members[c] == 1)
+                picked.push_back(c);
+        }
+    }
+    // momentum: zero (to the rounding of the face stresses, mu gamma / (alpha h) per cell); energy: the dissipation tau : grad u = mu gamma^2
+    double worst = 0.0, worst_e = 0.0;
+    for (const int c : picked) {
+        for (const int q : {0, 1, 2, 4}) worst = std::max(worst, std::abs(R[0][c][q] - R[1][c][q]) * alpha[c]);
+        worst_e = std::max(worst_e, std::abs((R[0][c][3] - R[1][c][3]) / (dmu * gam * gam) - 1.0));
+    }
+    worst /= dmu * gam / h;
+    std::printf("    %zu cut cells along the edge: worst momentum residual %.2e of mu gamma / (alpha h), energy residual vs the dissipation %.2e\n",
+                picked.size(), worst, worst_e);
+    CHECK(picked.size() > 10);
+    CHECK(worst < 1e-10);
+    CHECK(worst_e < 1e-10);
+}
+
+TEST(cutcell_viscous_wall_conserves_mass_and_energy) {
+    // ibm_wall = cut, use_viscous, in a closed no-slip box: whatever the state, the residuals of mass and energy weighted by the fluid
+    // volumes sum to zero (each face flux enters two cells with opposite signs; the static adiabatic wall carries neither), also where
+    // a band cell meets an ordinary one (the sweep's flux, copied)
+    for (const char* recon : {"muscl", "none"}) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"bc_xmin", "no_slip"}, {"bc_xmax", "no_slip"}, {"bc_ymin", "no_slip"},
+                                                       {"bc_ymax", "no_slip"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}, {"mu", "2e-2"},
+                                                       {"reconstruction", recon}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+                false);
+        const Mesh& m = s.mesh;
+        Field U(static_cast<size_t>(m.num_cells())), R;
+        for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+        s.residual(U, R);
+        double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const double a = s.cut_->alpha[c];
+            sm += a * R[c][0];
+            se += a * R[c][3];
+            am += a * std::abs(R[c][0]);
+            ae += a * std::abs(R[c][3]);
+        }
+        std::printf("    %s: sum of mass residuals %.2e of their magnitudes, energy %.2e\n", recon, std::abs(sm) / am, std::abs(se) / ae);
+        CHECK(std::abs(sm) < 1e-13 * am);
+        CHECK(std::abs(se) < 1e-13 * ae);
     }
 }

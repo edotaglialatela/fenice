@@ -1075,8 +1075,14 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         if (cut_) cut_fluxes(m, *Uc, mu, R, S);   // the cells the wall crosses: their wetted faces and the wall
     }
     if (ns) {
+        if (cut_) {   // the band's residual before the viscous term (cut_viscous rebuilds the band's viscous part), and its fit
+            cut_Rpre_.resize(cut_band_.size());
+            for (size_t k = 0; k < cut_band_.size(); ++k) cut_Rpre_[k] = R[cut_band_[k].cell];
+            if (!mu) cut_fit(m, *Uc);
+        }
         const double s_visc = viscous_into(R);
         S = std::max(S, s_visc);
+        if (cut_) S = std::max(S, cut_viscous(m, *Uc, R));
     }
 
     if (hsrc) {
@@ -1225,6 +1231,10 @@ void Simulation::cut_band_setup() {
         b.cell = c;
         pos(c, b.x, b.y);
         const int i = c % nx, j = c / nx;
+        // the viscous pass copies the sweep's flux on the faces a band cell shares with an ordinary cell, from the cells' central
+        // differences: they must not reach the domain sides (their ghost ring)
+        if (p.use_viscous && (i < 2 || i > nx - 3 || j < 2 || j > ny - 3))
+            throw std::invalid_argument("ibm_wall = cut with use_viscous: the body must stay three cells away from the domain sides");
         // the neighbours of the 3 x 3 block (fluid only: the wall rows replace the ghost values), and their normal matrix
         const auto gather = [&](bool fluid_only, double& a, double& bb, double& cc) {
             b.n = 0;
@@ -1287,6 +1297,12 @@ void Simulation::cut_band_setup() {
         M[1] = M[4] = M[11] = M[14] = bb;
         M[5] = M[15] = cc;
         for (int e = 0; e < b.nw; ++e) {
+            if (p.use_viscous) {   // no-slip: u = 0 and v = 0 at the wall midpoint, one value row per component
+                const double ru[4] = {b.wdx[e], b.wdy[e], 0.0, 0.0}, rv[4] = {0.0, 0.0, b.wdx[e], b.wdy[e]};
+                for (int p0 = 0; p0 < 4; ++p0)
+                    for (int p1 = 0; p1 < 4; ++p1) M[p0 * 4 + p1] += b.wv[e] * (ru[p0] * ru[p1] + rv[p0] * rv[p1]);
+                continue;
+            }
             const double r[4] = {b.wnx[e] * b.wdx[e], b.wnx[e] * b.wdy[e], b.wny[e] * b.wdx[e], b.wny[e] * b.wdy[e]};
             for (int p0 = 0; p0 < 4; ++p0)
                 for (int p1 = 0; p1 < 4; ++p1) M[p0 * 4 + p1] += b.wv[e] * r[p0] * r[p1];
@@ -1317,39 +1333,49 @@ void Simulation::cut_band_setup() {
     cut_fallback_ = fallback;
 }
 
-void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
-    const CutGeometry& g = *cut_;
-    const int nx = m.nx, ny = m.ny, nb = static_cast<int>(cut_band_.size());
+void Simulation::cut_fit(const Mesh& /*m*/, const Field& U) {
+    const int nb = static_cast<int>(cut_band_.size());
     cut_W_.resize(cut_band_.size());
-    cut_gx_.resize(cut_band_.size());
-    cut_gy_.resize(cut_band_.size());
-    // the points where a band cell's state is needed: its faces' wetted midpoints (and, for a cut cell, its wall midpoint)
-    const auto face_point = [&](int f, double& x, double& y) {
-        if (f < m.num_xfaces()) {
-            const int i = f % (nx + 1), j = f / (nx + 1);
-            x = m.x0 + i * m.dx;
-            y = m.y0 + (j + g.face_mid[f]) * m.dy;
-        } else {
-            const int r = f - m.num_xfaces(), i = r % nx, j = r / nx;
-            x = m.x0 + (i + g.face_mid[f]) * m.dx;
-            y = m.y0 + j * m.dy;
-        }
-    };
+    cut_ugx_.resize(cut_band_.size());
+    cut_ugy_.resize(cut_band_.size());
     for (int k = 0; k < nb; ++k) {
         const CutBandCell& b = cut_band_[k];
         const State W = fluid.cons_to_prim(U[b.cell]);
-        State gx{}, gy{}, lo = W, hi = W;
+        State gx{}, gy{};
         for (int e = 0; e < b.n; ++e) {
             const State Wn = fluid.cons_to_prim(U[b.nb[e]]);
             for (int q = 0; q < kNVar; ++q) {
                 const double d = Wn[q] - W[q];
                 gx[q] += b.w[e] * b.dx[e] * d;
                 gy[q] += b.w[e] * b.dy[e] * d;
-                lo[q] = std::min(lo[q], Wn[q]);
-                hi[q] = std::max(hi[q], Wn[q]);
             }
         }
-        if (b.walled) {
+        if (b.walled && p.use_viscous) {
+            // the no-slip adiabatic wall in the fit: u = 0 and v = 0 at each wall midpoint, zero normal gradients of pressure and
+            // density there (so of the temperature too); no curvature term (the tangential velocity is zero at the wall)
+            double rv[4] = {gx[1], gy[1], gx[2], gy[2]};
+            for (int e = 0; e < b.nw; ++e) {
+                rv[0] -= b.wv[e] * W[1] * b.wdx[e];
+                rv[1] -= b.wv[e] * W[1] * b.wdy[e];
+                rv[2] -= b.wv[e] * W[2] * b.wdx[e];
+                rv[3] -= b.wv[e] * W[2] * b.wdy[e];
+            }
+            for (const int q : {0, 3}) {
+                const double rx = gx[q], ry = gy[q];
+                gx[q] = b.invs[0] * rx + b.invs[1] * ry;
+                gy[q] = b.invs[1] * rx + b.invs[2] * ry;
+            }
+            double z[4] = {};
+            for (int p0 = 0; p0 < 4; ++p0)
+                for (int p1 = 0; p1 < 4; ++p1) z[p0] += b.invv[p0 * 4 + p1] * rv[p1];
+            gx[1] = z[0];
+            gy[1] = z[1];
+            gx[2] = z[2];
+            gy[2] = z[3];
+            const double rx = gx[4], ry = gy[4];
+            gx[4] = b.inv[0] * rx + b.inv[1] * ry;
+            gy[4] = b.inv[1] * rx + b.inv[2] * ry;
+        } else if (b.walled) {
             // the slip wall in the fit: zero normal velocity at each wall midpoint, and the normal momentum balance
             // dp/dn = rho kappa u_t^2 (the density at constant entropy along the normal), weighted as in the curved-wall ghost rule
             double rv[4] = {gx[1], gy[1], gx[2], gy[2]};
@@ -1392,6 +1418,41 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
                 gy[q] = b.inv[1] * rx + b.inv[2] * ry;
             }
         }
+        cut_W_[k] = W;
+        cut_ugx_[k] = gx;
+        cut_ugy_[k] = gy;
+    }
+}
+
+void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
+    const CutGeometry& g = *cut_;
+    const int nx = m.nx, ny = m.ny, nb = static_cast<int>(cut_band_.size());
+    cut_fit(m, U);
+    cut_gx_.resize(cut_band_.size());
+    cut_gy_.resize(cut_band_.size());
+    // the points where a band cell's state is needed: its faces' wetted midpoints (and, for a cut cell, its wall midpoint)
+    const auto face_point = [&](int f, double& x, double& y) {
+        if (f < m.num_xfaces()) {
+            const int i = f % (nx + 1), j = f / (nx + 1);
+            x = m.x0 + i * m.dx;
+            y = m.y0 + (j + g.face_mid[f]) * m.dy;
+        } else {
+            const int r = f - m.num_xfaces(), i = r % nx, j = r / nx;
+            x = m.x0 + (i + g.face_mid[f]) * m.dx;
+            y = m.y0 + j * m.dy;
+        }
+    };
+    for (int k = 0; k < nb; ++k) {
+        const CutBandCell& b = cut_band_[k];
+        const State& W = cut_W_[k];
+        State gx = cut_ugx_[k], gy = cut_ugy_[k], lo = W, hi = W;
+        for (int e = 0; e < b.n; ++e) {
+            const State Wn = fluid.cons_to_prim(U[b.nb[e]]);
+            for (int q = 0; q < kNVar; ++q) {
+                lo[q] = std::min(lo[q], Wn[q]);
+                hi[q] = std::max(hi[q], Wn[q]);
+            }
+        }
         // Barth-Jespersen: no value at a face or wall point leaves the range of the neighbours
         const int c = b.cell, i = c % nx, j = c / nx;
         const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
@@ -1418,7 +1479,6 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
             gx[q] *= phi;
             gy[q] *= phi;
         }
-        cut_W_[k] = W;
         cut_gx_[k] = gx;
         cut_gy_[k] = gy;
     }
@@ -1473,6 +1533,144 @@ void Simulation::cut_merge_states(Field& U) const {
         for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
         for (const int c : grp) U[c] = sum;
     }
+}
+
+double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
+    const CutGeometry& g = *cut_;
+    const int nx = m.nx, nb = static_cast<int>(cut_band_.size());
+    const double dx = m.dx, dy = m.dy, area = m.cell_area();
+    const double mu = ns->mu(), k_cond = fluid.transport_law().thermal_conductivity(mu, ns->prandtl());
+    cut_Rv_.assign(cut_band_.size(), State{});
+    // the sweep's cell quantities (NavierStokes::viscous_residual_rows, scalar cells, the same operations): u, v, T and the velocity
+    // gradients from the central differences of the conserved states
+    struct Kq {
+        double u, v, T, dudx, dudy, dvdx, dvdy;
+    };
+    const auto kq = [&](int c) {
+        const State w = fluid.cons_to_prim(U[c]);
+        const double rho = w[0], u = w[1], v = w[2];
+        const State &pe = U[c + 1], &pw = U[c - 1], &pn = U[c + nx], &ps = U[c - nx];
+        const double drx = (pe[0] - pw[0]) / (2.0 * dx), dry = (pn[0] - ps[0]) / (2.0 * dy);
+        const double gx1 = (pe[1] - pw[1]) / (2.0 * dx), gy1 = (pn[1] - ps[1]) / (2.0 * dy);
+        const double gx2 = (pe[2] - pw[2]) / (2.0 * dx), gy2 = (pn[2] - ps[2]) / (2.0 * dy);
+        return Kq{u, v, w[3] / rho, (gx1 - u * drx) / rho, (gy1 - u * dry) / rho, (gx2 - v * drx) / rho, (gy2 - v * dry) / rho};
+    };
+    // the sweep's flux of an interior x-face (left cell a, right cell b) or y-face (bottom a, top b), as the sweep computes it
+    const auto sweep_flux = [&](int a, int b, bool xface) -> State {
+        const Kq A = kq(a), B = kq(b);
+        const double u_f = 0.5 * (A.u + B.u), v_f = 0.5 * (A.v + B.v);
+        if (xface) {
+            const double du_dx = (B.u - A.u) / dx, dv_dx = (B.v - A.v) / dx, dT_dx = (B.T - A.T) / dx;
+            const double du_dy = 0.5 * (A.dudy + B.dudy), dv_dy = 0.5 * (A.dvdy + B.dvdy);
+            const double tau_xx = mu * (kMuDiag * du_dx - kMuOff * dv_dy), tau_xy = mu * (du_dy + dv_dx), q_x = -k_cond * dT_dx;
+            return {0.0, tau_xx * dy, tau_xy * dy, (u_f * tau_xx + v_f * tau_xy - q_x) * dy, 0.0};
+        }
+        const double dv_dy = (B.v - A.v) / dy, du_dy = (B.u - A.u) / dy, dT_dy = (B.T - A.T) / dy;
+        const double du_dx = 0.5 * (A.dudx + B.dudx), dv_dx = 0.5 * (A.dvdx + B.dvdx);
+        const double tau_yy = mu * (kMuDiag * dv_dy - kMuOff * du_dx), tau_yx = mu * (du_dy + dv_dx), q_y = -k_cond * dT_dy;
+        return {0.0, tau_yx * dx, tau_yy * dx, (u_f * tau_yx + v_f * tau_yy - q_y) * dx, 0.0};
+    };
+    // a band cell's fit: u, v, T and their gradients at its centroid (T = p / rho)
+    struct Fit {
+        double x, y, u, v, T, ux, uy, vx, vy, Tx, Ty;
+    };
+    const auto fit = [&](int k) {
+        const State& W = cut_W_[k];
+        const State &gx = cut_ugx_[k], &gy = cut_ugy_[k];
+        const double T = W[3] / W[0];
+        return Fit{cut_band_[k].x, cut_band_[k].y, W[1], W[2], T, gx[1], gy[1], gx[2], gy[2],
+                   (gx[3] - T * gx[0]) / W[0], (gy[3] - T * gy[0]) / W[0]};
+    };
+    // a face between two band cells (a: left / bottom, b: right / top), at its wetted midpoint (x, y), per unit length: the face values
+    // are the mean of the two fits there, the face gradient the mean of the two gradients with its component along the line between the
+    // two centroids replaced by the difference of their values
+    const auto band_flux = [&](int ka, int kb, bool xface, double x, double y) -> State {
+        const Fit A = fit(ka), B = fit(kb);
+        const double u_f = 0.5 * ((A.u + A.ux * (x - A.x) + A.uy * (y - A.y)) + (B.u + B.ux * (x - B.x) + B.uy * (y - B.y)));
+        const double v_f = 0.5 * ((A.v + A.vx * (x - A.x) + A.vy * (y - A.y)) + (B.v + B.vx * (x - B.x) + B.vy * (y - B.y)));
+        const double ex0 = B.x - A.x, ey0 = B.y - A.y, len = std::hypot(ex0, ey0), ex = ex0 / len, ey = ey0 / len;
+        const auto grad = [&](double fa, double fb, double ax, double ay, double bx, double by, double& gx, double& gy) {
+            const double mx = 0.5 * (ax + bx), my = 0.5 * (ay + by), corr = (fb - fa) / len - (mx * ex + my * ey);
+            gx = mx + corr * ex;
+            gy = my + corr * ey;
+        };
+        double ux, uy, vx, vy, Tx, Ty;
+        grad(A.u, B.u, A.ux, A.uy, B.ux, B.uy, ux, uy);
+        grad(A.v, B.v, A.vx, A.vy, B.vx, B.vy, vx, vy);
+        grad(A.T, B.T, A.Tx, A.Ty, B.Tx, B.Ty, Tx, Ty);
+        if (xface) {
+            const double tau_xx = mu * (kMuDiag * ux - kMuOff * vy), tau_xy = mu * (uy + vx);
+            return {0.0, tau_xx, tau_xy, u_f * tau_xx + v_f * tau_xy + k_cond * Tx, 0.0};
+        }
+        const double tau_yy = mu * (kMuDiag * vy - kMuOff * ux), tau_yx = mu * (uy + vx);
+        return {0.0, tau_yx, tau_yy, u_f * tau_yx + v_f * tau_yy + k_cond * Ty, 0.0};
+    };
+    // every face of a band cell: a band-band face once (from the cell on its left / bottom), a face shared with an ordinary cell with
+    // the sweep's flux (which the ordinary cell received); each flux enters with + on the left / bottom cell, - on the other
+    for (int k = 0; k < nb; ++k) {
+        const int c = cut_band_[k].cell, i = c % nx, j = c / nx;
+        const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
+        const int ns4[4] = {c - 1, c + 1, c - nx, c + nx};
+        for (int s = 0; s < 4; ++s) {
+            const int f = fs[s], n = ns4[s];
+            if (!(g.beta[f] > 0.0)) continue;
+            const bool xface = s < 2, upper = s == 1 || s == 3;   // upper: the cell is on the left / bottom of the face
+            const int kn = cut_band_of_[n];
+            const double sign = upper ? 1.0 : -1.0;
+            if (kn < 0) {
+                const State F = upper ? sweep_flux(c, n, xface) : sweep_flux(n, c, xface);
+                for (int q = 0; q < kNVar; ++q) cut_Rv_[k][q] += sign * F[q];
+                continue;
+            }
+            if (!upper) continue;   // computed from the other cell
+            double x, y;
+            if (xface) {
+                x = m.x0 + (i + 1) * dx;
+                y = m.y0 + (j + g.face_mid[f]) * dy;
+            } else {
+                x = m.x0 + (i + g.face_mid[f]) * dx;
+                y = m.y0 + (j + 1) * dy;
+            }
+            const State F = band_flux(k, kn, xface, x, y);
+            const double len = g.beta[f] * (xface ? dy : dx);
+            for (int q = 0; q < kNVar; ++q) {
+                cut_Rv_[k][q] += F[q] * len;
+                cut_Rv_[kn][q] -= F[q] * len;
+            }
+        }
+    }
+    // the wall of each cut cell: the stress of its no-slip fit on the wall vector (out of the fluid); a static adiabatic wall does no
+    // work and conducts no heat, so the energy is untouched. The force of the fluid on the body is minus it.
+    double fx = 0.0, fy = 0.0, mz = 0.0, S = 0.0;
+    const double L = step_length_2d(dx, dy), inv_h2 = inv_h2_2d(dx, dy);
+    for (size_t kc = 0; kc < g.cut.size(); ++kc) {
+        const int c = g.cut[kc], k = cut_band_of_[c];
+        const Fit F = fit(k);
+        const double wx = g.wall_vec[kc][0], wy = g.wall_vec[kc][1];
+        const double tau_xx = mu * (kMuDiag * F.ux - kMuOff * F.vy), tau_yy = mu * (kMuDiag * F.vy - kMuOff * F.ux), tau_xy = mu * (F.uy + F.vx);
+        const double tx = tau_xx * wx + tau_xy * wy, ty = tau_xy * wx + tau_yy * wy;
+        cut_Rv_[k][1] += tx;
+        cut_Rv_[k][2] += ty;
+        fx -= tx;
+        fy -= ty;
+        mz -= (g.wall_mid[kc][0] - p.ibm_cx) * ty - (g.wall_mid[kc][1] - p.ibm_cy) * tx;
+        // the time step: a cut cell that is not merged has a smaller area, its viscous eigenvalue grows as 1 / alpha
+        if (g.root[c] == c && g.alpha[c] < 1.0) {
+            const State& W = cut_W_[k];
+            const double s = viscous_speed_bound(std::max(std::abs(W[1]), std::abs(W[2])), fluid.sound_speed(W[3], W[0]), L, inv_h2,
+                                                 viscous_nu_eff(mu, k_cond, fluid.gamma, W[0]));
+            S = std::max(S, s / g.alpha[c]);
+        }
+    }
+    for (int k = 0; k < nb; ++k) {
+        const int c = cut_band_[k].cell;
+        const double vol = g.alpha[c] * area;
+        for (int q = 0; q < kNVar; ++q) R[c][q] = cut_Rpre_[k][q] + cut_Rv_[k][q] / vol;
+    }
+    cut_loads_[0] += fx;
+    cut_loads_[1] += fy;
+    cut_loads_[2] += mz;
+    return S;
 }
 
 double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib,

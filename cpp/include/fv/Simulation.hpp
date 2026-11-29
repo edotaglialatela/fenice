@@ -193,11 +193,15 @@ public:
         int nw = 0;
         double wnx[9] = {}, wny[9] = {}, wdx[9] = {}, wdy[9] = {}, wv[9] = {}, wk[9] = {};
         double invs[3] = {0.0, 0.0, 0.0};   // density and pressure: the neighbours plus one normal-gradient row per wall
-        double invv[16] = {};               // velocity (du/dx, du/dy, dv/dx, dv/dy): the neighbours plus u.n = 0 at each wall midpoint
+        // velocity (du/dx, du/dy, dv/dx, dv/dy): the neighbours plus u.n = 0 at each wall midpoint (slip), or u = 0 and v = 0 there
+        // (no-slip, use_viscous)
+        double invv[16] = {};
     };
     std::vector<CutBandCell> cut_band_;
     std::vector<int> cut_band_of_;   // cell -> band index, -1 outside
-    std::vector<State> cut_W_, cut_gx_, cut_gy_;
+    // per band cell: the primitive state, its limited gradient (the convective face states) and its unlimited one (the viscous fluxes)
+    std::vector<State> cut_W_, cut_gx_, cut_gy_, cut_ugx_, cut_ugy_;
+    std::vector<State> cut_Rpre_, cut_Rv_;   // the viscous pass: the band's residual before the viscous term, and its viscous fluxes
     bool cut_grad_ = false;
     int cut_fallback_ = 0;   // band cells whose fluid neighbours do not span the plane: they keep the ghost-value stencil
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
@@ -293,7 +297,13 @@ private:
     // ibm_wall = "cut": the band of the reconstruction (setup), and the face states of every face of a band cell from the band gradients at
     // the face's wetted midpoint (after the regular reconstruction, before the Riemann solves).
     void cut_band_setup();
+    // the band fit (state and unlimited gradient of every band cell), then its limited copy and the face states (reconstruction only)
+    void cut_fit(const Mesh& m, const Field& U);
     void cut_reconstruct(const Mesh& m, const Field& U);
+    // use_viscous: the viscous residual of every band cell rebuilt from its wetted faces and the wall shear (after the viscous sweep; the
+    // band's residual before it is in cut_Rpre_); the faces it shares with ordinary cells keep the sweep's own formula, so both sides get
+    // the same flux. Adds the wall shear to cut_loads_; returns the time-step speed of the cut cells.
+    double cut_viscous(const Mesh& m, const Field& U, Field& R);
     void cut_merge_states(Field& U) const;
     std::vector<State> Usaved_;   // states of the body cells while the ghost-wall forcing is applied in place
     struct InPlaceForcing;
