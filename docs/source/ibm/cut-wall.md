@@ -1,0 +1,96 @@
+---
+title: The cut-cell wall
+nav: The cut-cell wall
+section: Immersed boundary
+order: 15
+---
+
+> **In short.** `ibm_wall = cut` replaces the [ghost-cell wall](wall.html) by a conservative one. The cells the surface crosses keep their fluid part:
+> a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
+> pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff. For now it is
+> 2-D, a static body, a uniform mesh and one process; the ghost-cell wall stays the default.
+
+## Geometry
+
+The body polygon (a circle is its regular 256-gon, an airfoil its section) is clipped against every cell square it crosses (`CutCell.hpp`). Per cell $c$ this gives
+the fluid fraction $\alpha_c = |c\cap\Omega_f|/|c|$, the centroid $\mathbf x_c$ of the fluid part and its second moments; per face $f$ the wetted fraction $\beta_f$ and
+the midpoint of the wetted part. The wall vector of a cut cell is defined by closure,
+
+$$\mathbf L_c = -\sum_{f\in\partial c}\beta_f\,A_f\,\mathbf n_f ,$$
+
+the length of the wall times its normal out of the fluid, so that every cut cell closes to one rounding and a uniform gas at rest has a zero residual. The wall
+midpoint is the length-weighted midpoint of the clipped body edges. A polygon edge that lies on a grid line belongs to the fluid side.
+
+* **Small cells** ($\alpha < 1/2$) take the full time step through a weighted state redistribution (below).
+* **Slivers** ($\alpha < 0.05$: a thin film of fluid under a wall that runs nearly along a grid line) are linked to the neighbour across their most wetted face
+  that is not small. The pair is one control volume: one state, one residual (the volume-weighted mean of the two, in which the shared face cancels) and one
+  fit, while the sliver keeps its own faces and its true wall segment.
+
+## Fluxes
+
+The regular flux pass runs on the whole mesh (two-pass path, so the face fluxes are stored); the residual of every cut cell is then rebuilt from its wetted faces
+and its wall:
+
+$$\alpha_c V\,\mathbf R_c = -\sum_{f\in\partial c}\beta_f A_f\,\mathbf F_f - \bigl[0,\ p_w\mathbf L_c,\ 0\bigr]^\top + \bigl[0,\ \boldsymbol\tau_w\mathbf L_c,\ 0\bigr]^\top .$$
+
+**Reconstruction next to the wall.** The cut cells and their neighbours are reconstructed from where their averages sit, the fluid centroids, by least squares over
+the fluid cells of the $3\times3$ block, with the wall in the fit: on a slip wall zero normal velocity at each wall midpoint and the normal momentum balance
+$\partial_n p = \rho\,\kappa\,u_t^2$; on a no-slip wall zero velocity. The slopes are limited (Barth-Jespersen) and the face states taken at the wetted midpoints.
+The ghost cells such a stencil may read inside the body follow the curved-wall rule of `ibm_curvature` on a slip wall.
+
+**Wall pressure.** With $\mathbf W_w$ the state extrapolated from the centroid to the wall midpoint and $p^*$ the star pressure of the reflective Riemann problem along
+the wall normal,
+
+$$p_w = p(\mathbf W_w) + \varphi\,\bigl(p^* - p(\mathbf W_w)\bigr),$$
+
+where $\varphi$ is the shock-face weight of `shock_blend` applied to the largest relative pressure jump across the cell's wetted faces and across the wall
+itself: the star pressure where a shock reaches the wall, the reconstructed pressure in smooth flow (the acoustic term of $p^*$ turns the small normal velocity
+of a smooth flow at the wall into entropy). `shock_blend = 0` uses the star pressure everywhere.
+
+**Viscous fluxes (`use_viscous`).** The velocity next to a no-slip wall is fitted by a quadratic that keeps every cell's average (the neighbours' averages, with their
+second moments, as equations; zero velocity at the wall midpoints of the block), with $\mathbf u = 0$ imposed exactly at the midpoint of the control volume's own wall;
+density and pressure keep zero normal gradients (adiabatic wall). On a face between two such cells the viscous flux is taken at the wetted midpoint, with the
+mean of the two fits' gradients corrected along the line between the two centroids; on a face shared with an ordinary cell it is the flux of the regular viscous
+sweep, bit for bit, so both cells receive the same flux. The wall shear $\boldsymbol\tau_w$ is the stress of the fit at the wall midpoint; a static adiabatic wall
+does no work and conducts no heat, so the energy is untouched.
+
+**Small cells.** Every Runge-Kutta stage's forward-Euler part $\hat{\mathbf U} = \mathbf U + \Delta t\,\mathbf R$ is redistributed before the stage's combination
+(weighted state redistribution after Berger and Giuliani). A small cell's neighbourhood is itself and the neighbours toward the fluid along its wall normal (the
+nearer direction first, then the other and the diagonal, a $2\times2$ block; the $3\times3$ block where those do not reach half a cell). The cell keeps a weight
+$\alpha_i$ in its own neighbourhood, the others enter with $\beta_i = \min\bigl(1,\ (V_t - V_i)/\sum_r V_r/N_r\bigr)$, $V_t$ half a cell and $N_r$ the number of
+neighbourhoods cell $r$ belongs to. Each neighbourhood gets its weighted average and a limited least-squares slope about its weighted centroid, and every cell is
+set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times each other one's, at its own centroid. The update is conservative to roundoff, keeps
+uniform and linear states, and lets the small cells take the time step of a whole cell.
+
+## Time step and loads
+
+The time step is that of the regular cells, except that a cut cell between half and a whole cell (not redistributed) counts its convective and viscous speeds with
+$1/\alpha$. The force and moment on the body are the sums of the wall terms, $\mathbf F_f = \sum_c (p_w\mathbf L_c - \boldsymbol\tau_w\mathbf L_c)$, the monitor's
+loads; on the Re = 40 cylinder they agree with a control-volume momentum balance of the field to $10^{-3}$.
+
+## What is supported
+
+2-D, a static cylinder or polygon body, uniform mesh, serial or OpenMP, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
+`use_viscous` the body must stay three cells away from the domain sides. Not available (the run stops with a message): MPI, 3-D, AMR, moving or flow-driven
+bodies, MUSCL-Hancock, `positivity_fallback`, and `ibm_curvature` itself (the curved-wall ghost values are always on).
+
+<details markdown="1">
+<summary>Evidence for the cut-cell wall</summary>
+
+| check | cut-cell wall | ghost-cell wall |
+|---|---|---|
+| closed $2\times2$ box, slip walls, cylinder, $t = 4$ (the box of the [ghost-wall properties](wall.html)) | mass $1.5\times10^{-13}$, energy $1.8\times10^{-12}$ at $320^2$ (roundoff, as without a body); a gas at rest stays exactly at rest | mass +0.36 % at $320^2$, first order in $h$ |
+| the same box, viscous ($\mu = 2\times10^{-3}$), no-slip walls | mass and energy at the roundoff of the box without a body | — |
+| Mach 2 wedge, exact oblique shock (`verification/ibm_wedge.py`), pressure error at 50, 100, 200 cells per unit | 6.2e-4, 1.3e-4, 5.2e-5 (order 1.3 at the finest pair: the wedge's nose) | 2.3e-2, 7.7e-4, 6.3e-5 |
+| Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 | 2.5e-3, 1.3e-3 (with `ibm_curvature` 1.8e-3, 7.6e-4) |
+| Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ | Mach 10 with WENO5-Z diverges |
+| Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_ghost.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908 | 1.896, 1.884 |
+
+On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
+0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
+
+</details>
+
+---
+
+*Declarations: `fv/CutCell.hpp` (the geometry), [`fv/Simulation.hpp`]({{root}}api/Simulation.html) (the wall's passes).*
