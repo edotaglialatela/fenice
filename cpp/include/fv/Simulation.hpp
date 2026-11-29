@@ -47,6 +47,8 @@ struct StripHalos {
 };
 
 // Owns every solver object of a run and drives the time loop (serial, AMR or MPI).
+struct Band3;   // a band cell of the 3-D cut-cell wall (SimulationCut3.cpp)
+
 class Simulation {
 public:
     // Build mesh, EOS, BCs, schemes and optional physics from `params`.
@@ -256,6 +258,31 @@ public:
         std::function<void(const Field&, std::vector<State>&)> fetch_zone, fetch_links;
         std::vector<int> zone_remote, link_remote;   // the global cells they return
     };
+    // ibm_wall = "cut" on a 3-D mesh (SimulationCut3.cpp): the geometry, the zone and every table of the wall, stored per zone cell (no
+    // whole-mesh arrays besides the body's one byte per cell); the operations are those of the 2-D wall with a 3 x 3 x 3 block.
+    struct Cut3;
+    std::shared_ptr<Cut3> cut3_;
+    bool cut_on() const { return cut_ || cut3_; }
+    void cut3_setup(bool verbose);
+    void cut3_load_zone(const Field& U);               // the zone's states (as cut_load_zone)
+    void cut3_reconstruct(const BoundaryManager& bm);                           // the band fit and the face states of the band's faces
+    void cut3_fit();
+    State cut3_value(int kb, const double* off) const;   // band cell kb's limited value at offset `off` from its position
+    State cut3_neighbour(const Band3& b, int e) const;
+    void cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S);   // the cut cells' balances, the wall pressures, the loads
+    void cut3_keep_residuals(const Field& R);          // use_viscous: the band's residual before the viscous term
+    // use_viscous: the faces the viscous sweep leaves out (per axis and row of faces of the strip / mesh: the faces between two band cells,
+    // closed faces), and the band's viscous residual from the sweep's own part `Rv` (the other faces), the fits' fluxes and the wall shear
+    const std::array<std::vector<std::vector<int>>, 3>* cut3_viscous_skip(const Mesh& m);
+    double cut3_viscous(const Field& Rv, Field& R);
+    Field& cut3_sweep_field();   // use_viscous: the field the sweep writes its residual to
+    void cut3_link_residuals(Field& R) const;
+    void cut3_post_stage(Field& U);
+    void cut3_link_states(Field& U) const;             // a fresh start (whole mesh): a linked sliver's control volume one state
+    std::array<double, 3> cut3_inventory(const Field& U, const CutStrip* strip) const;   // the fluid-fraction weighted monitor sums
+    const CutStrip* cut_monitor_strip_ = nullptr;      // MPI: the strip of the monitor's fields (run_mpi)
+    const std::vector<int>& cut3_zone() const;          // the zone's cells and the link groups (global cells), for run_mpi
+    const std::vector<std::vector<int>>& cut3_groups() const;
     const CutStrip* cut_strip_ = nullptr;   // set while run_mpi's residual or stage hook runs; null: serial (strip = whole mesh)
     std::vector<double> cut_local_alpha_;   // MPI: the strip's fluid fractions (the monitor's inventory)
     std::vector<State> cut_remote_;

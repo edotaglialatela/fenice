@@ -483,7 +483,7 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
 // G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
 // face averages of the cell-centre gradients otherwise (the "cross" terms).
 double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, const Field& U_pad, Field& Rv, const CrossGhosts* cg,
-                                         double length, bool accumulate) const {
+                                         double length, bool accumulate, const std::array<std::vector<std::vector<int>>, 3>* skip) const {
     constexpr double MU_DIAG = 4.0 / 3.0;
     constexpr double MU_OFF = 2.0 / 3.0;
     const int nx = m.nx, ny = m.ny, nz = m.nz, n = nx * ny * nz;
@@ -704,6 +704,12 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
 #endif
             for (int i = 0; i < v0; ++i) face(i);
             for (int i = v0 + vn; i < ni; ++i) face(i);
+        }
+        if (skip) {   // the faces left out
+            const size_t row = static_cast<size_t>(d == 1 ? k * (ny + 1) + j : k * ny + j);
+            const std::vector<std::vector<int>>& rows = (*skip)[static_cast<size_t>(d)];
+            if (row < rows.size())
+                for (const int i : rows[row]) out[i] = State{};
         }
     };
 

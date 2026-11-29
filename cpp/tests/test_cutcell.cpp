@@ -400,3 +400,86 @@ TEST(cutcell_viscous_wall_conserves_mass_and_energy) {
         CHECK(std::abs(se) < 1e-13 * ae);
     }
 }
+
+TEST(cutcell3d_extruded_geometry_closes_and_repeats_the_layer) {
+    // the 3-D geometry of a body extruded along z: every layer repeats the 2-D cut cells (fluid fraction, apertures, centroid), the z faces
+    // of a cut cell are wetted like its fluid fraction, and each cut cell closes (sum of beta A n + wall vector = 0) to roundoff
+    const Mesh m = generate_cartesian_mesh_3d(4.0, 2.0, 0.6, 200, 100, 3);
+    const Mesh layer = generate_cartesian_mesh(4.0, 2.0, 200, 100);
+    const CutGeometry g2 = build_cut_geometry(layer, circle_polygon(1.0, 1.0, 0.1));
+    const CutGeometry3 g = extrude_cut_geometry(m, g2);
+    CHECK(g.cut.size() == 3 * g2.cut.size());
+    double worst = 0.0;
+    for (const double d : cut_closure_defects3(m, g)) worst = std::max(worst, d / (m.dx * m.dz));
+    bool repeats = true;
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        const size_t q = k % g2.cut.size();
+        const int c2 = g2.cut[q];
+        repeats = repeats && g.cut[k] % (200 * 100) == c2 && g.alpha[k] == g2.alpha[static_cast<size_t>(c2)] && g.beta[k][4] == g.alpha[k] &&
+                  g.beta[k][5] == g.alpha[k] && g.centroid[k][0] == g2.centroid[q][0] && g.wall_vec[k][2] == 0.0;
+    }
+    std::printf("    %zu cut cells in 3 layers, worst closure defect %.1e of a face area\n", g.cut.size(), worst);
+    CHECK(repeats);
+    CHECK(worst < 1e-13);
+}
+
+TEST(cutcell3d_wall_keeps_a_gas_at_rest) {
+    // the 3-D wall (an extruded cylinder or airfoil): a uniform gas at rest has a zero residual round the body, slip and no-slip
+    for (const char* visc : {"false", "true"})
+    for (const char* shape : {"Cylinder", "NACA 0012"}) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"use_viscous", visc}, {"ibm_wall", "cut"}, {"ibm_shape", shape}, {"ibm_chord", "0.6"},
+                                                       {"ibm_aoa", "7"}, {"nx", "160"}, {"ny", "80"}, {"nz", "3"}, {"Lz", "0.075"},
+                                                       {"use_mpi", "false"}, {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+                false);
+        Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0})), R;
+        s.residual(U, R);
+        const Mesh& m = s.mesh;
+        double worst = 0.0;
+        int near = 0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int r = c % (m.nx * m.ny);
+            const double xc = m.xc(r % m.nx), yc = m.yc(r / m.nx);
+            if (std::abs(xc - 1.0) > 0.45 || std::abs(yc - 1.0) > 0.3) continue;
+            ++near;
+            for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(R[c][q]));
+        }
+        std::printf("    %s%s (3-D): %d cells round the body, worst residual at rest %.3e\n", shape, visc[0] == 't' ? " (no-slip)" : "", near, worst);
+        CHECK(near > 300);
+        CHECK(worst < 1e-10);
+    }
+}
+
+TEST(cutcell3d_extruded_flow_stays_uniform_along_z) {
+    // an extruded body in a flow that does not vary along z (periodic z, cubic cells): the residual and a stage's redistribution are the
+    // same in every layer bit for bit and give no z momentum (the fits sum the -dz / +dz images of an offset together, the periodic seam's
+    // faces take the fits' states and fluxes like the others)
+    for (const char* visc : {"false", "true"})
+    for (const char* recon : {"muscl", "none"}) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"use_viscous", visc}, {"ibm_wall", "cut"}, {"nx", "100"}, {"ny", "50"}, {"nz", "4"},
+                                                       {"Lz", "0.16"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"use_mpi", "false"},
+                                                       {"reconstruction", recon}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+                false);
+        const Mesh& m = s.mesh;
+        const int nxy = m.nx * m.ny;
+        Field U(static_cast<size_t>(m.num_cells())), R;
+        for (int c = 0; c < m.num_cells(); ++c) {   // a smooth 2-D state, the same in every layer
+            const int r = c % nxy;
+            const double x = m.xc(r % m.nx), y = m.yc(r / m.nx);
+            U[static_cast<size_t>(c)] = s.fluid.prim_to_cons({1.0 + 0.1 * std::sin(3.0 * x) * std::cos(2.0 * y), 0.4 + 0.1 * std::cos(5.0 * y),
+                                                              0.05 * std::sin(4.0 * x + y), 100.0 + 2.0 * std::cos(x - 2.0 * y), 0.0});
+        }
+        s.residual(U, R);
+        Field Us = U;
+        s.scheme->post_stage(Us);
+        bool same = true;
+        double wmax = 0.0;
+        for (int c = nxy; c < m.num_cells(); ++c)
+            same = same && R[static_cast<size_t>(c)] == R[static_cast<size_t>(c % nxy)] && Us[static_cast<size_t>(c)] == Us[static_cast<size_t>(c % nxy)];
+        for (int c = 0; c < m.num_cells(); ++c) wmax = std::max({wmax, std::abs(R[static_cast<size_t>(c)][4]), std::abs(Us[static_cast<size_t>(c)][4])});
+        std::printf("    %s, %s: layers equal %s, largest z momentum %.1e\n", visc[0] == 't' ? "no-slip" : "slip", recon, same ? "yes" : "no", wmax);
+        CHECK(same);
+        CHECK(wmax == 0.0);
+    }
+}

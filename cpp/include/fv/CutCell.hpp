@@ -21,6 +21,10 @@ constexpr double kCutMinFraction = 1e-9;
 // A cut cell with less fluid than this fraction is a sliver (under a wall that runs nearly along a grid line): it is linked to its
 // partner (root) as one control volume, one state and one fit, its own faces and wall kept; fixed.
 constexpr double kCutLinkFraction = 0.05;
+// The band fit with the wall (fixed constants): a wall row's weight is 1 / max(d, kCutWallMinDistance h)^2; a block whose fluid neighbours
+// do not span the space (relative determinant below kCutWellPosed) keeps the ghost-value stencil; the curvature balance fades out from
+// |u_n| = kCutCurvAlpha |u_t|; a quadratic velocity fit whose pivots fall below kCutQuadWellPosed of the largest keeps the linear one.
+constexpr double kCutWallMinDistance = 0.5, kCutWellPosed = 1e-3, kCutCurvAlpha = 0.2, kCutQuadWellPosed = 1e-8;
 
 // The cut-cell geometry of one body on one uniform 2-D mesh.
 struct CutGeometry {
@@ -70,5 +74,36 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body);
 // Per cut cell (order of g.cut): the closure defect |sum over the faces of beta L n + v| for v = wall_vec (one rounding by construction)
 // or, with `edges`, v = wall_vec_edges (the consistency of the face apertures with the clipped edges); unit-test helpers.
 std::vector<double> cut_closure_defects(const Mesh& m, const CutGeometry& g, bool edges = false);
+
+// Cut-cell geometry of a body on a uniform 3-D mesh, stored per cut cell only (the whole-mesh part is one byte per cell). A cut cell has
+// fluid and at least one face that is not wholly open; every other cell is a whole fluid cell or a cell of the body (`solid`). The six
+// faces of a cell are numbered x-, x+, y-, y+, z-, z+. As in 2-D the wall vector closes each cut cell: the sum over its faces of aperture
+// x area x outward normal plus the wall vector is zero to one rounding.
+struct CutGeometry3 {
+    std::vector<char> solid;                        // per cell of the mesh: 1 for a cell of the body (no fluid)
+    std::vector<int> cut;                           // the cut cells, ascending
+    // per cut cell (order of `cut`):
+    std::vector<double> alpha;                      // fluid fraction
+    std::vector<std::array<double, 6>> beta;        // wetted fraction of each face
+    std::vector<std::array<double, 12>> face_mid;   // centroid of each face's wetted part: fractions of the face along its two other axes (ascending)
+    std::vector<std::array<double, 3>> wall_vec;    // area x unit normal out of the fluid (into the body)
+    std::vector<double> wall_area;                  // area of the wall inside the cell
+    std::vector<std::array<double, 3>> wall_mid;    // area-weighted centroid of that wall
+    std::vector<std::array<double, 3>> centroid;    // centroid of the fluid part
+    std::vector<std::array<double, 6>> moment;      // second moments of the fluid part about the centroid per unit volume: xx, xy, xz, yy, yz, zz
+    std::vector<int> root;                          // the cell a sliver is linked to / a small cell's root (the cell itself otherwise)
+    // Position of cell c in `cut`, or -1.
+    int cut_index(int c) const;
+    // Fluid fraction of any cell, and the aperture of side s (0..5) of any cell of `m`.
+    double alpha_of(int c) const;
+    double face_beta(const Mesh& m, int c, int s) const;
+};
+
+// The geometry of a 2-D body extruded along z through every layer of the 3-D mesh `m` (its layers are the 2-D mesh of `layer`, built on
+// the same nx, ny, spacing and origin): every layer repeats the 2-D cut cells, the z faces of a cut cell are wetted like its fluid fraction.
+CutGeometry3 extrude_cut_geometry(const Mesh& m, const CutGeometry& layer);
+
+// Per cut cell (order of g.cut): |sum over the faces of beta A n + wall_vec| (unit-test helper).
+std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);
 
 }  // namespace fv

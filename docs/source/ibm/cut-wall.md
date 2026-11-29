@@ -8,7 +8,7 @@ order: 15
 > **In short.** `ibm_wall = cut` replaces the [ghost-cell wall](wall.html) by a conservative one. The cells the surface crosses keep their fluid part:
 > a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
 > pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff. For now it is
-> 2-D, a static body and a uniform mesh (serial, OpenMP or MPI); the ghost-cell wall stays the default.
+> a static body on a uniform mesh, in 2-D or extruded along z in 3-D (serial, OpenMP or MPI); the ghost-cell wall stays the default.
 
 ## Geometry
 
@@ -36,7 +36,7 @@ $$\alpha_c V\,\mathbf R_c = -\sum_{f\in\partial c}\beta_f A_f\,\mathbf F_f - \bi
 **Reconstruction next to the wall.** The cut cells and their neighbours are reconstructed from where their averages sit, the fluid centroids, by least squares over
 the fluid cells of the $3\times3$ block, with the wall in the fit: on a slip wall zero normal velocity at each wall midpoint and the normal momentum balance
 $\partial_n p = \rho\,\kappa\,u_t^2$; on a no-slip wall zero velocity. The slopes are limited (Barth-Jespersen) and the face states taken at the wetted midpoints.
-The ghost cells such a stencil may read inside the body follow the curved-wall rule of `ibm_curvature` on a slip wall.
+The ghost cells such a stencil may read inside the body follow the curved-wall rule of `ibm_curvature` on a slip wall (in 2-D; in 3-D the plain ghost rule).
 
 **Wall pressure.** With $\mathbf W_w$ the state extrapolated from the centroid to the wall midpoint and $p^*$ the star pressure of the reflective Riemann problem along
 the wall normal,
@@ -70,14 +70,23 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-2-D, a static cylinder or polygon body, uniform mesh, serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
-`use_viscous` the body must stay three cells away from the domain sides. Not available (the run stops with a message): 3-D, AMR, moving or flow-driven
+A static cylinder or polygon body on a uniform mesh, in 2-D or extruded along z in 3-D, serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
+`use_viscous` the body must stay three cells away from the x and y sides. Not available (the run stops with a message): the sphere, AMR, moving or flow-driven
 bodies, MUSCL-Hancock, `positivity_fallback`, and `ibm_curvature` itself (the curved-wall ghost values are always on).
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
 and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
 redistribution and links of the whole wall in the serial order, and writes only its own cells and faces. The states and the loads are those of
 the serial run bit for bit, for any number of ranks (`features/ibm_ghost.py --check`).
+
+In 3-D every layer of an extruded body repeats the 2-D cut cells (the z faces of a cut cell are wetted like its fluid fraction) and the
+operations are those of the 2-D wall with the $3	imes3	imes3$ block: the band fit over the 26 neighbours with the wall rows of the block's
+cut cells, the quadratic no-slip velocity fit with nine unknowns, the neighbourhoods of the small cells along the wall normal. Beyond a z side
+of the domain a stencil sees the periodic image of a cell, or its mirror image (on a wall with the z velocity reversed), as the solver's own
+ghost layers do; offsets are kept as whole cells plus the offset inside a cell, and the two images of an offset across a layer are added
+together first, so that in a flow that does not vary along z every layer does the same arithmetic: with periodic z the layers stay equal bit
+for bit and w stays exactly zero. The faces of the band on a z side take the fits' states too (with periodic z also the twin face across the
+seam). The viscous sweep leaves out the faces between two band cells and the closed faces; the wall computes them from its fits.
 
 <details markdown="1">
 <summary>Evidence for the cut-cell wall</summary>

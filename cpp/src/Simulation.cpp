@@ -269,6 +269,10 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             // so the ghost fill (the values the reconstruction stencils read inside the body) and the solid reset never touch them
             if (parse_time_scheme(p.time_scheme) == TimeSchemeType::MusclHancock)
                 throw std::invalid_argument("ibm_wall = cut is not available with MUSCL-Hancock (for now): time_scheme = SSP Runge-Kutta 2");
+            if (mesh.is3d()) {   // the 3-D wall (SimulationCut3.cpp): its own tables, the same operations
+                cut3_setup(verbose);
+                scheme->post_stage = [this](Field& Us) { cut3_post_stage(Us); };
+            } else {
             cut_ = std::make_unique<CutGeometry>(build_cut_geometry(mesh, ibm->boundary_polygon()));
             std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
             for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
@@ -286,10 +290,11 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                             cut_band_.size(), cut_fallback_);
             if (verbose && p.use_viscous)
                 std::printf("[IBM] Cut-cell wall: no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut_linear_);
+            }
         }
         // the cut-cell wall always fills its ghost cells (the values its reconstruction reads inside the body) with the curved-wall rule:
         // with a zero normal pressure gradient the band gradients are biased at every curved wall (supersonic vortex: order 1.6 -> 2)
-        ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature || p.ibm_cut());
+        ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature || (p.ibm_cut() && !mesh.is3d()));
         if (verbose)
             std::printf("[IBM] Ghost-cell wall (%s): %d ghost cells, loads on the true surface\n", p.use_viscous ? "no-slip" : "slip",
                         ibm->ghost_count());
@@ -645,6 +650,7 @@ void Simulation::initialize_field() {
     // A fresh start (also resume without a checkpoint) is forced; a restored state already is
     if (p.use_ibm && start_step == 0 && !cells) ibm->apply_forcing(U, fluid);
     if (cut_ && start_step == 0) cut_link_states(U);   // a linked sliver starts from its control volume's average
+    if (cut3_ && start_step == 0) cut3_link_states(U);
     if (!cells) return;
 
     if (p.use_hot_start) {
@@ -1098,7 +1104,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
 // 1 / d^2, d the distance from the centroid to the wall midpoint but at least kCutWallMinDistance cells (a wall through the centroid
 // must not swamp the neighbours); a block whose fluid neighbours do not span the plane (relative determinant below kCutWellPosed)
 // keeps the ghost-value stencil; the curvature balance is weighted as in the curved-wall ghost rule (0 from |u_n| = kCutCurvAlpha |u_t|).
-static const double kCutWallMinDistance = 0.5, kCutWellPosed = 1e-3, kCutCurvAlpha = 0.2;
+// (The constants are in CutCell.hpp.)
 
 // Inverse of the symmetric positive 4 x 4 matrix M (row major) by Gauss-Jordan with partial pivoting; false if it is singular.
 static bool invert4(const double* M, double* out) {
@@ -1129,7 +1135,6 @@ static bool invert4(const double* M, double* out) {
 
 // The quadratic velocity fit of a band cell (use_viscous) is well posed when every pivot of its system (unknowns scaled by the cell size)
 // is at least this fraction of the largest one; otherwise the cell keeps the linear fit (a fixed constant, not a parameter).
-static const double kCutQuadWellPosed = 1e-8;
 
 // Inverse of the n x n matrix M (row major, n <= 6) by Gauss-Jordan with partial pivoting; false if a pivot is below `rel` times the
 // largest one (singular or ill-posed).
@@ -1742,20 +1747,26 @@ void Simulation::cut_link_residuals(Field& R) const {
 int Simulation::cut_lcell(int c) const {
     if (!cut_strip_) return c;
     const CutStrip& st = *cut_strip_;
-    const int i = c % mesh.nx - st.i0, j = c / mesh.nx - st.j0;
-    return i >= 0 && i < st.nxl && j >= 0 && j < st.nyl ? j * st.nxl + i : -1;
+    const int nx = mesh.nx, nxy = nx * mesh.ny, k = c / nxy, r = c % nxy, i = r % nx - st.i0, j = r / nx - st.j0;
+    return i >= 0 && i < st.nxl && j >= 0 && j < st.nyl ? (k * st.nyl + j) * st.nxl + i : -1;
 }
 
 int Simulation::cut_lface(int f) const {
     if (!cut_strip_) return f;
     const CutStrip& st = *cut_strip_;
-    const int nx = mesh.nx, nxf = mesh.num_xfaces();
-    if (f < nxf) {   // x-face (i, j): the strip holds columns i0 .. i0 + nxl (both of its sides) of its rows
-        const int i = f % (nx + 1) - st.i0, j = f / (nx + 1) - st.j0;
-        return i >= 0 && i <= st.nxl && j >= 0 && j < st.nyl ? j * (st.nxl + 1) + i : -1;
+    const int nx = mesh.nx, ny = mesh.ny, nz = mesh.nz, nxl = st.nxl, nyl = st.nyl;
+    const int nxf = (nx + 1) * ny * nz, nyf = nx * (ny + 1) * nz;
+    const int nxf_l = (nxl + 1) * nyl * nz, nyf_l = nxl * (nyl + 1) * nz;
+    if (f < nxf) {   // x-face (i, j, k): the strip holds columns i0 .. i0 + nxl (both of its sides) of its rows
+        const int k = f / ((nx + 1) * ny), r = f % ((nx + 1) * ny), i = r % (nx + 1) - st.i0, j = r / (nx + 1) - st.j0;
+        return i >= 0 && i <= nxl && j >= 0 && j < nyl ? (k * nyl + j) * (nxl + 1) + i : -1;
     }
-    const int r = f - nxf, i = r % nx - st.i0, j = r / nx - st.j0;   // y-face (i, j): rows j0 .. j0 + nyl
-    return i >= 0 && i < st.nxl && j >= 0 && j <= st.nyl ? (st.nxl + 1) * st.nyl + j * st.nxl + i : -1;
+    if (f < nxf + nyf) {   // y-face: rows j0 .. j0 + nyl
+        const int r = f - nxf, k = r / (nx * (ny + 1)), q = r % (nx * (ny + 1)), i = q % nx - st.i0, j = q / nx - st.j0;
+        return i >= 0 && i < nxl && j >= 0 && j <= nyl ? nxf_l + (k * (nyl + 1) + j) * nxl + i : -1;
+    }
+    const int r = f - nxf - nyf, k = r / (nx * ny), q = r % (nx * ny), i = q % nx - st.i0, j = q / nx - st.j0;   // z-face (z never split)
+    return i >= 0 && i < nxl && j >= 0 && j < nyl ? nxf_l + nyf_l + (k * nyl + j) * nxl + i : -1;
 }
 
 void Simulation::cut_zone_setup() {
@@ -2268,6 +2279,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         guard.set(ib, const_cast<Field*>(&U_in), &Usaved_);
     }
     const Field& Uv = *Uc;
+    if (cut3_) cut3_load_zone(Uv);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     constexpr int D = kHaloDepth;
 
@@ -2444,6 +2456,15 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
             ProfileScope profile(Section::PadCornerFix);
             bm.fix_padded_corners(Upad_, halos ? (halos->dir == 'x' ? 0 : 1) : -1, halos && halos->lo, halos && halos->hi);
         }
+        if (cut3_) {   // the cut-cell wall: the sweep without the band's own faces, into its own field, added here (the same bits as accumulating)
+            Field& Rs = cut3_sweep_field();
+            const double sv = ns->viscous_residual_3d(Uv, m, Upad_, Rs, &cg, dt_length, false, cut3_viscous_skip(m));
+            const int nc = nx * ny * nz;
+#pragma omp parallel for schedule(static) if (nc >= kOmpMinWork)
+            for (int c = 0; c < nc; ++c)
+                for (int q = 0; q < kNVar; ++q) Rt[static_cast<size_t>(c)][q] += Rs[static_cast<size_t>(c)][q];
+            return sv;
+        }
         return ns->viscous_residual_3d(Uv, m, Upad_, Rt, &cg, dt_length, true);
     };
     const Field* hsrc = nullptr;
@@ -2454,8 +2475,9 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     }
     double S;
     const bool fourth = mu && p.fourth_flux();
-    const bool fused_hancock = mu && predictor_dt > 0.0 && fused_recon(*mu, fourth, fb_active_);
-    const bool fused_balance = fused_hancock || (mu && predictor_dt == 0.0 && fused_recon(*mu, fourth, fb_active_));
+    // the cut-cell wall reads the stored face fluxes: the two-pass path
+    const bool fused_hancock = mu && predictor_dt > 0.0 && fused_recon(*mu, fourth, fb_active_) && !cut3_;
+    const bool fused_balance = fused_hancock || (mu && predictor_dt == 0.0 && fused_recon(*mu, fourth, fb_active_) && !cut3_);
     bool fused_balance_4 = false;
     if (fused_hancock) {
         // MUSCL-Hancock in one pass over planes: states, predictor, Riemann solves and flux balance (the two-pass path below gives the same bits)
@@ -2481,6 +2503,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         if (mu) {
             ProfileScope ps(Section::Reconstruct);
             mu->reconstruct_3d(UL_, UR_, Uv, m, mh);
+            if (cut3_) cut3_reconstruct(bm);   // the cut band: from where the averages sit
         }
         if (predictor_dt > 0.0) {
             ProfileScope ps(Section::Reconstruct);
@@ -2511,12 +2534,18 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
                     (((0.0 - (fr[q] * Ax - fl[q] * Ax)) - (ft[q] * Ay - fb[q] * Ay)) - (fk[q] * Az - ff[q] * Az)) * inv_vol;
         }
     }
+    if (cut3_) cut3_fluxes(mu, R, S);   // the cells the wall crosses: their wetted faces and the wall
     }
 
     divergence_scope.stop();
     if (ns) {
+        if (cut3_) {   // the band's residual before the viscous term, and its fit (with a reconstruction cut3_reconstruct made it)
+            cut3_keep_residuals(R);
+            if (!mu) cut3_fit();
+        }
         const double s_visc = viscous_into(R);
         S = std::max(S, s_visc);
+        if (cut3_) S = std::max(S, cut3_viscous(cut3_sweep_field(), R));
     }
 
     if (hsrc) {
@@ -2526,6 +2555,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
             for (int q = 0; q < kNVar; ++q) R[c][q] = R[c][q] + (*hsrc)[c][q];
     } else if (!rhs_sources.empty())
         rhs_sources.apply_uniform(m, Uv, R, scheme ? scheme->stage_time : 0.0);
+    if (cut3_) cut3_link_residuals(R);   // a sliver and its master move as one control volume
     return S;
 }
 const Field& Simulation::source_for(const Mesh& m, double stage_time) {

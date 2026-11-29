@@ -413,4 +413,88 @@ std::vector<double> cut_closure_defects(const Mesh& m, const CutGeometry& g, boo
     return out;
 }
 
+int CutGeometry3::cut_index(int c) const {
+    const auto it = std::lower_bound(cut.begin(), cut.end(), c);
+    return (it != cut.end() && *it == c) ? static_cast<int>(it - cut.begin()) : -1;
+}
+
+double CutGeometry3::alpha_of(int c) const {
+    const int k = cut_index(c);
+    return k >= 0 ? alpha[static_cast<size_t>(k)] : (solid[static_cast<size_t>(c)] ? 0.0 : 1.0);
+}
+
+double CutGeometry3::face_beta(const Mesh& m, int c, int s) const {
+    const int k = cut_index(c);
+    if (k >= 0) return beta[static_cast<size_t>(k)][static_cast<size_t>(s)];
+    const int i = c % m.nx, j = (c / m.nx) % m.ny, kk = c / (m.nx * m.ny), d = s / 2, up = s % 2;
+    int idx[3] = {i, j, kk};
+    const int nd[3] = {m.nx, m.ny, m.nz};
+    idx[d] += up ? 1 : -1;
+    const bool own_solid = solid[static_cast<size_t>(c)] != 0;
+    if (idx[d] < 0 || idx[d] >= nd[d]) return own_solid ? 0.0 : 1.0;   // a side of the domain
+    const int n = m.cell(idx[0], idx[1], idx[2]);
+    const int kn = cut_index(n);
+    if (kn >= 0) return beta[static_cast<size_t>(kn)][static_cast<size_t>(s ^ 1)];
+    return own_solid || solid[static_cast<size_t>(n)] ? 0.0 : 1.0;
+}
+
+CutGeometry3 extrude_cut_geometry(const Mesh& m, const CutGeometry& layer) {
+    if (!m.is3d()) throw std::invalid_argument("extrude_cut_geometry: 3-D meshes only");
+    const int nx = m.nx, ny = m.ny, nz = m.nz, nxy = nx * ny;
+    if (static_cast<int>(layer.alpha.size()) != nxy) throw std::invalid_argument("extrude_cut_geometry: the layer is not the mesh's");
+    const Mesh l2 = generate_cartesian_mesh(m.Lx, m.Ly, nx, ny, m.x0, m.y0);
+    CutGeometry3 g;
+    g.solid.assign(static_cast<size_t>(m.num_cells()), 0);
+    for (int k = 0; k < nz; ++k)
+        for (int c2 = 0; c2 < nxy; ++c2) g.solid[static_cast<size_t>(k * nxy + c2)] = layer.alpha[static_cast<size_t>(c2)] == 0.0 ? 1 : 0;
+    const size_t n2 = layer.cut.size(), n3 = n2 * static_cast<size_t>(nz);
+    g.cut.resize(n3);
+    g.alpha.resize(n3);
+    g.beta.resize(n3);
+    g.face_mid.resize(n3);
+    g.wall_vec.resize(n3);
+    g.wall_area.resize(n3);
+    g.wall_mid.resize(n3);
+    g.centroid.resize(n3);
+    g.moment.resize(n3);
+    g.root.resize(n3);
+    const double dx = m.dx, dy = m.dy, dz = m.dz;
+    for (int k = 0; k < nz; ++k) {
+        const double zc = m.z0 + (k + 0.5) * dz;
+        for (size_t q = 0; q < n2; ++q) {
+            const int c2 = layer.cut[q], i = c2 % nx, j = c2 / nx;
+            const size_t t = static_cast<size_t>(k) * n2 + q;
+            g.cut[t] = k * nxy + c2;
+            const double a = layer.alpha[static_cast<size_t>(c2)];
+            g.alpha[t] = a;
+            const int fx0 = l2.xface(i, j), fx1 = l2.xface(i + 1, j), fy0 = l2.yface(i, j), fy1 = l2.yface(i, j + 1);
+            g.beta[t] = {layer.beta[static_cast<size_t>(fx0)], layer.beta[static_cast<size_t>(fx1)], layer.beta[static_cast<size_t>(fy0)],
+                         layer.beta[static_cast<size_t>(fy1)], a, a};
+            const double cx = layer.centroid[q][0], cy = layer.centroid[q][1];
+            const double fxc = (cx - (m.x0 + i * dx)) / dx, fyc = (cy - (m.y0 + j * dy)) / dy;
+            // x faces: (y, z); y faces: (x, z); z faces: (x, y), the layer's fluid centroid
+            g.face_mid[t] = {layer.face_mid[static_cast<size_t>(fx0)], 0.5, layer.face_mid[static_cast<size_t>(fx1)], 0.5,
+                             layer.face_mid[static_cast<size_t>(fy0)], 0.5, layer.face_mid[static_cast<size_t>(fy1)], 0.5, fxc, fyc, fxc, fyc};
+            g.wall_vec[t] = {layer.wall_vec[q][0] * dz, layer.wall_vec[q][1] * dz, 0.0};
+            g.wall_area[t] = layer.wall_len[q] * dz;
+            g.wall_mid[t] = {layer.wall_mid[q][0], layer.wall_mid[q][1], zc};
+            g.centroid[t] = {cx, cy, zc};
+            g.moment[t] = {layer.moment[q][0], layer.moment[q][1], 0.0, layer.moment[q][2], 0.0, dz * dz / 12.0};
+            g.root[t] = k * nxy + layer.root[static_cast<size_t>(c2)];
+        }
+    }
+    return g;
+}
+
+std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g) {
+    std::vector<double> out(g.cut.size());
+    const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy};
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        double v[3] = {g.wall_vec[k][0], g.wall_vec[k][1], g.wall_vec[k][2]};
+        for (int s = 0; s < 6; ++s) v[s / 2] += (s % 2 ? 1.0 : -1.0) * g.beta[k][static_cast<size_t>(s)] * A[s / 2];
+        out[k] = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    }
+    return out;
+}
+
 }  // namespace fv

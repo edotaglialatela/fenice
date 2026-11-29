@@ -123,6 +123,14 @@ CHECK_CASES = {   # name: (case, overrides)
     "cut_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "max_steps=20"]),
     "cut_xstrips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5",
                                                "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30"]),
+    # the cut-cell wall in 3-D (bodies extruded along z; the strips span every layer): slip and no-slip, a sliver at a strip interface, the
+    # airfoil, strips cut along x
+    "cut3_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
+    "cut3_cylinder_visc": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
+    "cut3_pole": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "nz=4", "Lz=0.08", "ibm_cy=0.9005", "max_steps=20"]),
+    "cut3_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "nz=4", "Lz=0.5", "max_steps=20"]),
+    "cut3_xstrips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "nz=4", "Lz=0.04",
+                                                "ibm_cx=0.5", "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30"]),
     # AMR: the ghost table on the finest level, the image leaves in the MPI halo
     "amr_airfoil": ("IBM Airfoil AMR", ["max_steps=12"]),
     "amr_cylinder_curv": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_curvature=true", "use_amr=true", "amr_max_level=2",

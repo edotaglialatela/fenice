@@ -92,9 +92,12 @@ public:
                                  const CrossGhosts* cross = nullptr, bool accumulate = false) const;
     // 3-D version: full stress tensor tau_ij = mu (du_i/dx_j + du_j/dx_i) - 2/3 mu delta_ij div u. `length`
     // is the time-step length L of the solver (0: 2 / sum(1/h)). `U_pad` is the (nz+2)*(ny+2)*(nx+2) padded state; the
-    // cell-centre gradients are the central differences of it, computed in the sweep.
+    // cell-centre gradients are the central differences of it, computed in the sweep. `skip`: faces left out (zero flux), per axis and row of
+    // faces (row k ny + j of the x and z faces, k (ny + 1) + j of the y faces), the face's index along x in the row (the cut-cell wall
+    // computes those faces itself).
     double viscous_residual_3d(const Field& U, const Mesh& mesh, const Field& U_pad, Field& R_visc,
-                               const CrossGhosts* cross = nullptr, double length = 0.0, bool accumulate = false) const;
+                               const CrossGhosts* cross = nullptr, double length = 0.0, bool accumulate = false,
+                               const std::array<std::vector<std::vector<int>>, 3>* skip = nullptr) const;
 
     // Second-order physical-boundary faces (boundary_order = 2): the cross derivatives on a face on a physical
     // boundary are the tangential differences of the face values (ghost and cell average) instead of the

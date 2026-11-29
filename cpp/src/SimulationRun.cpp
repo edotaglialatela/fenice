@@ -44,11 +44,16 @@ using namespace sim_detail;
 
 std::array<double, 3> Simulation::volume_averages(const Field& Up, long long n_global) const {
     double sums[3] = {0.0, 0.0, 0.0};
+    if (cut3_) {   // the 3-D cut-cell wall: the cells weighted by their fluid fractions (a strip: the monitor's strip)
+        const std::array<double, 3> s3 = cut3_inventory(Up, static_cast<long long>(Up.size()) == mesh.num_cells() ? nullptr : cut_monitor_strip_);
+        for (int q = 0; q < 3; ++q) sums[q] = s3[static_cast<size_t>(q)];
+    }
     // the cut-cell wall: the fluid fractions of the whole mesh, or of an MPI strip
     const std::vector<double>* alpha = !cut_ ? nullptr
                                      : Up.size() == cut_->alpha.size() ? &cut_->alpha
                                      : Up.size() == cut_local_alpha_.size() ? &cut_local_alpha_ : nullptr;
-    if (alpha) {
+    if (cut3_) {
+    } else if (alpha) {
         // the cut-cell wall: the inventory it conserves, each cell weighted by its fluid fraction (the body's cells count zero)
         for (size_t k = 0; k < Up.size(); ++k) {
             const double a = (*alpha)[k];
@@ -149,7 +154,7 @@ inline std::array<double, 3> residual_norms(const ResSums& s) {
 
 std::array<double, 3> Simulation::ibm_loads(const Mesh& m, const ImmersedBoundary& ib, const Field& U,
                                             const Field& R) const {
-    if (cut_) return cut_loads_;   // the cut-cell wall: the wall pressures of the residual of this state, summed over the wall
+    if (cut_on()) return cut_loads_;   // the cut-cell wall: the wall pressures of the residual of this state, summed over the wall
     const std::vector<char>& solid = ib.mask();
     const double vol = m.is3d() ? m.cell_volume() : m.cell_area();
     double fx = 0.0, fy = 0.0, mz = 0.0;
@@ -1177,7 +1182,8 @@ void Simulation::run_mpi(MPI_Comm comm) {
         scheme->set_lagged_speed(lagged);
     }
 
-    if (root && cut_ && start == 0) cut_link_states(U_global);   // a linked sliver starts from its control volume's average (as serially)
+    if (root && cut_ && start == 0) cut_link_states(U_global);
+    if (root && cut3_ && start == 0) cut3_link_states(U_global);   // a linked sliver starts from its control volume's average (as serially)
     Field U_local = decomp.scatter(U_global);
     // Ghost-cell wall: the ghost table of the whole mesh (same on every rank); each rank fills its own ghost cells and fetches
     // the few cells of other strips their image points read (they may lie several strips away), so MPI gives the serial bits
@@ -1240,14 +1246,14 @@ void Simulation::run_mpi(MPI_Comm comm) {
         StripOn(const StripOn&) = delete;
         StripOn& operator=(const StripOn&) = delete;
     };
-    if (cut_) {
+    if (cut_on()) {
         cut_strip.i0 = decomp.i_start;
         cut_strip.j0 = decomp.j_start;
         cut_strip.nxl = lm.nx;
         cut_strip.nyl = lm.ny;
-        cut_zone_fetch = decomp.plan_fetch(cut_zone_);
+        cut_zone_fetch = decomp.plan_fetch(cut3_ ? cut3_zone() : cut_zone_);
         std::vector<int> members;   // the groups this strip holds a member of
-        for (const std::vector<int>& grp : cut_link_groups_)
+        for (const std::vector<int>& grp : cut3_ ? cut3_groups() : cut_link_groups_)
             if (std::any_of(grp.begin(), grp.end(), [&](int c) { return local_of(c) >= 0; })) members.insert(members.end(), grp.begin(), grp.end());
         cut_link_fetch = decomp.plan_fetch(members);
         ascending(cut_zone_fetch.want, cut_zone_order, cut_strip.zone_remote);
@@ -1261,13 +1267,15 @@ void Simulation::run_mpi(MPI_Comm comm) {
         };
         cut_strip.fetch_zone = fetch_sorted(cut_zone_fetch, cut_zone_order);
         cut_strip.fetch_links = fetch_sorted(cut_link_fetch, cut_link_order);
-        cut_local_alpha_.assign(static_cast<size_t>(lm.num_cells()), 0.0);
-        for (int j = 0; j < lm.ny; ++j)
+        cut_monitor_strip_ = &cut_strip;
+        if (cut_) cut_local_alpha_.assign(static_cast<size_t>(lm.num_cells()), 0.0);
+        for (int j = 0; j < (cut_ ? lm.ny : 0); ++j)
             for (int i = 0; i < lm.nx; ++i)
                 cut_local_alpha_[static_cast<size_t>(lm.cell(i, j))] = cut_->alpha[static_cast<size_t>(mesh.cell(decomp.i_start + i, decomp.j_start + j))];
         scheme->post_stage = [this, &cut_strip](Field& Us) {
             StripOn on(cut_strip_, &cut_strip);
-            cut_post_stage(Us);
+            if (cut3_) cut3_post_stage(Us);
+            else cut_post_stage(Us);
         };
     }
     if (root)
@@ -1305,7 +1313,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     build_strip_sides();
     const bool hancock = dynamic_cast<const MusclHancock*>(scheme.get()) != nullptr;
     const ResidualFn res = [&](const Field& Uin, Field& R) {
-        StripOn on(cut_strip_, cut_ ? &cut_strip : nullptr);
+        StripOn on(cut_strip_, cut_on() ? &cut_strip : nullptr);
         const Field* Uc = &Uin;
         if (ghost) {
             Field& Uw = const_cast<Field&>(Uin);   // restored below; every caller passes a state it owns
@@ -1377,7 +1385,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         r_valid = true;
         if (p.use_ibm) {
             const std::array<double, 3> mine = ibm_loads(lm, *local_ibm, U_local, R_loads);
-            if (cut_) loads = mine;   // the cut-cell wall: every rank summed the whole wall, in the serial order
+            if (cut_on()) loads = mine;   // the cut-cell wall: every rank summed the whole wall, in the serial order
             else MPI_Allreduce(mine.data(), loads.data(), 3, MPI_DOUBLE, MPI_SUM, comm);
         }
         ResSums mine_rs{}, rs{};
