@@ -72,6 +72,27 @@ double area_in_box(const std::vector<P>& poly, double x0, double x1, double y0, 
     return std::abs(0.5 * a2);
 }
 
+// The raw second moments (integrals of x^2, x y, y^2) of the body polygon inside the box, in coordinates relative to the box's lower
+// corner (x0, y0): a cell's moments are small next to its position, so they are taken locally.
+std::array<double, 3> moments_in_box(const std::vector<P>& poly, double x0, double x1, double y0, double y1) {
+    std::vector<P> p = clip_half(poly, 0, x0, -1.0);
+    p = clip_half(p, 0, x1, 1.0);
+    p = clip_half(p, 1, y0, -1.0);
+    p = clip_half(p, 1, y1, 1.0);
+    double ixx = 0.0, ixy = 0.0, iyy = 0.0, a2 = 0.0;
+    const size_t n = p.size();
+    for (size_t k = 0; k < n; ++k) {
+        const double ux = p[k][0] - x0, uy = p[k][1] - y0, vx = p[(k + 1) % n][0] - x0, vy = p[(k + 1) % n][1] - y0;
+        const double cr = ux * vy - vx * uy;
+        a2 += cr;
+        ixx += cr * (ux * ux + ux * vx + vx * vx);
+        iyy += cr * (uy * uy + uy * vy + vy * vy);
+        ixy += cr * (ux * vy + 2.0 * ux * uy + 2.0 * vx * vy + vx * uy);
+    }
+    const double s = a2 < 0.0 ? -1.0 : 1.0;   // either orientation
+    return {s * ixx / 12.0, s * ixy / 24.0, s * iyy / 12.0};
+}
+
 // Liang-Barsky: the part [t0, t1] of segment a + t (b - a), t in [0, 1], inside the box; false if none (or a single point).
 bool clip_segment(const P& a, const P& b, double x0, double x1, double y0, double y1, double& t0, double& t1) {
     t0 = 0.0;
@@ -175,6 +196,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
     std::vector<double> wlen(static_cast<size_t>(m.num_cells()), 0.0);
     std::vector<char> crossed(static_cast<size_t>(m.num_cells()), 0);
     std::vector<std::array<double, 2>> fcen(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
+    std::vector<std::array<double, 3>> fmom(static_cast<size_t>(m.num_cells()), {0.0, 0.0, 0.0});
     double bx0 = pts[0][0], bx1 = bx0, by0 = pts[0][1], by1 = by0;
     for (size_t k = 0; k < nv; ++k) {
         const P& a = pts[k];
@@ -231,6 +253,11 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
                     // the fluid part's centroid: the square's minus the body part's, weighted by their areas
                     const double fa = dx * dy - solid;
                     fcen[c] = {((x0 + 0.5 * dx) * dx * dy - bcx * solid) / fa, ((y0 + 0.5 * dy) * dx * dy - bcy * solid) / fa};
+                    // its second moments about the centroid: the square's minus the body part's (local coordinates)
+                    const std::array<double, 3> bm = moments_in_box(pts, x0, x0 + dx, y0, y0 + dy);
+                    const double lx = fcen[c][0] - x0, ly = fcen[c][1] - y0;
+                    fmom[c] = {(dx * dx * dx * dy / 3.0 - bm[0]) / fa - lx * lx, (dx * dx * dy * dy / 4.0 - bm[1]) / fa - lx * ly,
+                               (dx * dy * dy * dy / 3.0 - bm[2]) / fa - ly * ly};
                 } else {
                     g.alpha[c] = 0.0;   // crossed but with no fluid to speak of (an edge through a corner, a vertex on a grid line): solid
                 }
@@ -242,6 +269,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
     for (const int c : g.cut) {
         g.wall_vec_edges.push_back(wvec[c]);
         g.centroid.push_back(fcen[c]);
+        g.moment.push_back(fmom[c]);
         g.wall_len.push_back(wlen[c]);
         g.wall_mid.push_back({wmid[c][0] / wlen[c], wmid[c][1] / wlen[c]});
     }

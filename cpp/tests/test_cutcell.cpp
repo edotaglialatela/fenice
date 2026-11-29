@@ -23,6 +23,57 @@ double outside_circle_vertical(double x0, double y0, double L, double cx, double
 
 }  // namespace
 
+TEST(cutcell_fluid_centroids_and_second_moments_match_a_sampling) {
+    // The fluid part of each cut cell sampled on a 400 x 400 grid of points (the polygon's own inside test): its centroid and its second
+    // moments about the centroid against the clipped polygon's (an independent check of the moments the quadratic fit uses)
+    const Mesh m = generate_cartesian_mesh(2.0, 2.0, 40, 40);
+    const Polygon2D body = circle_polygon(1.03, 0.97, 0.37);
+    const CutGeometry g = build_cut_geometry(m, body);
+    const int ns = 400;
+    const double h2 = m.dx * m.dx / 12.0;
+    double worst_c = 0.0, worst_m = 0.0;
+    int checked = 0;
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        const int c = g.cut[k];
+        if (g.alpha[c] < 0.05) continue;   // a sliver: too few samples
+        const double x0 = m.x0 + (c % m.nx) * m.dx, y0 = m.y0 + (c / m.nx) * m.dy;
+        double n = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, syy = 0.0;
+        for (int b = 0; b < ns; ++b)
+            for (int a = 0; a < ns; ++a) {
+                const double x = x0 + (a + 0.5) * m.dx / ns, y = y0 + (b + 0.5) * m.dy / ns;
+                if (body.contains(x, y)) continue;
+                const double lx = x - x0, ly = y - y0;
+                n += 1.0;
+                sx += lx;
+                sy += ly;
+                sxx += lx * lx;
+                sxy += lx * ly;
+                syy += ly * ly;
+            }
+        const double cx = sx / n, cy = sy / n;
+        worst_c = std::max(worst_c, std::hypot(x0 + cx - g.centroid[k][0], y0 + cy - g.centroid[k][1]) / m.dx);
+        const double mm[3] = {sxx / n - cx * cx, sxy / n - cx * cy, syy / n - cy * cy};
+        for (int q = 0; q < 3; ++q) worst_m = std::max(worst_m, std::abs(mm[q] - g.moment[k][q]) / h2);
+        ++checked;
+    }
+    std::printf("    %d cut cells: centroid off by %.2e h, moments by %.2e of h^2 / 12 at most\n", checked, worst_c, worst_m);
+    CHECK(checked > 40);
+    CHECK(worst_c < 1e-2);
+    CHECK(worst_m < 1e-2);
+    // a cell cut by a grid line through its middle: the half cell's exact moments
+    const Mesh m1 = generate_cartesian_mesh(1.0, 1.0, 4, 4);
+    Polygon2D lower;
+    lower.pts = {{0.05, 0.05}, {0.95, 0.05}, {0.95, 0.375}, {0.05, 0.375}};   // the top edge halves the cells of the second row
+    const CutGeometry g1 = build_cut_geometry(m1, lower);
+    const int k1 = g1.cut_index(m1.cell(1, 1));
+    CHECK(k1 >= 0);
+    if (k1 >= 0) {
+        CHECK_NEAR(g1.moment[k1][0], 0.25 * 0.25 / 12.0, 1e-15);
+        CHECK_NEAR(g1.moment[k1][1], 0.0, 1e-15);
+        CHECK_NEAR(g1.moment[k1][2], 0.125 * 0.125 / 12.0, 1e-15);
+    }
+}
+
 TEST(cutcell_circle_areas_apertures_and_closure) {
     // An off-centre circle on a mesh: the fluid areas sum to the domain minus the polygon's area (to roundoff), the apertures of the
     // x-faces match the exact circle up to the polygon's own error, and every cut cell closes (faces + wall = 0) to roundoff.
@@ -154,18 +205,21 @@ TEST(cutcell_wall_keeps_a_gas_at_rest) {
 }
 
 TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
-    // ibm_wall = cut, use_viscous: a square turned by 20 degrees, whose lower edge is a straight wall across the mesh lines; the shear
-    // u = gamma d t (d the distance from the edge into the fluid, t its direction) has a uniform stress, and every average sits where
-    // the fit puts it (a linear field: the value at the centroid), so the no-slip fit is exact and the viscous momentum residual of each
-    // cut cell along the middle of the edge is zero (its faces' stresses and the wall shear balance), its energy residual the dissipation
-    // mu gamma^2 (the wall does no work). The viscous part is the difference of two residuals that differ only in the viscosity.
+    // ibm_wall = cut, use_viscous: a square turned by 20 degrees, whose lower edge is a straight wall across the mesh lines; the profile
+    // u = (gamma d + kappa d^2) t (d the distance from the edge into the fluid, t its direction), with the exact cell averages. The no-slip
+    // quadratic fit reproduces it, the face stresses are exact at the wetted midpoints and the wall stress at the wall midpoint, so the
+    // viscous momentum residual of each cut cell along the middle of the edge is mu laplacian(u) = 2 mu kappa t; for the linear shear
+    // (kappa = 0) the energy residual is the dissipation mu gamma^2 (the wall does no work). The viscous part is the difference of two
+    // residuals that differ only in the viscosity.
     const fs::path file = tmp_dir() / "cut_square.dat";
     std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
     const std::string fpath = file.string();
+    for (const double kap : {0.0, 200.0}) {
     const double gam = 10.0, dmu = 1e-3;
     Field R[2];
     std::vector<int> picked;
-    double h = 0.0;
+    double h = 0.0, tx = 0.0, ty = 0.0;
+    int linear = 0;
     std::vector<double> alpha;
     for (int run = 0; run < 2; ++run) {
         Simulation s;
@@ -177,7 +231,9 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
         const Mesh& m = s.mesh;
         const CutGeometry& g = *s.cut_;
         const auto& P = s.ibm->boundary_polygon().pts;
-        const double ax = P[0][0], ay = P[0][1], ex = P[1][0] - ax, ey = P[1][1] - ay, len = std::hypot(ex, ey), tx = ex / len, ty = ey / len;
+        const double ax = P[0][0], ay = P[0][1], ex = P[1][0] - ax, ey = P[1][1] - ay, len = std::hypot(ex, ey);
+        tx = ex / len;
+        ty = ey / len;
         double nxi = -ty, nyi = tx, mx = 0.0, my = 0.0;   // the normal into the fluid: away from the square's centre
         for (const auto& q : P) {
             mx += q[0] / P.size();
@@ -192,10 +248,15 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
             const int k = g.cut_index(c);
             const double x = k >= 0 ? g.centroid[k][0] : m.xc(c % m.nx), y = k >= 0 ? g.centroid[k][1] : m.yc(c / m.nx);
             const double d = (x - ax) * nxi + (y - ay) * nyi;
-            U[c] = s.fluid.prim_to_cons({1.0, gam * d * tx, gam * d * ty, 100.0, 0.0});
+            // the cell average: the value at the centroid plus kappa n.M.n (M the second moments of the cell's fluid part)
+            const double Mxx = k >= 0 ? g.moment[k][0] : m.dx * m.dx / 12.0, Mxy = k >= 0 ? g.moment[k][1] : 0.0,
+                         Myy = k >= 0 ? g.moment[k][2] : m.dy * m.dy / 12.0;
+            const double f = gam * d + kap * (d * d + nxi * nxi * Mxx + 2.0 * nxi * nyi * Mxy + nyi * nyi * Myy);
+            U[c] = s.fluid.prim_to_cons({1.0, f * tx, f * ty, 100.0, 0.0});
         }
         s.residual(U, R[run]);
         if (run) continue;
+        linear = s.cut_linear_;
         h = std::min(m.dx, m.dy);
         alpha = g.alpha;
         std::vector<int> members(static_cast<size_t>(m.num_cells()), 0);
@@ -208,18 +269,21 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
                 picked.push_back(c);
         }
     }
-    // momentum: zero (to the rounding of the face stresses, mu gamma / (alpha h) per cell); energy: the dissipation tau : grad u = mu gamma^2
+    // momentum: 2 mu kappa t (to the rounding of the face stresses, mu gamma / (alpha h) per cell); energy (kappa = 0): the dissipation
     double worst = 0.0, worst_e = 0.0;
     for (const int c : picked) {
-        for (const int q : {0, 1, 2, 4}) worst = std::max(worst, std::abs(R[0][c][q] - R[1][c][q]) * alpha[c]);
-        worst_e = std::max(worst_e, std::abs((R[0][c][3] - R[1][c][3]) / (dmu * gam * gam) - 1.0));
+        const double want[5] = {0.0, 2.0 * dmu * kap * tx, 2.0 * dmu * kap * ty, 0.0, 0.0};
+        for (const int q : {0, 1, 2, 4}) worst = std::max(worst, std::abs(R[0][c][q] - R[1][c][q] - want[q]) * alpha[c]);
+        if (kap == 0.0) worst_e = std::max(worst_e, std::abs((R[0][c][3] - R[1][c][3]) / (dmu * gam * gam) - 1.0));
     }
     worst /= dmu * gam / h;
-    std::printf("    %zu cut cells along the edge: worst momentum residual %.2e of mu gamma / (alpha h), energy residual vs the dissipation %.2e\n",
-                picked.size(), worst, worst_e);
+    std::printf("    kappa %g: %zu cut cells along the edge (%d band cells with a linear fit): worst momentum error %.2e of mu gamma / (alpha h)%s",
+                kap, picked.size(), linear, worst, kap == 0.0 ? "" : "\n");
+    if (kap == 0.0) std::printf(", energy residual vs the dissipation %.2e\n", worst_e);
     CHECK(picked.size() > 10);
-    CHECK(worst < 1e-10);
+    CHECK(worst < 1e-9);
     CHECK(worst_e < 1e-10);
+    }
 }
 
 TEST(cutcell_viscous_wall_conserves_mass_and_energy) {

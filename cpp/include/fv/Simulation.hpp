@@ -196,9 +196,17 @@ public:
         // velocity (du/dx, du/dy, dv/dx, dv/dy): the neighbours plus u.n = 0 at each wall midpoint (slip), or u = 0 and v = 0 there
         // (no-slip, use_viscous)
         double invv[16] = {};
+        // use_viscous: the velocity's quadratic fit (quad), mean preserving about the position, u = u_avg + a.r + H:(r r - M) / 2, M the
+        // cell's second moments (per unit area); its unknowns (a h, H h^2) = sum over the neighbours of qn[e] (u_e - u_avg) - u_avg qs (the
+        // wall rows, and for a cut cell that is not merged the exact u = 0 at its own wall midpoint)
+        bool quad = false;
+        double M[3] = {0.0, 0.0, 0.0};
+        double qn[8][5] = {}, qs[5] = {};
     };
     std::vector<CutBandCell> cut_band_;
     std::vector<int> cut_band_of_;   // cell -> band index, -1 outside
+    std::vector<std::array<double, 6>> cut_H_;   // per band cell: the quadratic fit's H of u then v (xx, xy, yy), zero for a linear fit
+    int cut_linear_ = 0;                         // use_viscous: walled band cells whose quadratic fit is ill-posed (they keep the linear one)
     // per band cell: the primitive state, its limited gradient (the convective face states) and its unlimited one (the viscous fluxes)
     std::vector<State> cut_W_, cut_gx_, cut_gy_, cut_ugx_, cut_ugy_;
     std::vector<State> cut_Rpre_, cut_Rv_;   // the viscous pass: the band's residual before the viscous term, and its viscous fluxes

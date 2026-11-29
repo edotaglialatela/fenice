@@ -296,6 +296,8 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 std::printf("[IBM] Cut-cell wall: %zu cut cells, %d small ones merged into %zu groups, %zu cells reconstructed from their "
                             "centroids with the wall in the fit (%d from the ghost values)\n", cut_->cut.size(), small, cut_groups_.size(),
                             cut_band_.size(), cut_fallback_);
+            if (verbose && p.use_viscous)
+                std::printf("[IBM] Cut-cell wall: no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut_linear_);
         }
         // the cut-cell wall always fills its ghost cells (the values its reconstruction reads inside the body) with the curved-wall rule:
         // with a zero normal pressure gradient the band gradients are biased at every curved wall (supersonic vortex: order 1.6 -> 2)
@@ -1133,6 +1135,40 @@ static bool invert4(const double* M, double* out) {
     return true;
 }
 
+// The quadratic velocity fit of a band cell (use_viscous) is well posed when every pivot of its system (unknowns scaled by the cell size)
+// is at least this fraction of the largest one; otherwise the cell keeps the linear fit (a fixed constant, not a parameter).
+static const double kCutQuadWellPosed = 1e-8;
+
+// Inverse of the n x n matrix M (row major, n <= 6) by Gauss-Jordan with partial pivoting; false if a pivot is below `rel` times the
+// largest one (singular or ill-posed).
+static bool invert_n(int n, const double* M, double* out, double rel) {
+    double A[6][12];
+    for (int r = 0; r < n; ++r)
+        for (int col = 0; col < 2 * n; ++col) A[r][col] = col < n ? M[r * n + col] : (col - n == r ? 1.0 : 0.0);
+    double big = 0.0, small = std::numeric_limits<double>::infinity();
+    for (int col = 0; col < n; ++col) {
+        int piv = col;
+        for (int r = col + 1; r < n; ++r)
+            if (std::abs(A[r][col]) > std::abs(A[piv][col])) piv = r;
+        const double d = A[piv][col];
+        big = std::max(big, std::abs(d));
+        small = std::min(small, std::abs(d));
+        if (!(std::abs(d) > 0.0)) return false;
+        if (piv != col)
+            for (int k = 0; k < 2 * n; ++k) std::swap(A[piv][k], A[col][k]);
+        for (int k = 0; k < 2 * n; ++k) A[col][k] /= d;
+        for (int r = 0; r < n; ++r) {
+            if (r == col) continue;
+            const double f = A[r][col];
+            for (int k = 0; k < 2 * n; ++k) A[r][k] -= f * A[col][k];
+        }
+    }
+    if (!(small > rel * big)) return false;
+    for (int r = 0; r < n; ++r)
+        for (int col = 0; col < n; ++col) out[r * n + col] = A[r][col + n];
+    return true;
+}
+
 void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S) {
     const CutGeometry& g = *cut_;
     const int nx = m.nx, ny = m.ny;
@@ -1261,8 +1297,9 @@ void Simulation::cut_band_setup() {
         };
         double a, bb, cc;
         gather(true, a, bb, cc);
-        // the walls of the cut cells of the block (the cell's own included)
+        // the walls of the cut cells of the block (the cell's own included: `own`)
         b.nw = 0;
+        int own = -1;
         for (int dj = -1; dj <= 1; ++dj)
             for (int di = -1; di <= 1; ++di) {
                 const int ii = i + di, jj = j + dj;
@@ -1282,6 +1319,7 @@ void Simulation::cut_band_setup() {
                 b.wdy[b.nw] = ddy;
                 b.wv[b.nw] = 1.0 / (d * d);
                 b.wk[b.nw] = ibm->wall_curvature(wx, wy, bnx, bny, 1.5 * h);
+                if (di == 0 && dj == 0) own = b.nw;
                 ++b.nw;
             }
         // density and pressure: one normal-gradient row per wall (weight 1, the weight of a neighbour one gradient length away)
@@ -1327,17 +1365,96 @@ void Simulation::cut_band_setup() {
             b.inv[1] = -bb / d0;
             b.inv[2] = a / d0;
         }
+        // the cell's second moments about its position (per unit area)
+        {
+            const int kc = g.cut_index(c);
+            if (kc >= 0) {
+                b.M[0] = g.moment[kc][0];
+                b.M[1] = g.moment[kc][1];
+                b.M[2] = g.moment[kc][2];
+            } else {
+                b.M[0] = m.dx * m.dx / 12.0;
+                b.M[2] = m.dy * m.dy / 12.0;
+            }
+        }
+        // use_viscous: the quadratic velocity fit, in units of h. A neighbour's row matches its average (its own second moments), a wall
+        // row the value u = 0 at the wall midpoint; the cell's own wall, if the cell is not merged, is an exact constraint (a merged
+        // cell carries its group's average, so it is a row like the others)
+        if (b.walled && p.use_viscous) {
+            const auto moments_of = [&](int n, double* mn) {
+                const int kn = g.cut_index(n);
+                mn[0] = kn >= 0 ? g.moment[kn][0] : m.dx * m.dx / 12.0;
+                mn[1] = kn >= 0 ? g.moment[kn][1] : 0.0;
+                mn[2] = kn >= 0 ? g.moment[kn][2] : m.dy * m.dy / 12.0;
+            };
+            const double h2 = h * h, mc[3] = {b.M[0] / h2, b.M[1] / h2, b.M[2] / h2};
+            // the row of a point (dx, dy) / h from the position, whose own second moments are mp (scaled)
+            const auto row = [&](double ddx, double ddy, const double* mp, double* r) {
+                const double ex = ddx / h, ey = ddy / h;
+                r[0] = ex;
+                r[1] = ey;
+                r[2] = 0.5 * (ex * ex + mp[0] - mc[0]);
+                r[3] = ex * ey + mp[1] - mc[1];
+                r[4] = 0.5 * (ey * ey + mp[2] - mc[2]);
+            };
+            const bool constrained = own >= 0 && g.root[c] == c;
+            double N[25] = {}, rn[8][5], rw[9][5], ww[9];
+            const double zero[3] = {0.0, 0.0, 0.0};
+            for (int e = 0; e < b.n; ++e) {
+                double mn[3];
+                moments_of(b.nb[e], mn);
+                for (double& v : mn) v /= h2;
+                row(b.dx[e], b.dy[e], mn, rn[e]);
+                const double w = b.w[e] * h2;
+                for (int p0 = 0; p0 < 5; ++p0)
+                    for (int p1 = 0; p1 < 5; ++p1) N[p0 * 5 + p1] += w * rn[e][p0] * rn[e][p1];
+            }
+            for (int e = 0; e < b.nw; ++e) {
+                row(b.wdx[e], b.wdy[e], zero, rw[e]);
+                ww[e] = e == own && constrained ? 0.0 : b.wv[e] * h2;
+                for (int p0 = 0; p0 < 5; ++p0)
+                    for (int p1 = 0; p1 < 5; ++p1) N[p0 * 5 + p1] += ww[e] * rw[e][p0] * rw[e][p1];
+            }
+            const int nk = constrained ? 6 : 5;
+            double K[36] = {}, Ki[36];
+            for (int p0 = 0; p0 < 5; ++p0)
+                for (int p1 = 0; p1 < 5; ++p1) K[p0 * nk + p1] = N[p0 * 5 + p1];
+            if (constrained)
+                for (int p0 = 0; p0 < 5; ++p0) K[p0 * nk + 5] = K[5 * nk + p0] = rw[own][p0];
+            b.quad = invert_n(nk, K, Ki, kCutQuadWellPosed);
+            if (b.quad) {
+                for (int e = 0; e < b.n; ++e) {
+                    const double w = b.w[e] * h2;
+                    for (int p0 = 0; p0 < 5; ++p0) {
+                        double s = 0.0;
+                        for (int p1 = 0; p1 < 5; ++p1) s += Ki[p0 * nk + p1] * w * rn[e][p1];
+                        b.qn[e][p0] = s;
+                    }
+                }
+                // the wall rows' and the constraint's right-hand sides are all -u_avg
+                for (int p0 = 0; p0 < 5; ++p0) {
+                    double s = constrained ? Ki[p0 * nk + 5] : 0.0;
+                    for (int e = 0; e < b.nw; ++e)
+                        for (int p1 = 0; p1 < 5; ++p1) s += Ki[p0 * nk + p1] * ww[e] * rw[e][p1];
+                    b.qs[p0] = s;
+                }
+            } else {
+                ++cut_linear_;
+            }
+        }
         cut_band_of_[c] = static_cast<int>(cut_band_.size());
         cut_band_.push_back(b);
     }
     cut_fallback_ = fallback;
 }
 
-void Simulation::cut_fit(const Mesh& /*m*/, const Field& U) {
+void Simulation::cut_fit(const Mesh& m, const Field& U) {
     const int nb = static_cast<int>(cut_band_.size());
+    const double h = std::min(m.dx, m.dy);
     cut_W_.resize(cut_band_.size());
     cut_ugx_.resize(cut_band_.size());
     cut_ugy_.resize(cut_band_.size());
+    cut_H_.assign(cut_band_.size(), std::array<double, 6>{});
     for (int k = 0; k < nb; ++k) {
         const CutBandCell& b = cut_band_[k];
         const State W = fluid.cons_to_prim(U[b.cell]);
@@ -1375,6 +1492,20 @@ void Simulation::cut_fit(const Mesh& /*m*/, const Field& U) {
             const double rx = gx[4], ry = gy[4];
             gx[4] = b.inv[0] * rx + b.inv[1] * ry;
             gy[4] = b.inv[1] * rx + b.inv[2] * ry;
+            if (b.quad) {   // the velocity's quadratic fit replaces the linear one: gradient at the position and H
+                double x[2][5] = {};
+                for (int e = 0; e < b.n; ++e) {
+                    const State Wn = fluid.cons_to_prim(U[b.nb[e]]);
+                    for (int q = 0; q < 2; ++q)
+                        for (int p0 = 0; p0 < 5; ++p0) x[q][p0] += b.qn[e][p0] * (Wn[q + 1] - W[q + 1]);
+                }
+                for (int q = 0; q < 2; ++q) {
+                    for (int p0 = 0; p0 < 5; ++p0) x[q][p0] -= W[q + 1] * b.qs[p0];
+                    gx[q + 1] = x[q][0] / h;
+                    gy[q + 1] = x[q][1] / h;
+                    for (int p0 = 0; p0 < 3; ++p0) cut_H_[k][3 * q + p0] = x[q][2 + p0] / (h * h);
+                }
+            }
         } else if (b.walled) {
             // the slip wall in the fit: zero normal velocity at each wall midpoint, and the normal momentum balance
             // dp/dn = rho kappa u_t^2 (the density at constant entropy along the normal), weighted as in the curved-wall ghost rule
@@ -1570,34 +1701,62 @@ double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
         const double tau_yy = mu * (kMuDiag * dv_dy - kMuOff * du_dx), tau_yx = mu * (du_dy + dv_dx), q_y = -k_cond * dT_dy;
         return {0.0, tau_yx * dx, tau_yy * dx, (u_f * tau_yx + v_f * tau_yy - q_y) * dx, 0.0};
     };
-    // a band cell's fit: u, v, T and their gradients at its centroid (T = p / rho)
-    struct Fit {
-        double x, y, u, v, T, ux, uy, vx, vy, Tx, Ty;
-    };
-    const auto fit = [&](int k) {
+    // a band cell's fit of u, v (0, 1: quadratic where the cell has one, H = 0 otherwise) and T = p / rho (2: linear): the value and the
+    // gradient at a point. The fit preserves the cell's average, so its value at the position is the average minus H:M / 2.
+    const auto value = [&](int k, int q, double x, double y) {
+        const CutBandCell& b = cut_band_[k];
         const State& W = cut_W_[k];
-        const State &gx = cut_ugx_[k], &gy = cut_ugy_[k];
-        const double T = W[3] / W[0];
-        return Fit{cut_band_[k].x, cut_band_[k].y, W[1], W[2], T, gx[1], gy[1], gx[2], gy[2],
-                   (gx[3] - T * gx[0]) / W[0], (gy[3] - T * gy[0]) / W[0]};
+        const double rx = x - b.x, ry = y - b.y;
+        if (q == 2) {
+            const double T = W[3] / W[0];
+            return T + ((cut_ugx_[k][3] - T * cut_ugx_[k][0]) / W[0]) * rx + ((cut_ugy_[k][3] - T * cut_ugy_[k][0]) / W[0]) * ry;
+        }
+        const double* H = &cut_H_[k][3 * q];
+        return W[q + 1] + cut_ugx_[k][q + 1] * rx + cut_ugy_[k][q + 1] * ry +
+               0.5 * (H[0] * (rx * rx - b.M[0]) + 2.0 * H[1] * (rx * ry - b.M[1]) + H[2] * (ry * ry - b.M[2]));
+    };
+    const auto gradient = [&](int k, int q, double x, double y, double& gx, double& gy) {
+        const CutBandCell& b = cut_band_[k];
+        const State& W = cut_W_[k];
+        if (q == 2) {
+            const double T = W[3] / W[0];
+            gx = (cut_ugx_[k][3] - T * cut_ugx_[k][0]) / W[0];
+            gy = (cut_ugy_[k][3] - T * cut_ugy_[k][0]) / W[0];
+            return;
+        }
+        const double* H = &cut_H_[k][3 * q];
+        const double rx = x - b.x, ry = y - b.y;
+        gx = cut_ugx_[k][q + 1] + H[0] * rx + H[1] * ry;
+        gy = cut_ugy_[k][q + 1] + H[1] * rx + H[2] * ry;
     };
     // a face between two band cells (a: left / bottom, b: right / top), at its wetted midpoint (x, y), per unit length: the face values
-    // are the mean of the two fits there, the face gradient the mean of the two gradients with its component along the line between the
-    // two centroids replaced by the difference of their values
+    // are the mean of the two fits there; the face gradient is the mean of the two fits' gradients at the midpoint of the segment between
+    // the two positions, its component along the segment replaced by the difference of the two fits' values at their positions (exact for a
+    // quadratic), then carried to the face point with the mean H
     const auto band_flux = [&](int ka, int kb, bool xface, double x, double y) -> State {
-        const Fit A = fit(ka), B = fit(kb);
-        const double u_f = 0.5 * ((A.u + A.ux * (x - A.x) + A.uy * (y - A.y)) + (B.u + B.ux * (x - B.x) + B.uy * (y - B.y)));
-        const double v_f = 0.5 * ((A.v + A.vx * (x - A.x) + A.vy * (y - A.y)) + (B.v + B.vx * (x - B.x) + B.vy * (y - B.y)));
+        const CutBandCell &A = cut_band_[ka], &B = cut_band_[kb];
+        const double u_f = 0.5 * (value(ka, 0, x, y) + value(kb, 0, x, y));
+        const double v_f = 0.5 * (value(ka, 1, x, y) + value(kb, 1, x, y));
         const double ex0 = B.x - A.x, ey0 = B.y - A.y, len = std::hypot(ex0, ey0), ex = ex0 / len, ey = ey0 / len;
-        const auto grad = [&](double fa, double fb, double ax, double ay, double bx, double by, double& gx, double& gy) {
-            const double mx = 0.5 * (ax + bx), my = 0.5 * (ay + by), corr = (fb - fa) / len - (mx * ex + my * ey);
+        const double sx = 0.5 * (A.x + B.x), sy = 0.5 * (A.y + B.y);
+        const auto grad = [&](int q, double& gx, double& gy) {
+            double ax, ay, bx, by;
+            gradient(ka, q, sx, sy, ax, ay);
+            gradient(kb, q, sx, sy, bx, by);
+            const double mx = 0.5 * (ax + bx), my = 0.5 * (ay + by);
+            const double corr = (value(kb, q, B.x, B.y) - value(ka, q, A.x, A.y)) / len - (mx * ex + my * ey);
             gx = mx + corr * ex;
             gy = my + corr * ey;
+            if (q < 2) {
+                const double *Ha = &cut_H_[ka][3 * q], *Hb = &cut_H_[kb][3 * q];
+                gx += 0.5 * (Ha[0] + Hb[0]) * (x - sx) + 0.5 * (Ha[1] + Hb[1]) * (y - sy);
+                gy += 0.5 * (Ha[1] + Hb[1]) * (x - sx) + 0.5 * (Ha[2] + Hb[2]) * (y - sy);
+            }
         };
         double ux, uy, vx, vy, Tx, Ty;
-        grad(A.u, B.u, A.ux, A.uy, B.ux, B.uy, ux, uy);
-        grad(A.v, B.v, A.vx, A.vy, B.vx, B.vy, vx, vy);
-        grad(A.T, B.T, A.Tx, A.Ty, B.Tx, B.Ty, Tx, Ty);
+        grad(0, ux, uy);
+        grad(1, vx, vy);
+        grad(2, Tx, Ty);
         if (xface) {
             const double tau_xx = mu * (kMuDiag * ux - kMuOff * vy), tau_xy = mu * (uy + vx);
             return {0.0, tau_xx, tau_xy, u_f * tau_xx + v_f * tau_xy + k_cond * Tx, 0.0};
@@ -1639,15 +1798,17 @@ double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
             }
         }
     }
-    // the wall of each cut cell: the stress of its no-slip fit on the wall vector (out of the fluid); a static adiabatic wall does no
+    // the wall of each cut cell: the stress of its no-slip fit at the wall midpoint on the wall vector (out of the fluid); a static adiabatic wall does no
     // work and conducts no heat, so the energy is untouched. The force of the fluid on the body is minus it.
     double fx = 0.0, fy = 0.0, mz = 0.0, S = 0.0;
     const double L = step_length_2d(dx, dy), inv_h2 = inv_h2_2d(dx, dy);
     for (size_t kc = 0; kc < g.cut.size(); ++kc) {
         const int c = g.cut[kc], k = cut_band_of_[c];
-        const Fit F = fit(k);
+        double ux, uy, vx, vy;   // the fit's velocity gradient at the wall midpoint
+        gradient(k, 0, g.wall_mid[kc][0], g.wall_mid[kc][1], ux, uy);
+        gradient(k, 1, g.wall_mid[kc][0], g.wall_mid[kc][1], vx, vy);
         const double wx = g.wall_vec[kc][0], wy = g.wall_vec[kc][1];
-        const double tau_xx = mu * (kMuDiag * F.ux - kMuOff * F.vy), tau_yy = mu * (kMuDiag * F.vy - kMuOff * F.ux), tau_xy = mu * (F.uy + F.vx);
+        const double tau_xx = mu * (kMuDiag * ux - kMuOff * vy), tau_yy = mu * (kMuDiag * vy - kMuOff * ux), tau_xy = mu * (uy + vx);
         const double tx = tau_xx * wx + tau_xy * wy, ty = tau_xy * wx + tau_yy * wy;
         cut_Rv_[k][1] += tx;
         cut_Rv_[k][2] += ty;

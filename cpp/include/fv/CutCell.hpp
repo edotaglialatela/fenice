@@ -36,6 +36,9 @@ struct CutGeometry {
     std::vector<std::array<double, 2>> wall_mid;
     // Per cut cell (order of `cut`): the centroid of its fluid part, where its average sits (the reconstruction starts from there).
     std::vector<std::array<double, 2>> centroid;
+    // Per cut cell (order of `cut`): the second moments of its fluid part about the centroid per unit area, (xx, xy, yy) = the mean of
+    // (x - xc)^2, (x - xc)(y - yc), (y - yc)^2 over the fluid part (a whole cell: dx^2 / 12, 0, dy^2 / 12).
+    std::vector<std::array<double, 3>> moment;
     // Per face: the midpoint of its wetted part as a fraction of the face from its lower end (0.5 for a whole face), where its flux is taken.
     std::vector<double> face_mid;
     // Merge group of every cell: the cell itself, or for a small cut cell (alpha < kCutMergeFraction) the cell whose state it shares (a
