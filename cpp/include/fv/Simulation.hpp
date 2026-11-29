@@ -244,6 +244,26 @@ public:
     std::vector<State> cut_Rpre_, cut_Rv_;   // the viscous pass: the band's residual before the viscous term, and its viscous fluxes
     bool cut_grad_ = false;
     int cut_fallback_ = 0;   // band cells whose fluid neighbours do not span the plane: they keep the ghost-value stencil
+    // The zone: every cell within three cells of a cut cell (all that the wall's operations read), ascending. They read the states from
+    // cut_Ug_, the zone's states at their global indices (NaN elsewhere, so that a read outside the zone shows), filled by cut_load_zone.
+    std::vector<int> cut_zone_;
+    Field cut_Ug_;
+    // MPI strips (run_mpi): every rank computes the band fits, the wall pressures and shear, the redistribution and the links of the whole
+    // wall from the zone's states (the serial operations in the serial order) and writes only the cells and faces of its own strip.
+    struct CutStrip {
+        int i0 = 0, j0 = 0, nxl = 0, nyl = 0;   // the strip's first global column and row, and its size
+        // collective: the states of the zone cells and the residuals of the link-group members other strips own, in ascending global order
+        std::function<void(const Field&, std::vector<State>&)> fetch_zone, fetch_links;
+        std::vector<int> zone_remote, link_remote;   // the global cells they return
+    };
+    const CutStrip* cut_strip_ = nullptr;   // set while run_mpi's residual or stage hook runs; null: serial (strip = whole mesh)
+    std::vector<double> cut_local_alpha_;   // MPI: the strip's fluid fractions (the monitor's inventory)
+    std::vector<State> cut_remote_;
+    int cut_lcell(int c) const;   // a global cell / face -> its index in this strip (-1: another strip's); serial: itself
+    int cut_lface(int f) const;
+    void cut_zone_setup();
+    void cut_load_zone(const Field& U);   // the zone's states from U (this strip's cells, and with MPI the other strips')
+    void cut_post_stage(Field& U);        // after every stage: the small cells' states redistributed, a sliver's its master's
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
     // A prescribed motion on an adaptive mesh: the pose the factory builds the body at (geo, the geometry of the last body update; the engine, the
     // band and every leaf classification follow it) and the pivot. Shared with the factory and the velocity function of the engine.
@@ -331,17 +351,17 @@ private:
     // Scratch buffers reused across residual evaluations
     Field UL_, UR_, F_, Upad_;
     // ibm_wall = "cut": the residual of each cut cell rebuilt from its wetted faces and the wall pressure (after the flux divergence).
-    void cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S);
+    void cut_fluxes(const MusclReconstruction* mu, Field& R, double& S);
     // ibm_wall = "cut": the band of the reconstruction (setup), and the face states of every face of a band cell from the band gradients at
     // the face's wetted midpoint (after the regular reconstruction, before the Riemann solves).
     void cut_band_setup();
     // the band fit (state and unlimited gradient of every band cell), then its limited copy and the face states (reconstruction only)
-    void cut_fit(const Mesh& m, const Field& U);
-    void cut_reconstruct(const Mesh& m, const Field& U);
+    void cut_fit();
+    void cut_reconstruct();
     // use_viscous: the viscous residual of every band cell rebuilt from its wetted faces and the wall shear (after the viscous sweep; the
     // band's residual before it is in cut_Rpre_); the faces it shares with ordinary cells keep the sweep's own formula, so both sides get
     // the same flux. Adds the wall shear to cut_loads_; returns the time-step speed of the cut cells.
-    double cut_viscous(const Mesh& m, const Field& U, Field& R);
+    double cut_viscous(Field& R);
     std::vector<State> Usaved_;   // states of the body cells while the ghost-wall forcing is applied in place
     struct InPlaceForcing;
     PaddedFrame frame_;   // 2-D viscous sweep: ghost ring of the padded state (Upad_ is the 3-D padded state)

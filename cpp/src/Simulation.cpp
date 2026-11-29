@@ -269,12 +269,6 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             // so the ghost fill (the values the reconstruction stencils read inside the body) and the solid reset never touch them
             if (parse_time_scheme(p.time_scheme) == TimeSchemeType::MusclHancock)
                 throw std::invalid_argument("ibm_wall = cut is not available with MUSCL-Hancock (for now): time_scheme = SSP Runge-Kutta 2");
-#ifdef FV_USE_MPI
-            int init = 0, size = 1;
-            MPI_Initialized(&init);
-            if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
-            if (size > 1) throw std::invalid_argument("ibm_wall = cut runs on one process (for now)");
-#endif
             cut_ = std::make_unique<CutGeometry>(build_cut_geometry(mesh, ibm->boundary_polygon()));
             std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
             for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
@@ -282,11 +276,9 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cut_link_setup();
             cut_band_setup();
             cut_srd_setup();
+            cut_zone_setup();
             // every stage's new state: the small cells' states redistributed over their neighbourhoods, a sliver's state its master's
-            scheme->post_stage = [this](Field& Us) {
-                cut_redistribute(Us);
-                cut_link_states(Us, true);
-            };
+            scheme->post_stage = [this](Field& Us) { cut_post_stage(Us); };
             if (verbose)
                 std::printf("[IBM] Cut-cell wall: %zu cut cells, %zu small ones redistributed, %zu slivers linked, %zu cells reconstructed "
                             "from their centroids with the wall in the fit (%d from the ghost values)\n", cut_->cut.size(), cut_srd_.size(),
@@ -853,6 +845,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         ib->force_in_place(const_cast<Field&>(U_in), fluid, Usaved_);
         guard.set(ib, const_cast<Field*>(&U_in), &Usaved_);
     }
+    if (cut_) cut_load_zone(*Uc);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nxf = m.num_xfaces();
     const bool fused = fused_enabled() && !cut_;   // the cut-cell wall reads the stored face fluxes: the two-pass path (the same bits)
     constexpr int D = kHaloDepth;
@@ -1044,7 +1037,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         if (mu) {
             ProfileScope ps(Section::Reconstruct);
             mu->reconstruct(UL_, UR_, *Uc, nx, ny, mh);
-            if (cut_) cut_reconstruct(m, *Uc);   // the cut band: from where the averages sit
+            if (cut_) cut_reconstruct();   // the cut band: from where the averages sit
         }
         if (predictor_dt > 0.0) {
             ProfileScope ps(Section::Reconstruct);
@@ -1070,17 +1063,20 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
                 for (int q = 0; q < kNVar; ++q)
                     r[q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[q] * dxl - fb[q] * dxl)) * inv_area;
             }
-        if (cut_) cut_fluxes(m, *Uc, mu, R, S);   // the cells the wall crosses: their wetted faces and the wall
+        if (cut_) cut_fluxes(mu, R, S);   // the cells the wall crosses: their wetted faces and the wall
     }
     if (ns) {
         if (cut_) {   // the band's residual before the viscous term (cut_viscous rebuilds the band's viscous part), and its fit
             cut_Rpre_.resize(cut_band_.size());
-            for (size_t k = 0; k < cut_band_.size(); ++k) cut_Rpre_[k] = R[cut_band_[k].cell];
-            if (!mu) cut_fit(m, *Uc);
+            for (size_t k = 0; k < cut_band_.size(); ++k) {
+                const int l = cut_lcell(cut_band_[k].cell);
+                if (l >= 0) cut_Rpre_[k] = R[static_cast<size_t>(l)];
+            }
+            if (!mu) cut_fit();
         }
         const double s_visc = viscous_into(R);
         S = std::max(S, s_visc);
-        if (cut_) S = std::max(S, cut_viscous(m, *Uc, R));
+        if (cut_) S = std::max(S, cut_viscous(R));
     }
 
     if (hsrc) {
@@ -1165,8 +1161,10 @@ static bool invert_n(int n, const double* M, double* out, double rel) {
     return true;
 }
 
-void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruction* mu, Field& R, double& S) {
+void Simulation::cut_fluxes(const MusclReconstruction* mu, Field& R, double& S) {
     const CutGeometry& g = *cut_;
+    const Mesh& m = mesh;
+    const Field& U = cut_Ug_;
     const int nx = m.nx, ny = m.ny;
     const double dx = m.dx, dy = m.dy, area = m.cell_area();
     double fx = 0.0, fy = 0.0, mz = 0.0;
@@ -1215,13 +1213,18 @@ void Simulation::cut_fluxes(const Mesh& m, const Field& U, const MusclReconstruc
             }
             pw = Ww[3] + phi * (pstar - Ww[3]);
         }
-        State out;
-        for (int q = 0; q < kNVar; ++q)
-            out[q] = (F_[xr][q] * br - F_[xl][q] * bl) + (F_[yt][q] * bt - F_[yb][q] * bb);
-        out[1] += pw * wx;
-        out[2] += pw * wy;
-        const double vol = g.alpha[c] * area;
-        for (int q = 0; q < kNVar; ++q) R[c][q] = -out[q] / vol;
+        // the cell's balance: its wetted faces and the wall (MPI: the strip that owns it, which holds its faces' fluxes)
+        const int lc = cut_lcell(c);
+        if (lc >= 0) {
+            const State &Fl = F_[cut_lface(xl)], &Fr = F_[cut_lface(xr)], &Fb = F_[cut_lface(yb)], &Ft = F_[cut_lface(yt)];
+            State out;
+            for (int q = 0; q < kNVar; ++q)
+                out[q] = (Fr[q] * br - Fl[q] * bl) + (Ft[q] * bt - Fb[q] * bb);
+            out[1] += pw * wx;
+            out[2] += pw * wy;
+            const double vol = g.alpha[c] * area;
+            for (int q = 0; q < kNVar; ++q) R[static_cast<size_t>(lc)][q] = -out[q] / vol;
+        }
         // the force of the fluid on the body (into the body along the wall vector) and its moment about the body's centre
         fx += pw * wx;
         fy += pw * wy;
@@ -1474,7 +1477,9 @@ void Simulation::cut_band_setup() {
     }
 }
 
-void Simulation::cut_fit(const Mesh& m, const Field& U) {
+void Simulation::cut_fit() {
+    const Mesh& m = mesh;
+    const Field& U = cut_Ug_;
     const int nb = static_cast<int>(cut_band_.size());
     const double h = std::min(m.dx, m.dy);
     cut_W_.resize(cut_band_.size());
@@ -1591,10 +1596,12 @@ void Simulation::cut_fit(const Mesh& m, const Field& U) {
     }
 }
 
-void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
+void Simulation::cut_reconstruct() {
     const CutGeometry& g = *cut_;
+    const Mesh& m = mesh;
+    const Field& U = cut_Ug_;
     const int nx = m.nx, ny = m.ny, nb = static_cast<int>(cut_band_.size());
-    cut_fit(m, U);
+    cut_fit();
     cut_gx_.resize(cut_band_.size());
     cut_gy_.resize(cut_band_.size());
     // the points where a band cell's state is needed: its faces' wetted midpoints (and, for a cut cell, its wall midpoint)
@@ -1655,7 +1662,8 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
         cut_gx_[k] = cut_gx_[cut_band_of_[r]];
         cut_gy_[k] = cut_gy_[cut_band_of_[r]];
     }
-    // the face states of the faces of band cells: each side that is a band cell, from its centroid to the face's wetted midpoint
+    // the face states of the faces of band cells: each side that is a band cell, from its centroid to the face's wetted midpoint (MPI: every
+    // face the strip holds, those of the strip interfaces too, which both strips compute)
     const auto value_at = [&](int bi, double x, double y) {
         State W = cut_W_[bi];
         for (int q = 0; q < kNVar; ++q) W[q] += cut_gx_[bi][q] * (x - cut_band_[bi].x) + cut_gy_[bi][q] * (y - cut_band_[bi].y);
@@ -1670,9 +1678,11 @@ void Simulation::cut_reconstruct(const Mesh& m, const Field& U) {
             const int f = fs[s];
             if (g.beta[f] <= 0.0) continue;
             if ((s == 0 && i == 0) || (s == 1 && i == nx - 1) || (s == 2 && j == 0) || (s == 3 && j == ny - 1)) continue;   // domain sides keep theirs
+            const int lf = cut_lface(f);
+            if (lf < 0) continue;
             double x, y;
             face_point(f, x, y);
-            (right_side[s] ? UR_ : UL_)[f] = value_at(k, x, y);
+            (right_side[s] ? UR_ : UL_)[static_cast<size_t>(lf)] = value_at(k, x, y);
         }
     }
     cut_grad_ = true;
@@ -1700,17 +1710,125 @@ void Simulation::cut_link_setup() {
 
 void Simulation::cut_link_residuals(Field& R) const {
     const double area = mesh.cell_area();
+    // MPI: the residuals of the members other strips own (a group may straddle a strip interface)
+    std::vector<State> remote;
+    if (cut_strip_) cut_strip_->fetch_links(R, remote);
+    const auto residual_of = [&](int c) -> const State& {
+        const int l = cut_lcell(c);
+        if (l >= 0) return R[static_cast<size_t>(l)];
+        const std::vector<int>& lr = cut_strip_->link_remote;
+        const auto it = std::lower_bound(lr.begin(), lr.end(), c);
+        if (it == lr.end() || *it != c) throw std::logic_error("cut-cell wall: a linked cell's residual was not fetched");
+        return remote[static_cast<size_t>(it - lr.begin())];
+    };
     for (const std::vector<int>& grp : cut_link_groups_) {
+        if (std::none_of(grp.begin(), grp.end(), [&](int c) { return cut_lcell(c) >= 0; })) continue;
         State sum{};
         double vol = 0.0;
         for (const int c : grp) {
             const double v = cut_->alpha[c] * area;
-            for (int q = 0; q < kNVar; ++q) sum[q] += R[c][q] * v;
+            const State& r = residual_of(c);
+            for (int q = 0; q < kNVar; ++q) sum[q] += r[q] * v;
             vol += v;
         }
         for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
-        for (const int c : grp) R[c] = sum;
+        for (const int c : grp) {
+            const int l = cut_lcell(c);
+            if (l >= 0) R[static_cast<size_t>(l)] = sum;
+        }
     }
+}
+
+int Simulation::cut_lcell(int c) const {
+    if (!cut_strip_) return c;
+    const CutStrip& st = *cut_strip_;
+    const int i = c % mesh.nx - st.i0, j = c / mesh.nx - st.j0;
+    return i >= 0 && i < st.nxl && j >= 0 && j < st.nyl ? j * st.nxl + i : -1;
+}
+
+int Simulation::cut_lface(int f) const {
+    if (!cut_strip_) return f;
+    const CutStrip& st = *cut_strip_;
+    const int nx = mesh.nx, nxf = mesh.num_xfaces();
+    if (f < nxf) {   // x-face (i, j): the strip holds columns i0 .. i0 + nxl (both of its sides) of its rows
+        const int i = f % (nx + 1) - st.i0, j = f / (nx + 1) - st.j0;
+        return i >= 0 && i <= st.nxl && j >= 0 && j < st.nyl ? j * (st.nxl + 1) + i : -1;
+    }
+    const int r = f - nxf, i = r % nx - st.i0, j = r / nx - st.j0;   // y-face (i, j): rows j0 .. j0 + nyl
+    return i >= 0 && i < st.nxl && j >= 0 && j <= st.nyl ? (st.nxl + 1) * st.nyl + j * st.nxl + i : -1;
+}
+
+void Simulation::cut_zone_setup() {
+    const CutGeometry& g = *cut_;
+    const Mesh& m = mesh;
+    const int nx = m.nx, ny = m.ny, n = m.num_cells(), reach = 3;
+    std::vector<char> in(static_cast<size_t>(n), 0);
+    for (const int c : g.cut) {
+        const int i = c % nx, j = c / nx;
+        for (int jj = std::max(0, j - reach); jj <= std::min(ny - 1, j + reach); ++jj)
+            for (int ii = std::max(0, i - reach); ii <= std::min(nx - 1, i + reach); ++ii) in[static_cast<size_t>(m.cell(ii, jj))] = 1;
+    }
+    cut_zone_.clear();
+    for (int c = 0; c < n; ++c)
+        if (in[static_cast<size_t>(c)]) cut_zone_.push_back(c);
+    // every cell the operations read lies in it: the band fits' neighbours, the viscous pass's central differences (the band cells' and
+    // their neighbours'), the redistribution's neighbourhoods and gradient cells, the link groups
+    const auto need = [&](int c) {
+        if (c < 0 || c >= n || !in[static_cast<size_t>(c)]) throw std::logic_error("cut-cell wall: a cell its operations read lies outside its zone");
+    };
+    for (const CutBandCell& b : cut_band_) {
+        for (int e = 0; e < b.n; ++e) need(b.nb[e]);
+        if (!p.use_viscous) continue;
+        for (const int a : {b.cell, b.cell - 1, b.cell + 1, b.cell - nx, b.cell + nx})
+            for (const int d : {a, a - 1, a + 1, a - nx, a + nx}) need(d);
+    }
+    for (const CutSrd& e : cut_srd_) {
+        need(e.cell);
+        for (int t = 0; t < e.nm; ++t) need(e.mem[t]);
+        for (int t = 0; t < e.nk; ++t) {
+            need(e.k[t]);
+            const int sk = cut_srd_of_[e.k[t]];
+            if (sk >= 0)
+                for (int u = 0; u < cut_srd_[sk].nm; ++u) need(cut_srd_[sk].mem[u]);
+        }
+    }
+    for (const std::vector<int>& grp : cut_link_groups_)
+        for (const int c : grp) need(c);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    cut_Ug_.assign(static_cast<size_t>(n), State{nan, nan, nan, nan, nan});
+}
+
+void Simulation::cut_load_zone(const Field& U) {
+    if (!cut_strip_) {
+        for (const int c : cut_zone_) cut_Ug_[static_cast<size_t>(c)] = U[static_cast<size_t>(c)];
+        return;
+    }
+    cut_strip_->fetch_zone(U, cut_remote_);
+    size_t r = 0;
+    for (const int c : cut_zone_) {
+        const int l = cut_lcell(c);
+        if (l >= 0) {
+            cut_Ug_[static_cast<size_t>(c)] = U[static_cast<size_t>(l)];
+            continue;
+        }
+        if (r >= cut_remote_.size() || cut_strip_->zone_remote[r] != c) throw std::logic_error("cut-cell wall: the zone fetch does not match the zone");
+        cut_Ug_[static_cast<size_t>(c)] = cut_remote_[r++];
+    }
+}
+
+void Simulation::cut_post_stage(Field& U) {
+    cut_load_zone(U);
+    cut_redistribute(cut_Ug_);
+    cut_link_states(cut_Ug_, true);
+    for (const int c : cut_srd_touched_) {
+        const int l = cut_lcell(c);
+        if (l >= 0) U[static_cast<size_t>(l)] = cut_Ug_[static_cast<size_t>(c)];
+    }
+    for (const std::vector<int>& grp : cut_link_groups_)
+        for (size_t t = 1; t < grp.size(); ++t) {
+            const int l = cut_lcell(grp[t]);
+            if (l >= 0) U[static_cast<size_t>(l)] = cut_Ug_[static_cast<size_t>(grp[t])];
+        }
 }
 
 void Simulation::cut_link_states(Field& U, bool from_master) const {
@@ -1965,8 +2083,10 @@ void Simulation::cut_redistribute(Field& U) {
     for (size_t t = 0; t < cut_srd_touched_.size(); ++t) U[cut_srd_touched_[t]] = cut_srd_acc_[t];
 }
 
-double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
+double Simulation::cut_viscous(Field& R) {
     const CutGeometry& g = *cut_;
+    const Mesh& m = mesh;
+    const Field& U = cut_Ug_;
     const int nx = m.nx, nb = static_cast<int>(cut_band_.size());
     const double dx = m.dx, dy = m.dy, area = m.cell_area();
     const double mu = ns->mu(), k_cond = fluid.transport_law().thermal_conductivity(mu, ns->prandtl());
@@ -2126,9 +2246,10 @@ double Simulation::cut_viscous(const Mesh& m, const Field& U, Field& R) {
         }
     }
     for (int k = 0; k < nb; ++k) {
-        const int c = cut_band_[k].cell;
+        const int c = cut_band_[k].cell, l = cut_lcell(c);
+        if (l < 0) continue;
         const double vol = g.alpha[c] * area;
-        for (int q = 0; q < kNVar; ++q) R[c][q] = cut_Rpre_[k][q] + cut_Rv_[k][q] / vol;
+        for (int q = 0; q < kNVar; ++q) R[static_cast<size_t>(l)][q] = cut_Rpre_[k][q] + cut_Rv_[k][q] / vol;
     }
     cut_loads_[0] += fx;
     cut_loads_[1] += fy;

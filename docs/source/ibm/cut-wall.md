@@ -8,7 +8,7 @@ order: 15
 > **In short.** `ibm_wall = cut` replaces the [ghost-cell wall](wall.html) by a conservative one. The cells the surface crosses keep their fluid part:
 > a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
 > pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff. For now it is
-> 2-D, a static body, a uniform mesh and one process; the ghost-cell wall stays the default.
+> 2-D, a static body and a uniform mesh (serial, OpenMP or MPI); the ghost-cell wall stays the default.
 
 ## Geometry
 
@@ -70,9 +70,14 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-2-D, a static cylinder or polygon body, uniform mesh, serial or OpenMP, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
-`use_viscous` the body must stay three cells away from the domain sides. Not available (the run stops with a message): MPI, 3-D, AMR, moving or flow-driven
+2-D, a static cylinder or polygon body, uniform mesh, serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
+`use_viscous` the body must stay three cells away from the domain sides. Not available (the run stops with a message): 3-D, AMR, moving or flow-driven
 bodies, MUSCL-Hancock, `positivity_fallback`, and `ibm_curvature` itself (the curved-wall ghost values are always on).
+
+Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
+and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
+redistribution and links of the whole wall in the serial order, and writes only its own cells and faces. The states and the loads are those of
+the serial run bit for bit, for any number of ranks (`features/ibm_ghost.py --check`).
 
 <details markdown="1">
 <summary>Evidence for the cut-cell wall</summary>

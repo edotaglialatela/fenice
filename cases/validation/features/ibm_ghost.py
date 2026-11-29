@@ -111,6 +111,18 @@ CHECK_CASES = {   # name: (case, overrides)
     "dynamic_sphere3d_xstrips": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "Lx=1.5", "Ly=0.4", "Lz=0.4", "nx=60", "ny=8", "nz=8", "ibm_cx=0.6", "ibm_cy=0.2",
                                                             "ibm_cz=0.2", "ibm_radius=0.12", "bc_zmin=wall", "bc_zmax=wall", "max_steps=60", "ibm_mass=0.01",
                                                             "ibm_stiff_x=5", "ibm_stiff_z=3", "ibm_vx=0.5", "ibm_vz=0.2"]),
+    # the cut-cell wall (ibm_wall = cut): every rank runs the wall's operations on the whole wall from the states of the cells within three of
+    # it (fetched) and writes its own cells; the loads are the whole wall's on every rank (equal bits). The pole cases put a linked sliver and
+    # small-cell neighbourhoods across the interface of two ranks; the airfoil has trailing-edge slivers; the last one is cut along x.
+    "cut_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "max_steps=30"]),
+    "cut_cylinder_first": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "reconstruction=none", "nx=200", "ny=100", "max_steps=30"]),
+    "cut_pole": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30"]),
+    "cut_pole_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30"]),
+    "cut_thin_strips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "Lx=1.5", "Ly=0.5", "nx=150", "ny=50", "ibm_cx=0.5", "ibm_cy=0.25", "max_steps=30"]),
+    "cut_supersonic": ("IBM Supersonic Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=100", "max_steps=30"]),
+    "cut_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "max_steps=20"]),
+    "cut_xstrips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5",
+                                               "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30"]),
     # AMR: the ghost table on the finest level, the image leaves in the MPI halo
     "amr_airfoil": ("IBM Airfoil AMR", ["max_steps=12"]),
     "amr_cylinder_curv": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_curvature=true", "use_amr=true", "amr_max_level=2",

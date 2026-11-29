@@ -44,10 +44,14 @@ using namespace sim_detail;
 
 std::array<double, 3> Simulation::volume_averages(const Field& Up, long long n_global) const {
     double sums[3] = {0.0, 0.0, 0.0};
-    if (cut_ && Up.size() == cut_->alpha.size()) {
+    // the cut-cell wall: the fluid fractions of the whole mesh, or of an MPI strip
+    const std::vector<double>* alpha = !cut_ ? nullptr
+                                     : Up.size() == cut_->alpha.size() ? &cut_->alpha
+                                     : Up.size() == cut_local_alpha_.size() ? &cut_local_alpha_ : nullptr;
+    if (alpha) {
         // the cut-cell wall: the inventory it conserves, each cell weighted by its fluid fraction (the body's cells count zero)
         for (size_t k = 0; k < Up.size(); ++k) {
-            const double a = cut_->alpha[k];
+            const double a = (*alpha)[k];
             if (a == 0.0) continue;
             const State& c = Up[k];
             sums[0] += a * c[0];
@@ -1173,6 +1177,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         scheme->set_lagged_speed(lagged);
     }
 
+    if (root && cut_ && start == 0) cut_link_states(U_global);   // a linked sliver starts from its control volume's average (as serially)
     Field U_local = decomp.scatter(U_global);
     // Ghost-cell wall: the ghost table of the whole mesh (same on every rank); each rank fills its own ghost cells and fetches
     // the few cells of other strips their image points read (they may lie several strips away), so MPI gives the serial bits
@@ -1213,6 +1218,58 @@ void Simulation::run_mpi(MPI_Comm comm) {
     };
     if (ghost) list_forced();
     if (ghost && start == 0) fill_ghosts(Field(U_local), U_local, false);
+    // The cut-cell wall: every rank holds its tables of the whole mesh (setup) and runs its operations on the whole wall from the zone's
+    // states, in the serial order, writing only its own cells and faces. Two fetches: the zone's states (each residual and each stage) and
+    // the residuals of the link groups' members other strips own (each residual). They return their cells in ascending global order.
+    CutStrip cut_strip;
+    MPIDecomposition::CellFetch cut_zone_fetch, cut_link_fetch;
+    std::vector<size_t> cut_zone_order, cut_link_order;   // ascending position -> position in the fetch
+    std::vector<State> cut_fetched;
+    const auto ascending = [](const std::vector<int>& want, std::vector<size_t>& order, std::vector<int>& sorted) {
+        order.resize(want.size());
+        for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+        std::sort(order.begin(), order.end(), [&want](size_t a, size_t b) { return want[a] < want[b]; });
+        sorted.resize(want.size());
+        for (size_t k = 0; k < order.size(); ++k) sorted[k] = want[order[k]];
+    };
+    struct StripOn {   // the strip context of the cut-cell wall while a residual or a stage hook runs
+        const CutStrip*& slot;
+        const CutStrip* prev;
+        StripOn(const CutStrip*& s, const CutStrip* v) : slot(s), prev(s) { s = v; }
+        ~StripOn() { slot = prev; }
+        StripOn(const StripOn&) = delete;
+        StripOn& operator=(const StripOn&) = delete;
+    };
+    if (cut_) {
+        cut_strip.i0 = decomp.i_start;
+        cut_strip.j0 = decomp.j_start;
+        cut_strip.nxl = lm.nx;
+        cut_strip.nyl = lm.ny;
+        cut_zone_fetch = decomp.plan_fetch(cut_zone_);
+        std::vector<int> members;   // the groups this strip holds a member of
+        for (const std::vector<int>& grp : cut_link_groups_)
+            if (std::any_of(grp.begin(), grp.end(), [&](int c) { return local_of(c) >= 0; })) members.insert(members.end(), grp.begin(), grp.end());
+        cut_link_fetch = decomp.plan_fetch(members);
+        ascending(cut_zone_fetch.want, cut_zone_order, cut_strip.zone_remote);
+        ascending(cut_link_fetch.want, cut_link_order, cut_strip.link_remote);
+        const auto fetch_sorted = [&decomp, &cut_fetched](const MPIDecomposition::CellFetch& plan, const std::vector<size_t>& order) {
+            return [&decomp, &cut_fetched, &plan, &order](const Field& Ul, std::vector<State>& out) {
+                decomp.fetch(plan, Ul, cut_fetched);
+                out.resize(order.size());
+                for (size_t k = 0; k < order.size(); ++k) out[k] = cut_fetched[order[k]];
+            };
+        };
+        cut_strip.fetch_zone = fetch_sorted(cut_zone_fetch, cut_zone_order);
+        cut_strip.fetch_links = fetch_sorted(cut_link_fetch, cut_link_order);
+        cut_local_alpha_.assign(static_cast<size_t>(lm.num_cells()), 0.0);
+        for (int j = 0; j < lm.ny; ++j)
+            for (int i = 0; i < lm.nx; ++i)
+                cut_local_alpha_[static_cast<size_t>(lm.cell(i, j))] = cut_->alpha[static_cast<size_t>(mesh.cell(decomp.i_start + i, decomp.j_start + j))];
+        scheme->post_stage = [this, &cut_strip](Field& Us) {
+            StripOn on(cut_strip_, &cut_strip);
+            cut_post_stage(Us);
+        };
+    }
     if (root)
         std::printf("[MPI] Initial field scattered to all ranks  (total cells: %d, per-rank avg: %d)\n\n",
                     mesh.num_cells(), mesh.num_cells() / decomp.n_ranks);
@@ -1248,6 +1305,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     build_strip_sides();
     const bool hancock = dynamic_cast<const MusclHancock*>(scheme.get()) != nullptr;
     const ResidualFn res = [&](const Field& Uin, Field& R) {
+        StripOn on(cut_strip_, cut_ ? &cut_strip : nullptr);
         const Field* Uc = &Uin;
         if (ghost) {
             Field& Uw = const_cast<Field&>(Uin);   // restored below; every caller passes a state it owns
@@ -1319,7 +1377,8 @@ void Simulation::run_mpi(MPI_Comm comm) {
         r_valid = true;
         if (p.use_ibm) {
             const std::array<double, 3> mine = ibm_loads(lm, *local_ibm, U_local, R_loads);
-            MPI_Allreduce(mine.data(), loads.data(), 3, MPI_DOUBLE, MPI_SUM, comm);
+            if (cut_) loads = mine;   // the cut-cell wall: every rank summed the whole wall, in the serial order
+            else MPI_Allreduce(mine.data(), loads.data(), 3, MPI_DOUBLE, MPI_SUM, comm);
         }
         ResSums mine_rs{}, rs{};
         for (int c = 0; c < lm.num_cells(); ++c)
