@@ -103,6 +103,26 @@ struct CutGeometry3 {
 // the same nx, ny, spacing and origin): every layer repeats the 2-D cut cells, the z faces of a cut cell are wetted like its fluid fraction.
 CutGeometry3 extrude_cut_geometry(const Mesh& m, const CutGeometry& layer);
 
+// A closed triangulated surface: vertices and triangles (vertex indices, counter-clockwise seen from outside, so the normals point out
+// of the body). Every edge is shared by exactly two triangles.
+struct TriMesh {
+    std::vector<std::array<double, 3>> v;
+    std::vector<std::array<int, 3>> t;
+};
+
+// The sphere as a subdivided icosahedron, the vertices on the sphere, every edge at most max_edge long.
+TriMesh sphere_tri_mesh(double cx, double cy, double cz, double r, double max_edge);
+// The volume inside a closed triangulated surface, and the area of its slice by the plane x_d = X (the slices of build_cut_geometry3).
+double tri_mesh_volume(const TriMesh& b);
+double tri_mesh_slice_area(const TriMesh& b, int d, double X);
+
+// The cut-cell geometry of the closed triangulated body on the uniform 3-D mesh `m`: each triangle clipped exactly to the cell boxes and
+// the body sliced by the grid planes (a point on a plane counts as above it, everywhere), the fluid fraction and moments by the divergence
+// theorem, the wall vector by closure; crossed cells with less than kCutMinFraction fluid are solid, and a face of a solid cell is closed
+// (its wetted part is the wall of the cell beyond). Throws if the surface is not closed or a small cut cell has no route to one that is
+// not small.
+CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body);
+
 // Per cut cell (order of g.cut): |sum over the faces of beta A n + wall_vec| (unit-test helper).
 std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);
 

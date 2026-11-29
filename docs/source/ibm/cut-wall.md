@@ -8,7 +8,7 @@ order: 15
 > **In short.** `ibm_wall = cut` replaces the [ghost-cell wall](wall.html) by a conservative one. The cells the surface crosses keep their fluid part:
 > a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
 > pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff. For now it is
-> a static body on a uniform mesh, in 2-D or extruded along z in 3-D (serial, OpenMP or MPI); the ghost-cell wall stays the default.
+> a static body on a uniform mesh: in 2-D, or in 3-D a body extruded along z or a sphere (serial, OpenMP or MPI); the ghost-cell wall stays the default.
 
 ## Geometry
 
@@ -70,8 +70,8 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-A static cylinder or polygon body on a uniform mesh, in 2-D or extruded along z in 3-D, serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
-`use_viscous` the body must stay three cells away from the x and y sides. Not available (the run stops with a message): the sphere, AMR, moving or flow-driven
+A static body on a uniform mesh: a cylinder or polygon in 2-D or extruded along z, or a sphere, serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
+`use_viscous` the body must stay three cells away from the x and y sides (a sphere from every side). Not available (the run stops with a message): AMR, moving or flow-driven
 bodies, MUSCL-Hancock, `positivity_fallback`, and `ibm_curvature` itself (the curved-wall ghost values are always on).
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
@@ -88,6 +88,12 @@ together first, so that in a flow that does not vary along z every layer does th
 for bit and w stays exactly zero. The faces of the band on a z side take the fits' states too (with periodic z also the twin face across the
 seam). The viscous sweep leaves out the faces between two band cells and the closed faces; the wall computes them from its fits.
 
+A sphere is a closed triangulated surface (a subdivided icosahedron, edges at most a quarter of a cell, the vertices on the sphere) clipped
+exactly to the cells. One rule decides every side test: a point on a grid plane counts as lying above it. The body is sliced by every grid plane
+(the slice chained along the surface's edges) for the faces' wetted parts, each triangle is clipped to the cell boxes for the wall, and the
+fluid fraction, centroid and second moments follow from the divergence theorem over the two; a body face lying on a grid plane is the wall of
+the fluid cell beside it. The pressure balance of the band fit uses the sphere's own curvature, $1/r$ in every tangential direction.
+
 <details markdown="1">
 <summary>Evidence for the cut-cell wall</summary>
 
@@ -99,6 +105,8 @@ seam). The viscous sweep leaves out the faces between two band cells and the clo
 | Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 | 2.5e-3, 1.3e-3 (with `ibm_curvature` 1.8e-3, 7.6e-4) |
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ | Mach 10 with WENO5-Z diverges |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_ghost.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908 | 1.896, 1.884 |
+| the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D cut wall 1.938) | — |
+| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter | 3.567, 3.620 | 3.461, 3.514 |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.

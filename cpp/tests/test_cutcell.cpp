@@ -448,6 +448,28 @@ TEST(cutcell3d_wall_keeps_a_gas_at_rest) {
         CHECK(near > 300);
         CHECK(worst < 1e-10);
     }
+    // the sphere (a triangulated surface clipped to the cells)
+    for (const char* visc : {"false", "true"}) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"use_viscous", visc}, {"ibm_wall", "cut"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.1013"},
+                                                       {"ibm_cz", "0.2037"}, {"nx", "160"}, {"ny", "80"}, {"nz", "16"}, {"Lz", "0.4"},
+                                                       {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_mpi", "false"}, {"reconstruction", "muscl"},
+                                                       {"time_scheme", "SSP Runge-Kutta 2"}}),
+                false);
+        Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0})), R;
+        s.residual(U, R);
+        const Mesh& m = s.mesh;
+        // the fluid cells (those of the body are refilled from the ghost rule and reset, not part of the balance)
+        const CutGeometry3 gg = build_cut_geometry3(m, sphere_tri_mesh(1.0, 1.0, 0.2037, 0.1013, 0.25 * m.dx));
+        double worst = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int r = c % (m.nx * m.ny);
+            if (gg.solid[static_cast<size_t>(c)] || std::abs(m.xc(r % m.nx) - 1.0) > 0.45 || std::abs(m.yc(r / m.nx) - 1.0) > 0.3) continue;
+            for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(R[c][q]));
+        }
+        std::printf("    Sphere%s: worst residual at rest round the body %.3e\n", visc[0] == 't' ? " (no-slip)" : "", worst);
+        CHECK(worst < 1e-10);
+    }
 }
 
 TEST(cutcell3d_extruded_flow_stays_uniform_along_z) {
@@ -482,4 +504,131 @@ TEST(cutcell3d_extruded_flow_stays_uniform_along_z) {
         CHECK(same);
         CHECK(wmax == 0.0);
     }
+}
+
+namespace {
+
+// a cube [c - a, c + a]^3 as 12 triangles (outward), turned by the rotation R about its centre
+TriMesh cube_mesh(double cx, double cy, double cz, double a, const double (*R)[3]) {
+    TriMesh b;
+    for (int k = 0; k < 8; ++k) {
+        const double p[3] = {(k & 1) ? a : -a, (k & 2) ? a : -a, (k & 4) ? a : -a};
+        b.v.push_back({cx + R[0][0] * p[0] + R[0][1] * p[1] + R[0][2] * p[2], cy + R[1][0] * p[0] + R[1][1] * p[1] + R[1][2] * p[2],
+                       cz + R[2][0] * p[0] + R[2][1] * p[1] + R[2][2] * p[2]});
+    }
+    const int q[6][4] = {{0, 2, 6, 4}, {1, 5, 7, 3}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 6, 7, 5}};
+    for (const auto& f : q) {
+        b.t.push_back({f[0], f[1], f[2]});
+        b.t.push_back({f[0], f[2], f[3]});
+    }
+    for (auto& t : b.t) {   // each triangle counter-clockwise seen from outside
+        const auto &p0 = b.v[static_cast<size_t>(t[0])], &p1 = b.v[static_cast<size_t>(t[1])], &p2 = b.v[static_cast<size_t>(t[2])];
+        const double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]}, e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        const double nrm[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const double out = nrm[0] * (p0[0] - cx) + nrm[1] * (p0[1] - cy) + nrm[2] * (p0[2] - cz);
+        if (out < 0.0) std::swap(t[1], t[2]);
+    }
+    return b;
+}
+
+}  // namespace
+
+TEST(cutcell3d_triangulated_bodies_close_and_keep_their_volume) {
+    // the geometry of closed triangulated bodies, the cases where planes meet vertices, edges and faces: a cube lying on grid planes, the
+    // same cube turned, a sphere centred on a node and one off the nodes. The fluid volume is the domain's minus the polyhedron's (its own
+    // volume), the body's centroid comes back from the fluid's first moments, the wall vectors of a body inside the domain sum to zero and
+    // every cut cell closes
+    const Mesh m = generate_cartesian_mesh_3d(2.0, 2.0, 2.0, 40, 40, 40);
+    const double I3[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const double c1 = std::cos(0.37), s1 = std::sin(0.37), c2 = std::cos(0.91), s2 = std::sin(0.91);
+    const double Rt[3][3] = {{c1 * c2, -s1, c1 * s2}, {s1 * c2, c1, s1 * s2}, {-s2, 0.0, c2}};
+    struct Body {
+        const char* name;
+        TriMesh b;
+        double cx, cy, cz;
+    };
+    const Body bodies[] = {{"cube on the grid planes", cube_mesh(1.0, 1.0, 1.0, 0.5, I3), 1.0, 1.0, 1.0},
+                           {"turned cube", cube_mesh(1.013, 0.987, 1.004, 0.41, Rt), 1.013, 0.987, 1.004},
+                           {"sphere on a node", sphere_tri_mesh(1.0, 1.0, 1.0, 0.3, m.dx / 4.0), 1.0, 1.0, 1.0},
+                           {"sphere off the nodes", sphere_tri_mesh(1.0123, 0.9871, 1.0049, 0.3, m.dx / 4.0), 1.0123, 0.9871, 1.0049}};
+    for (const Body& bd : bodies) {
+        const CutGeometry3 g = build_cut_geometry3(m, bd.b);
+        const double V = m.cell_volume(), vb = tri_mesh_volume(bd.b);
+        double vs = 0.0, mx = 0.0, my = 0.0, mz = 0.0, wsum[3] = {0.0, 0.0, 0.0}, worst = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const double a = g.alpha_of(c);
+            const int i = c % m.nx, j = (c / m.nx) % m.ny, k = c / (m.nx * m.ny);
+            const int kc = g.cut_index(c);
+            const double x = kc >= 0 ? g.centroid[static_cast<size_t>(kc)][0] : m.xc(i), y = kc >= 0 ? g.centroid[static_cast<size_t>(kc)][1] : m.yc(j),
+                         z = kc >= 0 ? g.centroid[static_cast<size_t>(kc)][2] : m.zc(k);
+            vs += (1.0 - a) * V;
+            mx += a * V * (x - 1.0);
+            my += a * V * (y - 1.0);
+            mz += a * V * (z - 1.0);
+        }
+        for (size_t k = 0; k < g.cut.size(); ++k)
+            for (int q = 0; q < 3; ++q) wsum[q] += g.wall_vec[k][static_cast<size_t>(q)];
+        for (const double d : cut_closure_defects3(m, g)) worst = std::max(worst, d);
+        // the body's first moment about (1, 1, 1): minus the fluid's (the domain's is zero)
+        const double bx = 1.0 - mx / vb, by = 1.0 - my / vb, bz = 1.0 - mz / vb;
+        const double cerr = std::max({std::abs(bx - bd.cx), std::abs(by - bd.cy), std::abs(bz - bd.cz)});
+        const double wnorm = std::sqrt(wsum[0] * wsum[0] + wsum[1] * wsum[1] + wsum[2] * wsum[2]);
+        std::printf("    %s: %zu triangles, %zu cut cells; solid volume %.12f vs %.12f (rel %.1e), centroid off by %.1e, sum of wall vectors %.1e, "
+                    "worst closure %.1e\n", bd.name, bd.b.t.size(), g.cut.size(), vs, vb, std::abs(vs / vb - 1.0), cerr, wnorm, worst);
+        CHECK(std::abs(vs / vb - 1.0) < 1e-10);
+        CHECK(cerr < 1e-10);
+        CHECK(wnorm < 1e-13);
+        CHECK(worst < 1e-15);
+    }
+    // a slice: the node-centred sphere's slice by the grid plane through its centre, against the circle (the facets lie inside it)
+    const TriMesh sph = sphere_tri_mesh(1.0, 1.0, 1.0, 0.3, m.dx / 4.0);
+    const double sa = tri_mesh_slice_area(sph, 2, 1.0), circle = std::acos(-1.0) * 0.09;
+    std::printf("    sphere's middle slice %.6f, circle %.6f (rel %.1e)\n", sa, circle, sa / circle - 1.0);
+    CHECK(sa > 0.0 && sa < circle && sa > 0.998 * circle);
+}
+
+TEST(cutcell3d_cut_cells_match_a_sampling) {
+    // fluid fraction, centroid and second moments of the sphere's cut cells against a sampling of each cell (24^3 points, the exact sphere:
+    // the facets differ from it by far less than the sampling error)
+    const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 20, 20, 20);
+    const double cx = 0.5123, cy = 0.4871, cz = 0.5049, r = 0.23;
+    const CutGeometry3 g = build_cut_geometry3(m, sphere_tri_mesh(cx, cy, cz, r, m.dx / 16.0));
+    const int ns = 24;
+    double ea = 0.0, ec = 0.0, em = 0.0;
+    int tested = 0;
+    for (size_t k = 0; k < g.cut.size(); k += 7) {
+        const int c = g.cut[k];
+        if (g.alpha[k] < 0.1) continue;   // a sampling of a sliver is too coarse
+        const int i = c % m.nx, j = (c / m.nx) % m.ny, kk = c / (m.nx * m.ny);
+        double n = 0.0, sx = 0.0, sy = 0.0, sz = 0.0, s2[6] = {};
+        for (int a = 0; a < ns; ++a)
+            for (int b = 0; b < ns; ++b)
+                for (int e = 0; e < ns; ++e) {
+                    const double x = m.x0 + (i + (a + 0.5) / ns) * m.dx, y = m.y0 + (j + (b + 0.5) / ns) * m.dy, z = m.z0 + (kk + (e + 0.5) / ns) * m.dz;
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz) < r * r) continue;
+                    n += 1.0;
+                    sx += x;
+                    sy += y;
+                    sz += z;
+                }
+        const double af = n / (ns * ns * ns), gx = sx / n, gy = sy / n, gz = sz / n;
+        for (int a = 0; a < ns; ++a)
+            for (int b = 0; b < ns; ++b)
+                for (int e = 0; e < ns; ++e) {
+                    const double x = m.x0 + (i + (a + 0.5) / ns) * m.dx, y = m.y0 + (j + (b + 0.5) / ns) * m.dy, z = m.z0 + (kk + (e + 0.5) / ns) * m.dz;
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz) < r * r) continue;
+                    const double d[3] = {x - gx, y - gy, z - gz};
+                    const int pr[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
+                    for (int q = 0; q < 6; ++q) s2[q] += d[pr[q][0]] * d[pr[q][1]] / n;
+                }
+        ea = std::max(ea, std::abs(af - g.alpha[k]));
+        ec = std::max({ec, std::abs(gx - g.centroid[k][0]) / m.dx, std::abs(gy - g.centroid[k][1]) / m.dx, std::abs(gz - g.centroid[k][2]) / m.dx});
+        for (int q = 0; q < 6; ++q) em = std::max(em, std::abs(s2[q] - g.moment[k][static_cast<size_t>(q)]) / (m.dx * m.dx));
+        ++tested;
+    }
+    std::printf("    %d cut cells: worst fluid fraction error %.1e, centroid %.1e cells, second moments %.1e cells^2\n", tested, ea, ec, em);
+    CHECK(tested > 20);
+    CHECK(ea < 3e-3);
+    CHECK(ec < 3e-3);
+    CHECK(em < 2e-3);
 }

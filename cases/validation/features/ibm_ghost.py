@@ -131,6 +131,11 @@ CHECK_CASES = {   # name: (case, overrides)
     "cut3_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "nz=4", "Lz=0.5", "max_steps=20"]),
     "cut3_xstrips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "nz=4", "Lz=0.04",
                                                 "ibm_cx=0.5", "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30"]),
+    # the cut-cell wall round a sphere (a triangulated surface clipped to the cells), no-slip and slip
+    "cut3_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
+                                               "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
+    "cut3_sphere_slip": ("IBM Supersonic Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=2.0", "ibm_radius=0.8", "nx=48", "ny=72",
+                                                               "nz=16", "Lz=4.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
     # AMR: the ghost table on the finest level, the image leaves in the MPI halo
     "amr_airfoil": ("IBM Airfoil AMR", ["max_steps=12"]),
     "amr_cylinder_curv": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_curvature=true", "use_amr=true", "amr_max_level=2",

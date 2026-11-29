@@ -11,7 +11,11 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "SimulationInternal.hpp"
+
 namespace fv {
+
+using sim_detail::lower;
 
 namespace {
 
@@ -203,8 +207,15 @@ void Simulation::cut3_setup(bool verbose) {
     Cut3& C = *c3;
     const Mesh& m = mesh;
     const int nx = m.nx, ny = m.ny, nz = m.nz, n = m.num_cells(), nxy = nx * ny;
-    const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, nx, ny, m.x0, m.y0);
-    C.g = extrude_cut_geometry(m, build_cut_geometry(layer, ibm->boundary_polygon()));
+    // the body: a sphere as a triangulated surface (edges at most a quarter cell, the vertices on the sphere), clipped exactly to the cells;
+    // a circle or polygon extruded along z through every layer
+    const bool sphere = lower(p.ibm_shape) == "sphere";
+    if (sphere) {
+        C.g = build_cut_geometry3(m, sphere_tri_mesh(p.ibm_cx, p.ibm_cy, p.ibm_cz, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz})));
+    } else {
+        const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, nx, ny, m.x0, m.y0);
+        C.g = extrude_cut_geometry(m, build_cut_geometry(layer, ibm->boundary_polygon()));
+    }
     const CutGeometry3& g = C.g;
     const double V = m.cell_volume(), h = std::min({m.dx, m.dy, m.dz});
     const double hd[3] = {m.dx, m.dy, m.dz};
@@ -338,8 +349,9 @@ void Simulation::cut3_setup(bool verbose) {
         const double* rc = C.rel[static_cast<size_t>(b.slot)].data();
         int i, j, k;
         ijk(c, i, j, k);
-        if (p.use_viscous && (i < 2 || i > nx - 3 || j < 2 || j > ny - 3))
-            throw std::invalid_argument("ibm_wall = cut with use_viscous: the body must stay three cells away from the x and y sides");
+        if (p.use_viscous && (i < 2 || i > nx - 3 || j < 2 || j > ny - 3 || (sphere && (k < 2 || k > nz - 3))))
+            throw std::invalid_argument(sphere ? "ibm_wall = cut with use_viscous: the body must stay three cells away from the domain sides"
+                                               : "ibm_wall = cut with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];
         int zo[5];
@@ -404,15 +416,18 @@ void Simulation::cut3_setup(bool verbose) {
                     if (im.kind == 2) b.wn[b.nw][2] = -b.wn[b.nw][2];
                     const double dist = std::max(std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]), kCutWallMinDistance * h);
                     b.wv[b.nw] = 1.0 / (dist * dist);
-                    // the curvature of an extruded wall: in the layer, along its tangent (none along z)
-                    double wx, wy, bnx, bny;
-                    const auto& wm = g.wall_mid[static_cast<size_t>(kn)];
-                    ibm->closest_wall_point(wm[0], wm[1], wx, wy, bnx, bny);
-                    const double kap = ibm->wall_curvature(wx, wy, bnx, bny, 1.5 * h);
-                    const double tx = -bny, ty = bnx;
-                    b.wk[b.nw][0] = kap * tx * tx;
-                    b.wk[b.nw][1] = kap * tx * ty;
-                    b.wk[b.nw][3] = kap * ty * ty;
+                    if (sphere) {   // the sphere's exact curvature: 1 / r in every tangential direction
+                        b.wk[b.nw][0] = b.wk[b.nw][3] = b.wk[b.nw][5] = 1.0 / p.ibm_radius;
+                    } else {   // the curvature of an extruded wall: in the layer, along its tangent (none along z)
+                        double wx, wy, bnx, bny;
+                        const auto& wm = g.wall_mid[static_cast<size_t>(kn)];
+                        ibm->closest_wall_point(wm[0], wm[1], wx, wy, bnx, bny);
+                        const double kap = ibm->wall_curvature(wx, wy, bnx, bny, 1.5 * h);
+                        const double tx = -bny, ty = bnx;
+                        b.wk[b.nw][0] = kap * tx * tx;
+                        b.wk[b.nw][1] = kap * tx * ty;
+                        b.wk[b.nw][3] = kap * ty * ty;
+                    }
                     const int snn = C.s(nn);
                     if (im.kind == 0 && (nn == c || C.link[static_cast<size_t>(snn)] == b.slot)) {
                         if (own < 0) own = b.nw;
