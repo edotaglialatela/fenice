@@ -106,10 +106,12 @@ the fluid cell beside it. The pressure balance of the band fit uses the sphere's
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ | Mach 10 with WENO5-Z diverges |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_ghost.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908 | 1.896, 1.884 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D cut wall 1.938) | — |
-| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter | 3.567, 3.620 | 3.461, 3.514 |
+| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter | 3.567, 3.620 (a control-volume balance of the field 3.60-3.63) | 3.461, 3.514 (3.51-3.53) |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
+On the sphere the cut-cell drag is 3 % above the ghost wall's at 20 cells per diameter, the gap of the cylinder at that resolution; both walls'
+drag still rises from 10 to 20 cells per diameter, so which is closer is not settled at these meshes.
 
 </details>
 
