@@ -1231,7 +1231,7 @@ CutWall2::Options Simulation::cut_options() const {
     return opt;
 }
 
-void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U) {
+void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io) {
     const ImmersedBoundary::BodyPose& old = ibm->built_pose();
     const double travel = std::max(std::abs(pose.x - old.x) / mesh.dx, std::abs(pose.y - old.y) / mesh.dy) +
                           std::abs(pose.angle - old.angle) * ibm->rotation_reach() / std::min(mesh.dx, mesh.dy);
@@ -1240,11 +1240,15 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U) {
     const double dt = cut_step_dt_;
     cut_step_dt_ = 0.0;
     if (U && travel == 0.0) {   // the geometry stays (a circle turns about its centre, a body at rest): the wall's velocity, the amounts back
+        std::vector<int> cells;
+        for (const auto& e : extra) cells.push_back(e.first);
+        if (io) io->load(cells, *U);
         const double area = mesh.cell_area();
         for (const auto& e : extra) {
             const double vol = cut_->alpha[static_cast<size_t>(e.first)] * area;
             for (int q = 0; q < kNVar; ++q) (*U)[static_cast<size_t>(e.first)][q] += e.second[q] / vol;
         }
+        if (io) io->store(cells, *U);
         ibm->set_velocity(pose.u, pose.v);
         ibm->set_angular_velocity(pose.omega);
         return;
@@ -1263,6 +1267,45 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U) {
     const CutGeometry& a = *from;
     ibm->set_pose(mesh, pose);   // the body at the pose (its mask by the centre test, replaced below)
     auto g = std::make_shared<const CutGeometry>(build_cut_geometry(mesh, ibm->boundary_polygon()));
+    // the wall of the new pose (it does not depend on the states): mask, ghost table, the wall's tables
+    std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
+    for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = g->alpha[c] == 0.0 ? 1 : 0;
+    ibm->rebuild_with_mask(mesh, solid);
+    auto wall = std::make_unique<CutWall2>(mesh, g, *ibm, fluid, riemann, cut_options());
+    // the cells the remap, the link states and the redistribution read (with io: fetched into the view U, the same set on every rank): the
+    // cells whose fluid changed, the old cut cells (their transpiration given back) and the cells of the faces whose aperture changed, each
+    // with its 3 x 3 block (the partners, donors and the exchanges' sources), and the new wall's zone
+    std::vector<int> reads;
+    if (U) {
+        const int nx = mesh.nx, ny = mesh.ny, n = mesh.num_cells();
+        std::vector<char> mark(static_cast<size_t>(n), 0);
+        const auto block = [&](int c) {
+            const int i = c % nx, j = c / nx;
+            for (int jj = std::max(0, j - 1); jj <= std::min(ny - 1, j + 1); ++jj)
+                for (int ii = std::max(0, i - 1); ii <= std::min(nx - 1, i + 1); ++ii) mark[static_cast<size_t>(mesh.cell(ii, jj))] = 1;
+        };
+        for (int c = 0; c < n; ++c)
+            if (from->alpha[static_cast<size_t>(c)] != g->alpha[static_cast<size_t>(c)]) block(c);
+        for (const int c : from->cut) block(c);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 1; i < nx; ++i)
+                if (from->beta[static_cast<size_t>(mesh.xface(i, j))] != g->beta[static_cast<size_t>(mesh.xface(i, j))]) {
+                    block(mesh.cell(i - 1, j));
+                    block(mesh.cell(i, j));
+                }
+        for (int j = 1; j < ny; ++j)
+            for (int i = 0; i < nx; ++i)
+                if (from->beta[static_cast<size_t>(mesh.yface(i, j))] != g->beta[static_cast<size_t>(mesh.yface(i, j))]) {
+                    block(mesh.cell(i, j - 1));
+                    block(mesh.cell(i, j));
+                }
+        for (const int c : wall->zone()) mark[static_cast<size_t>(c)] = 1;
+        for (const std::vector<int>& grp : wall->link_groups())
+            for (const int c : grp) mark[static_cast<size_t>(c)] = 1;
+        for (int c = 0; c < n; ++c)
+            if (mark[static_cast<size_t>(c)]) reads.push_back(c);
+        if (io) io->load(reads, *U);
+    }
     if (U) {
         // the step's swept volume: the fluxes of the step used the apertures of its start; with their average over the step the volume a
         // cell gains is the wall's swept volume (exact where the apertures vary linearly in time). The difference is a volume per face,
@@ -1302,13 +1345,11 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U) {
         cut_remap(mesh, a, *g, *U, &extra);
     }
     cut_ = g;
-    std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
-    for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
-    ibm->rebuild_with_mask(mesh, solid);
-    cut_wall_ = std::make_unique<CutWall2>(mesh, cut_, *ibm, fluid, riemann, cut_options());
+    cut_wall_ = std::move(wall);
     if (U) {   // the remapped states: a sliver's control volume one state, the small cells redistributed
         cut_wall_->link_states(*U);
         cut_wall_->redistribute(*U);
+        if (io) io->store(reads, *U);
     }
 }
 

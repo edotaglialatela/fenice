@@ -221,11 +221,17 @@ public:
     void cut_zone_setup();
     void cut_load_zone(const Field& U);   // the zone's states from U (this strip's cells, and with MPI the other strips')
     void cut_post_stage(Field& U);        // after every stage: the small cells' states redistributed, a sliver's its master's
-    // A moving body (2-D, uniform mesh, serial): the wall at `pose`. The mask, ghost table and cut geometry are built there together; with U
-    // the states are remapped conservatively from the previous geometry (cut_remap), then a sliver's control volume takes one state and the
-    // small cells are redistributed. A body that did not move (a circle spinning about its centre) only changes the wall velocity. Throws if
-    // the body travelled more than half a cell since the last geometry.
-    void cut_move(const ImmersedBoundary::BodyPose& pose, Field* U);
+    // A moving body (2-D, uniform mesh): the wall at `pose`. The mask, ghost table and cut geometry are built there together; with U the
+    // states are remapped conservatively from the previous geometry (cut_remap, with the step's transpiration given back and its swept volume
+    // exchanged across the faces), then a sliver's control volume takes one state and the small cells are redistributed. A body that did not
+    // move (a circle spinning about its centre) only changes the wall velocity. Throws if the body travelled more than half a cell since the
+    // last geometry. U is indexed by global cells: the whole state (serial), or with io a view of the whole mesh into which io loads the
+    // cells the move reads (collective, the same list on every rank) and from which it stores this rank's cells among them.
+    struct CutView {
+        std::function<void(const std::vector<int>& cells, Field& view)> load;
+        std::function<void(const std::vector<int>& cells, const Field& view)> store;
+    };
+    void cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io = nullptr);
     CutWall2::Options cut_options() const;   // the wall's options at the body's current pose
     // A moving cut-cell wall: the wall power of every residual of the current step, and the work of the wall on the fluid since the run
     // started (each step: dt times the stage residuals' powers with the time scheme's stage weights), printed at the end of the run.
