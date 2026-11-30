@@ -751,7 +751,7 @@ void CellFluxEngine::rebuild_lists_whole(const CellMesh& m) {
 
 void CellFluxEngine::set_partition(const CellMesh& m, const Partition& p) {
     rebuild_lists(m, &p);
-    if (cut_wall_) cut_filter_faces(m);   // the cut-cell wall: the band faces this rank computes
+    if (cut_wall_ || cut_wall3_) cut_filter_faces(m);   // the cut-cell wall: the band faces this rank computes
 }
 
 void CellFluxEngine::mass_flow_faces(std::vector<char>& mask) const {
@@ -927,7 +927,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     size_work_arrays(m);
     built_mesh_ = &m;
     built_version_ = m.version;
-    if (cut_wall_) map_cut_cells(m, nullptr, cut_ready_ ? 1 : 0);   // the cut-cell wall's leaves and faces in the share (ready as before)
+    if (cut_wall_ || cut_wall3_) map_cut_cells(m, nullptr, cut_ready_ ? 1 : 0);   // the cut-cell wall's leaves and faces in the share (ready as before)
     // FENICE_CHECK_HALO (on in the tests): every read of every face this rank computes is a kept leaf or a kept virtual cell
     // (kOutside throws in mark_code). A second walk of the dependencies the partition was made from, so off in a run.
     if (!switch_on("FENICE_CHECK_HALO")) return;
@@ -943,7 +943,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
 
 void CellFluxEngine::clear_partition(const CellMesh& m) {
     rebuild_lists(m, nullptr);
-    if (cut_wall_) cut_filter_faces(m);
+    if (cut_wall_ || cut_wall3_) cut_filter_faces(m);
 }
 
 template <class Mark>
