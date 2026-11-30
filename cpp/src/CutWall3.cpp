@@ -68,14 +68,6 @@ void apply_sym3(const double* s, const double* x, double* y) {
     y[1] = s[1] * x[0] + s[3] * x[1] + s[4] * x[2];
     y[2] = s[2] * x[0] + s[4] * x[1] + s[5] * x[2];
 }
-void add_outer(double* a, double w, const double* d) {
-    a[0] += w * d[0] * d[0];
-    a[1] += w * d[0] * d[1];
-    a[2] += w * d[0] * d[2];
-    a[3] += w * d[1] * d[1];
-    a[4] += w * d[1] * d[2];
-    a[5] += w * d[2] * d[2];
-}
 
 // The sum over the entries e < n of a contribution of `len` doubles (f(e, out) writes all of out), where a pair (pr[e]: entries e and e + 1,
 // the two images of one offset across the layer, -dz and +dz) is added together first: equal and opposite parts cancel exactly, so a
@@ -906,8 +898,6 @@ State CutWall3::value(int kb, const double* off) const {
 
 void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost) {
     Cut3& C = *c_;
-    const CutGeometry3& g = C.g;
-    const Mesh& m = m_;
     fit();
     const int nb = static_cast<int>(C.band.size());
     C.lg.resize(C.band.size());
