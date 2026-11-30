@@ -8,8 +8,8 @@ order: 15
 > **In short.** `ibm_wall = cut` replaces the [ghost-cell wall](wall.html) by a conservative one. The cells the surface crosses keep their fluid part:
 > a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
 > pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff. For now it is
-> a static body: on a uniform mesh in 2-D, or in 3-D a body extruded along z or a sphere, and on the 2-D adaptive mesh (serial, OpenMP or MPI); the
-> ghost-cell wall stays the default.
+> a static body: in 2-D, or in 3-D a body extruded along z or a sphere, on a uniform or an adaptive mesh (serial, OpenMP or MPI); the ghost-cell
+> wall stays the default.
 
 ## Geometry
 
@@ -71,10 +71,10 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-A static body on a uniform mesh (a cylinder or polygon in 2-D or extruded along z, or a sphere) or on the 2-D adaptive mesh (a cylinder or polygon), serial,
+A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) on a uniform mesh or on the adaptive mesh (quadtree or octree), serial,
 OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three cells away from the x and
-y sides (a sphere from every side). Not available (the run stops with a message): the 3-D adaptive mesh, moving or flow-driven bodies, MUSCL-Hancock,
-`positivity_fallback`, and `ibm_curvature` itself (the curved-wall ghost values are always on).
+y sides (a sphere from every side). Not available (the run stops with a message): moving or flow-driven bodies, MUSCL-Hancock, `positivity_fallback`,
+`ibm_curvature` itself (the curved-wall ghost values are always on), and an octree whose finest level would have more than $2^{31}$ cells.
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
 and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
@@ -82,7 +82,7 @@ redistribution and links of the whole wall in the serial order, and writes only 
 the serial run bit for bit, for any number of ranks (`features/ibm_ghost.py --check`).
 
 In 3-D every layer of an extruded body repeats the 2-D cut cells (the z faces of a cut cell are wetted like its fluid fraction) and the
-operations are those of the 2-D wall with the $3	imes3	imes3$ block: the band fit over the 26 neighbours with the wall rows of the block's
+operations are those of the 2-D wall with the $3\times3\times3$ block: the band fit over the 26 neighbours with the wall rows of the block's
 cut cells, the quadratic no-slip velocity fit with nine unknowns, the neighbourhoods of the small cells along the wall normal. Beyond a z side
 of the domain a stencil sees the periodic image of a cell, or its mirror image (on a wall with the z velocity reversed), as the solver's own
 ghost layers do; offsets are kept as whole cells plus the offset inside a cell, and the two images of an offset across a layer are added
@@ -118,6 +118,15 @@ leaves and the faces it computes. The sliver links and the redistribution gather
 those of the serial run bit for bit, for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks
 (`features/ibm_ghost.py --check`).
 
+On the octree the 3-D wall works the same way, on a window of the finest level: the sphere's box of cells and eight cells more, or for a body
+extruded along z the 2-D window of a layer through every layer (the window spans the whole of z whenever it reaches a z side, so the wall's z
+images and the periodic seam are the level's). Its band is seven finest cells round the surface: a cell the wall reads lies up to three cells
+(diagonally $3\sqrt3$ cells) from a cut cell, whose centre is within $\sqrt3/2$ of a cell from the surface. The faces of the band on a z side
+of the domain take the fits' states too: across a periodic seam the twin face, on a z wall the boundary face with the side's ghost of the fit's
+state. At level 0 the octree gives the uniform 3-D wall's residual to roundoff, and in a flow that does not vary along z an extruded body keeps
+its layers equal and $w = 0$ bit for bit across the remeshes. Under MPI it gathers and writes as in 2-D: the states and the loads are those of
+the serial run bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks.
+
 <details markdown="1">
 <summary>Evidence for the cut-cell wall</summary>
 
@@ -135,17 +144,21 @@ those of the serial run bit for bit, for any number of ranks, and a checkpoint r
 | adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) | — |
 | adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.946, 1.921 (+0.5 %, +0.7 % against the uniform mesh) | 1.910, 1.896 (+0.8 %, +0.7 %) |
 | adaptive mesh: Mach 2 and Mach 10 cylinders, four schemes | every run finishes with $\rho, p > 0$ | — |
+| octree: sphere in a closed box (base $16^3$, finest $32^3$ and $64^3$, remeshes), slip walls | mass and energy at the roundoff of the same box without a body | — |
+| octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.565, 3.616 (the uniform mesh at the same time 3.567, 3.620) | — |
+| octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) | — |
+| octree: Mach 2 sphere, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
 On the sphere the cut-cell drag is 3 % above the ghost wall's at 20 cells per diameter, the gap of the cylinder at that resolution; both walls'
 drag still rises from 10 to 20 cells per diameter, so which is closer is not settled at these meshes.
 On the adaptive mesh the drag of both walls moves by the same 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field,
-not the wall.
+not the wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
 
 </details>
 
 ---
 
-*Declarations: `fv/CutCell.hpp` (the geometry), `fv/CutWall.hpp` (the 2-D wall's operations, uniform and adaptive mesh),
+*Declarations: `fv/CutCell.hpp` (the geometry), `fv/CutWall.hpp` (the 2-D and 3-D wall's operations, uniform and adaptive mesh),
 [`fv/Simulation.hpp`]({{root}}api/Simulation.html) (the uniform mesh's passes), `fv/CellFlux.hpp` (the adaptive mesh's).*
