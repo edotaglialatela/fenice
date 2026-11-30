@@ -7,9 +7,10 @@ order: 15
 
 > **In short.** `ibm_wall = cut` replaces the [ghost-cell wall](wall.html) by a conservative one. The cells the surface crosses keep their fluid part:
 > a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
-> pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff. For now it is
-> a static body: in 2-D, or in 3-D a body extruded along z or a sphere, on a uniform or an adaptive mesh (serial, OpenMP or MPI); the ghost-cell
-> wall stays the default.
+> pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff (a moving
+> wall changes the energy by exactly the work it does). A static body in 2-D, or in 3-D a body extruded along z or a sphere, on a uniform or an
+> adaptive mesh; a body on a prescribed path or driven by the flow (2-D, or a sphere in 3-D) on a uniform mesh; serial, OpenMP or MPI. The
+> ghost-cell wall stays the default.
 
 ## Geometry
 
@@ -71,10 +72,12 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) on a uniform mesh or on the adaptive mesh (quadtree or octree), serial,
-OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three cells away from the x and
-y sides (a sphere from every side). Not available (the run stops with a message): moving or flow-driven bodies, MUSCL-Hancock, `positivity_fallback`,
-`ibm_curvature` itself (the curved-wall ghost values are always on), and an octree whose finest level would have more than $2^{31}$ cells.
+A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) on a uniform mesh or on the adaptive mesh (quadtree or octree), and a
+moving body (a cylinder or polygon in 2-D, a sphere in 3-D; prescribed or driven by the flow, as on [Moving bodies](moving-bodies.html)) on a uniform
+mesh; serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
+cells away from the x and y sides (a sphere from every side). Not available (the run stops with a message): a moving body on the adaptive mesh or a
+moving body extruded along z, MUSCL-Hancock, `positivity_fallback`, `ibm_curvature` itself (the curved-wall ghost values are always on), and an octree
+whose finest level would have more than $2^{31}$ cells.
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
 and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
@@ -95,6 +98,38 @@ exactly to the cells. One rule decides every side test: a point on a grid plane 
 (the slice chained along the surface's edges) for the faces' wetted parts, each triangle is clipped to the cell boxes for the wall, and the
 fluid fraction, centroid and second moments follow from the divergence theorem over the two; a body face lying on a grid plane is the wall of
 the fluid cell beside it. The pressure balance of the band fit uses the sphere's own curvature, $1/r$ in every tangential direction.
+
+## Moving and flow-driven bodies
+
+The pose is fixed during a step, as for the [ghost-cell wall](moving-bodies.html). At the end of every step the wall is built again at the new pose,
+together with the solid cells and the ghost values its stencils read; a body may travel at most half a cell in a step (the run stops otherwise).
+A circle or a sphere spinning about its centre keeps its geometry: its spin moves the wall along itself and only changes the wall's velocity.
+
+**During the step** the wall has the rigid velocity $\mathbf u_w$ of the body. The fits next to it work on the velocity relative to the rigid motion,
+which is zero at a no-slip wall and has a zero normal part at a slip wall (for a circle or sphere the spin's normal part is taken out), and the
+rigid motion's gradient is added back; the wall pressure's Riemann problem takes the normal velocity relative to the wall. As the wall is frozen
+while the gas moves with it, it also carries the flux of its own state at its normal velocity (transpiration),
+
+$$\alpha_c V\,\mathbf R_c \mathrel{-}= \mathbf U_w\,(\mathbf u_w\cdot\mathbf L_c) + \bigl[0,\ p_w\mathbf L_c,\ p_w\,\mathbf u_w\cdot\mathbf L_c\bigr]^\top,$$
+
+so that a uniform state moving with the body has a zero residual in every cell. The pressure and the shear do the work $p_w\,\mathbf u_w\cdot\mathbf L_c$
+and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
+
+**At the end of the step** the states are carried from the old geometry to the new one, conservatively:
+
+* the convected part of the transpiration, $\Delta t\sum_s w_s\,\mathbf U_w(\mathbf u_w\cdot\mathbf L_c)$ with the time scheme's stage weights, is given
+  back to the cell it left;
+* the step's apertures averaged over the two poses enter as a volume per face, $\phi_f = -\tfrac{\Delta t}{2}(\beta_f^{n+1}-\beta_f^{n})A_f\,\mathbf u_w\cdot\mathbf n_f$,
+  passed between the face's two cells with the state of the cell that gives it, so a cell's volume changes by the swept volume of the wall;
+* every cell keeps its amount $\alpha V\mathbf U$ over its new volume; a cell the body covers gives its amount to its neighbour across its most
+  wetted face; a cell the body uncovers takes a share of a neighbour's amount (the two take the state of their pooled amount over their pooled
+  volume);
+* the linked slivers' control volumes take one state and the small cells are redistributed.
+
+Each of these moves amounts between cells, so mass and momentum are kept to roundoff and the energy changes by exactly the work of the wall. A body
+driven by the flow takes the wall's force and moment of the first stage of the step. Under MPI every rank moves the whole wall on a view of the mesh
+into which the cells the move reads are fetched from their owners, and stores its own cells: the states are those of the serial run bit for bit
+for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks.
 
 ## On the adaptive mesh
 
@@ -148,6 +183,14 @@ the serial run bit for bit for any number of ranks, and a checkpoint resumes bit
 | octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.565, 3.616 (the uniform mesh at the same time 3.567, 3.620) | — |
 | octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) | — |
 | octree: Mach 2 sphere, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
+| moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $1.3\times10^{-3}$, $9.1\times10^{-4}$; no-slip $6.3\times10^{-5}$, $1.5\times10^{-5}$ | — |
+| moving: the same with a sphere (one diameter, $32^3$ and $64^3$) | slip $2.0\times10^{-4}$, $2.3\times10^{-4}$; no-slip $2.7\times10^{-5}$, $1.2\times10^{-5}$ | — |
+| moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ | — |
+| moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.834 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.47 %); the step-to-step noise of $C_d$ about half the ghost wall's | moving: 1.847 and 2.786 |
+| moving: Mach 2 cylinder and sphere started through a gas at rest | every run finishes with $\rho, p > 0$ | — |
+| driven: a cylinder on a spring (`features/ibm_spring.py`), frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.10, +0.50, +0.80 % (+0.40, +0.60 % at 40 per diameter); rms error of the trajectory 0.7, 3.3, 4.5 % of the amplitude | 0.1, 0.3, 0.4 %; 0.8, 5.4, 8.1 % |
+| driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), acceleration of the sinking and the rising body | +1.3 %, +4.4 % | +2.0 %, +7.0 % |
+| driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.024 from $t = 0.01$ | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
@@ -155,6 +198,9 @@ On the sphere the cut-cell drag is 3 % above the ghost wall's at 20 cells per di
 drag still rises from 10 to 20 cells per diameter, so which is closer is not settled at these meshes.
 On the adaptive mesh the drag of both walls moves by the same 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field,
 not the wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
+For a moving body the trajectory and the drag are at least as close as the ghost wall's, but two errors remain open: the spring frequency of a light
+cylinder is 0.5-0.8 % high at 20 cells per diameter (the cut wall's added mass is about 2 % low there; it falls slowly with the cell size, and does not
+change with the time step), and with a slip sphere moving with the gas the error of the state ($2\times10^{-4}$) does not fall from $32^3$ to $64^3$.
 
 </details>
 

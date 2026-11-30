@@ -131,6 +131,7 @@ diverges at CFL 0.4), so a lighter body needs a smaller time step or an implicit
 | sphere | adaptive, 3-D octree (serial, MPI) | translation, spin about any axis | translation; spin about any axis |
 
 Not available: a centre of mass away from the pivot in 3-D, a rotation driven in 3-D for a body other than a sphere, `ibm_curvature`, the Hancock scheme, `positivity_fallback`.
+The conservative [cut-cell wall](cut-wall.html#moving-and-flow-driven-bodies) (`ibm_wall = cut`) moves the bodies of the uniform-mesh rows (serial, MPI); on the adaptive mesh it keeps a body static.
 
 **Checkpoints.** The checkpoint keeps the pose the geometry was last built at and, for a driven body, its position, velocity and last acceleration, and for a driven rotation its angle, angular velocity and last angular acceleration (the key `body_pose`). A resumed run continues bit
 for bit, also on another rank count.
