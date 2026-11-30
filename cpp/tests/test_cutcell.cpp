@@ -480,6 +480,136 @@ TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
     }
 }
 
+TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
+    // The octree at level 0 is the uniform 3-D mesh: on a smooth state its residual with the cut-cell wall equals the uniform solver's to
+    // roundoff, and so do the loads. A sphere (z walls; slip and no-slip) and a cylinder extruded along z (periodic z; no-slip z walls).
+    struct Case {
+        const char* what;
+        std::vector<std::pair<const char*, const char*>> kv;
+    };
+    const std::vector<Case> cases = {
+        {"sphere, slip", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"}, {"Lz", "1.0"},
+                          {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "false"}}},
+        {"sphere, no-slip", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"}, {"Lz", "1.0"},
+                             {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}}},
+        {"extruded, periodic z", {{"nx", "100"}, {"ny", "50"}, {"nz", "4"}, {"Lz", "0.08"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"},
+                                  {"use_viscous", "false"}}},
+        {"extruded, no-slip z walls", {{"nx", "100"}, {"ny", "50"}, {"nz", "4"}, {"Lz", "0.08"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "no_slip"},
+                                       {"use_viscous", "true"}}},
+    };
+    for (const Case& k : cases) {
+        const auto params = [&](bool amr) {
+            Params pr = baseline_defaults();
+            pr.merge(get_test_case("IBM Flow over Cylinder").defaults);
+            pr.set("test_case", "IBM Flow over Cylinder");
+            pr.set("output_root", tmp_dir().string());
+            pr.set("ibm_wall", "cut");
+            pr.set("use_mpi", "false");
+            for (const auto& [key, val] : k.kv) pr.set(key, val);
+            if (amr) {
+                pr.set("use_amr", "true");
+                pr.set("amr_max_level", "0");
+            }
+            return SimParams::from(pr);
+        };
+        Simulation u, a;
+        u.setup(params(false), false);
+        a.setup(params(true), false);
+        a.initialize_field();
+        CHECK(a.cell_engine->cut_ready());
+        const Mesh& m = u.mesh;
+        Field U(static_cast<size_t>(m.num_cells())), Ru, Ra;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int i = c % m.nx, j = (c / m.nx) % m.ny, kk = c / (m.nx * m.ny);
+            U[c] = test_state(u.fluid, 3.0 * m.xc(i), 3.0 * m.yc(j));
+            U[c][4] = 0.05 * std::sin(2.0 * m.zc(kk)) * U[c][0];   // some z velocity (not for the periodic extruded case: z-uniform there)
+            if (std::string(k.what).find("periodic") != std::string::npos) U[c][4] = 0.0;
+            U[c][3] += 0.5 * U[c][4] * U[c][4] / U[c][0];
+        }
+        CellMesh& cm = *a.cells;
+        for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))];
+        u.residual(U, Ru);
+        a.cell_engine->residual(cm, cm.U, Ra);
+        double big = 0.0, diff = 0.0;
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            const int c = m.cell(cm.ci[l], cm.cj[l], cm.ck[l]);
+            if (a.cell_engine->fluid_fraction(cm, l) == 0.0) continue;
+            for (int q = 0; q < kNVar; ++q) {
+                big = std::max(big, std::abs(Ru[c][q]));
+                diff = std::max(diff, std::abs(Ru[c][q] - Ra[l][q]));
+            }
+        }
+        const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();
+        const double dl = std::max({std::abs(lu[0] - la[0]), std::abs(lu[1] - la[1]), std::abs(lu[2] - la[2])}) / (std::abs(lu[0]) + std::abs(lu[1]) + 1e-300);
+        std::printf("    %s: residual difference %.2e of max |R| %.2e; loads %.2e relative\n", k.what, diff / big, big, dl);
+        CHECK(diff < 1e-10 * big);
+        CHECK(dl < 1e-10);
+    }
+}
+
+TEST(cellcut3d_wall_keeps_a_gas_at_rest_across_level_jumps) {
+    // A gas at rest round the 3-D cut-cell wall on an octree with level jumps (a sphere in a closed box; slip and no-slip): every residual
+    // vanishes to roundoff
+    for (const char* visc : {"false", "true"}) {
+        const char* w = std::string(visc) == "true" ? "no_slip" : "wall";
+        Simulation a;
+        amr_cut_setup(a, "IBM Flow over Cylinder",
+                      {{"ibm_wall", "cut"}, {"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "16"}, {"ny", "8"}, {"nz", "8"},
+                       {"Lz", "1.0"}, {"use_mpi", "false"}, {"use_viscous", visc}, {"use_amr", "true"}, {"amr_max_level", "2"}, {"bc_xmin", w},
+                       {"bc_xmax", w}, {"bc_ymin", w}, {"bc_ymax", w}, {"bc_zmin", w}, {"bc_zmax", w}});
+        CellMesh& cm = *a.cells;
+        const State rest = a.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0});
+        for (State& s : cm.U) s = rest;
+        Field R;
+        a.cell_engine->residual(cm, cm.U, R);
+        double worst = 0.0;
+        int levels[3] = {0, 0, 0};
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            ++levels[cm.level[l]];
+            if (a.cell_engine->fluid_fraction(cm, l) == 0.0) continue;
+            for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(R[l][q]));
+        }
+        std::printf("    %s: %d / %d / %d leaves at levels 0 / 1 / 2, worst residual at rest %.2e\n", std::string(visc) == "true" ? "no-slip" : "slip",
+                    levels[0], levels[1], levels[2], worst);
+        CHECK(levels[0] > 0 && levels[2] > 0);
+        CHECK(worst < 1e-9);
+    }
+}
+
+TEST(cellcut3d_closed_box_residual_conserves_mass_and_energy) {
+    // A sphere in a closed box on an octree with the cut-cell wall: for any state the residuals of mass and energy weighted by the fluid
+    // volumes of the leaves sum to zero, slip and no-slip
+    for (const char* visc : {"false", "true"}) {
+        const char* w = std::string(visc) == "true" ? "no_slip" : "wall";
+        Simulation a;
+        amr_cut_setup(a, "IBM Flow over Cylinder",
+                      {{"ibm_wall", "cut"}, {"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "16"}, {"ny", "8"}, {"nz", "8"},
+                       {"Lz", "1.0"}, {"use_mpi", "false"}, {"use_viscous", visc}, {"use_amr", "true"}, {"amr_max_level", "2"}, {"bc_xmin", w},
+                       {"bc_xmax", w}, {"bc_ymin", w}, {"bc_ymax", w}, {"bc_zmin", w}, {"bc_zmax", w}});
+        CellMesh& cm = *a.cells;
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            State u = test_state(a.fluid, 3.0 * cm.xc(l), 3.0 * cm.yc(l));
+            u[4] = 0.1 * std::sin(3.0 * cm.zc(l)) * u[0];
+            u[3] += 0.5 * u[4] * u[4] / u[0];
+            cm.U[static_cast<size_t>(l)] = u;
+        }
+        Field R;
+        a.cell_engine->residual(cm, cm.U, R);
+        double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            const double v = cm.volume(l) * a.cell_engine->fluid_fraction(cm, l);
+            sm += v * R[l][0];
+            se += v * R[l][3];
+            am += std::abs(v * R[l][0]);
+            ae += std::abs(v * R[l][3]);
+        }
+        std::printf("    %s: sum of the fluid-volume weighted residuals: mass %.2e, energy %.2e (of the sums of their magnitudes)\n",
+                    std::string(visc) == "true" ? "no-slip" : "slip", std::abs(sm) / am, std::abs(se) / ae);
+        CHECK(std::abs(sm) < 1e-13 * am);
+        CHECK(std::abs(se) < 1e-13 * ae);
+    }
+}
+
 TEST(cellcut_wall_keeps_a_gas_at_rest_across_level_jumps) {
     // A gas at rest round the cut-cell wall on an adaptive mesh in a closed box (the body band at the finest level, coarser leaves away
     // from it): every residual vanishes to roundoff, slip and no-slip

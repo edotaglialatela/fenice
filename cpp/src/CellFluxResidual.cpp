@@ -1012,6 +1012,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             if (visc)   // NavierStokes::viscous_residual_3d, accumulated
                 for (int q = 0; q < kNVar; ++q)
                     r[q] += (((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) + (H[5][q] - H[4][q])) * inv_vol;
+            if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
             if (predicted) {
                 if (has_src)
                     for (int q = 0; q < kNVar; ++q) r[q] = r[q] + hsrc_[static_cast<size_t>(c)][q];

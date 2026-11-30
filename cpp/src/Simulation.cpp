@@ -478,6 +478,20 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cell_physics.cut_options.shock_blend = p.shock_blend;
             cell_physics.cut_options.cx = p.ibm_cx;
             cell_physics.cut_options.cy = p.ibm_cy;
+            {   // the octree's 3-D wall
+                CutWall3::Options& o3 = cell_physics.cut_options3;
+                const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
+                o3.viscous = p.use_viscous;
+                o3.shock_blend = p.shock_blend;
+                o3.cx = p.ibm_cx;
+                o3.cy = p.ibm_cy;
+                o3.sphere = lower(p.ibm_shape) == "sphere";
+                o3.radius = p.ibm_radius;
+                o3.zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;
+                o3.wall_lo = is_wall(parse_bc(p.bc_zmin));
+                o3.wall_hi = is_wall(parse_bc(p.bc_zmax));
+                cell_physics.cut_cz = p.ibm_cz;
+            }
             if (amr_body_)
                 cell_physics.ibm_velocity = [st = amr_body_](double x, double y, double z, double& bu, double& bv, double& bw) {
                     bu = st->geo.u - st->geo.omega * (y - (st->py + st->geo.y));
@@ -514,8 +528,9 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 throw std::invalid_argument("amr_force_box needs x0, x1, y0, y1 (and z0, z1 in 3-D)");
         }
         if (p.use_ibm && mesh.is3d()) {
-            // 3-D: a shell of finest leaves around the surface (near_body_surface), wide enough for the ghost cells and their images
-            const int margin = 6;
+            // 3-D: a shell of finest leaves around the surface (near_body_surface), wide enough for the ghost cells and their images; the
+            // cut-cell wall reads cells up to 6.06 finest widths from the surface (three cells from a cut cell, diagonally): seven
+            const int margin = p.ibm_cut() ? 7 : 6;
             cell_adaptor->set_body(ibm_factory, margin);
             if (verbose) std::printf("[AMR] Body band: %d finest-level cells on both sides of the surface\n", margin);
         } else if (p.use_ibm) {

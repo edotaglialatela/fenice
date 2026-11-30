@@ -507,7 +507,6 @@ SimParams SimParams::from(const Params& p) {
     if (s.use_ibm && s.nz > 1 && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is 2-D only (for now)");
     if (s.ibm_wall != "ghost" && s.ibm_wall != "cut") throw std::invalid_argument("ibm_wall must be ghost or cut, not '" + s.ibm_wall + "'");
     if (s.ibm_cut()) {   // the conservative wall: a static 2-D body on the uniform mesh (slip, or no-slip adiabatic with use_viscous)
-        if (s.use_amr && s.nz > 1) throw std::invalid_argument("ibm_wall = cut is not available on the 3-D adaptive mesh (for now)");
         if (s.ibm_moving()) throw std::invalid_argument("ibm_wall = cut needs a static body (for now)");
         if (s.ibm_curvature) throw std::invalid_argument("ibm_wall = cut always uses the curved-wall ghost values: leave ibm_curvature out");
         if (s.fourth_flux()) throw std::invalid_argument("ibm_wall = cut needs flux_quadrature = midpoint (for now)");

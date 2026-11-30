@@ -15,11 +15,14 @@
 namespace fv {
 
 void CellFluxEngine::cut_setup(const CellMesh& m) {
-    if (cut_wall_ || !cut_wall()) return;
-    if (m.dim == 3) throw std::invalid_argument("ibm_wall = cut is not available on the 3-D adaptive mesh (for now)");
+    if (cut_wall_ || cut_wall3_ || !cut_wall()) return;
     if (phys_.ibm_velocity) throw std::invalid_argument("ibm_wall = cut needs a static body (for now)");
     // the body's geometry (its polygon, closest wall points and curvature), kept with the wall
     cut_body_ = std::make_shared<ImmersedBoundary>(moving_geometry(m));
+    if (m.dim == 3) {   // the octree: CutWall3 (CellCut3.cpp)
+        cut3_setup(m);
+        return;
+    }
     const int M = m.max_level;
     const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(M), m.ny_at(M), m.x0, m.y0);
     const Polygon2D poly = cut_body_->boundary_polygon();
@@ -67,6 +70,10 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int
     cut_bface_all_.clear();
     cut_bface_.clear();
     cut_wface_.clear();
+    if (cut_wall3_) {
+        map_cut_cells3(m, whole, known);
+        return;
+    }
     if (!cut_wall_) return;
     const CutWall2& w = *cut_wall_;
     const Mesh& wm = w.mesh();
@@ -148,6 +155,10 @@ void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e) {
 }
 
 void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double& s) {
+    if (cut_wall3_) {
+        cut3_pass(m, u_target, s);
+        return;
+    }
     CutWall2& w = *cut_wall_;
     const Mesh& wm = w.mesh();
     cut_gather_zone(*us_, 0, nleaf_);
@@ -208,12 +219,18 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
 }
 
 void CellFluxEngine::cut_links(Field& R, int cb, int ce) const {
+    if (cut_wall3_) cut_links_of(*cut_wall3_, R, cb, ce);
+    else cut_links_of(*cut_wall_, R, cb, ce);
+}
+
+template <class Wall>
+void CellFluxEngine::cut_links_of(const Wall& wall, Field& R, int cb, int ce) const {
     const auto leaf_of = [&](int c) { return cut_leaf_[static_cast<size_t>(c)]; };
     const auto mine = [&](int c) { return cut_owns(c) && leaf_of(c) >= cb && leaf_of(c) < ce; };
     std::vector<State> got;   // several ranks: every member's residual, by window cell
     if (cut_allgather) {
         std::vector<double> send, all;
-        for (const std::vector<int>& grp : cut_wall_->link_groups())
+        for (const std::vector<int>& grp : wall.link_groups())
             for (const int c : grp)
                 if (mine(c)) {
                     send.push_back(static_cast<double>(c));
@@ -221,11 +238,11 @@ void CellFluxEngine::cut_links(Field& R, int cb, int ce) const {
                     send.insert(send.end(), r.begin(), r.end());
                 }
         cut_allgather(send, all);
-        got.assign(static_cast<size_t>(cut_wall_->mesh().num_cells()), State{});
+        got.assign(static_cast<size_t>(wall.mesh().num_cells()), State{});
         for (size_t k = 0; k + 6 <= all.size(); k += 6)
             for (int q = 0; q < kNVar; ++q) got[static_cast<size_t>(all[k])][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
     }
-    cut_wall_->link_residuals(mine,
+    wall.link_residuals(mine,
                               [&](int c) -> const State& {
                                   if (cut_allgather) return got[static_cast<size_t>(c)];
                                   const int l = leaf_of(c);
@@ -238,6 +255,10 @@ void CellFluxEngine::cut_links(Field& R, int cb, int ce) const {
 void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {
     (void)m;
     if (!cut_ready_) return;
+    if (cut_wall3_) {
+        cut3_post_stage(Ul, b);
+        return;
+    }
     CutWall2& w = *cut_wall_;
     const int e = b + static_cast<int>(Ul.size());
     cut_gather_zone(Ul, b, e);
@@ -255,6 +276,10 @@ void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {
 void CellFluxEngine::cut_link_states(const CellMesh& m, Field& U) {
     (void)m;
     if (!cut_ready_) return;
+    if (cut_wall3_) {
+        cut3_link_states(U);
+        return;
+    }
     CutWall2& w = *cut_wall_;
     cut_gather_zone(U, 0, nleaf_);
     Field& Ug = w.states();
@@ -266,7 +291,9 @@ void CellFluxEngine::cut_link_states(const CellMesh& m, Field& U) {
 
 double CellFluxEngine::fluid_fraction(const CellMesh& m, int leaf) const {
     if (!solid_.empty() && solid_[static_cast<size_t>(leaf)]) return 0.0;
-    if (!cut_wall_ || m.level[static_cast<size_t>(leaf)] != m.max_level) return 1.0;
+    if (m.level[static_cast<size_t>(leaf)] != m.max_level) return 1.0;
+    if (cut_wall3_) return cut3_fluid_fraction(m, leaf);
+    if (!cut_wall_) return 1.0;
     const CutGeometry& g = *cut_geo_;
     const Mesh& w = cut_wall_->mesh();
     const int i = m.ci[static_cast<size_t>(leaf)] - g.i0, j = m.cj[static_cast<size_t>(leaf)] - g.j0;

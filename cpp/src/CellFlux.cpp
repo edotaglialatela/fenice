@@ -261,12 +261,15 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
     if (has_body() && m.dim == 3) {
         // per-leaf classification by the centre test of the body's geometry (the uniform mask is that test at the cell centres)
         moving_geometry(m);
+        cut_setup(m);   // the cut-cell wall: its geometry (once)
         solid_.assign(static_cast<size_t>(nleaf_), 0);
         const ImmersedBoundary& ib = *ibm_geo_;
+        const bool cut3 = cut_wall3_ != nullptr;
 #pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
-        for (int c = 0; c < nleaf_; ++c)
+        for (int c = 0; c < nleaf_; ++c)   // (the cut-cell wall: a finest leaf in its window is solid when it has no fluid)
             solid_[c] = inc && !body_dirty_ && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
-                                                                   : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), m.zc(c)));
+                        : cut3 ? static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))))
+                               : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), m.zc(c)));
         forced_.resize(static_cast<size_t>(nleaf_));
     } else if (has_body() && phys_.ibm_velocity) {
         // a moving body: the centre test of its geometry (a two-by-two mesh is enough for that) at the leaf centres, which is the uniform mask of
@@ -1196,7 +1199,8 @@ bool CellFluxEngine::ghost_band_violated(const CellMesh& m) {
     if (!has_body()) return false;
     moving_geometry(m);   // (the geometry at the present pose, if no build has made it since the body changed)
     const int M = m.max_level;
-    const double reach = 6.0 * std::max({m.dx(M), m.dy(M), m.dz(M)});
+    // (the cut-cell wall reads up to 6.06 finest widths from the surface: its band is seven wide)
+    const double reach = (cut_wall() ? 7.0 : 6.0) * std::max({m.dx(M), m.dy(M), m.dz(M)});
     for (int c = 0; c < m.num_leaves(); ++c)
         if (m.level[static_cast<size_t>(c)] < M && near_body_surface(*ibm_geo_, m, m.level[static_cast<size_t>(c)], m.ci[static_cast<size_t>(c)], m.cj[static_cast<size_t>(c)], m.ck[static_cast<size_t>(c)], reach))
             return true;

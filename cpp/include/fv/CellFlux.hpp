@@ -23,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "fv/Boundaries.hpp"
@@ -56,6 +57,9 @@ struct CellPhysics {
     // the body) is built from them with the curved-wall rule.
     bool ibm_cut = false;
     CutWall2::Options cut_options;
+    // the 3-D wall (an octree): its options (the domain's cell counts are the finest level's, set by the engine) and a sphere's centre z
+    CutWall3::Options cut_options3;
+    double cut_cz = 0.0;
 };
 
 // Viscous cell kernels of the engine.  The range functions run four cells at a time with AVX2 where the CPU has it
@@ -447,7 +451,10 @@ private:
     // those between two leaves (recomputed from the fits); the band cells' residuals of the last pass (per window cell).
     std::shared_ptr<ImmersedBoundary> cut_body_;
     std::shared_ptr<const CutGeometry> cut_geo_;
-    std::shared_ptr<CutWall2> cut_wall_;   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
+    std::shared_ptr<CutWall2> cut_wall_;
+    std::shared_ptr<CutWall3> cut_wall3_;        // the octree's wall (CellCut3.cpp)
+    std::unordered_set<int> cut_skip_;            // 3-D: the faces the viscous sum of a band leaf leaves out
+    Field cut_sweep_;                             // 3-D: per window cell, a band leaf's viscous sum over the faces kept   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
     std::vector<int> cut_leaf_, leaf_cut_, cut_bface_all_, cut_bface_;   // (the band's faces between two leaves; those this rank computes)
     std::unordered_map<int, int> cut_wface_;
     Field cut_R_;
@@ -462,7 +469,16 @@ private:
     void cut_gather_zone(const Field& src, int b, int e);    // the zone's states into the wall from src[k] = leaf b + k (owners: gathered)
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
     void cut_pass(const CellMesh& m, const double* u_target, double& s);   // after the finest level's fluxes
-    void cut_links(Field& R, int cb, int ce) const;          // R[k] = leaf cb + k: a sliver's control volume one residual
+    void cut_links(Field& R, int cb, int ce) const;
+    template <class Wall> void cut_links_of(const Wall& wall, Field& R, int cb, int ce) const;
+    void cut3_setup(const CellMesh& m);
+    bool cut3_solid(const CellMesh& m, int leaf, bool fallback) const;   // a finest leaf in the window: no fluid; else `fallback`
+    void map_cut_cells3(const CellMesh& m, const CellMesh* whole, int known);
+    void cut3_gather_zone(const Field& src, int b, int e);
+    void cut3_pass(const CellMesh& m, const double* u_target, double& s);
+    void cut3_post_stage(Field& Ul, int b);
+    void cut3_link_states(Field& U);
+    double cut3_fluid_fraction(const CellMesh& m, int leaf) const;          // R[k] = leaf cb + k: a sliver's control volume one residual
     // 3-D: the body built once on the base mesh; a leaf is solid when ImmersedBoundary::solid_at of its centre says so (no mask
     // of a uniform mesh of a level)
     std::shared_ptr<ImmersedBoundary> ibm_geo_;
