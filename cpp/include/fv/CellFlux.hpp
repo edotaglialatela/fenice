@@ -236,6 +236,9 @@ public:
     const std::array<double, 3>& cut_loads() const { return cut_loads_; }
     // The fluid fraction of a leaf: 0 for a solid leaf, the cut cell's fraction, 1 otherwise (the monitor's inventory).
     double fluid_fraction(const CellMesh& mesh, int leaf) const;
+    // Several ranks (set by CellParallel): every rank's records gathered on every rank, in rank order. The wall's passes are then
+    // collective: every rank runs them at the same points (the finest level's flux pass runs on every rank, holding leaves of it or not).
+    std::function<void(const std::vector<double>& mine, std::vector<double>& all)> cut_allgather;
 
     // --- distributed runs (see CellParallel) ---
     // What this rank does: without a partition the engine computes every face and advances every leaf.
@@ -445,14 +448,19 @@ private:
     std::shared_ptr<ImmersedBoundary> cut_body_;
     std::shared_ptr<const CutGeometry> cut_geo_;
     std::shared_ptr<CutWall2> cut_wall_;   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
-    std::vector<int> cut_leaf_, leaf_cut_, cut_bface_;
+    std::vector<int> cut_leaf_, leaf_cut_, cut_bface_all_, cut_bface_;   // (the band's faces between two leaves; those this rank computes)
     std::unordered_map<int, int> cut_wface_;
     Field cut_R_;
     std::array<double, 3> cut_loads_{};
     bool cut_ready_ = false;
     void cut_setup(const CellMesh& m);                        // the geometry and the wall (once)
     void cut_mask(std::vector<char>& mask, int nx_fine) const;   // the finest level's solid cells: the window's cells with no fluid
-    void map_cut_cells(const CellMesh& m);                    // after every build: the zone's leaves, the band faces, cut_ready_
+    // after every build (and localize): the zone's leaves, the band faces, cut_ready_ (known: the ranks' verdict, -1: look it up)
+    void map_cut_cells(const CellMesh& m, const CellMesh* whole, int known);
+    void cut_filter_faces(const CellMesh& m);                 // the band faces this rank computes (after every change of the lists)
+    bool cut_owns(int c) const;                               // window cell c is a leaf this rank owns
+    void cut_gather_zone(const Field& src, int b, int e);    // the zone's states into the wall from src[k] = leaf b + k (owners: gathered)
+    std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
     void cut_pass(const CellMesh& m, const double* u_target, double& s);   // after the finest level's fluxes
     void cut_links(Field& R, int cb, int ce) const;          // R[k] = leaf cb + k: a sliver's control volume one residual
     // 3-D: the body built once on the base mesh; a leaf is solid when ImmersedBoundary::solid_at of its centre says so (no mask

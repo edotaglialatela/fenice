@@ -1,6 +1,12 @@
 // The cut-cell wall on the adaptive mesh (CellPhysics::ibm_cut): CutWall2 on a window of the finest level round the body. The body band
 // keeps every cell the wall reads at the finest level, so the wall's cells are leaves of one size, its faces are faces between two of them,
 // and the subcycling never meets it (no coarse-fine face in the band).
+//
+// Several ranks (cut_allgather set): every rank runs the whole wall in the serial order from the states of the whole zone, gathered from
+// their owners (each rank sends those of the zone leaves it owns), and writes only what it owns: the residuals of its band leaves, and the
+// faces of the band it computes (a face shared by two ranks is computed by both, from the same fits). The sliver links gather the group
+// members' residuals, the redistribution the zone's stage states. So the wall's operations, its loads and its wave speed are the serial
+// ones on every rank, for any number of ranks.
 #include "fv/CellFlux.hpp"
 
 #include <algorithm>
@@ -40,9 +46,25 @@ std::vector<int> CellFluxEngine::cut_fine_cells(const CellMesh& m) {
     return out;
 }
 
-void CellFluxEngine::map_cut_cells(const CellMesh& m) {
+std::vector<int> CellFluxEngine::cut_zone_fine_cells(const CellMesh& m) {
+    cut_setup(m);
+    std::vector<int> out;
+    if (!cut_wall_) return out;
+    const CutGeometry& g = *cut_geo_;
+    const int nw = cut_wall_->mesh().nx, NX = m.nx_at(m.max_level);
+    for (const int c : cut_wall_->zone()) out.push_back((g.j0 + c / nw) * NX + (g.i0 + c % nw));
+    return out;
+}
+
+bool CellFluxEngine::cut_owns(int c) const {
+    const int l = cut_leaf_[static_cast<size_t>(c)];
+    return l >= 0 && (owned_mask_.empty() || owned_mask_[static_cast<size_t>(l)]);
+}
+
+void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int known) {
     cut_ready_ = false;
     leaf_cut_.clear();
+    cut_bface_all_.clear();
     cut_bface_.clear();
     cut_wface_.clear();
     if (!cut_wall_) return;
@@ -50,48 +72,94 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m) {
     const Mesh& wm = w.mesh();
     const CutGeometry& g = *cut_geo_;
     const int M = m.max_level;
-    cut_leaf_.assign(static_cast<size_t>(wm.num_cells()), -1);
-    for (const int c : w.zone()) {
-        const int leaf = m.find(M, g.i0 + c % wm.nx, g.j0 + c / wm.nx);
-        if (leaf < 0) return;   // not (yet) a finest-level leaf: the wall is not ready
-        cut_leaf_[static_cast<size_t>(c)] = leaf;
+    // ready when every zone cell is a finest-level leaf of the whole mesh: a fact given (the ranks' count, CellParallel), or looked up
+    if (known == 0) return;
+    if (known < 0) {
+        const CellMesh& all = whole ? *whole : m;
+        for (const int c : w.zone())
+            if (all.find(M, g.i0 + c % wm.nx, g.j0 + c / wm.nx) < 0) return;
     }
+    // the zone's leaves this mesh holds (a rank's share holds a part of it)
+    cut_leaf_.assign(static_cast<size_t>(wm.num_cells()), -1);
+    for (const int c : w.zone()) cut_leaf_[static_cast<size_t>(c)] = m.find(M, g.i0 + c % wm.nx, g.j0 + c / wm.nx);
     leaf_cut_.assign(static_cast<size_t>(nleaf_), -1);
     for (const int c : w.band_cells()) {
         const int leaf = cut_leaf_[static_cast<size_t>(c)], i = c % wm.nx, j = c / wm.nx;
+        if (leaf < 0) continue;
         leaf_cut_[static_cast<size_t>(leaf)] = c;
         const int wf[4] = {wm.xface(i, j), wm.xface(i + 1, j), wm.yface(i, j), wm.yface(i, j + 1)};
         for (int s = 0; s < 4; ++s) {
             const int k0 = m.side_ptr[static_cast<size_t>(4 * leaf + s)], k1 = m.side_ptr[static_cast<size_t>(4 * leaf + s + 1)];
-            if (k1 - k0 != 1) return;
+            if (k1 - k0 != 1) continue;   // a side the share does not hold (its leaf is not owned: nothing of it is computed here)
             const int f = m.side_face[static_cast<size_t>(k0)];
             const CellFace& face = m.faces[static_cast<size_t>(f)];
-            if (face.kind == CellFaceKind::CoarseFine) return;   // a band face across a level jump: not ready
+            if (face.kind == CellFaceKind::CoarseFine) throw std::logic_error("cut-cell wall: a face of its band is a coarse-fine face");
             cut_wface_[wf[s]] = f;
-            if (face.kind == CellFaceKind::Interior) cut_bface_.push_back(f);
+            if (face.kind == CellFaceKind::Interior) cut_bface_all_.push_back(f);
         }
     }
-    std::sort(cut_bface_.begin(), cut_bface_.end());
-    cut_bface_.erase(std::unique(cut_bface_.begin(), cut_bface_.end()), cut_bface_.end());
+    std::sort(cut_bface_all_.begin(), cut_bface_all_.end());
+    cut_bface_all_.erase(std::unique(cut_bface_all_.begin(), cut_bface_all_.end()), cut_bface_all_.end());
     cut_R_.assign(static_cast<size_t>(wm.num_cells()), State{});
     cut_ready_ = true;
+    cut_filter_faces(m);
+}
+
+void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
+    cut_bface_.clear();
+    // (a build of a rank's share has no lists yet: set_partition makes them, and filters again)
+    if (!cut_ready_ || lface_.size() <= static_cast<size_t>(m.max_level)) return;
+    // the band faces this rank computes (every one without a partition)
+    const std::vector<int>& mine = lface_[static_cast<size_t>(m.max_level)];
+    std::vector<int> sorted(mine.begin(), mine.end());
+    std::sort(sorted.begin(), sorted.end());
+    for (const int f : cut_bface_all_)
+        if (std::binary_search(sorted.begin(), sorted.end(), f)) cut_bface_.push_back(f);
+}
+
+void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e) {
+    CutWall2& w = *cut_wall_;
+    Field& Ug = w.states();
+    std::vector<double> mine;
+    std::vector<char> filled(Ug.size(), 0);   // (before a partition every rank sends the whole zone: the same states several times)
+    for (const int c : w.zone()) {
+        const int l = cut_leaf_[static_cast<size_t>(c)];
+        if (!cut_owns(c) || l < b || l >= e) continue;
+        const State& u = src[static_cast<size_t>(l - b)];
+        if (!cut_allgather) {
+            Ug[static_cast<size_t>(c)] = u;
+            filled[static_cast<size_t>(c)] = 1;
+            continue;
+        }
+        mine.push_back(static_cast<double>(c));
+        mine.insert(mine.end(), u.begin(), u.end());
+    }
+    if (cut_allgather) {
+        std::vector<double> all;
+        cut_allgather(mine, all);
+        for (size_t k = 0; k + 6 <= all.size(); k += 6) {
+            const size_t c = static_cast<size_t>(all[k]);
+            for (int q = 0; q < kNVar; ++q) Ug[c][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+            filled[c] = 1;
+        }
+    }
+    for (const int c : w.zone())
+        if (!filled[static_cast<size_t>(c)]) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
 }
 
 void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double& s) {
     CutWall2& w = *cut_wall_;
     const Mesh& wm = w.mesh();
-    const Field& U = *us_;
-    Field& Ug = w.states();
-    for (const int c : w.zone()) Ug[static_cast<size_t>(c)] = U[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])];
-    const auto held = [](int) { return true; };
+    cut_gather_zone(*us_, 0, nleaf_);
+    const auto held = [&](int c) { return cut_owns(c); };
     const auto face_of = [&](int wf) {
         const auto it = cut_wface_.find(wf);
         if (it == cut_wface_.end()) throw std::logic_error("cut-cell wall: a face of the band is not mapped");
         return it->second;
     };
     if (muscl_) {
-        // the faces of the band cells: the reconstruction's states (collected, not solved), each band cell's side replaced by its fit's value
-        // at the face's wetted midpoint, then the Riemann problems
+        // the faces of the band cells this rank computes: the reconstruction's states (collected, not solved), each band cell's side
+        // replaced by its fit's value at the face's wetted midpoint, then the Riemann problems
         collect_ = true;
         collect_level_ = m.max_level;
         fluxes(m, cut_bface_, u_target);
@@ -110,7 +178,7 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
     w.fluxes(muscl_ != nullptr, held, [&](int wf) { return &F_[static_cast<size_t>(face_of(wf))]; },
              [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }, s);
     for (const int c : w.band_cells()) {
-        if (w.is_cut(c)) continue;
+        if (w.is_cut(c) || !held(c)) continue;
         const int leaf = cut_leaf_[static_cast<size_t>(c)], i = c % wm.nx, j = c / wm.nx;
         const int wf[4] = {wm.xface(i, j), wm.xface(i + 1, j), wm.yface(i, j), wm.yface(i, j + 1)};
         State G[4];
@@ -125,12 +193,14 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
     }
     if (phys_.ns) {
         // the band's viscous part: the faces between two band cells from their fits, the faces shared with an ordinary leaf with the
-        // engine's own viscous flux (the one that leaf receives), the wall shear
+        // engine's own viscous flux (the one that leaf receives), the wall shear (the residuals of the band cells this rank does not own
+        // are not written: a face it does not hold counts zero there)
         w.keep_residuals(held, [&](int c) -> const State& { return cut_R_[static_cast<size_t>(c)]; });
         const auto ordinary = [&](int a, int b, bool xface) -> State {
             (void)b;
             const int i = a % wm.nx, j = a / wm.nx;
-            return Fv_[static_cast<size_t>(face_of(xface ? wm.xface(i + 1, j) : wm.yface(i, j + 1)))];
+            const auto it = cut_wface_.find(xface ? wm.xface(i + 1, j) : wm.yface(i, j + 1));
+            return it == cut_wface_.end() ? State{} : Fv_[static_cast<size_t>(it->second)];
         };
         s = std::max(s, w.viscous(*phys_.ns, ordinary, held, [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
     }
@@ -139,8 +209,25 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
 
 void CellFluxEngine::cut_links(Field& R, int cb, int ce) const {
     const auto leaf_of = [&](int c) { return cut_leaf_[static_cast<size_t>(c)]; };
-    cut_wall_->link_residuals([&](int c) { return leaf_of(c) >= cb && leaf_of(c) < ce; },
+    const auto mine = [&](int c) { return cut_owns(c) && leaf_of(c) >= cb && leaf_of(c) < ce; };
+    std::vector<State> got;   // several ranks: every member's residual, by window cell
+    if (cut_allgather) {
+        std::vector<double> send, all;
+        for (const std::vector<int>& grp : cut_wall_->link_groups())
+            for (const int c : grp)
+                if (mine(c)) {
+                    send.push_back(static_cast<double>(c));
+                    const State& r = R[static_cast<size_t>(leaf_of(c) - cb)];
+                    send.insert(send.end(), r.begin(), r.end());
+                }
+        cut_allgather(send, all);
+        got.assign(static_cast<size_t>(cut_wall_->mesh().num_cells()), State{});
+        for (size_t k = 0; k + 6 <= all.size(); k += 6)
+            for (int q = 0; q < kNVar; ++q) got[static_cast<size_t>(all[k])][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+    }
+    cut_wall_->link_residuals(mine,
                               [&](int c) -> const State& {
+                                  if (cut_allgather) return got[static_cast<size_t>(c)];
                                   const int l = leaf_of(c);
                                   if (l < cb || l >= ce) throw std::logic_error("cut-cell wall: a linked cell's residual is not at hand");
                                   return R[static_cast<size_t>(l - cb)];
@@ -152,29 +239,29 @@ void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {
     (void)m;
     if (!cut_ready_) return;
     CutWall2& w = *cut_wall_;
-    Field& Ug = w.states();
     const int e = b + static_cast<int>(Ul.size());
-    const auto local = [&](int c) {
-        const int l = cut_leaf_[static_cast<size_t>(c)];
-        if (l < b || l >= e) throw std::logic_error("cut-cell wall: a cell of its zone is not among the leaves advanced");
-        return static_cast<size_t>(l - b);
-    };
-    for (const int c : w.zone()) Ug[static_cast<size_t>(c)] = Ul[local(c)];
+    cut_gather_zone(Ul, b, e);
     w.post_stage();
-    for (const int c : w.touched()) Ul[local(c)] = Ug[static_cast<size_t>(c)];
+    const Field& Ug = w.states();
+    const auto put = [&](int c) {
+        const int l = cut_leaf_[static_cast<size_t>(c)];
+        if (cut_owns(c) && l >= b && l < e) Ul[static_cast<size_t>(l - b)] = Ug[static_cast<size_t>(c)];
+    };
+    for (const int c : w.touched()) put(c);
     for (const std::vector<int>& grp : w.link_groups())
-        for (size_t t = 1; t < grp.size(); ++t) Ul[local(grp[t])] = Ug[static_cast<size_t>(grp[t])];
+        for (size_t t = 1; t < grp.size(); ++t) put(grp[t]);
 }
 
 void CellFluxEngine::cut_link_states(const CellMesh& m, Field& U) {
     (void)m;
     if (!cut_ready_) return;
     CutWall2& w = *cut_wall_;
+    cut_gather_zone(U, 0, nleaf_);
     Field& Ug = w.states();
-    for (const int c : w.zone()) Ug[static_cast<size_t>(c)] = U[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])];
     w.link_states(Ug);
     for (const std::vector<int>& grp : w.link_groups())
-        for (const int c : grp) U[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])] = Ug[static_cast<size_t>(c)];
+        for (const int c : grp)
+            if (cut_owns(c)) U[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])] = Ug[static_cast<size_t>(c)];
 }
 
 double CellFluxEngine::fluid_fraction(const CellMesh& m, int leaf) const {

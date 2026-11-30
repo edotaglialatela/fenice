@@ -533,6 +533,26 @@ void CellParallel::gather_owned(std::vector<double>& all, bool root_only, const 
     else all = send;
 }
 
+void CellParallel::allgather_records(const std::vector<double>& mine, std::vector<double>& all) const {
+    const int R = comm_.size;
+    if (R <= 1) {
+        all = mine;
+        return;
+    }
+    std::vector<int> counts(static_cast<size_t>(R), 1), displs(static_cast<size_t>(R));
+    std::vector<double> n(1, static_cast<double>(mine.size())), sizes(static_cast<size_t>(R));
+    for (int r = 0; r < R; ++r) displs[static_cast<size_t>(r)] = r;
+    comm_.allgatherv(n.data(), 1, sizes.data(), counts.data(), displs.data());
+    long long total = 0;
+    for (int r = 0; r < R; ++r) {
+        counts[static_cast<size_t>(r)] = static_cast<int>(sizes[static_cast<size_t>(r)]);
+        displs[static_cast<size_t>(r)] = static_cast<int>(total);
+        total += counts[static_cast<size_t>(r)];
+    }
+    all.resize(static_cast<size_t>(total));
+    comm_.allgatherv(mine.data(), static_cast<int>(mine.size()), all.data(), counts.data(), displs.data());
+}
+
 void CellParallel::collect(std::vector<int>& level, std::vector<int>& ci, std::vector<int>& cj, Field& U, bool root_only) const {
     if (mesh_.dim == 3) throw std::logic_error("CellParallel::collect: a 3-D mesh needs the k coordinates (the overload with ck)");
     std::vector<int> ck;

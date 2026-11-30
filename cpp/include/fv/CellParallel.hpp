@@ -65,7 +65,13 @@ struct FetchPlan {
 class CellParallel {
 public:
     // The mesh (with its state U) and the engine (built for the mesh) must outlive the object.
-    CellParallel(CellMesh& mesh, CellFluxEngine& engine, CellComm comm) : mesh_(mesh), engine_(engine), comm_(std::move(comm)) {}
+    CellParallel(CellMesh& mesh, CellFluxEngine& engine, CellComm comm) : mesh_(mesh), engine_(engine), comm_(std::move(comm)) {
+        // the cut-cell wall: every rank runs the whole wall from the states its owners gather (CellFluxEngine::cut_allgather)
+        if (comm_.size > 1)
+            engine_.cut_allgather = [this](const std::vector<double>& mine, std::vector<double>& all) { allgather_records(mine, all); };
+    }
+    // Every rank's doubles gathered on every rank, in rank order (collective).
+    void allgather_records(const std::vector<double>& mine, std::vector<double>& all) const;
 
     // Owners, the engine's partition, and the send / receive lists: call after every CellFluxEngine::build (that is, after
     // every adapt) and once at the start; the state of every leaf must be valid on every rank at that point. Collective (two

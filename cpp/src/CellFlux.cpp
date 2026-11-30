@@ -310,7 +310,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         rebuild_lists(m, nullptr);
     }
     map_ghost_cells(m, whole);
-    map_cut_cells(m);
+    map_cut_cells(m, whole, ghost_whole_ready_);
 
     // steady sources at the leaf centres (a leaf kept by the adapt keeps its value)
     if (inc && phys_.source && !phys_.source_unsteady && src_.size() == static_cast<size_t>(old_n)) {
@@ -746,7 +746,10 @@ void CellFluxEngine::rebuild_lists_whole(const CellMesh& m) {
     }
 }
 
-void CellFluxEngine::set_partition(const CellMesh& m, const Partition& p) { rebuild_lists(m, &p); }
+void CellFluxEngine::set_partition(const CellMesh& m, const Partition& p) {
+    rebuild_lists(m, &p);
+    if (cut_wall_) cut_filter_faces(m);   // the cut-cell wall: the band faces this rank computes
+}
 
 void CellFluxEngine::mass_flow_faces(std::vector<char>& mask) const {
     for (int s = 0; s < 6; ++s)
@@ -921,6 +924,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     size_work_arrays(m);
     built_mesh_ = &m;
     built_version_ = m.version;
+    if (cut_wall_) map_cut_cells(m, nullptr, cut_ready_ ? 1 : 0);   // the cut-cell wall's leaves and faces in the share (ready as before)
     // FENICE_CHECK_HALO (on in the tests): every read of every face this rank computes is a kept leaf or a kept virtual cell
     // (kOutside throws in mark_code). A second walk of the dependencies the partition was made from, so off in a run.
     if (!switch_on("FENICE_CHECK_HALO")) return;
@@ -934,7 +938,10 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
         }
 }
 
-void CellFluxEngine::clear_partition(const CellMesh& m) { rebuild_lists(m, nullptr); }
+void CellFluxEngine::clear_partition(const CellMesh& m) {
+    rebuild_lists(m, nullptr);
+    if (cut_wall_) cut_filter_faces(m);
+}
 
 template <class Mark>
 void CellFluxEngine::mark_tree(int code, const Mark& mark) const {
@@ -1113,7 +1120,12 @@ std::vector<int> CellFluxEngine::ghost_referenced_cells(const CellMesh& m) {
         }
     }
     const auto& cells = ghost_ib_->referenced_cells();
-    return std::vector<int>(cells.begin(), cells.end());
+    std::vector<int> out(cells.begin(), cells.end());
+    if (cut_wall()) {   // the cut-cell wall reads its zone: the readiness of the walls covers it too
+        const std::vector<int> zone = cut_zone_fine_cells(m);
+        out.insert(out.end(), zone.begin(), zone.end());
+    }
+    return out;
 }
 
 void CellFluxEngine::map_ghost_cells(const CellMesh& m, const CellMesh* whole) {

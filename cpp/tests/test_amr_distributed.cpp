@@ -91,6 +91,7 @@ struct DistSpec {
     int boundary_order = 1;   // 2: second-order boundary faces (ghost layers); inviscid only
     Reconstruction rec = Reconstruction::Muscl;
     bool hancock = false;   // MUSCL-Hancock time scheme (with the predicted states exchanged between ranks)
+    bool cut = false;       // the body with the cut-cell wall (ibm_wall = cut: slip when inviscid, no-slip with viscosity)
 };
 
 // Everything one rank (or the serial reference) needs, built from the spec.
@@ -128,6 +129,13 @@ struct DistEnv {
         }
         if (sp.body)
             ph.ibm_factory = [](const Mesh& m) { return ImmersedBoundary(m, "Cylinder", 0.18, 0.7, 0.5, 1.0, 17.0); };
+        if (sp.body && sp.cut) {
+            ph.ibm_cut = true;
+            ph.ibm_slip = !sp.viscous;
+            ph.cut_options.viscous = sp.viscous;
+            ph.cut_options.cx = 0.7;
+            ph.cut_options.cy = 0.5;
+        }
     }
 };
 
@@ -154,7 +162,12 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
             CellIndicator ind;
             ind.criterion = 0.02;
             CellAdaptor ad(m, eng, env.eos, ind);
-            if (sp.body && ghost) {   // the body band wide enough for the ghost cells and their images
+            if (sp.body && sp.cut) {   // the cut-cell wall's band: six cells round the solid and cut cells (Simulation's width)
+                const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(m.max_level), m.ny_at(m.max_level));
+                ImmersedBoundary ib = env.ph.ibm_factory(fine);
+                ib.enable_ghost_cells(fine, !sp.viscous, true);
+                ad.set_body(env.ph.ibm_factory, std::max(6, ib.ghost_reach()));
+            } else if (sp.body && ghost) {   // the body band wide enough for the ghost cells and their images
                 const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(m.max_level), m.ny_at(m.max_level));
                 ImmersedBoundary ib = env.ph.ibm_factory(fine);
                 ib.enable_ghost_cells(fine, false);
@@ -218,6 +231,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                 }
             }
             if (par && dist_remesh && Nranks > 1) CHECK(par->region_retries > 0);
+            if (sp.cut) CHECK(eng.cut_ready());   // the remeshes made the band: the wall ran (else the test proves nothing)
             result[static_cast<size_t>(rank)] = m.U;
         } catch (const std::exception& e) {
             error[static_cast<size_t>(rank)] = e.what();
@@ -265,6 +279,33 @@ TEST(cellparallel_equals_serial_bitwise_for_any_rank_count) {
             if (ranks >= 2) CHECK(counts[1] > 0);                                  // and it does have a halo
         }
     }
+}
+
+TEST(cellparallel_cut_wall_equals_serial_bitwise_for_any_rank_count) {
+    // The cut-cell wall on ranks: every rank runs the whole wall from the zone's states gathered from their owners, writes its own band
+    // leaves and the band faces it computes; the sliver links and the redistribution gather what they read. Replicated storage, localized
+    // shares with the replicated remesh, and with the distributed remesh (the readiness of the wall a collective count): the serial bits.
+    const DistSpec specs[] = {
+        {"cut wall, viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 16u, true, 1,
+         Reconstruction::Muscl, false, true},
+        {"cut wall, euler", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, false, false, false, false, true, 26u, true, 1,
+         Reconstruction::Muscl, false, true},
+        {"cut wall, weno5 euler", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, false, false, false, false, true, 33u, true, 1,
+         Reconstruction::Weno5, false, true},
+    };
+    for (const DistSpec& sp : specs)
+        for (const int mode : {0, 1, 2}) {
+            const bool local = mode >= 1;
+            const Field serial = run_distributed(sp, 0, 6);
+            for (const int ranks : {1, 2, 3, 5, 7}) {
+                const Field dist = run_distributed(sp, ranks, 6, nullptr, local, mode == 2);
+                const bool same = bits_equal(serial, dist);
+                CHECK(same);
+                if (!same)
+                    std::printf("    %s on %d ranks%s differs from the serial run\n", sp.name, ranks,
+                                mode == 0 ? "" : mode == 1 ? " (localized)" : " (localized, distributed remesh)");
+            }
+        }
 }
 
 TEST(cellparallel_hancock_equals_serial_bitwise_for_any_rank_count) {

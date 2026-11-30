@@ -576,7 +576,6 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                     }
                 MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
             };
-            if (p.ibm_cut()) throw std::invalid_argument("ibm_wall = cut runs on one MPI rank on the adaptive mesh (for now)");
             cell_par = std::make_unique<CellParallel>(*cells, *cell_engine, cell_comm);
         }
 #endif
@@ -701,6 +700,7 @@ void Simulation::initialize_field() {
             cell_engine->solid_reset(*cells, cells->U);
             cell_par->exchange_solid();
         }
+        if (cell_engine->cut_ready()) cell_engine->cut_link_states(*cells, cells->U);   // (collective) a linked sliver starts from its control volume's average
         mem_trace("init_adapt done");
         cell_par->reset_timers();   // the report of the remesh counts the time loop only
         if (switch_on("FENICE_HALO_REACH") && cell_comm.rank == 0)

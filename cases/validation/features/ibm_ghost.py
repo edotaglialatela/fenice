@@ -136,6 +136,14 @@ CHECK_CASES = {   # name: (case, overrides)
                                                "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
     "cut3_sphere_slip": ("IBM Supersonic Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=2.0", "ibm_radius=0.8", "nx=48", "ny=72",
                                                                "nz=16", "Lz=4.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
+    # the cut-cell wall on the adaptive mesh (2-D, the finest level): every rank runs the whole wall from the states of its zone, gathered from
+    # their owners, and writes its own leaves and the faces it computes; remeshes every 4 steps; no-slip, slip, a pole cylinder (slivers), the airfoil
+    "cut_amr_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=24"]),
+    "cut_amr_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50",
+                                                "max_steps=24"]),
+    "cut_amr_pole": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "ibm_cy=0.9005",
+                                                "max_steps=24"]),
+    "cut_amr_airfoil": ("IBM Airfoil AMR", ["ibm_wall=cut", "max_steps=12"]),
     # AMR: the ghost table on the finest level, the image leaves in the MPI halo
     "amr_airfoil": ("IBM Airfoil AMR", ["max_steps=12"]),
     "amr_cylinder_curv": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_curvature=true", "use_amr=true", "amr_max_level=2",
@@ -329,7 +337,7 @@ def amr3d_motion_check():
     return worst < 0.05
 
 
-RESUME_CASES = ("moving_cylinder", "moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "dynamic_pitch_airfoil", "dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere")
+RESUME_CASES = ("moving_cylinder", "moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "dynamic_pitch_airfoil", "dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
 
 
