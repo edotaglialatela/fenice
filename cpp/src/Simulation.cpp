@@ -339,6 +339,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             }
             // the cut-cell wall of a moving body: built at the pose of the start, with the body's motion (mesh, pose and velocities set)
             if (cut_) cut_move(prescribed_pose(0.0), nullptr);
+            if (cut3_) cut3_move(prescribed_pose(0.0), nullptr);
             if (p.resume) restore_body_from_checkpoint();
             if (verbose && p.ibm_dynamic())
                 std::printf("[IBM] Body driven by the flow: mass %g, springs (%g, %g), dampers (%g, %g), initial velocity (%g, %g)\n", p.ibm_mass,
@@ -1640,7 +1641,13 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
             for (int q = 0; q < kNVar; ++q) R[c][q] = R[c][q] + (*hsrc)[c][q];
     } else if (!rhs_sources.empty())
         rhs_sources.apply_uniform(m, Uv, R, scheme ? scheme->stage_time : 0.0);
-    if (cut3_) cut3_link_residuals(R);   // a sliver and its master move as one control volume
+    if (cut3_) {
+        cut3_link_residuals(R);   // a sliver and its master move as one control volume
+        if (p.ibm_moving()) {
+            cut_powers_.push_back(cut3_->wall_power());
+            cut_convs_.push_back(cut3_->wall_convected());
+        }
+    }
     return S;
 }
 const Field& Simulation::source_for(const Mesh& m, double stage_time) {

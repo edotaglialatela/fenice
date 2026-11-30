@@ -400,8 +400,9 @@ void Simulation::solve() {
     const bool moving = p.use_ibm && ibm->moving();
     // the body at time `tt` (constant velocities from its placement at t = 0); the pose is fixed during a step
     const auto place_body = [&](double tt) {
-        if (cut_) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
-            cut_move(body_pose(tt), &U);
+        if (cut_on()) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
+            if (cut_) cut_move(body_pose(tt), &U);
+            else cut3_move(body_pose(tt), &U);
             return;
         }
         if (ibm->move_to(mesh, body_pose(tt))) {
@@ -416,12 +417,22 @@ void Simulation::solve() {
     std::vector<LoadTerm> load_terms;
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = residual(Uin, R);
-        if (!stage1_done && cut_) {   // the cut-cell wall: its own loads (pressure and shear on the true surface, moment about the pivot now)
+        if (!stage1_done && cut_on()) {   // the cut-cell wall: its own loads (pressure and shear on the true surface, moment about the pivot now)
             stage1_done = true;
-            body_.fx = cut_loads_[0];
-            body_.fy = cut_loads_[1];
-            body_.mz = cut_loads_[2];
-            body_.fz = body_.mx = body_.my = 0.0;
+            if (cut3_) {   // a sphere: the whole force and moment about its centre
+                const std::array<double, 6>& l = cut3_->loads6();
+                body_.fx = l[0];
+                body_.fy = l[1];
+                body_.fz = l[2];
+                body_.mx = l[3];
+                body_.my = l[4];
+                body_.mz = l[5];
+            } else {
+                body_.fx = cut_loads_[0];
+                body_.fy = cut_loads_[1];
+                body_.mz = cut_loads_[2];
+                body_.fz = body_.mx = body_.my = 0.0;
+            }
             body_.captured = true;
         }
         if (!stage1_done) {
@@ -474,13 +485,13 @@ void Simulation::solve() {
     LoopEngine engine;
     engine.advance = [&](int st, double t_stop) {
         // the first step of a run was placed above; the cut-cell wall moves at the end of each step (below)
-        if (moving && !cut_ && st > start_step + 1) place_body(t);
+        if (moving && !cut_on() && st > start_step + 1) place_body(t);
         stage1_done = false;
         cut_powers_.clear();
         cut_convs_.clear();
         const StepResult r = scheme->step(U, dynamic ? res_body : res, min_delta, t, std::min(p.t_end, t_stop), p.dt_max);
         check_progress(t, r.dt, r.s_max, st, p.time_scheme.c_str());
-        if (cut_ && moving) {   // the work of the wall in this step: its stage powers with the scheme's stage weights
+        if (cut_on() && moving) {   // the work of the wall in this step: its stage powers with the scheme's stage weights
             const std::vector<double> wgt = scheme->stage_weights();
             if (cut_powers_.size() != wgt.size()) throw std::logic_error("cut-cell wall: the stage powers do not match the time scheme's stages");
             double w = 0.0;
@@ -488,12 +499,13 @@ void Simulation::solve() {
             cut_work_ += r.dt * w;
             // the transpiration's convected parts of the step, given back to their cells when the wall moves on
             cut_added_.clear();
-            for (size_t k = 0; k < cut_->cut.size(); ++k) {
+            const std::vector<int>& cc = cut_ ? cut_->cut : cut3_->geometry().cut;
+            for (size_t k = 0; k < cc.size(); ++k) {
                 State a{};
                 for (size_t s = 0; s < wgt.size(); ++s)
                     for (int q = 0; q < kNVar; ++q) a[q] += wgt[s] * cut_convs_[s][k][q];
                 for (int q = 0; q < kNVar; ++q) a[q] *= r.dt;
-                cut_added_.push_back({cut_->cut[k], a});
+                cut_added_.push_back({cc[k], a});
             }
             cut_step_dt_ = r.dt;
         }
@@ -515,7 +527,7 @@ void Simulation::solve() {
         t += r.dt;
         scheme->stage_time = t;
         // the cut-cell wall at the new pose at once: the monitor's loads and the next step see the state of t on the wall of t
-        if (cut_ && moving) place_body(t);
+        if (cut_on() && moving) place_body(t);
         return r;
     };
     engine.after_step = [&](int st) {
@@ -567,7 +579,7 @@ void Simulation::solve() {
     save_checkpoint(step);
     exporter.write_pvd(file_prefix);
     dump_final_state(step);
-    if (cut_ && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
+    if (cut_on() && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
     std::printf("=== DONE  - open '%s.pvd' in ParaView ===  (time loop %.6f s, %d steps)\n", file_prefix.c_str(),
                 loop_wall, step - start_step);
     if (profile_enabled()) print_profile(stdout, profile_values(), 1);
@@ -1445,7 +1457,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     // reads are fetched from their owners; each rank stores its own cells back. The view holds only those cells.
     Field cut_view;
     Simulation::CutView cut_io;
-    if (moving && cut_) {
+    if (moving && cut_on()) {
         cut_view.assign(static_cast<size_t>(mesh.num_cells()), State{});
         cut_io.load = [&](const std::vector<int>& cells, Field& view) {
             MPIDecomposition::CellFetch plan = decomp.plan_fetch(cells);
@@ -1467,8 +1479,9 @@ void Simulation::run_mpi(MPI_Comm comm) {
     // everywhere together). What depends on the table is made again: the strip's solid cells, the ghost fetch plan (collective), the list of forced
     // cells, the Hancock sides; the cells the body left take the wall-layer state from fluid cells fetched from the other strips.
     const auto place_body = [&](double tt) {
-        if (cut_) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
-            cut_move(body_pose(tt), &cut_view, &cut_io);
+        if (cut_on()) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
+            if (cut_) cut_move(body_pose(tt), &cut_view, &cut_io);
+            else cut3_move(body_pose(tt), &cut_view, &cut_io);
             build_local_ibm();
             plan_ghost_fetch();
             list_forced();
@@ -1502,12 +1515,22 @@ void Simulation::run_mpi(MPI_Comm comm) {
     std::vector<LoadTerm> load_terms;
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = res(Uin, R);
-        if (!stage1_done && cut_) {   // the cut-cell wall: its own loads, the same on every rank (each holds the whole wall)
+        if (!stage1_done && cut_on()) {   // the cut-cell wall: its own loads, the same on every rank (each holds the whole wall)
             stage1_done = true;
-            body_.fx = cut_loads_[0];
-            body_.fy = cut_loads_[1];
-            body_.mz = cut_loads_[2];
-            body_.fz = body_.mx = body_.my = 0.0;
+            if (cut3_) {   // a sphere: the whole force and moment about its centre
+                const std::array<double, 6>& l = cut3_->loads6();
+                body_.fx = l[0];
+                body_.fy = l[1];
+                body_.fz = l[2];
+                body_.mx = l[3];
+                body_.my = l[4];
+                body_.mz = l[5];
+            } else {
+                body_.fx = cut_loads_[0];
+                body_.fy = cut_loads_[1];
+                body_.mz = cut_loads_[2];
+                body_.fz = body_.mx = body_.my = 0.0;
+            }
             body_.captured = true;
         }
         if (!stage1_done) {
@@ -1544,25 +1567,26 @@ void Simulation::run_mpi(MPI_Comm comm) {
     LoopEngine engine;
     engine.advance = [&](int st, double t_stop) {
         // the first step of a run was placed above; the cut-cell wall moves at the end of each step (below)
-        if (moving && !cut_ && st > start_step + 1) place_body(t);
+        if (moving && !cut_on() && st > start_step + 1) place_body(t);
         stage1_done = false;
         cut_powers_.clear();
         cut_convs_.clear();
         const StepResult sr = scheme->step(U_local, dynamic ? res_body : res, min_delta, t, std::min(p.t_end, t_stop), p.dt_max);
         check_progress(t, sr.dt, sr.s_max, st, p.time_scheme.c_str());
-        if (cut_ && moving) {   // as in the serial loop: the wall's work and the transpiration's convected parts of the step
+        if (cut_on() && moving) {   // as in the serial loop: the wall's work and the transpiration's convected parts of the step
             const std::vector<double> wgt = scheme->stage_weights();
             if (cut_powers_.size() != wgt.size()) throw std::logic_error("cut-cell wall: the stage powers do not match the time scheme's stages");
             double w = 0.0;
             for (size_t s = 0; s < wgt.size(); ++s) w += wgt[s] * cut_powers_[s];
             cut_work_ += sr.dt * w;
             cut_added_.clear();
-            for (size_t k = 0; k < cut_->cut.size(); ++k) {
+            const std::vector<int>& cc = cut_ ? cut_->cut : cut3_->geometry().cut;
+            for (size_t k = 0; k < cc.size(); ++k) {
                 State a{};
                 for (size_t s = 0; s < wgt.size(); ++s)
                     for (int q = 0; q < kNVar; ++q) a[q] += wgt[s] * cut_convs_[s][k][q];
                 for (int q = 0; q < kNVar; ++q) a[q] *= sr.dt;
-                cut_added_.push_back({cut_->cut[k], a});
+                cut_added_.push_back({cc[k], a});
             }
             cut_step_dt_ = sr.dt;
         }
@@ -1584,7 +1608,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         t += sr.dt;
         scheme->stage_time = t;
         update_boundary_values(t, lb);
-        if (cut_ && moving) place_body(t);   // (as in the serial loop: the monitor and the next step see the wall of t)
+        if (cut_on() && moving) place_body(t);   // (as in the serial loop: the monitor and the next step see the wall of t)
         return sr;
     };
     engine.after_step = [&](int st) {
@@ -1622,7 +1646,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         save_checkpoint(step);
         exporter.write_pvd(file_prefix);
         dump_final_state(step);
-        if (cut_ && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
+        if (cut_on() && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
         std::printf("=== DONE  - open '%s.pvd' in ParaView ===  (time loop %.6f s, %d steps)\n", file_prefix.c_str(),
                     loop_wall, step - start);
     }

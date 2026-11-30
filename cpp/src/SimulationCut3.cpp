@@ -24,12 +24,24 @@ void Simulation::cut3_setup(bool verbose) {
         const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
         g = extrude_cut_geometry(m, build_cut_geometry(layer, ibm->boundary_polygon()));
     }
+    cut3_ = std::make_shared<CutWall3>(m, std::move(g), *ibm, fluid, riemann, cut3_options());
+    ibm->set_mask(std::vector<char>(cut3_->geometry().solid));   // the cells of the body: those with no fluid
+    if (verbose)
+        std::printf("[IBM] Cut-cell wall (3-D): %zu cut cells, %zu small ones redistributed, %zu link groups, %zu band cells (%d from the ghost "
+                    "values), zone of %zu cells\n", cut3_->num_cut(), cut3_->num_small(), cut3_->link_groups().size(), cut3_->num_band(),
+                    cut3_->num_fallback(), cut3_->zone().size());
+    if (verbose && p.use_viscous)
+        std::printf("[IBM] Cut-cell wall (3-D): no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut3_->num_linear());
+}
+
+CutWall3::Options Simulation::cut3_options() const {
+    const Mesh& m = mesh;
     CutWall3::Options o;
     o.viscous = p.use_viscous;
     o.shock_blend = p.shock_blend;
     o.cx = p.ibm_cx;
     o.cy = p.ibm_cy;
-    o.sphere = sphere;
+    o.sphere = lower(p.ibm_shape) == "sphere";
     o.radius = p.ibm_radius;
     o.domain[0] = m.nx;
     o.domain[1] = m.ny;
@@ -38,14 +50,128 @@ void Simulation::cut3_setup(bool verbose) {
     o.zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;
     o.wall_lo = is_wall(parse_bc(p.bc_zmin));
     o.wall_hi = is_wall(parse_bc(p.bc_zmax));
-    cut3_ = std::make_shared<CutWall3>(m, std::move(g), *ibm, fluid, riemann, o);
-    ibm->set_mask(std::vector<char>(cut3_->geometry().solid));   // the cells of the body: those with no fluid
-    if (verbose)
-        std::printf("[IBM] Cut-cell wall (3-D): %zu cut cells, %zu small ones redistributed, %zu link groups, %zu band cells (%d from the ghost "
-                    "values), zone of %zu cells\n", cut3_->num_cut(), cut3_->num_small(), cut3_->link_groups().size(), cut3_->num_band(),
-                    cut3_->num_fallback(), cut3_->zone().size());
-    if (verbose && p.use_viscous)
-        std::printf("[IBM] Cut-cell wall (3-D): no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut3_->num_linear());
+    o.cz = p.ibm_cz;
+    if (p.ibm_moving()) {   // a moving sphere: its loads about its centre where it is now, the wall's velocity from the pose
+        o.moving = true;
+        o.cx += ibm->built_pose().x;
+        o.cy += ibm->built_pose().y;
+        o.cz += ibm->built_pose().z;
+    }
+    return o;
+}
+
+void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io) {
+    const Mesh& m = mesh;
+    const ImmersedBoundary::BodyPose& old = ibm->built_pose();
+    // a sphere: its spin does not move its geometry
+    const double travel = std::max({std::abs(pose.x - old.x) / m.dx, std::abs(pose.y - old.y) / m.dy, std::abs(pose.z - old.z) / m.dz});
+    std::vector<std::pair<int, State>> extra;   // the step's transpiration, given back (cut_added_), then the face exchanges
+    extra.swap(cut_added_);
+    const double dt = cut_step_dt_;
+    cut_step_dt_ = 0.0;
+    const std::shared_ptr<CutWall3> from = cut3_;
+    if (U && travel == 0.0) {   // the geometry stays: the wall's velocity, the amounts back
+        std::vector<int> cells;
+        for (const auto& e : extra) cells.push_back(e.first);
+        if (io) io->load(cells, *U);
+        for (const auto& e : extra) {
+            const double vol = from->geometry().alpha_of(e.first) * m.cell_volume();
+            for (int q = 0; q < kNVar; ++q) (*U)[static_cast<size_t>(e.first)][q] += e.second[q] / vol;
+        }
+        if (io) io->store(cells, *U);
+        ibm->set_velocity(pose.u, pose.v, pose.w);
+        ibm->set_angular_velocity(pose.omega, pose.omega_x, pose.omega_y);
+        return;
+    }
+    if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a cell in a step (lower the CFL number)");
+    const double ub[3] = {ibm->pose().u, ibm->pose().v, ibm->pose().w};   // the translation during the step that ends here
+    const CutGeometry3& a = from->geometry();
+    ibm->set_pose(m, pose);
+    auto wall = std::make_shared<CutWall3>(
+        m, build_cut_geometry3(m, sphere_tri_mesh(p.ibm_cx + pose.x, p.ibm_cy + pose.y, p.ibm_cz + pose.z, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz}))),
+        *ibm, fluid, riemann, cut3_options());
+    const CutGeometry3& b = wall->geometry();
+    ibm->rebuild_with_mask(m, std::vector<char>(b.solid));
+    // the cut cells' rebuilt wall leaves the viscous sweep's left-out faces stale
+    std::fill(cut3_skip_key_, cut3_skip_key_ + 4, -1);
+    const int nx = m.nx, ny = m.ny, nz = m.nz, n = m.num_cells();
+    const int stride[3] = {1, nx, nx * ny};
+    // the faces whose aperture may change: those of the cut cells of either geometry, each once (its lower cell, its axis)
+    std::vector<long long> faces;
+    if (U) {
+        const auto add_faces = [&](int c) {
+            const int idx[3] = {c % nx, (c / nx) % ny, c / (nx * ny)}, nd[3] = {nx, ny, nz};
+            for (int d = 0; d < 3; ++d) {
+                if (idx[d] > 0) faces.push_back(3LL * (c - stride[d]) + d);
+                if (idx[d] < nd[d] - 1) faces.push_back(3LL * c + d);
+            }
+        };
+        for (const int c : a.cut) add_faces(c);
+        for (const int c : b.cut) add_faces(c);
+        std::sort(faces.begin(), faces.end());
+        faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+    }
+    // the cells the move reads (fetched into the view with io): the cells whose fluid changed, the old cut cells and the cells of the faces
+    // whose aperture changed, each with its 3 x 3 x 3 block, and the new wall's zone and link groups
+    std::vector<int> reads;
+    if (U) {
+        std::vector<char> mark(static_cast<size_t>(n), 0);
+        const auto block = [&](int c) {
+            const int i = c % nx, j = (c / nx) % ny, k = c / (nx * ny);
+            for (int kk = std::max(0, k - 1); kk <= std::min(nz - 1, k + 1); ++kk)
+                for (int jj = std::max(0, j - 1); jj <= std::min(ny - 1, j + 1); ++jj)
+                    for (int ii = std::max(0, i - 1); ii <= std::min(nx - 1, i + 1); ++ii) mark[static_cast<size_t>(m.cell(ii, jj, kk))] = 1;
+        };
+        for (const int c : a.cut) block(c);
+        for (const int c : b.cut) block(c);
+        for (int c = 0; c < n; ++c)
+            if (a.solid[static_cast<size_t>(c)] != b.solid[static_cast<size_t>(c)]) block(c);
+        for (const long long f : faces) {
+            const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3);
+            if (a.face_beta(m, lo, 2 * d + 1) != b.face_beta(m, lo, 2 * d + 1)) {
+                block(lo);
+                block(lo + stride[d]);
+            }
+        }
+        for (const int c : wall->zone()) mark[static_cast<size_t>(c)] = 1;
+        for (const std::vector<int>& grp : wall->link_groups())
+            for (const int c : grp) mark[static_cast<size_t>(c)] = 1;
+        for (int c = 0; c < n; ++c)
+            if (mark[static_cast<size_t>(c)]) reads.push_back(c);
+        if (io) io->load(reads, *U);
+        // the step's swept volume across the faces whose aperture changed (as in 2-D: phi = -(dt / 2)(beta_new - beta_old) A u_b . n)
+        const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy};
+        for (const long long f : faces) {
+            const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3), hi = lo + stride[d];
+            const double db = b.face_beta(m, lo, 2 * d + 1) - a.face_beta(m, lo, 2 * d + 1);
+            if (db == 0.0) continue;
+            const double phi = -0.5 * dt * db * A[d] * ub[d];   // the volume the lower cell gains (the upper one loses)
+            if (phi == 0.0) continue;
+            const int gain = phi > 0.0 ? lo : hi, give = phi > 0.0 ? hi : lo;
+            const int src = a.alpha_of(give) > 0.0 ? give : a.alpha_of(gain) > 0.0 ? gain : -1;
+            if (src < 0) continue;
+            State t, mt;
+            for (int q = 0; q < kNVar; ++q) {
+                t[q] = (*U)[static_cast<size_t>(src)][q] * std::abs(phi);
+                mt[q] = -t[q];
+            }
+            extra.push_back({gain, t});
+            extra.push_back({give, mt});
+        }
+        cut_remap3(m, a, b, *U, &extra);
+    }
+    cut3_ = wall;
+    if (U) {   // the remapped states: a sliver's control volume one state, the small cells redistributed
+        const std::vector<int>& zone = cut3_->zone();
+        Field& Uz = cut3_->states();
+        for (size_t t = 0; t < zone.size(); ++t) Uz[t] = (*U)[static_cast<size_t>(zone[t])];
+        cut3_->link_states();
+        cut3_->post_stage();
+        for (const int c : cut3_->touched_cells()) (*U)[static_cast<size_t>(c)] = Uz[static_cast<size_t>(cut3_->slot(c))];
+        for (const std::vector<int>& grp : cut3_->link_groups())
+            for (const int c : grp) (*U)[static_cast<size_t>(c)] = Uz[static_cast<size_t>(cut3_->slot(c))];
+        if (io) io->store(reads, *U);
+    }
 }
 
 void Simulation::cut3_load_zone(const Field& U) {

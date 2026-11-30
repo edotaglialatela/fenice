@@ -1100,6 +1100,168 @@ TEST(cutcell3d_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     }
 }
 
+TEST(cutcell3d_remap_of_a_moving_sphere_conserves_and_leaves_the_other_cells_alone) {
+    // ibm_wall = cut, a moving sphere: the remap between two poses keeps every inventory to roundoff, gives the new fluid physical states and
+    // leaves every cell away from the moving wall bit for bit
+    const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 24, 24, 24);
+    const EOS eos = EOS::ideal(1.4);
+    const double h = m.dx, vol = m.cell_volume();
+    const double shifts[][3] = {{0.3, 0.0, 0.0}, {0.0, -0.45, 0.2}, {-0.35, 0.25, -0.4}};
+    int covered = 0, uncovered = 0;
+    for (const auto& sh : shifts) {
+        const CutGeometry3 a = build_cut_geometry3(m, sphere_tri_mesh(0.503, 0.497, 0.501, 0.23, 0.25 * h));
+        const CutGeometry3 b = build_cut_geometry3(m, sphere_tri_mesh(0.503 + sh[0] * h, 0.497 + sh[1] * h, 0.501 + sh[2] * h, 0.23, 0.25 * h));
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int i = c % m.nx, j = (c / m.nx) % m.ny, k = c / (m.nx * m.ny);
+            State s = test_state(eos, 3.0 * m.xc(i) + m.zc(k), 3.0 * m.yc(j));
+            s[4] = 0.1 * s[0] * std::sin(2.0 * m.zc(k));
+            U[c] = s;
+        }
+        Field V = U;
+        const CutRemapCount cnt = cut_remap3(m, a, b, V);
+        covered += cnt.covered;
+        uncovered += cnt.uncovered;
+        double worst = 0.0;
+        for (int q = 0; q < kNVar; ++q) {
+            double s0 = 0.0, s1 = 0.0, mag = 0.0;
+            for (int c = 0; c < m.num_cells(); ++c) {
+                s0 += a.alpha_of(c) * vol * U[c][q];
+                s1 += b.alpha_of(c) * vol * V[c][q];
+                mag += a.alpha_of(c) * vol * std::abs(U[c][q]);
+            }
+            worst = std::max(worst, std::abs(s1 - s0) / mag);
+        }
+        int moved = 0, bad = 0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int i = c % m.nx, j = (c / m.nx) % m.ny, k = c / (m.nx * m.ny);
+            bool near = false;
+            for (int dk = -1; dk <= 1; ++dk)
+                for (int dj = -1; dj <= 1; ++dj)
+                    for (int di = -1; di <= 1; ++di) {
+                        const int ii = i + di, jj = j + dj, kk = k + dk;
+                        if (ii >= 0 && ii < m.nx && jj >= 0 && jj < m.ny && kk >= 0 && kk < m.nz &&
+                            a.alpha_of(m.cell(ii, jj, kk)) != b.alpha_of(m.cell(ii, jj, kk)))
+                            near = true;
+                    }
+            if (!near && V[c] != U[c]) ++moved;
+            if (b.alpha_of(c) > 0.0) {
+                const State W = eos.cons_to_prim(V[c]);
+                if (!(W[0] > 0.0 && W[3] > 0.0) || !std::isfinite(W[1]) || !std::isfinite(W[4])) ++bad;
+            }
+        }
+        std::printf("    shift (%.2f, %.2f, %.2f) cells: %d changed, %d covered, %d uncovered; worst inventory change %.1e, cells away from the "
+                    "wall changed %d, unphysical %d\n", sh[0], sh[1], sh[2], cnt.changed, cnt.covered, cnt.uncovered, worst, moved, bad);
+        CHECK(worst < 1e-14);
+        CHECK(moved == 0);
+        CHECK(bad == 0);
+    }
+    CHECK(covered > 0);
+    CHECK(uncovered > 0);
+}
+
+namespace {
+// A sphere of radius 0.3 at (1, 1, 0.5) in the 4 x 2 x 1 box, 64 x 32 x 16 cells, on a prescribed path (translation and a spin about a tilted
+// axis), its wall moved a little away from the start with the velocities of the motion
+SimParams moving_sphere_params(bool viscous, bool spin, const char* bc) {
+    SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"},
+                                                         {"nx", "64"}, {"ny", "32"}, {"nz", "16"}, {"Lz", "1.0"}, {"use_mpi", "false"}});
+    sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = sp.bc_zmin = sp.bc_zmax = bc;
+    sp.use_viscous = viscous;
+    sp.mu = 2e-2;
+    sp.reconstruction = "muscl";
+    sp.time_scheme = "SSP Runge-Kutta 2";
+    sp.ibm_vx = 0.3;
+    sp.ibm_vy = -0.2;
+    sp.ibm_vz = 0.1;
+    if (spin) {
+        sp.ibm_omega_x = 0.4;
+        sp.ibm_omega_y = -0.3;
+        sp.ibm_omega = 0.5;
+    }
+    return sp;
+}
+void move_the_sphere(Simulation& s, bool spin) {
+    const Mesh& m = s.mesh;
+    ImmersedBoundary::BodyPose pose;
+    pose.x = 0.3 * m.dx;
+    pose.y = -0.2 * m.dy;
+    pose.z = 0.1 * m.dz;
+    pose.u = 0.3;
+    pose.v = -0.2;
+    pose.w = 0.1;
+    if (spin) {
+        pose.omega_x = 0.4;
+        pose.omega_y = -0.3;
+        pose.omega = 0.5;
+    }
+    s.cut3_move(pose, nullptr);
+}
+}  // namespace
+
+TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
+    // a translating and spinning sphere in a closed box: whatever the state, the residuals weighted by the fluid volumes sum to minus the
+    // transpiration's convected part for the mass, and to the wall's power minus it for the energy (slip and no-slip)
+    for (const bool viscous : {false, true}) {
+        Simulation s;
+        s.setup(moving_sphere_params(viscous, true, viscous ? "no_slip" : "wall"), false);
+        move_the_sphere(s, true);
+        const Mesh& m = s.mesh;
+        Field U(static_cast<size_t>(m.num_cells())), R;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int i = c % m.nx, j = (c / m.nx) % m.ny, k = c / (m.nx * m.ny);
+            State st = test_state(s.fluid, 3.0 * m.xc(i) + m.zc(k), 3.0 * m.yc(j));
+            st[4] = 0.1 * st[0] * std::sin(2.0 * m.zc(k));
+            st[3] += 0.5 * st[4] * st[4] / st[0];
+            U[c] = st;
+        }
+        s.residual(U, R);
+        const CutGeometry3& g = s.cut3_->geometry();
+        double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const double a = g.alpha_of(c) * m.cell_volume();
+            sm += a * R[c][0];
+            se += a * R[c][3];
+            am += a * std::abs(R[c][0]);
+            ae += a * std::abs(R[c][3]);
+        }
+        double cm = 0.0, ce = 0.0;
+        for (const State& t : s.cut3_->wall_convected()) {
+            cm += t[0];
+            ce += t[3];
+        }
+        const double P = s.cut3_->wall_power();
+        std::printf("    %s: mass residuals plus the convected part %.2e of their magnitudes, energy minus the wall's power %.2e (power %.3e)\n",
+                    viscous ? "no-slip" : "slip", std::abs(sm + cm) / am, std::abs(se + ce - P) / ae, P);
+        CHECK(std::abs(sm + cm) < 1e-13 * am);
+        CHECK(std::abs(se + ce - P) < 1e-13 * ae);
+        CHECK(P != 0.0);
+    }
+}
+
+TEST(cutcell3d_moving_sphere_keeps_a_uniform_state_moving_with_it) {
+    // a sphere translating with the gas (slip: also spinning about a tilted axis, which a slip wall does not feel): the residual of the uniform
+    // state is zero in every cell
+    for (const bool viscous : {false, true}) {
+        const bool spin = !viscous;
+        Simulation s;
+        s.setup(moving_sphere_params(viscous, spin, "periodic"), false);
+        move_the_sphere(s, spin);
+        const Mesh& m = s.mesh;
+        const State U0 = s.fluid.prim_to_cons({1.3, 0.3, -0.2, 17.0, 0.1});
+        Field U(static_cast<size_t>(m.num_cells()), U0), R;
+        s.residual(U, R);
+        const CutGeometry3& g = s.cut3_->geometry();
+        double worst = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c)
+            if (g.alpha_of(c) > 0.0)
+                for (int q = 0; q < kNVar; ++q)
+                    worst = std::max(worst, g.alpha_of(c) * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
+        std::printf("    %s: largest residual of the uniform state %.2e\n", viscous ? "no-slip" : "slip, spinning", worst);
+        CHECK(worst < 1e-11);
+    }
+}
+
 TEST(cutcell3d_cut_cells_match_a_sampling) {
     // fluid fraction, centroid and second moments of the sphere's cut cells against a sampling of each cell (24^3 points, the exact sphere:
     // the facets differ from it by far less than the sampling error)

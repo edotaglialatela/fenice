@@ -195,7 +195,18 @@ public:
     std::array<std::vector<std::vector<int>>, 3> cut3_skip_;  // the sweep's left-out faces, for the mesh (or strip) they were made for
     int cut3_skip_key_[4] = {-1, -1, -1, -1};
     bool cut_on() const { return cut_ || cut3_; }
+    // A moving cut-cell wall works on a view of the whole mesh's states (cut_move, cut3_move): serial, U itself; MPI, a field of the whole
+    // mesh's size into which `load` fetches the listed cells (collective, the same list on every rank) and from which `store` writes this
+    // rank's cells among them back.
+    struct CutView {
+        std::function<void(const std::vector<int>& cells, Field& view)> load;
+        std::function<void(const std::vector<int>& cells, const Field& view)> store;
+    };
     void cut3_setup(bool verbose);
+    CutWall3::Options cut3_options() const;   // the 3-D wall's options at the body's current pose
+    // A moving sphere on the 3-D uniform mesh: cut_move's operations (the wall rebuilt at the pose, the conservative remap with the step's
+    // transpiration and swept volume, the links and the redistribution), on the same view of the whole mesh.
+    void cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io = nullptr);
     void cut3_load_zone(const Field& U);               // the zone's states (as cut_load_zone)
     void cut3_reconstruct(const BoundaryManager& bm);                           // the band fit and the face states of the band's faces
     void cut3_fit();
@@ -227,10 +238,6 @@ public:
     // move (a circle spinning about its centre) only changes the wall velocity. Throws if the body travelled more than half a cell since the
     // last geometry. U is indexed by global cells: the whole state (serial), or with io a view of the whole mesh into which io loads the
     // cells the move reads (collective, the same list on every rank) and from which it stores this rank's cells among them.
-    struct CutView {
-        std::function<void(const std::vector<int>& cells, Field& view)> load;
-        std::function<void(const std::vector<int>& cells, const Field& view)> store;
-    };
     void cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io = nullptr);
     CutWall2::Options cut_options() const;   // the wall's options at the body's current pose
     // A moving cut-cell wall: the wall power of every residual of the current step, and the work of the wall on the fluid since the run

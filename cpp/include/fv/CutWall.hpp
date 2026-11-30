@@ -214,6 +214,10 @@ struct CutRemapCount {
 };
 CutRemapCount cut_remap(const Mesh& m, const CutGeometry& from, const CutGeometry& to, Field& U,
                         const std::vector<std::pair<int, State>>* extra = nullptr);
+struct CutGeometry3;
+// The same on a 3-D uniform mesh (whole-mesh geometries): the six face neighbours first, then the others of the 3 x 3 x 3 block.
+CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& from, const CutGeometry3& to, Field& U,
+                         const std::vector<std::pair<int, State>>* extra = nullptr);
 
 // The window of the 3-D mesh `m` round the box [lo, hi] (the body's bounding box): `m` with the window's cell counts (origin, spacing and
 // extent kept) and its first cell and counts along x, y, z in `win`. The window keeps kCutWindowMargin cells beyond the body's cells; it spans
@@ -237,6 +241,10 @@ public:
         int domain[3] = {0, 0, 0};   // the cell counts of the mesh the window is cut from (its sides are the domain's)
         bool zper = false;           // periodic along z
         bool wall_lo = false, wall_hi = false;   // the z sides are walls (a mirror image's z velocity reversed)
+        // a moving sphere (as CutWall2::Options::moving, round): the wall's velocity is the rigid velocity of the body's pose; its spin moves
+        // the wall along itself, only the translation along its normal. cz: the z of the point the moments are taken about
+        bool moving = false;
+        double cz = 0.0;
     };
     // `body` gives the closest wall point and the curvature of an extruded section; the referenced objects must outlive the wall.
     CutWall3(const Mesh& wm, CutGeometry3 g, const ImmersedBoundary& body, const EOS& fluid, const RiemannSolver& riemann, const Options& opt);
@@ -285,6 +293,11 @@ public:
     void link_states();
 
     const std::array<double, 3>& loads() const { return loads_; }
+    // A moving sphere: the force and moment of the fluid on the body (Fx, Fy, Fz, Mx, My, Mz about (cx, cy, cz)) from the last fluxes
+    // (+ viscous) pass, the wall's power, and per cut cell (order of geometry().cut) the convected part of its transpiration (as CutWall2).
+    const std::array<double, 6>& loads6() const { return loads6_; }
+    double wall_power() const { return power_; }
+    const std::vector<State>& wall_convected() const { return conv_; }
     size_t num_cut() const;
     size_t num_small() const;
     size_t num_band() const;
@@ -301,7 +314,12 @@ private:
     Options opt_;
     std::unique_ptr<Cut3> c_;
     std::array<double, 3> loads_{};
+    std::array<double, 6> loads6_{};
+    double power_ = 0.0;
+    std::vector<State> conv_;
     void setup();
+    void rigid(const double* x, double* u) const;    // the body's rigid velocity at the point x
+    void position(int kb, double* x) const;          // where band cell kb's average sits (absolute)
     State neighbour(const Band3& b, int e) const;
     State value(int kb, const double* off) const;
 };

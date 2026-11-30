@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -786,6 +787,18 @@ State CutWall3::neighbour(const Band3& b, int e) const {
     return Wn;
 }
 
+void CutWall3::rigid(const double* x, double* u) const { body_.rigid_velocity(x[0], x[1], x[2], u[0], u[1], u[2]); }
+
+void CutWall3::position(int kb, double* x) const {
+    const Cut3& C = *c_;
+    const Band3& b = C.band[static_cast<size_t>(kb)];
+    const int i = b.cell % m_.nx, j = (b.cell / m_.nx) % m_.ny, k = b.cell / (m_.nx * m_.ny);
+    const auto& r = C.rel[static_cast<size_t>(b.slot)];
+    x[0] = m_.xc(i + C.g.i0) + r[0];
+    x[1] = m_.yc(j + C.g.j0) + r[1];
+    x[2] = m_.zc(k + C.g.k0) + r[2];
+}
+
 void CutWall3::fit() {
     Cut3& C = *c_;
     const auto neighbour = [&](const Band3& b, int e) { return this->neighbour(b, e); };
@@ -795,14 +808,31 @@ void CutWall3::fit() {
     C.W.resize(C.band.size());
     C.ug.resize(C.band.size());
     C.H.assign(C.band.size(), std::array<double, 18>{});
+    // a moving sphere: a walled fit works on the velocity relative to the rigid motion (zero at the walls; slip: its normal part, the spin's
+    // normal part taken out as the spin moves the wall along itself); the rigid field is linear, its differences across an offset d are
+    // omega x d, and its gradient is added back after the fit
+    const ImmersedBoundary::BodyPose& ps = body_.pose();
+    const double om[3] = {ps.omega_x, ps.omega_y, ps.omega}, ub[3] = {ps.u, ps.v, ps.w};
+    const auto cross = [&om](const double* d, int a) {
+        return a == 0 ? om[1] * d[2] - om[2] * d[1] : a == 1 ? om[2] * d[0] - om[0] * d[2] : om[0] * d[1] - om[1] * d[0];
+    };
     for (int kb = 0; kb < nb; ++kb) {
         const Band3& b = C.band[static_cast<size_t>(kb)];
         const State W = fluid_.cons_to_prim(C.Uz[static_cast<size_t>(b.slot)]);
+        const bool rel = opt_.moving && b.walled;
+        double xb[3] = {0.0, 0.0, 0.0}, Wr[3] = {W[1], W[2], W[4]};   // the cell's velocity relative to the rigid motion at its position
+        if (rel) {
+            position(kb, xb);
+            double ur[3];
+            rigid(xb, ur);
+            for (int a = 0; a < 3; ++a) Wr[a] = W[kVel[a]] - ur[a];
+        }
         double g[3][kNVar] = {};
         pair_sum(b.n, b.pr, 3 * kNVar, &g[0][0], [&](int e, double* o) {
             const State Wn = neighbour(b, e);
             for (int q = 0; q < kNVar; ++q) {
-                const double dq = Wn[q] - W[q];
+                double dq = Wn[q] - W[q];
+                if (rel && (q == 1 || q == 2 || q == 4)) dq -= cross(b.d[e], q == 1 ? 0 : q == 2 ? 1 : 2);
                 for (int a = 0; a < 3; ++a) o[a * kNVar + q] = b.w[e] * b.d[e][a] * dq;
             }
         });
@@ -817,15 +847,25 @@ void CutWall3::fit() {
                 for (int q = 0; q < 15; ++q) o[q] = 0.0;
                 if (viscous) {
                     for (int a = 0; a < 3; ++a)
-                        for (int bb = 0; bb < 3; ++bb) o[3 * a + bb] = -(b.wv[e] * W[kVel[a]] * b.wd[e][bb]);
+                        for (int bb = 0; bb < 3; ++bb) o[3 * a + bb] = -(b.wv[e] * (rel ? Wr[a] : W[kVel[a]]) * b.wd[e][bb]);
                     return;
                 }
                 const double* nf = b.wn[e];
-                const double un = W[1] * nf[0] + W[2] * nf[1] + W[4] * nf[2];
+                double un = W[1] * nf[0] + W[2] * nf[1] + W[4] * nf[2];
+                double t[3] = {W[1] - un * nf[0], W[2] - un * nf[1], W[4] - un * nf[2]};
+                if (rel) {   // the row: u~ . n = -(spin's velocity) . n at the wall point; the curvature balance relative to the translation
+                    double xw[3], uw[3];
+                    for (int a = 0; a < 3; ++a) xw[a] = xb[a] + b.wd[e][a];
+                    rigid(xw, uw);
+                    un = 0.0;
+                    for (int a = 0; a < 3; ++a) un += (Wr[a] + uw[a] - ub[a]) * nf[a];
+                    double vn = 0.0;
+                    for (int a = 0; a < 3; ++a) vn += (W[kVel[a]] - ub[a]) * nf[a];
+                    for (int a = 0; a < 3; ++a) t[a] = W[kVel[a]] - ub[a] - vn * nf[a];
+                }
                 const double rhs = -b.wv[e] * un;
                 for (int a = 0; a < 3; ++a)
                     for (int bb = 0; bb < 3; ++bb) o[3 * a + bb] = rhs * nf[a] * b.wd[e][bb];
-                const double t[3] = {W[1] - un * nf[0], W[2] - un * nf[1], W[4] - un * nf[2]};
                 const double ut = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
                 const double wgt = std::max(0.0, 1.0 - std::abs(un) / (kCutCurvAlpha * ut + 1e-300));
                 double Kt[3];
@@ -858,9 +898,11 @@ void CutWall3::fit() {
                     double x[9] = {};
                     pair_sum(b.n, b.pr, 9, x, [&](int e, double* o) {
                         const State Wn = neighbour(b, e);
-                        for (int p0 = 0; p0 < 9; ++p0) o[p0] = b.qn[e][p0] * (Wn[kVel[a]] - W[kVel[a]]);
+                        double dv = Wn[kVel[a]] - W[kVel[a]];
+                        if (rel) dv -= cross(b.d[e], a);
+                        for (int p0 = 0; p0 < 9; ++p0) o[p0] = b.qn[e][p0] * dv;
                     });
-                    for (int p0 = 0; p0 < 9; ++p0) x[p0] -= W[kVel[a]] * b.qs[p0];
+                    for (int p0 = 0; p0 < 9; ++p0) x[p0] -= (rel ? Wr[a] : W[kVel[a]]) * b.qs[p0];
                     for (int bb = 0; bb < 3; ++bb) out[static_cast<size_t>(bb)][static_cast<size_t>(kVel[a])] = x[bb] / h;
                     for (int q = 0; q < 6; ++q) C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * a + q)] = x[3 + q] / (h * h);
                 }
@@ -873,6 +915,13 @@ void CutWall3::fit() {
                 for (int a = 0; a < 3; ++a) out[static_cast<size_t>(a)][static_cast<size_t>(q)] = y[a];
             }
         }
+        if (rel)   // the rigid motion's gradient, d u_a / d x_bb = (omega x)_{a bb}
+            for (int a = 0; a < 3; ++a)
+                for (int bb = 0; bb < 3; ++bb) {
+                    double e[3] = {0.0, 0.0, 0.0};
+                    e[bb] = 1.0;
+                    out[static_cast<size_t>(bb)][static_cast<size_t>(kVel[a])] += cross(e, a);
+                }
         C.W[static_cast<size_t>(kb)] = W;
         C.ug[static_cast<size_t>(kb)] = out;
     }
@@ -969,7 +1018,11 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
     const CutGeometry3& g = C.g;
     const Mesh& m = m_;
     const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
-    double fx = 0.0, fy = 0.0, mz = 0.0;
+    double fx = 0.0, fy = 0.0, mz = 0.0, power = 0.0;
+    std::array<double, 6> l6{};
+    // a moving sphere: the wall moves along its normal with the translation (its spin moves it along itself)
+    const double ub[3] = {body_.pose().u, body_.pose().v, body_.pose().w};
+    if (opt_.moving) conv_.assign(g.cut.size(), State{});
     for (size_t kc = 0; kc < g.cut.size(); ++kc) {
         const int c = g.cut[kc], sc = C.s(c), kb = C.band_of[static_cast<size_t>(sc)];
         const Band3& b = C.band[static_cast<size_t>(kb)];
@@ -981,9 +1034,10 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         double pw = Ww[3];
         if (L > 0.0) {
             const double nf[3] = {wv[0] / L, wv[1] / L, wv[2] / L};
-            const double un = Ww[1] * nf[0] + Ww[2] * nf[1] + Ww[4] * nf[2];
+            double un = Ww[1] * nf[0] + Ww[2] * nf[1] + Ww[4] * nf[2];
             const double t[3] = {Ww[1] - un * nf[0], Ww[2] - un * nf[1], Ww[4] - un * nf[2]};
             const double ut = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+            if (opt_.moving) un -= ub[0] * nf[0] + ub[1] * nf[1] + ub[2] * nf[2];   // relative to the wall
             const State in = fluid_.prim_to_cons({Ww[0], un, ut, Ww[3], 0.0}), mirror = fluid_.prim_to_cons({Ww[0], -un, ut, Ww[3], 0.0});
             double smax = 0.0;
             const double pstar = riemann_.face_flux(in, mirror, 0, smax)[1];
@@ -1003,6 +1057,18 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             }
             pw = Ww[3] + phi * (pstar - Ww[3]);
         }
+        // a moving sphere, its wall frozen for the step: the transpiration (the flux of the wall state at the wall's normal velocity; its
+        // convected part given back at the remap) and the work of the pressure, as in 2-D
+        State tr{};
+        double qw = 0.0;
+        if (opt_.moving && L > 0.0) {
+            const double nf[3] = {wv[0] / L, wv[1] / L, wv[2] / L};
+            qw = wv[0] * ub[0] + wv[1] * ub[1] + wv[2] * ub[2];
+            const double vn = Ww[1] * nf[0] + Ww[2] * nf[1] + Ww[4] * nf[2], wn = ub[0] * nf[0] + ub[1] * nf[1] + ub[2] * nf[2];
+            const State Uw = fluid_.prim_to_cons({Ww[0], Ww[1] + (wn - vn) * nf[0], Ww[2] + (wn - vn) * nf[1], pw, Ww[4] + (wn - vn) * nf[2]});
+            for (int q = 0; q < kNVar; ++q) tr[q] = Uw[q] * qw;
+            conv_[kc] = tr;
+        }
         if (held(c)) {
             State out{};
             for (int dax = 0; dax < 3; ++dax) {
@@ -1012,6 +1078,10 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
                 for (int q = 0; q < kNVar; ++q) out[q] += Fhi[q] * bhi - Flo[q] * blo;
             }
             for (int a = 0; a < 3; ++a) out[kVel[a]] += pw * wv[static_cast<size_t>(a)];
+            if (opt_.moving) {
+                for (int q = 0; q < kNVar; ++q) out[q] += tr[q];
+                out[3] += pw * qw;
+            }
             const double vol = g.alpha[kc] * V;
             State r;
             for (int q = 0; q < kNVar; ++q) r[q] = -out[q] / vol;
@@ -1020,12 +1090,25 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         fx += pw * wv[0];
         fy += pw * wv[1];
         mz += (g.wall_mid[kc][0] - opt_.cx) * pw * wv[1] - (g.wall_mid[kc][1] - opt_.cy) * pw * wv[0];
+        if (opt_.moving) {   // the whole force and moment about the centre, and the wall's power
+            const double F[3] = {pw * wv[0], pw * wv[1], pw * wv[2]};
+            const double r[3] = {g.wall_mid[kc][0] - opt_.cx, g.wall_mid[kc][1] - opt_.cy, g.wall_mid[kc][2] - opt_.cz};
+            l6[0] += F[0];
+            l6[1] += F[1];
+            l6[2] += F[2];
+            l6[3] += r[1] * F[2] - r[2] * F[1];
+            l6[4] += r[2] * F[0] - r[0] * F[2];
+            l6[5] += r[0] * F[1] - r[1] * F[0];
+            power -= pw * qw;
+        }
         if (g.root[kc] == c && g.alpha[kc] < 1.0) {
             const double a = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2] + Wc[4] * Wc[4]) + fluid_.sound_speed(Wc[3], Wc[0]);
             S = std::max(S, a / g.alpha[kc]);
         }
     }
     loads_ = {fx, fy, mz};
+    loads6_ = l6;
+    power_ = power;
 }
 
 void CutWall3::link_residuals(const Held& held, const CellRead& residual_of, const CellWrite& set_R) const {
@@ -1311,6 +1394,20 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         fx -= t[0];
         fy -= t[1];
         mz -= (g.wall_mid[kc][0] - opt_.cx) * t[1] - (g.wall_mid[kc][1] - opt_.cy) * t[0];
+        if (opt_.moving) {   // a moving wall's shear does work on the fluid (the rigid velocity at the wall point); its force and moment on the body
+            double uw[3];
+            rigid(g.wall_mid[kc].data(), uw);
+            const double wk = t[0] * uw[0] + t[1] * uw[1] + t[2] * uw[2];
+            C.Rvx[static_cast<size_t>(kb)][3] += wk;
+            power_ += wk;
+            const double r[3] = {g.wall_mid[kc][0] - opt_.cx, g.wall_mid[kc][1] - opt_.cy, g.wall_mid[kc][2] - opt_.cz};
+            loads6_[0] -= t[0];
+            loads6_[1] -= t[1];
+            loads6_[2] -= t[2];
+            loads6_[3] -= r[1] * t[2] - r[2] * t[1];
+            loads6_[4] -= r[2] * t[0] - r[0] * t[2];
+            loads6_[5] -= r[0] * t[1] - r[1] * t[0];
+        }
         if (C.srd_of[static_cast<size_t>(sc)] < 0 && C.link[static_cast<size_t>(sc)] < 0 && C.lalpha[static_cast<size_t>(sc)] < 1.0) {
             const State& W = C.W[static_cast<size_t>(kb)];
             const double sp = viscous_speed_bound(std::max({std::abs(W[1]), std::abs(W[2]), std::abs(W[4])}), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
@@ -1388,6 +1485,134 @@ std::vector<int> CutWall3::band_cells() const {
     std::vector<int> out;
     for (const Band3& b : c_->band) out.push_back(b.cell);
     return out;
+}
+
+CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& a, const CutGeometry3& b, Field& U, const std::vector<std::pair<int, State>>* extra) {
+    const int nx = m.nx, ny = m.ny, nz = m.nz, n = m.num_cells();
+    if (static_cast<int>(a.solid.size()) != n || static_cast<int>(b.solid.size()) != n || a.i0 != b.i0 || a.j0 != b.j0 || a.k0 != b.k0)
+        throw std::invalid_argument("cut_remap3: the two geometries are not on the same mesh");
+    const double vcell = m.cell_volume();
+    CutRemapCount cnt;
+    std::map<int, State> amount;   // the amount of every cell involved (ascending cell order throughout)
+    const auto amt = [&](int c) -> State& {
+        auto it = amount.find(c);
+        if (it == amount.end()) {
+            State s{};
+            const double v = a.alpha_of(c) * vcell;
+            if (v > 0.0)
+                for (int q = 0; q < kNVar; ++q) s[q] = v * U[static_cast<size_t>(c)][q];
+            it = amount.emplace(c, s).first;
+        }
+        return it->second;
+    };
+    const auto across = [&](int c, int s) {   // the neighbour across side s (x-, x+, y-, y+, z-, z+), or -1
+        int idx[3] = {c % nx, (c / nx) % ny, c / (nx * ny)};
+        const int nd[3] = {nx, ny, nz}, d = s / 2;
+        idx[d] += s % 2 ? 1 : -1;
+        return idx[d] < 0 || idx[d] >= nd[d] ? -1 : m.cell(idx[0], idx[1], idx[2]);
+    };
+    // the partner: across its most wetted side (apertures of ga) a cell with fluid at `to` (old_fluid: and at `from`), else the cell of its
+    // 3 x 3 x 3 block with the most fluid in gd
+    const auto partner = [&](int c, const CutGeometry3& ga, const CutGeometry3& gd, bool old_fluid) {
+        int best = -1;
+        double bb = -1.0;
+        for (int s = 0; s < 6; ++s) {
+            const int nb = across(c, s);
+            if (nb < 0 || !(b.alpha_of(nb) > 0.0) || (old_fluid && !(a.alpha_of(nb) > 0.0))) continue;
+            const double be = ga.face_beta(m, c, s);
+            if (be > bb) {
+                bb = be;
+                best = nb;
+            }
+        }
+        if (best >= 0) return best;
+        double ba = 0.0;
+        const int i = c % nx, j = (c / nx) % ny, k = c / (nx * ny);
+        for (int dk = -1; dk <= 1; ++dk)
+            for (int dj = -1; dj <= 1; ++dj)
+                for (int di = -1; di <= 1; ++di) {
+                    const int ii = i + di, jj = j + dj, kk = k + dk;
+                    if ((di == 0 && dj == 0 && dk == 0) || ii < 0 || ii >= nx || jj < 0 || jj >= ny || kk < 0 || kk >= nz) continue;
+                    const int nb = m.cell(ii, jj, kk);
+                    if (!(b.alpha_of(nb) > 0.0) || (old_fluid && !(a.alpha_of(nb) > 0.0))) continue;
+                    if (gd.alpha_of(nb) > ba) {
+                        ba = gd.alpha_of(nb);
+                        best = nb;
+                    }
+                }
+        return best;
+    };
+    // the cells whose fluid changed: among the cut cells of either geometry and the cells whose solidity changed
+    std::vector<int> cand(a.cut.begin(), a.cut.end());
+    cand.insert(cand.end(), b.cut.begin(), b.cut.end());
+    for (int c = 0; c < n; ++c)
+        if (a.solid[static_cast<size_t>(c)] != b.solid[static_cast<size_t>(c)]) cand.push_back(c);
+    std::sort(cand.begin(), cand.end());
+    cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+    std::vector<int> changed;
+    for (const int c : cand)
+        if (a.alpha_of(c) != b.alpha_of(c)) changed.push_back(c);
+    cnt.changed = static_cast<int>(changed.size());
+    std::vector<char> receives(static_cast<size_t>(n), 0);
+    if (extra)
+        for (const auto& e : *extra) {
+            State& s = amt(e.first);
+            for (int q = 0; q < kNVar; ++q) s[q] += e.second[q];
+            receives[static_cast<size_t>(e.first)] = 1;
+        }
+    // covered cells (and a cell without fluid that was given an amount) give their amount to a cell that stays fluid
+    std::vector<int> givers;
+    for (const auto& kv : amount)
+        if (!(b.alpha_of(kv.first) > 0.0)) givers.push_back(kv.first);
+    for (const int c : changed)
+        if (a.alpha_of(c) > 0.0 && !(b.alpha_of(c) > 0.0) && !amount.count(c)) givers.push_back(c);
+    std::sort(givers.begin(), givers.end());
+    for (const int c : givers) {
+        const int r = partner(c, a, b, false);
+        if (r < 0) throw std::runtime_error("ibm_wall = cut: a cell the moving body covered has no fluid neighbour (the body travelled too far in a step)");
+        const State give = amt(c);
+        State& to = amt(r);
+        for (int q = 0; q < kNVar; ++q) to[q] += give[q];
+        amt(c) = State{};
+        receives[static_cast<size_t>(r)] = 1;
+        if (a.alpha_of(c) > 0.0) ++cnt.covered;
+    }
+    // uncovered cells: pooled with a donor that had fluid
+    std::map<int, std::vector<int>> pools;
+    std::vector<char> pooled(static_cast<size_t>(n), 0);
+    for (const int c : changed) {
+        if (a.alpha_of(c) > 0.0 || !(b.alpha_of(c) > 0.0)) continue;
+        const int d = partner(c, b, a, true);
+        if (d < 0) throw std::runtime_error("ibm_wall = cut: a cell the moving body uncovered has no fluid neighbour (the body travelled too far in a step)");
+        pools[d].push_back(c);
+        pooled[static_cast<size_t>(c)] = 1;
+        ++cnt.uncovered;
+    }
+    for (const int c : changed)
+        if (b.alpha_of(c) > 0.0) amt(c);
+    for (const auto& pl : pools) {
+        State tot = amt(pl.first);
+        double vol = b.alpha_of(pl.first);
+        for (const int c : pl.second) {
+            const State& s = amt(c);
+            for (int q = 0; q < kNVar; ++q) tot[q] += s[q];
+            vol += b.alpha_of(c);
+        }
+        const double inv = 1.0 / (vol * vcell);
+        State st;
+        for (int q = 0; q < kNVar; ++q) st[q] = tot[q] * inv;
+        U[static_cast<size_t>(pl.first)] = st;
+        for (const int c : pl.second) U[static_cast<size_t>(c)] = st;
+    }
+    for (const auto& kv : amount) {
+        const int c = kv.first;
+        const double an = b.alpha_of(c);
+        if (!(an > 0.0) || pooled[static_cast<size_t>(c)] || pools.count(c)) continue;
+        if (a.alpha_of(c) == an && !receives[static_cast<size_t>(c)]) continue;
+        const double vol = an * vcell;
+        for (int q = 0; q < kNVar; ++q) U[static_cast<size_t>(c)][q] = kv.second[q] / vol;
+    }
+    return cnt;
 }
 
 }  // namespace fv

@@ -165,6 +165,17 @@ CHECK_CASES = {   # name: (case, overrides)
     "cut_dynamic_plunge_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.5", "ibm_omega=1",
                                                    "ibm_stiff_theta=2", "ibm_damp_theta=0.01", "ibm_mass=2", "ibm_stiff_y=5", "ibm_stiff_x=50",
                                                    "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
+    # the cut-cell wall of a moving sphere (3-D uniform mesh): translating and spinning about a tilted axis, no-slip and slip; driven by the flow
+    "cut3_moving_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
+                                                      "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.1",
+                                                      "ibm_omega=2.0", "ibm_omega_x=1.5", "ibm_omega_y=-1.0"]),
+    "cut3_moving_sphere_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3",
+                                                           "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15",
+                                                           "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=2.0", "ibm_omega_x=1.5", "ibm_omega_y=-1.0"]),
+    "cut3_dynamic_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
+                                                       "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=30", "ibm_mass=0.1", "ibm_stiff_x=5",
+                                                       "ibm_vx=0.5", "ibm_vz=0.1", "ibm_inertia=0.01", "ibm_omega=3", "ibm_omega_x=-2", "ibm_omega_y=1.5",
+                                                       "ibm_damp_theta=0.001"]),
     # AMR: the ghost table on the finest level, the image leaves in the MPI halo
     "amr_airfoil": ("IBM Airfoil AMR", ["max_steps=12"]),
     "amr_cylinder_curv": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_curvature=true", "use_amr=true", "amr_max_level=2",
@@ -358,7 +369,7 @@ def amr3d_motion_check():
     return worst < 0.05
 
 
-RESUME_CASES = ("moving_cylinder", "moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "dynamic_pitch_airfoil", "dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_moving_cylinder", "cut_dynamic_cylinder", "cut_dynamic_plunge_airfoil")
+RESUME_CASES = ("moving_cylinder", "moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "dynamic_pitch_airfoil", "dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_moving_cylinder", "cut_dynamic_cylinder", "cut_dynamic_plunge_airfoil", "cut3_moving_sphere", "cut3_dynamic_sphere")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
 
 
