@@ -231,6 +231,11 @@ public:
     // started (each step: dt times the stage residuals' powers with the time scheme's stage weights), printed at the end of the run.
     std::vector<double> cut_powers_;
     double cut_work_ = 0.0;
+    // ... and per residual the transpiration's convected parts (per cut cell), and after the step their stage-weighted sum times dt per cell
+    // and the step's dt: cut_move gives them back to the cells and exchanges the step's swept volume across the faces whose aperture changed.
+    std::vector<std::vector<State>> cut_convs_;
+    std::vector<std::pair<int, State>> cut_added_;
+    double cut_step_dt_ = 0.0;
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
     // A prescribed motion on an adaptive mesh: the pose the factory builds the body at (geo, the geometry of the last body update; the engine, the
     // band and every leaf classification follow it) and the pivot. Shared with the factory and the velocity function of the engine.

@@ -10,6 +10,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "fv/Core.hpp"
@@ -106,6 +107,9 @@ public:
     const std::array<double, 3>& loads() const { return loads_; }
     // A moving wall: the rate of work of the wall's pressure and shear on the fluid from the last fluxes (+ viscous) pass (zero at rest).
     double wall_power() const { return power_; }
+    // A moving wall: per cut cell (order of geometry().cut) the convected part of its transpiration from the last fluxes pass, its wall state times
+    // the volume the wall sweeps per unit time; the host gives it back to the cell, weighted over the stages, when the wall moves on.
+    const std::vector<State>& wall_convected() const { return conv_; }
     // Counts for the run's report.
     size_t num_cut() const { return g_->cut.size(); }
     size_t num_band() const { return band_.size(); }
@@ -188,6 +192,7 @@ private:
     Field Ug_;
     std::array<double, 3> loads_{};
     double power_ = 0.0;
+    std::vector<State> conv_;
 
     void link_setup();
     void band_setup();
@@ -200,12 +205,15 @@ private:
 // body covers gives its amount to its neighbour across its most wetted face (at `from`) that is fluid at `to` (else the most fluid diagonal
 // neighbour); a cell the body uncovers is pooled with a donor, its neighbour across its most wetted face (at `to`) that was fluid at `from`
 // (else the most fluid diagonal one): the donor and the cells it gives to share the state of their pooled amount over their pooled volume.
-// Mass, momentum and energy are kept to roundoff; the cells whose fluid did not change and that receive nothing keep their bits. Throws if a
-// covered cell has no receiver or an uncovered one no donor (the body travelled too far in a step).
+// `extra`: amounts added to cells first (the transpiration's convected part, the face exchanges of the step's swept volume); a cell without
+// fluid at `to` that holds an amount gives it on like a covered cell. Mass, momentum and energy (with the extra amounts) are kept to
+// roundoff; the cells whose fluid did not change and that receive nothing keep their bits. Throws if a covered cell has no receiver or an
+// uncovered one no donor (the body travelled too far in a step).
 struct CutRemapCount {
     int changed = 0, covered = 0, uncovered = 0;
 };
-CutRemapCount cut_remap(const Mesh& m, const CutGeometry& from, const CutGeometry& to, Field& U);
+CutRemapCount cut_remap(const Mesh& m, const CutGeometry& from, const CutGeometry& to, Field& U,
+                        const std::vector<std::pair<int, State>>* extra = nullptr);
 
 // The window of the 3-D mesh `m` round the box [lo, hi] (the body's bounding box): `m` with the window's cell counts (origin, spacing and
 // extent kept) and its first cell and counts along x, y, z in `win`. The window keeps kCutWindowMargin cells beyond the body's cells; it spans

@@ -469,6 +469,7 @@ void Simulation::solve() {
         if (moving && !cut_ && st > start_step + 1) place_body(t);
         stage1_done = false;
         cut_powers_.clear();
+        cut_convs_.clear();
         const StepResult r = scheme->step(U, dynamic ? res_body : res, min_delta, t, std::min(p.t_end, t_stop), p.dt_max);
         check_progress(t, r.dt, r.s_max, st, p.time_scheme.c_str());
         if (cut_ && moving) {   // the work of the wall in this step: its stage powers with the scheme's stage weights
@@ -477,6 +478,16 @@ void Simulation::solve() {
             double w = 0.0;
             for (size_t s = 0; s < wgt.size(); ++s) w += wgt[s] * cut_powers_[s];
             cut_work_ += r.dt * w;
+            // the transpiration's convected parts of the step, given back to their cells when the wall moves on
+            cut_added_.clear();
+            for (size_t k = 0; k < cut_->cut.size(); ++k) {
+                State a{};
+                for (size_t s = 0; s < wgt.size(); ++s)
+                    for (int q = 0; q < kNVar; ++q) a[q] += wgt[s] * cut_convs_[s][k][q];
+                for (int q = 0; q < kNVar; ++q) a[q] *= r.dt;
+                cut_added_.push_back({cut_->cut[k], a});
+            }
+            cut_step_dt_ = r.dt;
         }
         if (moving) {   // the body must not leave the ghost table behind: at most one cell per step
             const std::array<double, 3> w = body_velocity();

@@ -784,12 +784,57 @@ TEST(cutcell_moving_wall_keeps_the_mass_and_does_its_work_on_the_energy) {
                 am += a * std::abs(R[c][0]);
                 ae += a * std::abs(R[c][3]);
             }
+            // the frozen wall's transpiration takes its convected part out (given back by the remap)
+            double cm = 0.0, ce = 0.0;
+            for (const State& t : s.cut_wall_->wall_convected()) {
+                cm += t[0];
+                ce += t[3];
+            }
             const double P = s.cut_wall_->wall_power();
-            std::printf("    %s, %s: sum of mass residuals %.2e of their magnitudes, energy minus the wall's power %.2e (power %.3e)\n",
-                        airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip", std::abs(sm) / am, std::abs(se - P) / ae, P);
-            CHECK(std::abs(sm) < 1e-13 * am);
-            CHECK(std::abs(se - P) < 1e-13 * ae);
+            std::printf("    %s, %s: mass residuals plus the convected part %.2e of their magnitudes, energy minus the wall's power %.2e "
+                        "(power %.3e)\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip", std::abs(sm + cm) / am,
+                        std::abs(se + ce - P) / ae, P);
+            CHECK(std::abs(sm + cm) < 1e-13 * am);
+            CHECK(std::abs(se + ce - P) < 1e-13 * ae);
             CHECK(P != 0.0);
+            CHECK(cm != 0.0);
+        }
+}
+
+TEST(cutcell_moving_wall_keeps_a_uniform_state_moving_with_the_body) {
+    // ibm_wall = cut, a body translating with the gas: the frozen wall's transpiration makes the residual of the uniform state zero in every
+    // cell (the fits, the wall pressure and the wetted faces of the cut cells included), slip and no-slip, cylinder and airfoil
+    for (const bool viscous : {false, true})
+        for (const bool airfoil : {false, true}) {
+            SimParams sp = airfoil ? airfoil_params({{"ibm_wall", "cut"}, {"nx", "192"}, {"ny", "96"}})
+                                   : params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}});
+            sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = "periodic";
+            sp.use_viscous = viscous;
+            sp.mu = 2e-2;
+            sp.reconstruction = "muscl";
+            sp.time_scheme = "SSP Runge-Kutta 2";
+            sp.ibm_vx = 0.3;
+            sp.ibm_vy = -0.2;
+            Simulation s;
+            s.setup(sp, false);
+            const Mesh& m = s.mesh;
+            ImmersedBoundary::BodyPose pose;
+            pose.x = 0.3 * m.dx;
+            pose.y = -0.2 * m.dy;
+            pose.u = 0.3;
+            pose.v = -0.2;
+            s.cut_move(pose, nullptr);
+            const State U0 = s.fluid.prim_to_cons({1.3, 0.3, -0.2, 17.0, 0.0});
+            Field U(static_cast<size_t>(m.num_cells()), U0), R;
+            s.residual(U, R);
+            double worst = 0.0;
+            for (int c = 0; c < m.num_cells(); ++c)
+                if (s.cut_->alpha[c] > 0.0)
+                    for (int q = 0; q < 4; ++q)   // the rate of the cell's amount per unit area and per cell (alpha R h), against the state
+                        worst = std::max(worst, s.cut_->alpha[c] * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
+            std::printf("    %s, %s: largest residual of the uniform state %.2e\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip",
+                        worst);
+            CHECK(worst < 1e-11);
         }
 }
 

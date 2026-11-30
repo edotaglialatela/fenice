@@ -109,6 +109,7 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
     const int nx = m.nx, ny = m.ny;
     const double dx = m.dx, dy = m.dy, area = m.cell_area();
     double fx = 0.0, fy = 0.0, mz = 0.0, power = 0.0;
+    if (opt_.moving) conv_.assign(g.cut.size(), State{});
     for (size_t k = 0; k < g.cut.size(); ++k) {
         const int c = g.cut[k], i = c % nx, j = c / nx;
         const int xl = m.xface(i, j), xr = m.xface(i + 1, j), yb = m.yface(i, j), yt = m.yface(i, j + 1);
@@ -164,6 +165,20 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             }
             pw = Ww[3] + phi * (pstar - Ww[3]);
         }
+        // a moving wall, frozen for the step: through the wall's place the gas moves with the wall's normal velocity, so the wall also carries
+        // the flux of its own state at that velocity (transpiration): a uniform state moving with the body has a zero residual. The convected
+        // part, its state times the volume rate qw, is given back to the cell when the wall moves on (the remap): mass is not lost, and the
+        // energy changes by the pressure's work alone
+        State tr{};
+        double qw = 0.0;
+        if (opt_.moving && L > 0.0) {
+            const double nxw = wx / L, nyw = wy / L;
+            qw = wx * uw + wy * vw;
+            const double vn = Ww[1] * nxw + Ww[2] * nyw, wn = uw * nxw + vw * nyw;
+            const State Uw = fluid_.prim_to_cons({Ww[0], Ww[1] + (wn - vn) * nxw, Ww[2] + (wn - vn) * nyw, pw, 0.0});
+            for (int qq = 0; qq < kNVar; ++qq) tr[qq] = Uw[qq] * qw;
+            conv_[k] = tr;
+        }
         // the cell's balance: its wetted faces and the wall (MPI: the strip that owns it, which holds its faces' fluxes)
         if (held(c)) {
             const State &Fl = *face_flux(xl), &Fr = *face_flux(xr), &Fb = *face_flux(yb), &Ft = *face_flux(yt);
@@ -172,7 +187,10 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
                 out[q] = (Fr[q] * br - Fl[q] * bl) + (Ft[q] * bt - Fb[q] * bb);
             out[1] += pw * wx;
             out[2] += pw * wy;
-            if (opt_.moving) out[3] += pw * (wx * uw + wy * vw);   // the work of the wall's pressure on the fluid
+            if (opt_.moving) {   // the transpiration, and the work of the wall's pressure on the fluid
+                for (int qq = 0; qq < kNVar; ++qq) out[qq] += tr[qq];
+                out[3] += pw * qw;
+            }
             const double vol = g.alpha[c] * area;
             for (int q = 0; q < kNVar; ++q) r[q] = -out[q] / vol;
             set_R(c, r);
@@ -181,7 +199,7 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         fx += pw * wx;
         fy += pw * wy;
         mz += (xm - opt_.cx) * pw * wy - (ym - opt_.cy) * pw * wx;
-        if (opt_.moving) power -= pw * (wx * uw + wy * vw);
+        if (opt_.moving) power -= pw * qw;
         // the time step: a cut cell that is not redistributed has a smaller area (at least half a cell); a small one takes the step of
         // its neighbourhood (state redistribution)
         if (g_->root[c] == c && g.alpha[c] < 1.0) {
@@ -1196,7 +1214,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     loads_[2] += mz;
     return S;
 }
-CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& b, Field& U) {
+CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& b, Field& U, const std::vector<std::pair<int, State>>* extra) {
     const int nx = m.nx, ny = m.ny, n = m.num_cells();
     if (static_cast<int>(a.alpha.size()) != n || static_cast<int>(b.alpha.size()) != n || a.i0 != b.i0 || a.j0 != b.j0)
         throw std::invalid_argument("cut_remap: the two geometries are not on the same window");
@@ -1259,17 +1277,29 @@ CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& 
     for (int c = 0; c < n; ++c)
         if (a.alpha[static_cast<size_t>(c)] != b.alpha[static_cast<size_t>(c)]) changed.push_back(c);
     cnt.changed = static_cast<int>(changed.size());
-    // covered cells give their amount to a cell that stays fluid
     std::vector<char> receives(static_cast<size_t>(n), 0);
-    for (const int c : changed) {
-        if (!(a.alpha[static_cast<size_t>(c)] > 0.0) || b.alpha[static_cast<size_t>(c)] > 0.0) continue;
+    if (extra)
+        for (const auto& e : *extra) {
+            State& s = amt(e.first);
+            for (int q = 0; q < kNVar; ++q) s[q] += e.second[q];
+            receives[static_cast<size_t>(e.first)] = 1;
+        }
+    // covered cells (and a cell without fluid that was given an amount) give their amount to a cell that stays fluid
+    std::vector<int> givers;
+    for (const auto& kv : amount)
+        if (!(b.alpha[static_cast<size_t>(kv.first)] > 0.0)) givers.push_back(kv.first);
+    for (const int c : changed)
+        if (a.alpha[static_cast<size_t>(c)] > 0.0 && !(b.alpha[static_cast<size_t>(c)] > 0.0) && !amount.count(c)) givers.push_back(c);
+    std::sort(givers.begin(), givers.end());
+    for (const int c : givers) {
         const int r = partner(c, a, b, false);
         if (r < 0) throw std::runtime_error("ibm_wall = cut: a cell the moving body covered has no fluid neighbour (the body travelled too far in a step)");
         const State give = amt(c);
         State& to = amt(r);
         for (int q = 0; q < kNVar; ++q) to[q] += give[q];
+        amt(c) = State{};
         receives[static_cast<size_t>(r)] = 1;
-        ++cnt.covered;
+        if (a.alpha[static_cast<size_t>(c)] > 0.0) ++cnt.covered;
     }
     // uncovered cells: pooled with a donor that had fluid
     std::map<int, std::vector<int>> pools;

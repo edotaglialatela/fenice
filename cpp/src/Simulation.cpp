@@ -1128,7 +1128,10 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     if (cut_) {
         cut_link_residuals(R);   // a sliver and its master move as one control volume
         cut_loads_ = cut_wall_->loads();
-        if (p.ibm_moving()) cut_powers_.push_back(cut_wall_->wall_power());
+        if (p.ibm_moving()) {
+            cut_powers_.push_back(cut_wall_->wall_power());
+            cut_convs_.push_back(cut_wall_->wall_convected());
+        }
     }
     return S;
 }
@@ -1232,15 +1235,72 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U) {
     const ImmersedBoundary::BodyPose& old = ibm->built_pose();
     const double travel = std::max(std::abs(pose.x - old.x) / mesh.dx, std::abs(pose.y - old.y) / mesh.dy) +
                           std::abs(pose.angle - old.angle) * ibm->rotation_reach() / std::min(mesh.dx, mesh.dy);
-    if (U && travel == 0.0) {   // the geometry stays (a circle turns about its centre): only the wall's velocity
+    std::vector<std::pair<int, State>> extra;   // the step's transpiration, given back (cut_added_), then the face exchanges
+    extra.swap(cut_added_);
+    const double dt = cut_step_dt_;
+    cut_step_dt_ = 0.0;
+    if (U && travel == 0.0) {   // the geometry stays (a circle turns about its centre, a body at rest): the wall's velocity, the amounts back
+        const double area = mesh.cell_area();
+        for (const auto& e : extra) {
+            const double vol = cut_->alpha[static_cast<size_t>(e.first)] * area;
+            for (int q = 0; q < kNVar; ++q) (*U)[static_cast<size_t>(e.first)][q] += e.second[q] / vol;
+        }
         ibm->set_velocity(pose.u, pose.v);
         ibm->set_angular_velocity(pose.omega);
         return;
     }
     if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a cell in a step (lower the CFL number)");
+    // the velocity of the wall during the step that ends here: the rigid motion of the pose it was built at (copied before the body is placed
+    // at the new one); a circle's rotation is along the wall, so only its translation sweeps
+    const bool round = lower(p.ibm_shape) == "cylinder";
+    const double ub = ibm->pose().u, vb = ibm->pose().v, om = round ? 0.0 : ibm->pose().omega;
+    const double px = p.ibm_cx + old.x, py = p.ibm_cy + old.y;
+    const auto wall_velocity = [=](double x, double y, double& u, double& v) {
+        u = ub - om * (y - py);
+        v = vb + om * (x - px);
+    };
+    const std::shared_ptr<const CutGeometry> from = cut_;
+    const CutGeometry& a = *from;
     ibm->set_pose(mesh, pose);   // the body at the pose (its mask by the centre test, replaced below)
     auto g = std::make_shared<const CutGeometry>(build_cut_geometry(mesh, ibm->boundary_polygon()));
-    if (U) cut_remap(mesh, *cut_, *g, *U);
+    if (U) {
+        // the step's swept volume: the fluxes of the step used the apertures of its start; with their average over the step the volume a
+        // cell gains is the wall's swept volume (exact where the apertures vary linearly in time). The difference is a volume per face,
+        // phi = -(dt / 2) (beta_new - beta_old) A (u_w . n), equal and opposite for its two cells: exchanged here with the state of the cell
+        // that gives it (conservative; a uniform state then fills the new volumes exactly)
+        const int nx = mesh.nx, ny = mesh.ny;
+        const auto exchange = [&](int ca, int cb, int f, bool xface, double x, double y) {
+            const double db = g->beta[static_cast<size_t>(f)] - a.beta[static_cast<size_t>(f)];
+            if (db == 0.0) return;
+            double u, v;
+            wall_velocity(x, y, u, v);
+            const double phi = -0.5 * dt * db * (xface ? mesh.dy : mesh.dx) * (xface ? u : v);   // the volume cell ca gains (cb loses)
+            if (phi == 0.0) return;
+            const int gain = phi > 0.0 ? ca : cb, give = phi > 0.0 ? cb : ca;
+            const int src = a.alpha[static_cast<size_t>(give)] > 0.0 ? give : a.alpha[static_cast<size_t>(gain)] > 0.0 ? gain : -1;
+            if (src < 0) return;   // (two cells without fluid: no state to carry)
+            State t, mt;
+            for (int q = 0; q < kNVar; ++q) {
+                t[q] = (*U)[static_cast<size_t>(src)][q] * std::abs(phi);
+                mt[q] = -t[q];
+            }
+            extra.push_back({gain, t});
+            extra.push_back({give, mt});
+        };
+        for (int j = 0; j < ny; ++j)   // the inner faces (the body stays off the domain's sides)
+            for (int i = 1; i < nx; ++i) {
+                const int f = mesh.xface(i, j);
+                const double mid = 0.5 * (a.face_mid[static_cast<size_t>(f)] + g->face_mid[static_cast<size_t>(f)]);
+                exchange(mesh.cell(i - 1, j), mesh.cell(i, j), f, true, mesh.x0 + i * mesh.dx, mesh.y0 + (j + mid) * mesh.dy);
+            }
+        for (int j = 1; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const int f = mesh.yface(i, j);
+                const double mid = 0.5 * (a.face_mid[static_cast<size_t>(f)] + g->face_mid[static_cast<size_t>(f)]);
+                exchange(mesh.cell(i, j - 1), mesh.cell(i, j), f, false, mesh.x0 + (i + mid) * mesh.dx, mesh.y0 + j * mesh.dy);
+            }
+        cut_remap(mesh, a, *g, *U, &extra);
+    }
     cut_ = g;
     std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
     for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
