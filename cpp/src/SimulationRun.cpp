@@ -400,6 +400,10 @@ void Simulation::solve() {
     const bool moving = p.use_ibm && ibm->moving();
     // the body at time `tt` (constant velocities from its placement at t = 0); the pose is fixed during a step
     const auto place_body = [&](double tt) {
+        if (cut_) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
+            cut_move(body_pose(tt), &U);
+            return;
+        }
         if (ibm->move_to(mesh, body_pose(tt))) {
             ibm->fill_fresh(U, fluid);   // the cells the body left take the state of the wall layer before any ghost fill
             hancock_sides_.clear();      // the solid-side flags of the MUSCL-Hancock predictor follow the mask
@@ -463,8 +467,16 @@ void Simulation::solve() {
     engine.advance = [&](int st, double t_stop) {
         if (moving && st > start_step + 1) place_body(t);   // the first step of a run was placed above
         stage1_done = false;
+        cut_powers_.clear();
         const StepResult r = scheme->step(U, dynamic ? res_body : res, min_delta, t, std::min(p.t_end, t_stop), p.dt_max);
         check_progress(t, r.dt, r.s_max, st, p.time_scheme.c_str());
+        if (cut_ && moving) {   // the work of the wall in this step: its stage powers with the scheme's stage weights
+            const std::vector<double> wgt = scheme->stage_weights();
+            if (cut_powers_.size() != wgt.size()) throw std::logic_error("cut-cell wall: the stage powers do not match the time scheme's stages");
+            double w = 0.0;
+            for (size_t s = 0; s < wgt.size(); ++s) w += wgt[s] * cut_powers_[s];
+            cut_work_ += r.dt * w;
+        }
         if (moving) {   // the body must not leave the ghost table behind: at most one cell per step
             const std::array<double, 3> w = body_velocity();
             double travel = r.dt * std::max(std::abs(w[0]) / mesh.dx, std::abs(w[1]) / mesh.dy);
@@ -533,6 +545,7 @@ void Simulation::solve() {
     save_checkpoint(step);
     exporter.write_pvd(file_prefix);
     dump_final_state(step);
+    if (cut_ && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
     std::printf("=== DONE  - open '%s.pvd' in ParaView ===  (time loop %.6f s, %d steps)\n", file_prefix.c_str(),
                 loop_wall, step - start_step);
     if (profile_enabled()) print_profile(stdout, profile_values(), 1);
@@ -1402,6 +1415,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         monitor_row(mon, st, v, p.use_ibm ? &loads : nullptr, residual_norms(rs));
     };
     const bool moving = p.use_ibm && ibm->moving();
+    if (moving && cut_on()) throw std::invalid_argument("ibm_wall = cut moves a body on one rank only (for now): run without MPI");
     // Every rank places the body at the same time with the same bits (the pose is a function of t; the replicated ghost table is rebuilt
     // everywhere together). What depends on the table is made again: the strip's solid cells, the ghost fetch plan (collective), the list of forced
     // cells, the Hancock sides; the cells the body left take the wall-layer state from fluid cells fetched from the other strips.

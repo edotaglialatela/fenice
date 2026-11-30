@@ -156,6 +156,7 @@ void Simulation::restore_body_from_checkpoint() {
         g.omega_x = p.ibm_drives_rotation() ? body_.omx : now.omega_x;
         g.omega_y = p.ibm_drives_rotation() ? body_.omy : now.omega_y;
         ibm->restore_geometry(mesh, g);
+        if (cut_) cut_move(g, nullptr);   // the cut-cell wall at that pose (the checkpoint's states are on it)
     }
 }
 

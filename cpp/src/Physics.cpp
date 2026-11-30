@@ -967,6 +967,13 @@ void ImmersedBoundary::set_mask(const std::vector<char>& mask) {
     mask_ = mask;
 }
 
+void ImmersedBoundary::rebuild_with_mask(const Mesh& m, const std::vector<char>& mask) {
+    if (!ghost_on_ || sparse_ || mask.size() != mask_.size())
+        throw std::logic_error("ImmersedBoundary::rebuild_with_mask: a dense ghost-cell wall of the same mesh");
+    mask_ = mask;
+    build_ghosts(m, slip_, curvature_, nullptr);
+}
+
 Polygon2D ImmersedBoundary::boundary_polygon() const {
     if (shape_ == Shape::Circle) return circle_polygon(cx_, cy_, r_);
     if (shape_ == Shape::Polygon) return poly_;

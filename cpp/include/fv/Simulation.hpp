@@ -221,6 +221,16 @@ public:
     void cut_zone_setup();
     void cut_load_zone(const Field& U);   // the zone's states from U (this strip's cells, and with MPI the other strips')
     void cut_post_stage(Field& U);        // after every stage: the small cells' states redistributed, a sliver's its master's
+    // A moving body (2-D, uniform mesh, serial): the wall at `pose`. The mask, ghost table and cut geometry are built there together; with U
+    // the states are remapped conservatively from the previous geometry (cut_remap), then a sliver's control volume takes one state and the
+    // small cells are redistributed. A body that did not move (a circle spinning about its centre) only changes the wall velocity. Throws if
+    // the body travelled more than half a cell since the last geometry.
+    void cut_move(const ImmersedBoundary::BodyPose& pose, Field* U);
+    CutWall2::Options cut_options() const;   // the wall's options at the body's current pose
+    // A moving cut-cell wall: the wall power of every residual of the current step, and the work of the wall on the fluid since the run
+    // started (each step: dt times the stage residuals' powers with the time scheme's stage weights), printed at the end of the run.
+    std::vector<double> cut_powers_;
+    double cut_work_ = 0.0;
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
     // A prescribed motion on an adaptive mesh: the pose the factory builds the body at (geo, the geometry of the last body update; the engine, the
     // band and every leaf classification follow it) and the pivot. Shared with the factory and the velocity function of the engine.

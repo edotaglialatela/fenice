@@ -35,6 +35,13 @@ public:
         bool viscous = false;        // no-slip adiabatic wall (use_viscous), else slip
         double shock_blend = 0.2;    // the wall pressure's shock sensor (0: always the star pressure)
         double cx = 0.0, cy = 0.0;   // the point the body's moment is taken about
+        // a moving wall: its velocity is the rigid velocity of the body's pose (ImmersedBoundary::rigid_velocity). The walled fits work on the
+        // velocity relative to that rigid field (zero normal / zero velocity at the walls) and add its gradient back; the wall pressure takes the
+        // normal velocity relative to the wall; the wall's pressure and shear do work on the fluid. False: a wall at rest (the static bits).
+        bool moving = false;
+        // a moving circle (its rotation is about its centre): the rotation moves the wall along itself, so its normal part is zero on the true
+        // surface; only the translation moves the wall along its normal (the cut polygon's own normals would make a spinning circle push fluid)
+        bool round = false;
     };
     // The wall of geometry `g` (built on the window mesh `wm` and its offset); `body` gives the closest wall point and the curvature (any mesh). The
     // referenced objects must outlive the wall. Throws if an operation would read outside the zone.
@@ -97,6 +104,8 @@ public:
 
     // The force (x, y) and moment of the fluid on the body from the last fluxes (+ viscous) pass.
     const std::array<double, 3>& loads() const { return loads_; }
+    // A moving wall: the rate of work of the wall's pressure and shear on the fluid from the last fluxes (+ viscous) pass (zero at rest).
+    double wall_power() const { return power_; }
     // Counts for the run's report.
     size_t num_cut() const { return g_->cut.size(); }
     size_t num_band() const { return band_.size(); }
@@ -178,12 +187,25 @@ private:
     std::vector<int> zone_;
     Field Ug_;
     std::array<double, 3> loads_{};
+    double power_ = 0.0;
 
     void link_setup();
     void band_setup();
     void srd_setup();
     void zone_setup();
 };
+
+// A moving body: the conservative remap of the states from the geometry `from` to `to` (the same window of `m`), U indexed by window cells.
+// Every cell keeps its amount (fluid fraction x volume x state): a cell still fluid takes its amount over its new fluid volume; a cell the
+// body covers gives its amount to its neighbour across its most wetted face (at `from`) that is fluid at `to` (else the most fluid diagonal
+// neighbour); a cell the body uncovers is pooled with a donor, its neighbour across its most wetted face (at `to`) that was fluid at `from`
+// (else the most fluid diagonal one): the donor and the cells it gives to share the state of their pooled amount over their pooled volume.
+// Mass, momentum and energy are kept to roundoff; the cells whose fluid did not change and that receive nothing keep their bits. Throws if a
+// covered cell has no receiver or an uncovered one no donor (the body travelled too far in a step).
+struct CutRemapCount {
+    int changed = 0, covered = 0, uncovered = 0;
+};
+CutRemapCount cut_remap(const Mesh& m, const CutGeometry& from, const CutGeometry& to, Field& U);
 
 // The window of the 3-D mesh `m` round the box [lo, hi] (the body's bounding box): `m` with the window's cell counts (origin, spacing and
 // extent kept) and its first cell and counts along x, y, z in `win`. The window keeps kCutWindowMargin cells beyond the body's cells; it spans

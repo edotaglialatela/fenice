@@ -694,6 +694,105 @@ TEST(cutcell_viscous_wall_conserves_mass_and_energy) {
     }
 }
 
+TEST(cutcell_remap_of_a_moving_body_conserves_and_leaves_the_other_cells_alone) {
+    // ibm_wall = cut, a moving body: the states remapped from one pose of a circle to the next keep the fluid's mass, momentum and energy to
+    // roundoff, give every cell of the new fluid a physical state, and leave every cell away from the moving wall bit for bit
+    const Mesh m = generate_cartesian_mesh(1.0, 1.0, 50, 50);
+    const EOS eos = EOS::ideal(1.4);
+    const double h = m.dx, area = m.cell_area();
+    const double shifts[][2] = {{0.3, 0.0}, {0.0, -0.45}, {0.35, 0.2}, {-0.49, 0.49}};
+    int covered = 0, uncovered = 0;
+    for (const auto& sh : shifts) {
+        const CutGeometry a = build_cut_geometry(m, circle_polygon(0.503, 0.497, 0.21));
+        const CutGeometry b = build_cut_geometry(m, circle_polygon(0.503 + sh[0] * h, 0.497 + sh[1] * h, 0.21));
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(eos, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+        Field V = U;
+        const CutRemapCount cnt = cut_remap(m, a, b, V);
+        covered += cnt.covered;
+        uncovered += cnt.uncovered;
+        double worst = 0.0;
+        for (int q = 0; q < 4; ++q) {
+            double s0 = 0.0, s1 = 0.0, mag = 0.0;
+            for (int c = 0; c < m.num_cells(); ++c) {
+                s0 += a.alpha[c] * area * U[c][q];
+                s1 += b.alpha[c] * area * V[c][q];
+                mag += a.alpha[c] * area * std::abs(U[c][q]);
+            }
+            worst = std::max(worst, std::abs(s1 - s0) / mag);
+        }
+        int moved = 0, bad = 0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int i = c % m.nx, j = c / m.nx;
+            bool near = false;   // a cell whose 3 x 3 block saw its fluid change
+            for (int dj = -1; dj <= 1; ++dj)
+                for (int di = -1; di <= 1; ++di) {
+                    const int ii = i + di, jj = j + dj;
+                    if (ii >= 0 && ii < m.nx && jj >= 0 && jj < m.ny && a.alpha[m.cell(ii, jj)] != b.alpha[m.cell(ii, jj)]) near = true;
+                }
+            if (!near && V[c] != U[c]) ++moved;
+            if (b.alpha[c] > 0.0) {
+                const State W = eos.cons_to_prim(V[c]);
+                if (!(W[0] > 0.0 && W[3] > 0.0) || !std::isfinite(W[1]) || !std::isfinite(W[2])) ++bad;
+            }
+        }
+        std::printf("    shift (%.2f, %.2f) cells: %d changed, %d covered, %d uncovered; worst inventory change %.1e, cells away from the wall "
+                    "changed %d, unphysical %d\n", sh[0], sh[1], cnt.changed, cnt.covered, cnt.uncovered, worst, moved, bad);
+        CHECK(worst < 1e-14);
+        CHECK(moved == 0);
+        CHECK(bad == 0);
+    }
+    CHECK(covered > 0);
+    CHECK(uncovered > 0);
+}
+
+TEST(cutcell_moving_wall_keeps_the_mass_and_does_its_work_on_the_energy) {
+    // ibm_wall = cut, a body on a prescribed path (translating and turning) in a closed box: whatever the state, the residuals weighted by
+    // the fluid volumes sum to zero for the mass and to the wall's power (the work of its pressure, and with use_viscous its shear) for the
+    // energy; also for an airfoil, whose rotation moves its wall along its normal
+    for (const bool viscous : {false, true})
+        for (const bool airfoil : {false, true}) {
+            SimParams sp = airfoil ? airfoil_params({{"ibm_wall", "cut"}, {"nx", "192"}, {"ny", "96"}})
+                                   : params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}});
+            sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = viscous ? "no_slip" : "wall";
+            sp.use_viscous = viscous;
+            sp.mu = 2e-2;
+            sp.reconstruction = "muscl";
+            sp.time_scheme = "SSP Runge-Kutta 2";
+            sp.ibm_vx = 0.3;
+            sp.ibm_vy = -0.2;
+            sp.ibm_omega = 0.7;
+            Simulation s;
+            s.setup(sp, false);
+            const Mesh& m = s.mesh;
+            ImmersedBoundary::BodyPose pose;   // a pose a little away from the start, with the velocities of the motion
+            pose.x = 0.3 * m.dx;
+            pose.y = -0.2 * m.dy;
+            pose.angle = airfoil ? 0.1 * m.dx / s.ibm->rotation_reach() : 0.0;
+            pose.u = 0.3;
+            pose.v = -0.2;
+            pose.omega = 0.7;
+            s.cut_move(pose, nullptr);
+            Field U(static_cast<size_t>(m.num_cells())), R;
+            for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+            s.residual(U, R);
+            double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+            for (int c = 0; c < m.num_cells(); ++c) {
+                const double a = s.cut_->alpha[c] * m.cell_area();
+                sm += a * R[c][0];
+                se += a * R[c][3];
+                am += a * std::abs(R[c][0]);
+                ae += a * std::abs(R[c][3]);
+            }
+            const double P = s.cut_wall_->wall_power();
+            std::printf("    %s, %s: sum of mass residuals %.2e of their magnitudes, energy minus the wall's power %.2e (power %.3e)\n",
+                        airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip", std::abs(sm) / am, std::abs(se - P) / ae, P);
+            CHECK(std::abs(sm) < 1e-13 * am);
+            CHECK(std::abs(se - P) < 1e-13 * ae);
+            CHECK(P != 0.0);
+        }
+}
+
 TEST(cutcell3d_extruded_geometry_closes_and_repeats_the_layer) {
     // the 3-D geometry of a body extruded along z: every layer repeats the 2-D cut cells (fluid fraction, apertures, centroid), the z faces
     // of a cut cell are wetted like its fluid fraction, and each cut cell closes (sum of beta A n + wall vector = 0) to roundoff

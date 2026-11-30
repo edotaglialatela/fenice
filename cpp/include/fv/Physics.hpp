@@ -298,6 +298,12 @@ public:
     int fresh_fallback_count() const { return fresh_fallback_; }
     // The pose of the last move_to (the identity before it).
     const BodyPose& pose() const { return pose_; }
+    // A dense ghost-cell wall: replace the mask (a body whose solid cells are not the centre test's: the cut-cell wall of a moving body) and
+    // build the ghost table on it again, with the slip and curvature rule it was enabled with.
+    void rebuild_with_mask(const Mesh& mesh, const std::vector<char>& mask);
+    // The rigid velocity of the pose at a point (the velocities of the pose about the pivot where the geometry was built); zero for a body
+    // that does not move.
+    void rigid_velocity(double x, double y, double z, double& u, double& v, double& w) const { body_velocity(x, y, z, u, v, w); }
     // Largest distance of the body from its pivot (a rotation by an angle moves the body by at most angle times this; 0 for a circle).
     double rotation_reach() const { return reach_; }
     // The test the mask is made of: whether a cell centred at (x, y, z) is solid (z is read by the sphere only); the mask of

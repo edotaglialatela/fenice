@@ -277,12 +277,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
             for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
             ibm->set_mask(solid);
-            CutWall2::Options opt;
-            opt.viscous = p.use_viscous;
-            opt.shock_blend = p.shock_blend;
-            opt.cx = p.ibm_cx;
-            opt.cy = p.ibm_cy;
-            cut_wall_ = std::make_unique<CutWall2>(mesh, cut_, *ibm, fluid, riemann, opt);
+            cut_wall_ = std::make_unique<CutWall2>(mesh, cut_, *ibm, fluid, riemann, cut_options());
             // every stage's new state: the small cells' states redistributed over their neighbourhoods, a sliver's state its master's
             scheme->post_stage = [this](Field& Us) { cut_post_stage(Us); };
             if (verbose)
@@ -295,7 +290,8 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         }
         // the cut-cell wall always fills its ghost cells (the values its reconstruction reads inside the body) with the curved-wall rule:
         // with a zero normal pressure gradient the band gradients are biased at every curved wall (supersonic vortex: order 1.6 -> 2)
-        ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature || (p.ibm_cut() && !mesh.is3d()));
+        // (a moving cut wall takes the plain rule, as the ghost-cell wall of a moving body does: the curved-wall rule assumes a wall at rest)
+        ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature || (p.ibm_cut() && !mesh.is3d() && !p.ibm_moving()));
         if (verbose)
             std::printf("[IBM] Ghost-cell wall (%s): %d ghost cells, loads on the true surface\n", p.use_viscous ? "no-slip" : "slip",
                         ibm->ghost_count());
@@ -341,6 +337,8 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                     body_.omy = p.ibm_omega_y;
                 }
             }
+            // the cut-cell wall of a moving body: built at the pose of the start, with the body's motion (mesh, pose and velocities set)
+            if (cut_) cut_move(prescribed_pose(0.0), nullptr);
             if (p.resume) restore_body_from_checkpoint();
             if (verbose && p.ibm_dynamic())
                 std::printf("[IBM] Body driven by the flow: mass %g, springs (%g, %g), dampers (%g, %g), initial velocity (%g, %g)\n", p.ibm_mass,
@@ -1130,6 +1128,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     if (cut_) {
         cut_link_residuals(R);   // a sliver and its master move as one control volume
         cut_loads_ = cut_wall_->loads();
+        if (p.ibm_moving()) cut_powers_.push_back(cut_wall_->wall_power());
     }
     return S;
 }
@@ -1212,6 +1211,45 @@ void Simulation::cut_post_stage(Field& U) {
             const int l = cut_lcell(grp[t]);
             if (l >= 0) U[static_cast<size_t>(l)] = Ug[static_cast<size_t>(grp[t])];
         }
+}
+
+CutWall2::Options Simulation::cut_options() const {
+    CutWall2::Options opt;
+    opt.viscous = p.use_viscous;
+    opt.shock_blend = p.shock_blend;
+    opt.cx = p.ibm_cx;
+    opt.cy = p.ibm_cy;
+    if (p.ibm_moving()) {   // the moment about the pivot where it is now, the wall's velocity from the pose
+        opt.moving = true;
+        opt.round = lower(p.ibm_shape) == "cylinder";   // a circle turns about its centre
+        opt.cx += ibm->built_pose().x;
+        opt.cy += ibm->built_pose().y;
+    }
+    return opt;
+}
+
+void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U) {
+    const ImmersedBoundary::BodyPose& old = ibm->built_pose();
+    const double travel = std::max(std::abs(pose.x - old.x) / mesh.dx, std::abs(pose.y - old.y) / mesh.dy) +
+                          std::abs(pose.angle - old.angle) * ibm->rotation_reach() / std::min(mesh.dx, mesh.dy);
+    if (U && travel == 0.0) {   // the geometry stays (a circle turns about its centre): only the wall's velocity
+        ibm->set_velocity(pose.u, pose.v);
+        ibm->set_angular_velocity(pose.omega);
+        return;
+    }
+    if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a cell in a step (lower the CFL number)");
+    ibm->set_pose(mesh, pose);   // the body at the pose (its mask by the centre test, replaced below)
+    auto g = std::make_shared<const CutGeometry>(build_cut_geometry(mesh, ibm->boundary_polygon()));
+    if (U) cut_remap(mesh, *cut_, *g, *U);
+    cut_ = g;
+    std::vector<char> solid(static_cast<size_t>(mesh.num_cells()), 0);
+    for (int c = 0; c < mesh.num_cells(); ++c) solid[c] = cut_->alpha[c] == 0.0 ? 1 : 0;
+    ibm->rebuild_with_mask(mesh, solid);
+    cut_wall_ = std::make_unique<CutWall2>(mesh, cut_, *ibm, fluid, riemann, cut_options());
+    if (U) {   // the remapped states: a sliver's control volume one state, the small cells redistributed
+        cut_wall_->link_states(*U);
+        cut_wall_->redistribute(*U);
+    }
 }
 
 double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib,
