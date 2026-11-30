@@ -465,7 +465,8 @@ void Simulation::solve() {
     offer_residual();
     LoopEngine engine;
     engine.advance = [&](int st, double t_stop) {
-        if (moving && st > start_step + 1) place_body(t);   // the first step of a run was placed above
+        // the first step of a run was placed above; the cut-cell wall moves at the end of each step (below)
+        if (moving && !cut_ && st > start_step + 1) place_body(t);
         stage1_done = false;
         cut_powers_.clear();
         const StepResult r = scheme->step(U, dynamic ? res_body : res, min_delta, t, std::min(p.t_end, t_stop), p.dt_max);
@@ -494,6 +495,8 @@ void Simulation::solve() {
         }
         t += r.dt;
         scheme->stage_time = t;
+        // the cut-cell wall at the new pose at once: the monitor's loads and the next step see the state of t on the wall of t
+        if (cut_ && moving) place_body(t);
         return r;
     };
     engine.after_step = [&](int st) {
