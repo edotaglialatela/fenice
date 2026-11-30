@@ -202,7 +202,9 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
 * **Immersed bodies.** With `use_ibm` every leaf whose footprint touches the
   body, or lies in the band of the ghost cells' interpolation stencils around it (about 6
   finest cells), is kept at the finest level from $t = 0$ and never joined, so the sharp wall works on the finest level.
-  The test is on the finest-level cells, so a thin trailing edge cannot slip between cell centres.
+  The test is on the finest-level cells, so a thin trailing edge cannot slip between cell centres. With the
+  [cut-cell wall](../ibm/cut-wall.html) (2-D) the band is at least six finest cells round the solid and the cut cells, and the wall works on the
+  finest level alone.
 * **Remeshing** happens every `amr_refine_every` coarse steps. A remesh that changes no leaf costs only the
   indicator. After one that does, the face list, neighbour codes, stencils and virtual cells are updated, not rebuilt: a leaf
   is recomputed if it is new or a square of its size across one of its sides holds a new leaf, everything else is copied with

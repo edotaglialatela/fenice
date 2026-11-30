@@ -8,7 +8,7 @@ order: 10
 > **In short.** A body is placed on the Cartesian mesh without meshing it (`use_ibm`). The cells under the body are removed from the flow, and the
 > cells next to the wall (**ghost cells**) are given a state that makes the wall condition hold on the true surface, not on the staircase. The force on the
 > body is the momentum flux into its cells. This page states the problem and the discrete wall; [Moving bodies](moving-bodies.html) adds the motion and the coupling.
-> A conservative alternative for 2-D static bodies, `ibm_wall = cut`, is described on [The cut-cell wall](cut-wall.html).
+> A conservative alternative for static bodies, `ibm_wall = cut`, is described on [The cut-cell wall](cut-wall.html).
 
 ## The problem
 
@@ -101,7 +101,7 @@ extruded body survives), no-slip scales all three.
   neighbouring cells do not cancel exactly. In a closed $2\times2$ box with slip walls and a cylinder of radius 0.15 (inviscid, Mach 0.17
   at the start) the fluid mass grows steadily, by 0.86 %, 0.62 % and 0.36 % by $t = 4$ on $80^2$, $160^2$ and $320^2$ cells (first order
   in $h$), the energy a little more; the gain is the same with a smaller time step or another Runge-Kutta scheme, about half with
-  first-order faces, and zero with the fluid at rest. For long runs, resolve the wall more finely, or use the [cut-cell wall](cut-wall.html) (2-D, static
+  first-order faces, and zero with the fluid at rest. For long runs, resolve the wall more finely, or use the [cut-cell wall](cut-wall.html) (static
   bodies), which conserves mass and energy to roundoff.
 * Under MPI each rank fills its own ghost cells and fetches the few cells of other strips their image points read, so the result is identical for any number of ranks (also in 3-D). With AMR the
   body is kept at the finest level in a band as wide as the ghost stencils (2-D; in 3-D the band is six finest cells wide, and the wall is active once no leaf coarser than the finest level lies

@@ -8,7 +8,8 @@ order: 15
 > **In short.** `ibm_wall = cut` replaces the [ghost-cell wall](wall.html) by a conservative one. The cells the surface crosses keep their fluid part:
 > a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
 > pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff. For now it is
-> a static body on a uniform mesh: in 2-D, or in 3-D a body extruded along z or a sphere (serial, OpenMP or MPI); the ghost-cell wall stays the default.
+> a static body: on a uniform mesh in 2-D, or in 3-D a body extruded along z or a sphere, and on the 2-D adaptive mesh (serial, OpenMP or MPI); the
+> ghost-cell wall stays the default.
 
 ## Geometry
 
@@ -70,9 +71,10 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-A static body on a uniform mesh: a cylinder or polygon in 2-D or extruded along z, or a sphere, serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with
-`use_viscous` the body must stay three cells away from the x and y sides (a sphere from every side). Not available (the run stops with a message): AMR, moving or flow-driven
-bodies, MUSCL-Hancock, `positivity_fallback`, and `ibm_curvature` itself (the curved-wall ghost values are always on).
+A static body on a uniform mesh (a cylinder or polygon in 2-D or extruded along z, or a sphere) or on the 2-D adaptive mesh (a cylinder or polygon), serial,
+OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three cells away from the x and
+y sides (a sphere from every side). Not available (the run stops with a message): the 3-D adaptive mesh, moving or flow-driven bodies, MUSCL-Hancock,
+`positivity_fallback`, and `ibm_curvature` itself (the curved-wall ghost values are always on).
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
 and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
@@ -94,6 +96,28 @@ exactly to the cells. One rule decides every side test: a point on a grid plane 
 fluid fraction, centroid and second moments follow from the divergence theorem over the two; a body face lying on a grid plane is the wall of
 the fluid cell beside it. The pressure balance of the band fit uses the sphere's own curvature, $1/r$ in every tangential direction.
 
+## On the adaptive mesh
+
+On the 2-D adaptive mesh the wall lives at the finest level. Its geometry is built once, on a window of the finest level round the body (the
+body's box of cells and eight cells more on every side); every position in it is formed from the whole level's origin, so the window gives
+the numbers of the whole level bit for bit. The wall's operations are those above, on that window, shared with the uniform mesh (`CutWall.hpp`).
+
+The body band of the remesh keeps every cell within six finest cells of a solid or cut cell at the finest level: the wall reads up to three
+cells from a cut cell, and the faces of its band cells read three more. The wall's cells are therefore leaves of one size, none of its faces is a
+coarse-fine face, and the subcycling and its flux registers never meet it. The solid leaves of the finest level are the cells with no fluid
+(a cut cell whose centre lies in the body is fluid); the coarser levels keep the centre test.
+
+After each flux pass of the finest level, the faces of the band cells are computed again from the fits: the reconstruction's states, each band
+cell's side replaced by its fit's value at the wetted midpoint, then the Riemann problems. The band leaves take their residuals from the wall,
+and a sliver takes its control volume's. After every stage of the finest level the small cells are redistributed. A run starts only when the
+wall is set up, and stops if a remesh ever undoes it. At level 0 the adaptive mesh gives the uniform wall's residual to roundoff; its body
+forcing rounds the state through the primitive variables.
+
+Under MPI every rank gathers the states of the wall's cells from their owners and runs the whole wall in the serial order, writing its own
+leaves and the faces it computes. The sliver links and the redistribution gather what they read in the same way. The states and the loads are
+those of the serial run bit for bit, for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks
+(`features/ibm_ghost.py --check`).
+
 <details markdown="1">
 <summary>Evidence for the cut-cell wall</summary>
 
@@ -107,14 +131,21 @@ the fluid cell beside it. The pressure balance of the band fit uses the sphere's
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_ghost.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908 | 1.896, 1.884 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D cut wall 1.938) | — |
 | sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter | 3.567, 3.620 (a control-volume balance of the field 3.60-3.63) | 3.461, 3.514 (3.51-3.53) |
+| adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body | — |
+| adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) | — |
+| adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.946, 1.921 (+0.5 %, +0.7 % against the uniform mesh) | 1.910, 1.896 (+0.8 %, +0.7 %) |
+| adaptive mesh: Mach 2 and Mach 10 cylinders, four schemes | every run finishes with $\rho, p > 0$ | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
 On the sphere the cut-cell drag is 3 % above the ghost wall's at 20 cells per diameter, the gap of the cylinder at that resolution; both walls'
 drag still rises from 10 to 20 cells per diameter, so which is closer is not settled at these meshes.
+On the adaptive mesh the drag of both walls moves by the same 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field,
+not the wall.
 
 </details>
 
 ---
 
-*Declarations: `fv/CutCell.hpp` (the geometry), [`fv/Simulation.hpp`]({{root}}api/Simulation.html) (the wall's passes).*
+*Declarations: `fv/CutCell.hpp` (the geometry), `fv/CutWall.hpp` (the 2-D wall's operations, uniform and adaptive mesh),
+[`fv/Simulation.hpp`]({{root}}api/Simulation.html) (the uniform mesh's passes), `fv/CellFlux.hpp` (the adaptive mesh's).*
