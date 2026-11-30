@@ -20,6 +20,7 @@ add_library(fenice_core STATIC
   src/Geometry.cpp
   src/CutCell.cpp
   src/CutCell3D.cpp
+  src/CutWall.cpp
   src/SimulationCut3.cpp
   src/Boundaries.cpp
   src/Schemes.cpp

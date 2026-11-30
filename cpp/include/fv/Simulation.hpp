@@ -15,6 +15,7 @@
 #include "fv/CellParallel.hpp"
 #include "fv/CellRemesh.hpp"
 #include "fv/CutCell.hpp"
+#include "fv/CutWall.hpp"
 #include "fv/IO.hpp"
 #include "fv/Params.hpp"
 #include "fv/Physics.hpp"
@@ -174,82 +175,12 @@ public:
     void load_boundary_functions();
     void update_boundary_values(double stage_time, BoundaryManager& manager) const;
     std::unique_ptr<ImmersedBoundary> ibm;                      // optional obstacle
-    // ibm_wall = "cut": the cut-cell geometry of the body (null for the ghost-cell wall), and the force and moment of the wall on the body
-    // from the last residual.
-    std::unique_ptr<CutGeometry> cut_;
+    // ibm_wall = "cut" in 2-D: the cut-cell geometry of the body on the whole mesh (null for the ghost-cell wall), the wall's operations
+    // (CutWall2, on the whole mesh as its window), and the force and moment of the wall on the body from the last residual.
+    std::shared_ptr<const CutGeometry> cut_;
+    std::unique_ptr<CutWall2> cut_wall_;
     std::array<double, 3> cut_loads_{};
-    // The reconstruction of the cut band (the cut cells and their fluid neighbours) from where the averages sit: per band cell its
-    // position (fluid centroid or centre), its 3 x 3 neighbours, the inverse of its least-squares matrix; and, per residual, the cell's
-    // primitive state and its limited gradient (x, y) (valid once cut_reconstruct ran in that residual).
-    struct CutBandCell {
-        int cell = 0;
-        double x = 0.0, y = 0.0;
-        int nb[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        double dx[8] = {}, dy[8] = {}, w[8] = {};
-        int n = 0;
-        double inv[3] = {0.0, 0.0, 0.0};   // the inverse of [[a, b], [b, c]] as (a', b', c')
-        // the wall-constrained fit (walled): fluid neighbours only, plus the walls of the cut cells of the 3 x 3 block. Per wall: the unit
-        // normal into the fluid, the offset of its midpoint from the centroid, the weight of its zero normal velocity, its curvature
-        bool walled = false;
-        int nw = 0;
-        double wnx[9] = {}, wny[9] = {}, wdx[9] = {}, wdy[9] = {}, wv[9] = {}, wk[9] = {};
-        double invs[3] = {0.0, 0.0, 0.0};   // density and pressure: the neighbours plus one normal-gradient row per wall
-        // velocity (du/dx, du/dy, dv/dx, dv/dy): the neighbours plus u.n = 0 at each wall midpoint (slip), or u = 0 and v = 0 there
-        // (no-slip, use_viscous)
-        double invv[16] = {};
-        // use_viscous: the velocity's quadratic fit (quad), mean preserving about the position, u = u_avg + a.r + H:(r r - M) / 2, M the
-        // cell's second moments (per unit area); its unknowns (a h, H h^2) = sum over the neighbours of qn[e] (u_e - u_avg) - u_avg qs (the
-        // wall rows, and for a cut cell that is not merged the exact u = 0 at its own wall midpoint)
-        bool quad = false;
-        double M[3] = {0.0, 0.0, 0.0};
-        double qn[8][5] = {}, qs[5] = {};
-    };
-    std::vector<CutBandCell> cut_band_;
-    std::vector<int> cut_band_of_;   // cell -> band index, -1 outside
-    // Weighted state redistribution of the small cut cells (volume below half a cell), applied to every stage's forward-Euler part.
-    // A small cell's neighbourhood is itself and the neighbours toward the fluid along its wall normal (the nearer direction first, then
-    // the other and the diagonal: a 2 x 2 block), or its 3 x 3 block when those do not reach half a cell. The cell keeps the weight alpha
-    // in its own neighbourhood, the others enter with beta (so the neighbourhood counts like half a cell); every cell gets alpha times its
-    // own neighbourhood's linear state plus the mean of beta times the others' at its position (conservative to roundoff, a uniform and
-    // a linear state unchanged).
-    struct CutSrd {
-        int cell = 0;
-        int nm = 0;
-        int mem[8] = {0, 0, 0, 0, 0, 0, 0, 0};   // the other members
-        double beta = 0.0, vhat = 0.0, x = 0.0, y = 0.0;   // weight of the others, weighted volume and centroid
-        int nk = 0;
-        int k[24] = {};   // the cells whose neighbourhoods give the gradient (the 3 x 3 block, or up to 5 x 5)
-        double dx[24] = {}, dy[24] = {}, w[24] = {};
-        double inv[3] = {0.0, 0.0, 0.0};
-        bool grad = false;
-    };
-    std::vector<CutSrd> cut_srd_;
-    std::vector<int> cut_srd_of_, cut_srd_count_;   // cell -> its small neighbourhood (-1: none); neighbourhoods a cell is in
-    std::vector<double> cut_srd_alpha_;             // a cell's weight in its own neighbourhood (1 unless others hold it)
-    std::vector<int> cut_srd_touched_, cut_srd_slot_;   // the cells the redistribution changes, and cell -> its slot there (-1: none)
-    std::vector<State> cut_srd_Q_, cut_srd_gx_, cut_srd_gy_, cut_srd_acc_;
-    void cut_srd_setup();
-    void cut_redistribute(Field& U);
-    // Slivers (fluid fraction below kCutLinkFraction) linked to their partner as one control volume: per cell its master (-1: none),
-    // the groups (master first), the master's fluid fraction with its slivers'. The residuals of a group are made one (volume weighted,
-    // after the sources), its states one (after every stage and at the start), and a sliver's fit is its master's.
-    std::vector<int> cut_link_;
-    std::vector<std::vector<int>> cut_link_groups_;
-    std::vector<double> cut_link_alpha_;
-    void cut_link_setup();
-    void cut_link_residuals(Field& R) const;
-    void cut_link_states(Field& U, bool from_master = false) const;   // the volume average, or (after a redistribution) the master's
-    std::vector<std::array<double, 6>> cut_H_;   // per band cell: the quadratic fit's H of u then v (xx, xy, yy), zero for a linear fit
-    int cut_linear_ = 0;                         // use_viscous: walled band cells whose quadratic fit is ill-posed (they keep the linear one)
-    // per band cell: the primitive state, its limited gradient (the convective face states) and its unlimited one (the viscous fluxes)
-    std::vector<State> cut_W_, cut_gx_, cut_gy_, cut_ugx_, cut_ugy_;
-    std::vector<State> cut_Rpre_, cut_Rv_;   // the viscous pass: the band's residual before the viscous term, and its viscous fluxes
-    bool cut_grad_ = false;
-    int cut_fallback_ = 0;   // band cells whose fluid neighbours do not span the plane: they keep the ghost-value stencil
-    // The zone: every cell within three cells of a cut cell (all that the wall's operations read), ascending. They read the states from
-    // cut_Ug_, the zone's states at their global indices (NaN elsewhere, so that a read outside the zone shows), filled by cut_load_zone.
-    std::vector<int> cut_zone_;
-    Field cut_Ug_;
+    void cut_link_residuals(Field& R) const;   // a sliver and its master move as one control volume (MPI: the members' residuals fetched)
     // MPI strips (run_mpi): every rank computes the band fits, the wall pressures and shear, the redistribution and the links of the whole
     // wall from the zone's states (the serial operations in the serial order) and writes only the cells and faces of its own strip.
     struct CutStrip {
@@ -377,18 +308,6 @@ private:
 
     // Scratch buffers reused across residual evaluations
     Field UL_, UR_, F_, Upad_;
-    // ibm_wall = "cut": the residual of each cut cell rebuilt from its wetted faces and the wall pressure (after the flux divergence).
-    void cut_fluxes(const MusclReconstruction* mu, Field& R, double& S);
-    // ibm_wall = "cut": the band of the reconstruction (setup), and the face states of every face of a band cell from the band gradients at
-    // the face's wetted midpoint (after the regular reconstruction, before the Riemann solves).
-    void cut_band_setup();
-    // the band fit (state and unlimited gradient of every band cell), then its limited copy and the face states (reconstruction only)
-    void cut_fit();
-    void cut_reconstruct();
-    // use_viscous: the viscous residual of every band cell rebuilt from its wetted faces and the wall shear (after the viscous sweep; the
-    // band's residual before it is in cut_Rpre_); the faces it shares with ordinary cells keep the sweep's own formula, so both sides get
-    // the same flux. Adds the wall shear to cut_loads_; returns the time-step speed of the cut cells.
-    double cut_viscous(Field& R);
     std::vector<State> Usaved_;   // states of the body cells while the ghost-wall forcing is applied in place
     struct InPlaceForcing;
     PaddedFrame frame_;   // 2-D viscous sweep: ghost ring of the padded state (Upad_ is the 3-D padded state)

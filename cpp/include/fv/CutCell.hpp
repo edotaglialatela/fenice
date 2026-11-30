@@ -28,6 +28,8 @@ constexpr double kCutWallMinDistance = 0.5, kCutWellPosed = 1e-3, kCutCurvAlpha 
 
 // The cut-cell geometry of one body on one uniform 2-D mesh.
 struct CutGeometry {
+    // The window of the mesh it is built on (cut_window): its first column and row in the mesh; 0, 0 for the whole mesh.
+    int i0 = 0, j0 = 0;
     // The crossed cells made solid (kCutMinFraction), and the area and first moment of the fluid they had: the fluid of the mesh is the
     // domain minus the body minus this.
     std::vector<int> removed;
@@ -68,8 +70,10 @@ constexpr int kCutCircleSides = 256;
 Polygon2D circle_polygon(double cx, double cy, double r);
 
 // Cut-cell geometry of the body bounded by `body` (closed polygon, either orientation) on the uniform 2-D mesh `m`. Throws if a small
-// cut cell has no route to a cell that is not small (a sliver of fluid surrounded by the body).
-CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body);
+// cut cell has no route to a cell that is not small (a sliver of fluid surrounded by the body). On a window (cut_window): `m` has the
+// window's cell counts and the mesh's origin, spacing and extent, (i0, j0) is the window's first cell; every coordinate is the mesh's
+// own (x0 + (i0 + i) dx), so the window's numbers are those of the whole mesh. Cells and faces are numbered in the window.
+CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body, int i0 = 0, int j0 = 0);
 
 // Per cut cell (order of g.cut): the closure defect |sum over the faces of beta L n + v| for v = wall_vec (one rounding by construction)
 // or, with `edges`, v = wall_vec_edges (the consistency of the face apertures with the clipped edges); unit-test helpers.

@@ -175,7 +175,7 @@ Polygon2D circle_polygon(double cx, double cy, double r) {
     return p;
 }
 
-CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
+CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w, int j0w) {
     if (m.is3d()) throw std::invalid_argument("build_cut_geometry: 2-D meshes only");
     if (body_in.pts.size() < 3) throw std::invalid_argument("build_cut_geometry: the body needs at least three vertices");
     Polygon2D body = body_in;
@@ -186,6 +186,8 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
     const double dx = m.dx, dy = m.dy;
 
     CutGeometry g;
+    g.i0 = i0w;
+    g.j0 = j0w;
     g.alpha.assign(static_cast<size_t>(m.num_cells()), 1.0);
     g.beta.assign(static_cast<size_t>(m.num_faces()), 1.0);
     g.face_mid.assign(static_cast<size_t>(m.num_faces()), 0.5);
@@ -206,14 +208,14 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
         bx1 = std::max(bx1, a[0]);
         by0 = std::min(by0, a[1]);
         by1 = std::max(by1, a[1]);
-        const int i0 = std::max(0, static_cast<int>(std::floor((std::min(a[0], b[0]) - m.x0) / dx)) - 1);
-        const int i1 = std::min(nx - 1, static_cast<int>(std::floor((std::max(a[0], b[0]) - m.x0) / dx)) + 1);
-        const int j0 = std::max(0, static_cast<int>(std::floor((std::min(a[1], b[1]) - m.y0) / dy)) - 1);
-        const int j1 = std::min(ny - 1, static_cast<int>(std::floor((std::max(a[1], b[1]) - m.y0) / dy)) + 1);
+        const int i0 = std::max(0, static_cast<int>(std::floor((std::min(a[0], b[0]) - m.x0) / dx)) - 1 - i0w);
+        const int i1 = std::min(nx - 1, static_cast<int>(std::floor((std::max(a[0], b[0]) - m.x0) / dx)) + 1 - i0w);
+        const int j0 = std::max(0, static_cast<int>(std::floor((std::min(a[1], b[1]) - m.y0) / dy)) - 1 - j0w);
+        const int j1 = std::min(ny - 1, static_cast<int>(std::floor((std::max(a[1], b[1]) - m.y0) / dy)) + 1 - j0w);
         const double ex = b[0] - a[0], ey = b[1] - a[1];
         for (int j = j0; j <= j1; ++j)
             for (int i = i0; i <= i1; ++i) {
-                const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
+                const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
                 double t0, t1;
                 if (!clip_segment(a, b, x0, x0 + dx, y0, y0 + dy, t0, t1)) continue;
                 // an edge on a face of the cell (grid-aligned) is the wall of the cell its outward normal (ey, -ex) points into
@@ -236,14 +238,14 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
         throw std::invalid_argument("build_cut_geometry: the body must lie inside the domain");
 
     // fractions: cut cells by area, the others fluid or solid by their centre (only cells inside the body's box can be solid)
-    const int ci0 = std::max(0, static_cast<int>(std::floor((bx0 - m.x0) / dx)) - 1);
-    const int ci1 = std::min(nx - 1, static_cast<int>(std::floor((bx1 - m.x0) / dx)) + 1);
-    const int cj0 = std::max(0, static_cast<int>(std::floor((by0 - m.y0) / dy)) - 1);
-    const int cj1 = std::min(ny - 1, static_cast<int>(std::floor((by1 - m.y0) / dy)) + 1);
+    const int ci0 = std::max(0, static_cast<int>(std::floor((bx0 - m.x0) / dx)) - 1 - i0w);
+    const int ci1 = std::min(nx - 1, static_cast<int>(std::floor((bx1 - m.x0) / dx)) + 1 - i0w);
+    const int cj0 = std::max(0, static_cast<int>(std::floor((by0 - m.y0) / dy)) - 1 - j0w);
+    const int cj1 = std::min(ny - 1, static_cast<int>(std::floor((by1 - m.y0) / dy)) + 1 - j0w);
     for (int j = cj0; j <= cj1; ++j)
         for (int i = ci0; i <= ci1; ++i) {
             const int c = m.cell(i, j);
-            const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
+            const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
             if (crossed[c] && wlen[c] > 0.0) {
                 double bcx, bcy;
                 const double solid = area_in_box(pts, x0, x0 + dx, y0, y0 + dy, bcx, bcy);
@@ -273,7 +275,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
                         g.removed_moment[1] += (y0 + 0.5 * dy) * dx * dy - bcy * solid;
                     }
                 }
-            } else if (body.contains(m.xc(i), m.yc(j))) {
+            } else if (body.contains(m.xc(i + i0w), m.yc(j + j0w))) {
                 g.alpha[c] = 0.0;
             }
         }
@@ -283,7 +285,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
         for (int i = std::max(0, ci0 - 1); i <= std::min(nx - 1, ci1 + 1); ++i) {
             const int c = m.cell(i, j);
             if (!(g.alpha[c] > 0.0)) continue;
-            const double x0 = m.x0 + i * dx, y0 = m.y0 + j * dy;
+            const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
             bool walled = false;
             // the four faces: (neighbour, axis of the face's segment (1: along y), its lower end, its length, outward normal)
             const int nbs[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
@@ -306,7 +308,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             if (walled && !incut[c]) {
                 g.cut.push_back(c);
                 incut[c] = 1;
-                fcen[c] = {m.xc(i), m.yc(j)};
+                fcen[c] = {m.xc(i + i0w), m.yc(j + j0w)};
                 fmom[c] = {dx * dx / 12.0, 0.0, dy * dy / 12.0};
             }
         }
@@ -328,7 +330,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             if ((l >= 0 && g.alpha[l] == 0.0) || (r >= 0 && g.alpha[r] == 0.0))
                 g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
             else if (cutside)
-                g.beta[f] = outside_length(body, 1, m.x0 + i * dx, m.y0 + j * dy, dy, g.face_mid[f]);
+                g.beta[f] = outside_length(body, 1, m.x0 + (i + i0w) * dx, m.y0 + (j + j0w) * dy, dy, g.face_mid[f]);
         }
     for (int j = cj0; j <= cj1 + 1 && j <= ny; ++j)
         for (int i = ci0; i <= ci1; ++i) {   // y-faces
@@ -338,7 +340,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in) {
             if ((b >= 0 && g.alpha[b] == 0.0) || (t >= 0 && g.alpha[t] == 0.0))
                 g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
             else if (cutside)
-                g.beta[f] = outside_length(body, 0, m.x0 + i * dx, m.y0 + j * dy, dx, g.face_mid[f]);
+                g.beta[f] = outside_length(body, 0, m.x0 + (i + i0w) * dx, m.y0 + (j + j0w) * dy, dx, g.face_mid[f]);
         }
 
     // the wall vector of each cut cell closes its faces (minus their sum): one rounding, whatever the number of edges inside it

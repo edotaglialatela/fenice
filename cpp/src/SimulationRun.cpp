@@ -1182,7 +1182,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         scheme->set_lagged_speed(lagged);
     }
 
-    if (root && cut_ && start == 0) cut_link_states(U_global);
+    if (root && cut_ && start == 0) cut_wall_->link_states(U_global);
     if (root && cut3_ && start == 0) cut3_link_states(U_global);   // a linked sliver starts from its control volume's average (as serially)
     Field U_local = decomp.scatter(U_global);
     // Ghost-cell wall: the ghost table of the whole mesh (same on every rank); each rank fills its own ghost cells and fetches
@@ -1251,9 +1251,9 @@ void Simulation::run_mpi(MPI_Comm comm) {
         cut_strip.j0 = decomp.j_start;
         cut_strip.nxl = lm.nx;
         cut_strip.nyl = lm.ny;
-        cut_zone_fetch = decomp.plan_fetch(cut3_ ? cut3_zone() : cut_zone_);
+        cut_zone_fetch = decomp.plan_fetch(cut3_ ? cut3_zone() : cut_wall_->zone());
         std::vector<int> members;   // the groups this strip holds a member of
-        for (const std::vector<int>& grp : cut3_ ? cut3_groups() : cut_link_groups_)
+        for (const std::vector<int>& grp : cut3_ ? cut3_groups() : cut_wall_->link_groups())
             if (std::any_of(grp.begin(), grp.end(), [&](int c) { return local_of(c) >= 0; })) members.insert(members.end(), grp.begin(), grp.end());
         cut_link_fetch = decomp.plan_fetch(members);
         ascending(cut_zone_fetch.want, cut_zone_order, cut_strip.zone_remote);
