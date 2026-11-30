@@ -507,7 +507,6 @@ SimParams SimParams::from(const Params& p) {
     if (s.use_ibm && s.nz > 1 && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is 2-D only (for now)");
     if (s.ibm_wall != "ghost" && s.ibm_wall != "cut") throw std::invalid_argument("ibm_wall must be ghost or cut, not '" + s.ibm_wall + "'");
     if (s.ibm_cut()) {   // the conservative wall: a static 2-D body on the uniform mesh (slip, or no-slip adiabatic with use_viscous)
-        if (s.ibm_moving() && s.ibm_dynamic()) throw std::invalid_argument("ibm_wall = cut moves a body on a prescribed path only (for now)");
         if (s.ibm_moving() && (s.nz > 1 || s.use_amr))
             throw std::invalid_argument("ibm_wall = cut moves a body on the 2-D uniform mesh only (for now)");
         if (s.ibm_curvature) throw std::invalid_argument("ibm_wall = cut always uses the curved-wall ghost values: leave ibm_curvature out");

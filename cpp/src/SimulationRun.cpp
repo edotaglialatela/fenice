@@ -416,6 +416,14 @@ void Simulation::solve() {
     std::vector<LoadTerm> load_terms;
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = residual(Uin, R);
+        if (!stage1_done && cut_) {   // the cut-cell wall: its own loads (pressure and shear on the true surface, moment about the pivot now)
+            stage1_done = true;
+            body_.fx = cut_loads_[0];
+            body_.fy = cut_loads_[1];
+            body_.mz = cut_loads_[2];
+            body_.fz = body_.mx = body_.my = 0.0;
+            body_.captured = true;
+        }
         if (!stage1_done) {
             stage1_done = true;
             load_terms.clear();
