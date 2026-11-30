@@ -84,6 +84,8 @@ std::vector<double> cut_closure_defects(const Mesh& m, const CutGeometry& g, boo
 // faces of a cell are numbered x-, x+, y-, y+, z-, z+. As in 2-D the wall vector closes each cut cell: the sum over its faces of aperture
 // x area x outward normal plus the wall vector is zero to one rounding.
 struct CutGeometry3 {
+    // The window of the mesh it is built on (cut_window3): its first cell along x, y, z in the mesh; 0, 0, 0 for the whole mesh.
+    int i0 = 0, j0 = 0, k0 = 0;
     std::vector<char> solid;                        // per cell of the mesh: 1 for a cell of the body (no fluid)
     std::vector<int> cut;                           // the cut cells, ascending
     // per cut cell (order of `cut`):
@@ -125,7 +127,9 @@ double tri_mesh_slice_area(const TriMesh& b, int d, double X);
 // theorem, the wall vector by closure; crossed cells with less than kCutMinFraction fluid are solid, and a face of a solid cell is closed
 // (its wetted part is the wall of the cell beyond). Throws if the surface is not closed or a small cut cell has no route to one that is
 // not small.
-CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body);
+// With `window` (first cell and cell counts along x, y, z: a box of `m` holding the body's cells and their neighbours) the cells are numbered in
+// the window and `solid` covers it only; every number is that of the whole mesh.
+CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::array<int, 6>* window = nullptr);
 
 // Per cut cell (order of g.cut): |sum over the faces of beta A n + wall_vec| (unit-test helper).
 std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);

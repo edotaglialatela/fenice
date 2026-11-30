@@ -264,7 +264,7 @@ double tri_mesh_slice_area(const TriMesh& b, int d, double X) {
     return area;
 }
 
-CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body) {
+CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::array<int, 6>* window) {
     if (!m.is3d()) throw std::invalid_argument("build_cut_geometry3: 3-D meshes only");
     if (body.t.empty()) throw std::invalid_argument("build_cut_geometry3: an empty body");
     const int n3[3] = {m.nx, m.ny, m.nz};
@@ -474,12 +474,26 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body) {
         if (i < 0 || i >= m.nx || j < 0 || j >= m.ny || k < 0 || k >= m.nz) return -1.0;   // outside the mesh
         return in_region(i, j, k) ? alpha[rc(i, j, k)] : 1.0;
     };
+    // the cells are numbered in the window (the whole mesh without one): every cell the geometry keeps must lie in it
+    const std::array<int, 6> win = window ? *window : std::array<int, 6>{0, 0, 0, m.nx, m.ny, m.nz};
+    Mesh wm = m;   // the window as a mesh: its cell counts (positions stay the whole mesh's)
+    wm.nx = win[3];
+    wm.ny = win[4];
+    wm.nz = win[5];
+    const auto wcell = [&](int i, int j, int k) {
+        if (i < win[0] || i >= win[0] + win[3] || j < win[1] || j >= win[1] + win[4] || k < win[2] || k >= win[2] + win[5])
+            throw std::invalid_argument("build_cut_geometry3: the window does not hold the body's cells");
+        return wm.cell(i - win[0], j - win[1], k - win[2]);
+    };
     CutGeometry3 g;
-    g.solid.assign(static_cast<size_t>(m.num_cells()), 0);
+    g.i0 = win[0];
+    g.j0 = win[1];
+    g.k0 = win[2];
+    g.solid.assign(static_cast<size_t>(wm.num_cells()), 0);
     for (int k = r0[2]; k <= r1[2]; ++k)
         for (int j = r0[1]; j <= r1[1]; ++j)
             for (int i = r0[0]; i <= r1[0]; ++i)
-                if (alpha[rc(i, j, k)] == 0.0) g.solid[static_cast<size_t>(m.cell(i, j, k))] = 1;
+                if (alpha[rc(i, j, k)] == 0.0) g.solid[static_cast<size_t>(wcell(i, j, k))] = 1;
     // the cut cells: fluid with a face that is not wholly open, or a piece of the wall
     for (int k = r0[2]; k <= r1[2]; ++k)
         for (int j = r0[1]; j <= r1[1]; ++j)
@@ -523,7 +537,7 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body) {
                     fmid[static_cast<size_t>(2 * sd + 1)] = du < dv ? fv : fu;
                 }
                 if (!partial && !(cs[q].pieces && wa > 0.0)) continue;
-                const int c = m.cell(i, j, k);
+                const int c = wcell(i, j, k);
                 g.cut.push_back(c);
                 g.alpha.push_back(alpha[q]);
                 g.beta.push_back(beta);
@@ -543,13 +557,13 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body) {
     };
     const auto wetted = [&](int c, std::vector<std::pair<int, double>>& nb) {
         nb.clear();
-        const int i = c % m.nx, j = (c / m.nx) % m.ny, k = c / (m.nx * m.ny);
+        const int i = c % wm.nx + win[0], j = (c / wm.nx) % wm.ny + win[1], k = c / (wm.nx * wm.ny) + win[2];
         for (int sd = 0; sd < 6; ++sd) {
             int n3c[3] = {i, j, k};
             n3c[sd / 2] += sd % 2 ? 1 : -1;
             if (n3c[sd / 2] < 0 || n3c[sd / 2] >= n3[sd / 2]) continue;
-            const int nc = m.cell(n3c[0], n3c[1], n3c[2]);
-            const double b = g.face_beta(m, c, sd);
+            const int nc = wcell(n3c[0], n3c[1], n3c[2]);
+            const double b = g.face_beta(wm, c, sd);
             if (b > 0.0 && g.alpha_of(nc) > 0.0) nb.push_back({nc, b * A3[sd / 2]});
         }
     };

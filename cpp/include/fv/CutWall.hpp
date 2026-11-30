@@ -185,4 +185,95 @@ private:
     void zone_setup();
 };
 
+// The window of the 3-D mesh `m` round the box [lo, hi] (the body's bounding box): `m` with the window's cell counts (origin, spacing and
+// extent kept) and its first cell and counts along x, y, z in `win`. The window keeps kCutWindowMargin cells beyond the body's cells; it spans
+// the whole of z for a body extruded along z, and whenever it reaches a z side (so the wall's z images and the periodic seam are the mesh's).
+Mesh cut_window3(const Mesh& m, const double* lo, const double* hi, bool extruded, std::array<int, 6>& win);
+
+// The 3-D cut-cell wall (the operations of CutWall2 with a 3 x 3 x 3 block, on tables stored per zone cell), shared by the uniform solver and
+// the adaptive mesh's finest level, on a window of a uniform mesh (cut_window3): cells and faces numbered like a Mesh of the window's size,
+// every position the whole mesh's (the geometry's offsets added). Beyond a z side of the domain a stencil sees the periodic image of a cell
+// or its mirror image (on a wall with w reversed), as the solver's ghost layers do; the x and y sides clip the stencils. The host loads the
+// zone's states and receives the results through callbacks, as for CutWall2.
+struct Band3;
+class CutWall3 {
+public:
+    struct Options {
+        bool viscous = false;        // no-slip adiabatic wall (use_viscous), else slip
+        double shock_blend = 0.2;    // the wall pressure's shock sensor
+        double cx = 0.0, cy = 0.0;   // the point the body's moment is taken about
+        bool sphere = false;         // a sphere (its exact curvature, 1 / radius); else a section extruded along z (curvature in the layer)
+        double radius = 0.0;
+        int domain[3] = {0, 0, 0};   // the cell counts of the mesh the window is cut from (its sides are the domain's)
+        bool zper = false;           // periodic along z
+        bool wall_lo = false, wall_hi = false;   // the z sides are walls (a mirror image's z velocity reversed)
+    };
+    // `body` gives the closest wall point and the curvature of an extruded section; the referenced objects must outlive the wall.
+    CutWall3(const Mesh& wm, CutGeometry3 g, const ImmersedBoundary& body, const EOS& fluid, const RiemannSolver& riemann, const Options& opt);
+    ~CutWall3();
+    CutWall3(const CutWall3&) = delete;
+    CutWall3& operator=(const CutWall3&) = delete;
+
+    const Mesh& mesh() const { return m_; }
+    const CutGeometry3& geometry() const;
+    // The zone (window cells, ascending) and its states (states()[t] is the state of zone()[t]), loaded by the host.
+    const std::vector<int>& zone() const;
+    Field& states();
+    // The link groups (window cells, master first), the cells post_stage changes besides the slivers, the band cells.
+    const std::vector<std::vector<int>>& link_groups() const;
+    std::vector<int> touched_cells() const;
+    std::vector<int> band_cells() const;
+    bool is_cut(int c) const;
+    // The position of window cell c in zone() (throws outside it).
+    int slot(int c) const;
+
+    using Held = CutWall2::Held;
+    using FaceState = CutWall2::FaceState;
+    using FaceFlux = CutWall2::FaceFlux;
+    using CellWrite = CutWall2::CellWrite;
+    using CellRead = CutWall2::CellRead;
+    // The outer state of a z side of the domain (side 4: below, 5: above) for an inner state (the side's ghost rule).
+    using Ghost = std::function<State(int side, const State& inner)>;
+
+    void fit();
+    // fit(), the limited gradients and the states of each band cell's sides of its wetted faces (window faces); a face on a z side of the
+    // domain takes the fit's value too, with periodic z also its twin across the seam, otherwise the side's ghost on the outer side.
+    void reconstruct(const FaceState& set_face_state, const Ghost& ghost);
+    void fluxes(bool reconstructed, const Held& held, const FaceFlux& face_flux, const CellWrite& set_R, double& S);
+    void keep_residuals(const Held& held, const CellRead& R_of);
+    // The window faces the host's viscous pass leaves out (the wall computes them): the faces between two band cells and the closed faces,
+    // with periodic z the two faces of the seam where the cell across it is a band cell too (with repetitions).
+    std::vector<int> skipped_faces() const;
+    // The band's viscous residual: the band's residual before the viscous term, plus `sweep` (the host's viscous residual of the cell over
+    // the faces it keeps, per unit volume of the whole cell) over the fluid fraction, plus the fits' faces and the wall shear over the fluid
+    // volume. Adds the wall shear to loads(); returns the cut cells' viscous time-step speed.
+    double viscous(const NavierStokes& ns, const CellRead& sweep, const Held& held, const CellWrite& set_R);
+    void link_residuals(const Held& held, const CellRead& residual_of, const CellWrite& set_R) const;
+    // On states(): the small cells redistributed and a sliver's state its master's (post_stage), or every link group one state (the
+    // volume average: a fresh start).
+    void post_stage();
+    void link_states();
+
+    const std::array<double, 3>& loads() const { return loads_; }
+    size_t num_cut() const;
+    size_t num_small() const;
+    size_t num_band() const;
+    int num_fallback() const;
+    int num_linear() const;
+
+    struct Cut3;
+
+private:
+    Mesh m_;
+    const ImmersedBoundary& body_;
+    const EOS& fluid_;
+    const RiemannSolver& riemann_;
+    Options opt_;
+    std::unique_ptr<Cut3> c_;
+    std::array<double, 3> loads_{};
+    void setup();
+    State neighbour(const Band3& b, int e) const;
+    State value(int kb, const double* off) const;
+};
+
 }  // namespace fv

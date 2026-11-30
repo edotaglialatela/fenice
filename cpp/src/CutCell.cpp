@@ -446,6 +446,8 @@ CutGeometry3 extrude_cut_geometry(const Mesh& m, const CutGeometry& layer) {
     if (static_cast<int>(layer.alpha.size()) != nxy) throw std::invalid_argument("extrude_cut_geometry: the layer is not the mesh's");
     const Mesh l2 = generate_cartesian_mesh(m.Lx, m.Ly, nx, ny, m.x0, m.y0);
     CutGeometry3 g;
+    g.i0 = layer.i0;   // (a window of the mesh: its layers are the layer's window, every layer of the mesh)
+    g.j0 = layer.j0;
     g.solid.assign(static_cast<size_t>(m.num_cells()), 0);
     for (int k = 0; k < nz; ++k)
         for (int c2 = 0; c2 < nxy; ++c2) g.solid[static_cast<size_t>(k * nxy + c2)] = layer.alpha[static_cast<size_t>(c2)] == 0.0 ? 1 : 0;
@@ -473,7 +475,7 @@ CutGeometry3 extrude_cut_geometry(const Mesh& m, const CutGeometry& layer) {
             g.beta[t] = {layer.beta[static_cast<size_t>(fx0)], layer.beta[static_cast<size_t>(fx1)], layer.beta[static_cast<size_t>(fy0)],
                          layer.beta[static_cast<size_t>(fy1)], a, a};
             const double cx = layer.centroid[q][0], cy = layer.centroid[q][1];
-            const double fxc = (cx - (m.x0 + i * dx)) / dx, fyc = (cy - (m.y0 + j * dy)) / dy;
+            const double fxc = (cx - (m.x0 + (i + layer.i0) * dx)) / dx, fyc = (cy - (m.y0 + (j + layer.j0) * dy)) / dy;
             // x faces: (y, z); y faces: (x, z); z faces: (x, y), the layer's fluid centroid
             g.face_mid[t] = {layer.face_mid[static_cast<size_t>(fx0)], 0.5, layer.face_mid[static_cast<size_t>(fx1)], 0.5,
                              layer.face_mid[static_cast<size_t>(fy0)], 0.5, layer.face_mid[static_cast<size_t>(fy1)], 0.5, fxc, fyc, fxc, fyc};

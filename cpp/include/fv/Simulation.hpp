@@ -48,7 +48,6 @@ struct StripHalos {
 };
 
 // Owns every solver object of a run and drives the time loop (serial, AMR or MPI).
-struct Band3;   // a band cell of the 3-D cut-cell wall (SimulationCut3.cpp)
 
 class Simulation {
 public:
@@ -189,17 +188,17 @@ public:
         std::function<void(const Field&, std::vector<State>&)> fetch_zone, fetch_links;
         std::vector<int> zone_remote, link_remote;   // the global cells they return
     };
-    // ibm_wall = "cut" on a 3-D mesh (SimulationCut3.cpp): the geometry, the zone and every table of the wall, stored per zone cell (no
-    // whole-mesh arrays besides the body's one byte per cell); the operations are those of the 2-D wall with a 3 x 3 x 3 block.
-    struct Cut3;
-    std::shared_ptr<Cut3> cut3_;
+    // ibm_wall = "cut" on a 3-D mesh (SimulationCut3.cpp, the host of CutWall3 on the whole mesh): the geometry, the zone and every table of
+    // the wall, stored per zone cell (no whole-mesh arrays besides the body's one byte per cell).
+    std::shared_ptr<CutWall3> cut3_;
+    Field cut3_Rsweep_;                                       // use_viscous: the viscous sweep's residual without the left-out faces
+    std::array<std::vector<std::vector<int>>, 3> cut3_skip_;  // the sweep's left-out faces, for the mesh (or strip) they were made for
+    int cut3_skip_key_[4] = {-1, -1, -1, -1};
     bool cut_on() const { return cut_ || cut3_; }
     void cut3_setup(bool verbose);
     void cut3_load_zone(const Field& U);               // the zone's states (as cut_load_zone)
     void cut3_reconstruct(const BoundaryManager& bm);                           // the band fit and the face states of the band's faces
     void cut3_fit();
-    State cut3_value(int kb, const double* off) const;   // band cell kb's limited value at offset `off` from its position
-    State cut3_neighbour(const Band3& b, int e) const;
     void cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S);   // the cut cells' balances, the wall pressures, the loads
     void cut3_keep_residuals(const Field& R);          // use_viscous: the band's residual before the viscous term
     // use_viscous: the faces the viscous sweep leaves out (per axis and row of faces of the strip / mesh: the faces between two band cells,

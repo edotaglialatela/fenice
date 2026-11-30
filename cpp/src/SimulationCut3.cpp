@@ -1,15 +1,10 @@
-// The cut-cell wall on a 3-D mesh (ibm_wall = "cut"): the operations of the 2-D wall (Simulation.cpp) with a 3 x 3 x 3 block, on tables
-// stored per zone cell. The zone is every cell within three cells of a cut cell (all that the wall's operations read); its states are
-// loaded before each residual and each stage (serial: copied; MPI: this strip's and the others' fetched), every operation runs on the
-// whole wall in one order, and only the cells and faces of this strip are written, so any rank count gives the serial bits.
+// The cut-cell wall on a 3-D uniform mesh (ibm_wall = "cut"): the host side of CutWall3 (CutWall3.cpp holds the wall's operations). The wall
+// runs on the whole mesh as its window; this file loads the zone's states (serial: copied; MPI: this strip's and the others' fetched) and writes
+// only the cells and faces of this strip, so any rank count gives the serial bits.
 #include "fv/Simulation.hpp"
-#include "fv/ViscousBound.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <limits>
 #include <stdexcept>
-#include <unordered_map>
 
 #include "SimulationInternal.hpp"
 
@@ -17,1052 +12,84 @@ namespace fv {
 
 using sim_detail::lower;
 
-namespace {
-
-constexpr int kVel[3] = {1, 2, 4};   // the momentum / velocity slot of each axis
-
-// Inverse of the n x n matrix M (row major, n <= 10) by Gauss-Jordan with partial pivoting; false if a pivot is below `rel` times the
-// largest one (singular or ill-posed).
-bool invert_nn(int n, const double* M, double* out, double rel) {
-    double A[10][20];
-    for (int r = 0; r < n; ++r)
-        for (int col = 0; col < 2 * n; ++col) A[r][col] = col < n ? M[r * n + col] : (col - n == r ? 1.0 : 0.0);
-    double big = 0.0, small = std::numeric_limits<double>::infinity();
-    for (int col = 0; col < n; ++col) {
-        int piv = col;
-        for (int r = col + 1; r < n; ++r)
-            if (std::abs(A[r][col]) > std::abs(A[piv][col])) piv = r;
-        const double d = A[piv][col];
-        big = std::max(big, std::abs(d));
-        small = std::min(small, std::abs(d));
-        if (!(std::abs(d) > 0.0)) return false;
-        if (piv != col)
-            for (int k = 0; k < 2 * n; ++k) std::swap(A[piv][k], A[col][k]);
-        for (int k = 0; k < 2 * n; ++k) A[col][k] /= d;
-        for (int r = 0; r < n; ++r) {
-            if (r == col) continue;
-            const double f = A[r][col];
-            for (int k = 0; k < 2 * n; ++k) A[r][k] -= f * A[col][k];
-        }
-    }
-    if (!(small > rel * big)) return false;
-    for (int r = 0; r < n; ++r)
-        for (int col = 0; col < n; ++col) out[r * n + col] = A[r][col + n];
-    return true;
-}
-
-// The symmetric 3 x 3 matrix (xx, xy, xz, yy, yz, zz): its determinant, and its inverse in the same storage.
-double det_sym3(const double* a) {
-    return a[0] * (a[3] * a[5] - a[4] * a[4]) - a[1] * (a[1] * a[5] - a[4] * a[2]) + a[2] * (a[1] * a[4] - a[3] * a[2]);
-}
-void inverse_sym3(const double* a, double det, double* out) {
-    out[0] = (a[3] * a[5] - a[4] * a[4]) / det;
-    out[1] = (a[2] * a[4] - a[1] * a[5]) / det;
-    out[2] = (a[1] * a[4] - a[2] * a[3]) / det;
-    out[3] = (a[0] * a[5] - a[2] * a[2]) / det;
-    out[4] = (a[1] * a[2] - a[0] * a[4]) / det;
-    out[5] = (a[0] * a[3] - a[1] * a[1]) / det;
-}
-// y = S x for the symmetric S in that storage
-void apply_sym3(const double* s, const double* x, double* y) {
-    y[0] = s[0] * x[0] + s[1] * x[1] + s[2] * x[2];
-    y[1] = s[1] * x[0] + s[3] * x[1] + s[4] * x[2];
-    y[2] = s[2] * x[0] + s[4] * x[1] + s[5] * x[2];
-}
-void add_outer(double* a, double w, const double* d) {
-    a[0] += w * d[0] * d[0];
-    a[1] += w * d[0] * d[1];
-    a[2] += w * d[0] * d[2];
-    a[3] += w * d[1] * d[1];
-    a[4] += w * d[1] * d[2];
-    a[5] += w * d[2] * d[2];
-}
-
-// The sum over the entries e < n of a contribution of `len` doubles (f(e, out) writes all of out), where a pair (pr[e]: entries e and e + 1,
-// the two images of one offset across the layer, -dz and +dz) is added together first: equal and opposite parts cancel exactly, so a
-// flow that does not vary along z gets no z slope from the fits (every layer of an extruded body does the same arithmetic).
-template <class F>
-void pair_sum(int n, const bool* pr, int len, double* acc, F f) {
-    double t1[81], t2[81];
-    for (int e = 0; e < n; ++e) {
-        f(e, t1);
-        if (pr[e]) {
-            f(e + 1, t2);
-            for (int q = 0; q < len; ++q) acc[q] += t1[q] + t2[q];
-            ++e;
-        } else {
-            for (int q = 0; q < len; ++q) acc[q] += t1[q];
-        }
-    }
-}
-void outer6(double w, const double* d, double* o) {
-    o[0] = w * d[0] * d[0];
-    o[1] = w * d[0] * d[1];
-    o[2] = w * d[0] * d[2];
-    o[3] = w * d[1] * d[1];
-    o[4] = w * d[1] * d[2];
-    o[5] = w * d[2] * d[2];
-}
-// the offsets along z of a stencil of reach r, in pair order: 0, -1, +1, -2, +2, ...
-int z_order(int r, int* out) {
-    int n = 0;
-    out[n++] = 0;
-    for (int t = 1; t <= r; ++t) {
-        out[n++] = -t;
-        out[n++] = t;
-    }
-    return n;
-}
-
-}  // namespace
-
-// A cell of the band (a cut cell or a fluid neighbour of one across a face): its position, its fluid neighbours in the 3 x 3 x 3 block and
-// the inverse of their least-squares matrix; the wall rows of the cut cells of the block; its six faces; with use_viscous its quadratic
-// velocity fit. Neighbours and cells are zone slots.
-struct Band3 {
-    int cell = 0, slot = 0, cutk = -1;
-    // every point is kept as its offset from where the cell's average sits, made of the offsets inside cells and whole numbers of cells
-    // (so every layer of an extruded body does the same arithmetic)
-    int n = 0;
-    int nb[26] = {};
-    double d[26][3] = {}, w[26] = {};
-    bool nf[26] = {};   // the neighbour is a mirror image beyond a z wall: its z velocity reversed
-    bool nm[26] = {};   // the neighbour is a mirror image (its xz and yz moments reversed)
-    bool pr[26] = {};   // neighbours e and e + 1 are the -dz / +dz pair of one offset (summed together first)
-    double inv[6] = {};
-    bool walled = false;
-    int nw = 0;
-    double wn[27][3] = {}, wd[27][3] = {}, wv[27] = {}, wk[27][6] = {};
-    bool wpr[27] = {};
-    double invs[6] = {};
-    double invv[81] = {};
-    bool quad = false;
-    double M[6] = {};
-    double qn[26][9] = {}, qs[9] = {};
-    // its faces (x-, x+, y-, y+, z-, z+): aperture, the point of the wetted part, the face (global index; -1 on a side of the domain), the
-    // neighbour (global cell; -1 on a side) and its band index (-1: not a band cell)
-    double fb[6] = {}, fd[6][3] = {};
-    int fg[6] = {}, fn[6] = {}, fk[6] = {};
-    double wdo[3] = {0.0, 0.0, 0.0};   // a cut cell: the offset of its own wall's midpoint
-};
-
-// A small cut cell's neighbourhood (weighted state redistribution, as in 2-D): its other members, weights and weighted centroid, and the
-// cells (zone slots) whose neighbourhoods give its gradient.
-struct Srd3 {
-    int slot = 0;
-    int nm = 0;
-    int mem[26] = {};
-    double beta = 0.0, vhat = 0.0;
-    double xr[3] = {0.0, 0.0, 0.0};   // the weighted centroid, from the centre of the small cell
-    double d0[3] = {0.0, 0.0, 0.0}, dm[26][3] = {};   // the offsets of the cell and of its members from that centroid
-    int nk = 0;
-    int k[124] = {};
-    double d[124][3] = {}, w[124] = {};
-    bool kf[124] = {};
-    bool kpr[124] = {};
-    double inv[6] = {};
-    bool grad = false;
-};
-
-struct Simulation::Cut3 {
-    CutGeometry3 g;
-    std::vector<int> zone;                        // global cells, ascending
-    std::unordered_map<int, int> slot;            // global cell -> zone slot
-    Field Uz;                                     // the zone's states
-    std::vector<double> alpha, lalpha;            // per slot: fluid fraction, and with the linked slivers' (their master's control volume)
-    std::vector<int> cutk, band_of, link, srd_of, srd_count;
-    std::vector<double> srd_alpha;
-    std::vector<std::array<double, 3>> rel;       // per slot: where the average sits (fluid centroid, or the centre), from the cell's centre
-    std::vector<std::vector<int>> groups;         // the link groups (global cells, master first)
-    std::vector<Band3> band;
-    std::vector<Srd3> srd;
-    std::vector<int> touched;                     // slots the redistribution writes
-    std::vector<int> touched_slot;                // per slot: its index in `touched` (-1)
-    // per band cell and residual: the primitive state, the unlimited gradient (per axis), the limited one, the quadratic fit's H per
-    // velocity component (xx, xy, xz, yy, yz, zz; zero for a linear fit)
-    std::vector<State> W;
-    std::vector<std::array<State, 3>> ug, lg;
-    std::vector<std::array<double, 18>> H;
-    std::vector<State> Rpre, Rv;
-    std::vector<State> Q, acc;
-    std::vector<std::array<State, 3>> qg;
-    bool grad = false;
-    int fallback = 0, linear = 0;
-    std::vector<State> remote;
-    // the viscous sweep's left-out faces, for the mesh (or strip) they were made for
-    std::array<std::vector<std::vector<int>>, 3> skip;
-    int skip_key[4] = {-1, -1, -1, -1};
-    bool zper = false;                            // periodic z: a band cell's z face on a side has its twin across the seam
-    Field Rsweep;                                 // use_viscous: the viscous sweep's residual without the left-out faces
-    std::vector<State> Rvx;                       // per band cell: the fits' face fluxes and the wall shear (not divided by the volume)
-    int s(int c) const {
-        const auto it = slot.find(c);
-        if (it == slot.end()) throw std::logic_error("cut-cell wall (3-D): a cell its operations read lies outside its zone");
-        return it->second;
-    }
-};
-
 void Simulation::cut3_setup(bool verbose) {
-    auto c3 = std::make_shared<Cut3>();
-    Cut3& C = *c3;
     const Mesh& m = mesh;
-    const int nx = m.nx, ny = m.ny, nz = m.nz, n = m.num_cells(), nxy = nx * ny;
     // the body: a sphere as a triangulated surface (edges at most a quarter cell, the vertices on the sphere), clipped exactly to the cells;
     // a circle or polygon extruded along z through every layer
     const bool sphere = lower(p.ibm_shape) == "sphere";
+    CutGeometry3 g;
     if (sphere) {
-        C.g = build_cut_geometry3(m, sphere_tri_mesh(p.ibm_cx, p.ibm_cy, p.ibm_cz, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz})));
+        g = build_cut_geometry3(m, sphere_tri_mesh(p.ibm_cx, p.ibm_cy, p.ibm_cz, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz})));
     } else {
-        const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, nx, ny, m.x0, m.y0);
-        C.g = extrude_cut_geometry(m, build_cut_geometry(layer, ibm->boundary_polygon()));
+        const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
+        g = extrude_cut_geometry(m, build_cut_geometry(layer, ibm->boundary_polygon()));
     }
-    const CutGeometry3& g = C.g;
-    const double V = m.cell_volume(), h = std::min({m.dx, m.dy, m.dz});
-    const double hd[3] = {m.dx, m.dy, m.dz};
-    const auto ijk = [&](int c, int& i, int& j, int& k) {
-        i = c % nx;
-        j = (c / nx) % ny;
-        k = c / nxy;
-    };
-    const auto inside = [&](int i, int j, int k) { return i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz; };
-    // A cell beyond a z side of the domain, as the fit stencils see it (as the solver's own ghost layers): the periodic image (z shifted by
-    // Lz) or the mirror image (z reflected in the side; on a wall its z velocity reversed). The x and y sides clip the stencils.
-    const bool zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;
+    CutWall3::Options o;
+    o.viscous = p.use_viscous;
+    o.shock_blend = p.shock_blend;
+    o.cx = p.ibm_cx;
+    o.cy = p.ibm_cy;
+    o.sphere = sphere;
+    o.radius = p.ibm_radius;
+    o.domain[0] = m.nx;
+    o.domain[1] = m.ny;
+    o.domain[2] = m.nz;
     const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
-    const bool wall_lo = is_wall(parse_bc(p.bc_zmin)), wall_hi = is_wall(parse_bc(p.bc_zmax));
-    struct Img {
-        int cell = -1;
-        int kind = 0;   // 0 inside, 1 shifted by zw, 2 mirrored in z = zw
-        double zw = 0.0;
-        bool flip = false;
-    };
-    const auto image = [&](int ii, int jj, int kk) {
-        Img r;
-        if (ii < 0 || ii >= nx || jj < 0 || jj >= ny) return r;
-        if (kk >= 0 && kk < nz) {
-            r.cell = m.cell(ii, jj, kk);
-            return r;
-        }
-        if (zper) {
-            r.cell = m.cell(ii, jj, (kk % nz + nz) % nz);
-            r.kind = 1;
-            r.zw = kk < 0 ? -m.Lz : m.Lz;
-            return r;
-        }
-        const bool lo = kk < 0;
-        const int kw = lo ? -1 - kk : 2 * nz - 1 - kk;
-        if (kw < 0 || kw >= nz) return r;
-        r.cell = m.cell(ii, jj, kw);
-        r.kind = 2;
-        r.zw = lo ? m.z0 : m.z0 + m.Lz;
-        r.flip = lo ? wall_lo : wall_hi;
-        return r;
-    };
-    // the offset of a point at `rel` from the centre of cell (ii, jj, kk) (indices of the stencil: an image beyond a z side keeps its
-    // stencil index; a mirror image reflects rel in z) from a point at `rel_a` from the centre of cell (i, j, k)
-    const auto offset = [&](const double* rel, const Img& im, int ii, int jj, int kk, int i, int j, int k, const double* rel_a, double* out) {
-        const int dI[3] = {ii - i, jj - j, kk - k};
-        const double r[3] = {rel[0], rel[1], im.kind == 2 ? -rel[2] : rel[2]};
-        for (int a = 0; a < 3; ++a) out[a] = (r[a] - rel_a[a]) + dI[a] * hd[a];
-    };
-    const Img here;   // a point of a cell inside the mesh (no image)
-    // the zone: every cell within three of a cut cell
-    {
-        std::vector<int> cells;
-        const int reach = 3;
-        for (const int c : g.cut) {
-            int i, j, k;
-            ijk(c, i, j, k);
-            for (int kk = k - reach; kk <= k + reach; ++kk)
-                for (int jj = std::max(0, j - reach); jj <= std::min(ny - 1, j + reach); ++jj)
-                    for (int ii = std::max(0, i - reach); ii <= std::min(nx - 1, i + reach); ++ii) {
-                        const Img im = image(ii, jj, kk);
-                        if (im.cell >= 0) cells.push_back(im.cell);
-                    }
-        }
-        std::sort(cells.begin(), cells.end());
-        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-        C.zone = std::move(cells);
-    }
-    const size_t nzone = C.zone.size();
-    C.slot.reserve(nzone * 2);
-    for (size_t t = 0; t < nzone; ++t) C.slot[C.zone[t]] = static_cast<int>(t);
-    C.Uz.assign(nzone, State{});
-    C.alpha.resize(nzone);
-    C.cutk.resize(nzone);
-    C.rel.resize(nzone);
-    for (size_t t = 0; t < nzone; ++t) {
-        const int c = C.zone[t];
-        const int kc = g.cut_index(c);
-        C.cutk[t] = kc;
-        C.alpha[t] = kc >= 0 ? g.alpha[static_cast<size_t>(kc)] : (g.solid[static_cast<size_t>(c)] ? 0.0 : 1.0);
-        int i, j, k;
-        ijk(c, i, j, k);
-        C.rel[t] = {0.0, 0.0, 0.0};
-        if (kc >= 0)
-            C.rel[t] = {g.centroid[static_cast<size_t>(kc)][0] - m.xc(i), g.centroid[static_cast<size_t>(kc)][1] - m.yc(j),
-                        g.centroid[static_cast<size_t>(kc)][2] - m.zc(k)};
-    }
-    // links: a sliver (fluid fraction below kCutLinkFraction) and its root, one control volume
-    C.link.assign(nzone, -1);
-    C.lalpha = C.alpha;
-    {
-        std::unordered_map<int, int> group_of;
-        for (size_t kc = 0; kc < g.cut.size(); ++kc) {
-            if (!(g.alpha[kc] < kCutLinkFraction)) continue;
-            const int c = g.cut[kc], r = g.root[kc];
-            const int sc = C.s(c), sr = C.s(r);
-            C.link[static_cast<size_t>(sc)] = sr;
-            C.lalpha[static_cast<size_t>(sr)] += g.alpha[kc];
-            auto it = group_of.find(r);
-            if (it == group_of.end()) {
-                it = group_of.emplace(r, static_cast<int>(C.groups.size())).first;
-                C.groups.push_back({r});
-            }
-            C.groups[static_cast<size_t>(it->second)].push_back(c);
-        }
-    }
-    // the band: the cut cells and their fluid neighbours across a face
-    std::vector<int> cells;
-    for (const int c : g.cut) {
-        cells.push_back(c);
-        int i, j, k;
-        ijk(c, i, j, k);
-        const int off[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
-        for (const auto& o : off)
-            if (inside(i + o[0], j + o[1], k + o[2])) {
-                const int nn = m.cell(i + o[0], j + o[1], k + o[2]);
-                if (g.alpha_of(nn) > 0.0) cells.push_back(nn);
-            }
-    }
-    std::sort(cells.begin(), cells.end());
-    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-    C.band_of.assign(nzone, -1);
-    for (size_t b = 0; b < cells.size(); ++b) C.band_of[static_cast<size_t>(C.s(cells[b]))] = static_cast<int>(b);
-    C.band.resize(cells.size());
-    for (size_t bi = 0; bi < cells.size(); ++bi) {
-        Band3& b = C.band[bi];
-        const int c = cells[bi];
-        b.cell = c;
-        b.slot = C.s(c);
-        b.cutk = g.cut_index(c);
-        const double* rc = C.rel[static_cast<size_t>(b.slot)].data();
-        int i, j, k;
-        ijk(c, i, j, k);
-        if (p.use_viscous && (i < 2 || i > nx - 3 || j < 2 || j > ny - 3 || (sphere && (k < 2 || k > nz - 3))))
-            throw std::invalid_argument(sphere ? "ibm_wall = cut with use_viscous: the body must stay three cells away from the domain sides"
-                                               : "ibm_wall = cut with use_viscous: the body must stay three cells away from the x and y sides");
-        // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
-        double A[6];
-        int zo[5];
-        const int nzo = z_order(1, zo);
-        const auto gather = [&](bool fluid_only) {
-            b.n = 0;
-            for (double& v : A) v = 0.0;
-            for (int dj = -1; dj <= 1; ++dj)
-                for (int di = -1; di <= 1; ++di)
-                    for (int tz = 0, last = -1; tz < nzo; ++tz) {
-                        const int dk = zo[tz];
-                        if (di == 0 && dj == 0 && dk == 0) continue;
-                        if (dk < 0) last = -1;
-                        const Img im = image(i + di, j + dj, k + dk);
-                        if (im.cell < 0) continue;
-                        const int sn = C.s(im.cell);
-                        if (fluid_only && C.alpha[static_cast<size_t>(sn)] == 0.0) continue;
-                        if (C.link[static_cast<size_t>(sn)] >= 0) continue;   // a linked sliver: its state is its master's
-                        double dd[3];
-                        offset(C.rel[static_cast<size_t>(sn)].data(), im, i + di, j + dj, k + dk, i, j, k, rc, dd);
-                        b.nf[b.n] = im.flip;
-                        b.nm[b.n] = im.kind == 2;
-                        const double ww = 1.0 / (dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
-                        b.nb[b.n] = sn;
-                        for (int a = 0; a < 3; ++a) b.d[b.n][a] = dd[a];
-                        b.w[b.n] = ww;
-                        b.pr[b.n] = false;
-                        if (dk > 0 && last == b.n - 1 && last >= 0) b.pr[last] = true;
-                        if (dk < 0) last = b.n;
-                        ++b.n;
-                    }
-            pair_sum(b.n, b.pr, 6, A, [&](int e, double* o) { outer6(b.w[e], b.d[e], o); });
-        };
-        gather(true);
-        // the walls of the cut cells of the block (the cell's own and its linked slivers': `mine`)
-        b.nw = 0;
-        int own = -1;
-        bool mine[27] = {};
-        double wa[27] = {};
-        for (int dj = -1; dj <= 1; ++dj)
-            for (int di = -1; di <= 1; ++di)
-                for (int tz = 0, last = -1; tz < nzo; ++tz) {
-                    const int dk = zo[tz];
-                    if (dk < 0) last = -1;
-                    const Img im = image(i + di, j + dj, k + dk);
-                    if (im.cell < 0) continue;
-                    const int nn = im.cell;
-                    const int kn = g.cut_index(nn);
-                    if (kn < 0) continue;
-                    const auto& wvn = g.wall_vec[static_cast<size_t>(kn)];
-                    const double L = std::sqrt(wvn[0] * wvn[0] + wvn[1] * wvn[1] + wvn[2] * wvn[2]);
-                    if (!(L > 0.0)) continue;
-                    const auto& wmn = g.wall_mid[static_cast<size_t>(kn)];
-                    const int ni = nn % nx, nj = (nn / nx) % ny, nk = nn / nxy;
-                    const double wr[3] = {wmn[0] - m.xc(ni), wmn[1] - m.yc(nj), wmn[2] - m.zc(nk)};
-                    double dd[3];
-                    offset(wr, im, i + di, j + dj, k + dk, i, j, k, rc, dd);
-                    for (int a = 0; a < 3; ++a) {
-                        b.wn[b.nw][a] = -wvn[static_cast<size_t>(a)] / L;   // into the fluid
-                        b.wd[b.nw][a] = dd[a];
-                    }
-                    if (im.kind == 2) b.wn[b.nw][2] = -b.wn[b.nw][2];
-                    const double dist = std::max(std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]), kCutWallMinDistance * h);
-                    b.wv[b.nw] = 1.0 / (dist * dist);
-                    if (sphere) {   // the sphere's exact curvature: 1 / r in every tangential direction
-                        b.wk[b.nw][0] = b.wk[b.nw][3] = b.wk[b.nw][5] = 1.0 / p.ibm_radius;
-                    } else {   // the curvature of an extruded wall: in the layer, along its tangent (none along z)
-                        double wx, wy, bnx, bny;
-                        const auto& wm = g.wall_mid[static_cast<size_t>(kn)];
-                        ibm->closest_wall_point(wm[0], wm[1], wx, wy, bnx, bny);
-                        const double kap = ibm->wall_curvature(wx, wy, bnx, bny, 1.5 * h);
-                        const double tx = -bny, ty = bnx;
-                        b.wk[b.nw][0] = kap * tx * tx;
-                        b.wk[b.nw][1] = kap * tx * ty;
-                        b.wk[b.nw][3] = kap * ty * ty;
-                    }
-                    const int snn = C.s(nn);
-                    if (im.kind == 0 && (nn == c || C.link[static_cast<size_t>(snn)] == b.slot)) {
-                        if (own < 0) own = b.nw;
-                        mine[b.nw] = true;
-                        wa[b.nw] = g.wall_area[static_cast<size_t>(kn)];
-                    }
-                    b.wpr[b.nw] = false;
-                    if (dk > 0 && last == b.nw - 1 && last >= 0) b.wpr[last] = true;
-                    if (dk < 0) last = b.nw;
-                    ++b.nw;
-                }
-        // density and pressure: one normal-gradient row per wall; velocity: the nine gradient components (unknown 3 a + b = du_a/dx_b)
-        double As[6];
-        for (int q = 0; q < 6; ++q) As[q] = A[q];
-        pair_sum(b.nw, b.wpr, 6, As, [&](int e, double* o) { outer6(1.0, b.wn[e], o); });
-        double Mv[81] = {};
-        const int sym[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
-        for (int a = 0; a < 3; ++a)
-            for (int p0 = 0; p0 < 3; ++p0)
-                for (int p1 = 0; p1 < 3; ++p1) Mv[(3 * a + p0) * 9 + 3 * a + p1] = A[sym[p0][p1]];
-        pair_sum(b.nw, b.wpr, 81, Mv, [&](int e, double* o) {
-            for (int q = 0; q < 81; ++q) o[q] = 0.0;
-            if (p.use_viscous) {   // no-slip: u_a = 0 at the wall midpoint, one value row per component
-                for (int a = 0; a < 3; ++a)
-                    for (int p0 = 0; p0 < 3; ++p0)
-                        for (int p1 = 0; p1 < 3; ++p1) o[(3 * a + p0) * 9 + 3 * a + p1] = b.wv[e] * b.wd[e][p0] * b.wd[e][p1];
-                return;
-            }
-            double r[9];   // slip: u . n = 0 at the wall midpoint
-            for (int a = 0; a < 3; ++a)
-                for (int bb = 0; bb < 3; ++bb) r[3 * a + bb] = b.wn[e][a] * b.wd[e][bb];
-            for (int p0 = 0; p0 < 9; ++p0)
-                for (int p1 = 0; p1 < 9; ++p1) o[p0 * 9 + p1] = b.wv[e] * r[p0] * r[p1];
-        });
-        const double tr = A[0] + A[3] + A[5], det = det_sym3(A), sdet = det_sym3(As);
-        b.walled = b.nw > 0 && det > kCutWellPosed * tr * tr * tr && invert_nn(9, Mv, b.invv, 0.0);
-        if (b.walled) {
-            inverse_sym3(A, det, b.inv);
-            inverse_sym3(As, sdet, b.invs);
-        } else {
-            ++C.fallback;
-            b.nw = 0;
-            gather(false);
-            inverse_sym3(A, det_sym3(A), b.inv);
-        }
-        if (b.cutk >= 0)
-            for (int q = 0; q < 6; ++q) b.M[q] = g.moment[static_cast<size_t>(b.cutk)][static_cast<size_t>(q)];
-        else {
-            b.M[0] = m.dx * m.dx / 12.0;
-            b.M[3] = m.dy * m.dy / 12.0;
-            b.M[5] = m.dz * m.dz / 12.0;
-        }
-        // use_viscous: the quadratic velocity fit (mean preserving, in units of h), as in 2-D
-        if (b.walled && p.use_viscous) {
-            const double h2 = h * h;
-            double mc[6];
-            for (int q = 0; q < 6; ++q) mc[q] = b.M[q] / h2;
-            const auto row = [&](const double* dd, const double* mp, double* r) {
-                const double ex = dd[0] / h, ey = dd[1] / h, ez = dd[2] / h;
-                r[0] = ex;
-                r[1] = ey;
-                r[2] = ez;
-                r[3] = 0.5 * (ex * ex + mp[0] - mc[0]);
-                r[4] = ex * ey + mp[1] - mc[1];
-                r[5] = ex * ez + mp[2] - mc[2];
-                r[6] = 0.5 * (ey * ey + mp[3] - mc[3]);
-                r[7] = ey * ez + mp[4] - mc[4];
-                r[8] = 0.5 * (ez * ez + mp[5] - mc[5]);
-            };
-            const bool constrained = own >= 0 && b.cutk >= 0 && g.root[static_cast<size_t>(b.cutk)] == c;
-            double N[81] = {}, rn[26][9], rw[27][9], ww[27];
-            const double zero[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-            for (int e = 0; e < b.n; ++e) {
-                const int kn = C.cutk[static_cast<size_t>(b.nb[e])];
-                double mn[6] = {m.dx * m.dx / 12.0, 0.0, 0.0, m.dy * m.dy / 12.0, 0.0, m.dz * m.dz / 12.0};
-                if (kn >= 0)
-                    for (int q = 0; q < 6; ++q) mn[q] = g.moment[static_cast<size_t>(kn)][static_cast<size_t>(q)];
-                if (b.nm[e]) {
-                    mn[2] = -mn[2];
-                    mn[4] = -mn[4];
-                }
-                for (double& v : mn) v /= h2;
-                row(b.d[e], mn, rn[e]);
-            }
-            pair_sum(b.n, b.pr, 81, N, [&](int e, double* o) {
-                const double wq = b.w[e] * h2;
-                for (int p0 = 0; p0 < 9; ++p0)
-                    for (int p1 = 0; p1 < 9; ++p1) o[p0 * 9 + p1] = wq * rn[e][p0] * rn[e][p1];
-            });
-            for (int e = 0; e < b.nw; ++e) {
-                row(b.wd[e], zero, rw[e]);
-                ww[e] = mine[e] && constrained ? 0.0 : b.wv[e] * h2;
-            }
-            pair_sum(b.nw, b.wpr, 81, N, [&](int e, double* o) {
-                for (int p0 = 0; p0 < 9; ++p0)
-                    for (int p1 = 0; p1 < 9; ++p1) o[p0 * 9 + p1] = ww[e] * rw[e][p0] * rw[e][p1];
-            });
-            double rcon[9] = {};
-            if (constrained) {   // u = 0 at the area-weighted midpoint of the control volume's walls
-                double sa = 0.0, sd[3] = {0.0, 0.0, 0.0};
-                for (int e = 0; e < b.nw; ++e)
-                    if (mine[e]) {
-                        sa += wa[e];
-                        for (int a = 0; a < 3; ++a) sd[a] += wa[e] * b.wd[e][a];
-                    }
-                for (double& v : sd) v /= sa;
-                row(sd, zero, rcon);
-            }
-            const int nk = constrained ? 10 : 9;
-            double K[100] = {}, Ki[100];
-            for (int p0 = 0; p0 < 9; ++p0)
-                for (int p1 = 0; p1 < 9; ++p1) K[p0 * nk + p1] = N[p0 * 9 + p1];
-            if (constrained)
-                for (int p0 = 0; p0 < 9; ++p0) K[p0 * nk + 9] = K[9 * nk + p0] = rcon[p0];
-            b.quad = invert_nn(nk, K, Ki, kCutQuadWellPosed);
-            if (b.quad) {
-                for (int e = 0; e < b.n; ++e) {
-                    const double wq = b.w[e] * h2;
-                    for (int p0 = 0; p0 < 9; ++p0) {
-                        double sum = 0.0;
-                        for (int p1 = 0; p1 < 9; ++p1) sum += Ki[p0 * nk + p1] * wq * rn[e][p1];
-                        b.qn[e][p0] = sum;
-                    }
-                }
-                double sq[9] = {};
-                pair_sum(b.nw, b.wpr, 9, sq, [&](int e, double* o) {
-                    for (int p0 = 0; p0 < 9; ++p0) {
-                        double sum = 0.0;
-                        for (int p1 = 0; p1 < 9; ++p1) sum += Ki[p0 * nk + p1] * ww[e] * rw[e][p1];
-                        o[p0] = sum;
-                    }
-                });
-                for (int p0 = 0; p0 < 9; ++p0) b.qs[p0] = (constrained ? Ki[p0 * nk + 9] : 0.0) + sq[p0];
-            } else {
-                ++C.linear;
-            }
-        }
-        // the six faces
-        for (int sd = 0; sd < 6; ++sd) {
-            const int dax = sd / 2, up = sd % 2;
-            int idx[3] = {i, j, k};
-            const int nd[3] = {nx, ny, nz};
-            int fi[3] = {i, j, k};
-            if (up) fi[dax] += 1;
-            b.fg[sd] = dax == 0 ? m.xface(fi[0], fi[1], fi[2]) : (dax == 1 ? m.yface(fi[0], fi[1], fi[2]) : m.zface(fi[0], fi[1], fi[2]));
-            idx[dax] += up ? 1 : -1;
-            const bool side = idx[dax] < 0 || idx[dax] >= nd[dax];
-            b.fn[sd] = side ? -1 : m.cell(idx[0], idx[1], idx[2]);
-            b.fk[sd] = side ? -1 : C.band_of[static_cast<size_t>(C.s(b.fn[sd]))];
-            b.fb[sd] = g.face_beta(m, c, sd);
-            // the wetted part's centroid: from the cut cell on either side, else the face's centre
-            const int owner = b.cutk >= 0 ? b.cutk : (side ? -1 : g.cut_index(b.fn[sd]));
-            const int os = b.cutk >= 0 ? sd : (sd ^ 1);
-            double fr[2] = {0.5, 0.5};
-            if (owner >= 0) {
-                fr[0] = g.face_mid[static_cast<size_t>(owner)][static_cast<size_t>(2 * os)];
-                fr[1] = g.face_mid[static_cast<size_t>(owner)][static_cast<size_t>(2 * os + 1)];
-            }
-            int t = 0;
-            for (int a = 0; a < 3; ++a) {
-                const double r = a == dax ? (up ? 0.5 : -0.5) * hd[a] : (fr[t++] - 0.5) * hd[a];
-                b.fd[sd][a] = r - rc[a];
-            }
-        }
-        if (b.cutk >= 0) {
-            const auto& wm = g.wall_mid[static_cast<size_t>(b.cutk)];
-            const double wr[3] = {wm[0] - m.xc(i), wm[1] - m.yc(j), wm[2] - m.zc(k)};
-            for (int a = 0; a < 3; ++a) b.wdo[a] = wr[a] - rc[a];
-        }
-    }
-    // a linked sliver evaluates its master's fit: the same position and second moments
-    for (Band3& b : C.band) {
-        const int r = C.link[static_cast<size_t>(b.slot)];
-        if (r < 0) continue;
-        const Band3& mb = C.band[static_cast<size_t>(C.band_of[static_cast<size_t>(r)])];
-        int i, j, k, mi, mj, mk;
-        ijk(b.cell, i, j, k);
-        ijk(mb.cell, mi, mj, mk);
-        double delta[3];   // from the master's position to the sliver's
-        offset(C.rel[static_cast<size_t>(b.slot)].data(), here, i, j, k, mi, mj, mk, C.rel[static_cast<size_t>(mb.slot)].data(), delta);
-        for (int sd = 0; sd < 6; ++sd)
-            for (int a = 0; a < 3; ++a) b.fd[sd][a] += delta[a];
-        for (int a = 0; a < 3; ++a) b.wdo[a] += delta[a];
-        for (int q = 0; q < 6; ++q) b.M[q] = mb.M[q];
-    }
-    // weighted state redistribution of the small cells (control volume below half a cell)
-    {
-        const double vt = kCutMergeFraction * V;
-        const auto fluid_at = [&](int ii, int jj, int kk) {
-            if (!inside(ii, jj, kk)) return -1;
-            const int sn = C.s(m.cell(ii, jj, kk));
-            return C.alpha[static_cast<size_t>(sn)] > 0.0 && C.link[static_cast<size_t>(sn)] < 0 ? sn : -1;
-        };
-        C.srd_of.assign(nzone, -1);
-        C.srd_count.assign(nzone, 1);
-        C.srd_alpha.assign(nzone, 1.0);
-        for (size_t kc = 0; kc < g.cut.size(); ++kc) {
-            const int c = g.cut[kc], sc = C.s(c);
-            if (!(C.lalpha[static_cast<size_t>(sc)] * V < vt) || C.link[static_cast<size_t>(sc)] >= 0) continue;
-            Srd3 e;
-            e.slot = sc;
-            int i, j, k;
-            ijk(c, i, j, k);
-            const auto& wvk = g.wall_vec[kc];
-            const double L = std::sqrt(wvk[0] * wvk[0] + wvk[1] * wvk[1] + wvk[2] * wvk[2]);
-            double nf[3];
-            for (int a = 0; a < 3; ++a) nf[a] = L > 0.0 ? -wvk[static_cast<size_t>(a)] / L : 0.0;
-            int order[3] = {0, 1, 2};
-            std::stable_sort(order, order + 3, [&](int a, int bb) { return std::abs(nf[a]) > std::abs(nf[bb]); });
-            int sg[3];
-            for (int a = 0; a < 3; ++a) sg[a] = nf[a] >= 0.0 ? 1 : -1;
-            double vol = C.lalpha[static_cast<size_t>(sc)] * V;
-            const auto step = [&](bool a0, bool a1, bool a2) {
-                int o[3] = {i, j, k};
-                if (a0) o[order[0]] += sg[order[0]];
-                if (a1) o[order[1]] += sg[order[1]];
-                if (a2) o[order[2]] += sg[order[2]];
-                return fluid_at(o[0], o[1], o[2]);
-            };
-            const auto add = [&](int sn) {
-                e.mem[e.nm++] = sn;
-                vol += C.lalpha[static_cast<size_t>(sn)] * V;
-            };
-            // along the normal: the nearer direction, then the second (and the diagonal of the two), then the third (closing the 2 x 2 x 2 block)
-            const int f1 = step(true, false, false), f2 = step(false, true, false), f3 = step(false, false, true);
-            if (f1 >= 0) add(f1);
-            if (vol < vt && f2 >= 0) {
-                add(f2);
-                if (f1 >= 0 && step(true, true, false) >= 0) add(step(true, true, false));
-            }
-            const bool third = nf[order[2]] != 0.0;   // a wall with no part along the third axis (extruded) is not redistributed along it
-            if (vol < vt && f3 >= 0 && third) {
-                add(f3);
-                if (f1 >= 0 && step(true, false, true) >= 0) add(step(true, false, true));
-                if (f2 >= 0 && step(false, true, true) >= 0) add(step(false, true, true));
-                if (f1 >= 0 && f2 >= 0 && step(true, true, true) >= 0) add(step(true, true, true));
-            }
-            if (vol < vt) {   // the 3 x 3 x 3 block (3 x 3 across the two leading axes where the normal has no third part)
-                e.nm = 0;
-                int r3[3] = {1, 1, 1};
-                if (!third) r3[order[2]] = 0;
-                for (int dk = -r3[2]; dk <= r3[2]; ++dk)
-                    for (int dj = -r3[1]; dj <= r3[1]; ++dj)
-                        for (int di = -r3[0]; di <= r3[0]; ++di) {
-                            if (di == 0 && dj == 0 && dk == 0) continue;
-                            const int sn = fluid_at(i + di, j + dj, k + dk);
-                            if (sn >= 0) e.mem[e.nm++] = sn;
-                        }
-            }
-            C.srd_of[static_cast<size_t>(sc)] = static_cast<int>(C.srd.size());
-            C.srd.push_back(e);
-        }
-        for (const Srd3& e : C.srd)
-            for (int t = 0; t < e.nm; ++t) ++C.srd_count[static_cast<size_t>(e.mem[t])];
-        for (Srd3& e : C.srd) {
-            double vo = 0.0;
-            for (int t = 0; t < e.nm; ++t) vo += C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])];
-            e.beta = vo > 0.0 ? std::min(1.0, (vt - C.lalpha[static_cast<size_t>(e.slot)] * V) / vo) : 0.0;
-            for (int t = 0; t < e.nm; ++t) C.srd_alpha[static_cast<size_t>(e.mem[t])] -= e.beta / C.srd_count[static_cast<size_t>(e.mem[t])];
-        }
-        for (Srd3& e : C.srd) {
-            const double vc = C.srd_alpha[static_cast<size_t>(e.slot)] * C.lalpha[static_cast<size_t>(e.slot)] * V;
-            e.vhat = vc;
-            int i, j, k;
-            ijk(C.zone[static_cast<size_t>(e.slot)], i, j, k);
-            const double zero[3] = {0.0, 0.0, 0.0};
-            const double* rs = C.rel[static_cast<size_t>(e.slot)].data();
-            double sx[3], om[26][3];
-            for (int a = 0; a < 3; ++a) sx[a] = vc * rs[a];
-            for (int t = 0; t < e.nm; ++t) {
-                const double v = e.beta * C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])];
-                e.vhat += v;
-                int mi, mj, mk;
-                ijk(C.zone[static_cast<size_t>(e.mem[t])], mi, mj, mk);
-                offset(C.rel[static_cast<size_t>(e.mem[t])].data(), here, mi, mj, mk, i, j, k, zero, om[t]);
-                for (int a = 0; a < 3; ++a) sx[a] += v * om[t][a];
-            }
-            for (int a = 0; a < 3; ++a) {
-                e.xr[a] = sx[a] / e.vhat;
-                e.d0[a] = rs[a] - e.xr[a];
-                for (int t = 0; t < e.nm; ++t) e.dm[t][a] = om[t][a] - e.xr[a];
-            }
-        }
-        // the gradient of a neighbourhood: least squares over the neighbourhoods of the fluid cells of the 3 x 3 x 3 block, widened to five
-        // cells in a direction they do not reach half a cell in; dropped (first order) if that does not do either
-        for (Srd3& e : C.srd) {
-            int i, j, k;
-            ijk(C.zone[static_cast<size_t>(e.slot)], i, j, k);
-            double A[6] = {}, ext[3] = {0.0, 0.0, 0.0};
-            for (int pass = 0, r3[3] = {1, 1, 1}; pass < 2; ++pass) {
-                if (pass == 1) {
-                    if (ext[0] > 0.5 * m.dx && ext[1] > 0.5 * m.dy && ext[2] > 0.5 * m.dz) break;
-                    for (int a = 0; a < 3; ++a) r3[a] = ext[a] > 0.5 * hd[a] ? 1 : 2;
-                    e.nk = 0;
-                    for (double& v : A) v = 0.0;
-                    ext[0] = ext[1] = ext[2] = 0.0;
-                }
-                int zs[5];
-                const int nzs = z_order(r3[2], zs);
-                for (int dj = -r3[1]; dj <= r3[1]; ++dj)
-                    for (int di = -r3[0]; di <= r3[0]; ++di)
-                        for (int tz = 0, last = -1; tz < nzs; ++tz) {
-                            const int dk = zs[tz];
-                            if (di == 0 && dj == 0 && dk == 0) continue;
-                            if (dk < 0) last = -1;
-                            const Img im = image(i + di, j + dj, k + dk);
-                            if (im.cell < 0) continue;
-                            const int sn = C.s(im.cell);
-                            if (!(C.alpha[static_cast<size_t>(sn)] > 0.0) || C.link[static_cast<size_t>(sn)] >= 0) continue;
-                            const int sk = C.srd_of[static_cast<size_t>(sn)];
-                            const double* xs = sk >= 0 ? C.srd[static_cast<size_t>(sk)].xr : C.rel[static_cast<size_t>(sn)].data();
-                            double dd[3];
-                            offset(xs, im, i + di, j + dj, k + dk, i, j, k, e.xr, dd);
-                            e.kf[e.nk] = im.flip;
-                            const double d2 = dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2];
-                            if (!(d2 > 0.0)) continue;
-                            e.k[e.nk] = sn;
-                            for (int a = 0; a < 3; ++a) {
-                                e.d[e.nk][a] = dd[a];
-                                ext[a] = std::max(ext[a], std::abs(dd[a]));
-                            }
-                            e.w[e.nk] = 1.0 / d2;
-                            e.kpr[e.nk] = false;
-                            if (dk > 0 && last == e.nk - 1 && last >= 0 && zs[tz - 1] == -dk) e.kpr[last] = true;
-                            if (dk < 0) last = e.nk;
-                            ++e.nk;
-                        }
-                for (double& v : A) v = 0.0;
-                pair_sum(e.nk, e.kpr, 6, A, [&](int t, double* o) { outer6(e.w[t], e.d[t], o); });
-            }
-            const double det = det_sym3(A), tr = A[0] + A[3] + A[5];
-            e.grad = ext[0] > 0.5 * m.dx && ext[1] > 0.5 * m.dy && ext[2] > 0.5 * m.dz && det > kCutWellPosed * tr * tr * tr;
-            if (e.grad) inverse_sym3(A, det, e.inv);
-        }
-        C.touched_slot.assign(nzone, -1);
-        const auto touch = [&](int sn) {
-            if (C.touched_slot[static_cast<size_t>(sn)] >= 0) return;
-            C.touched_slot[static_cast<size_t>(sn)] = static_cast<int>(C.touched.size());
-            C.touched.push_back(sn);
-        };
-        for (const Srd3& e : C.srd) {
-            touch(e.slot);
-            for (int t = 0; t < e.nm; ++t) touch(e.mem[t]);
-        }
-    }
-    C.zper = zper;
-    cut3_ = c3;
-    ibm->set_mask(std::vector<char>(g.solid));   // the cells of the body: those with no fluid
+    o.zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;
+    o.wall_lo = is_wall(parse_bc(p.bc_zmin));
+    o.wall_hi = is_wall(parse_bc(p.bc_zmax));
+    cut3_ = std::make_shared<CutWall3>(m, std::move(g), *ibm, fluid, riemann, o);
+    ibm->set_mask(std::vector<char>(cut3_->geometry().solid));   // the cells of the body: those with no fluid
     if (verbose)
         std::printf("[IBM] Cut-cell wall (3-D): %zu cut cells, %zu small ones redistributed, %zu link groups, %zu band cells (%d from the ghost "
-                    "values), zone of %zu cells\n", g.cut.size(), C.srd.size(), C.groups.size(), C.band.size(), C.fallback, nzone);
-    if (verbose && p.use_viscous) std::printf("[IBM] Cut-cell wall (3-D): no-slip, quadratic velocity fit (%d cells keep a linear one)\n", C.linear);
-    (void)n;
+                    "values), zone of %zu cells\n", cut3_->num_cut(), cut3_->num_small(), cut3_->link_groups().size(), cut3_->num_band(),
+                    cut3_->num_fallback(), cut3_->zone().size());
+    if (verbose && p.use_viscous)
+        std::printf("[IBM] Cut-cell wall (3-D): no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut3_->num_linear());
 }
 
 void Simulation::cut3_load_zone(const Field& U) {
-    Cut3& C = *cut3_;
-    const size_t nzone = C.zone.size();
+    const std::vector<int>& zone = cut3_->zone();
+    Field& Uz = cut3_->states();
+    const size_t nzone = zone.size();
     if (!cut_strip_) {
-        for (size_t t = 0; t < nzone; ++t) C.Uz[t] = U[static_cast<size_t>(C.zone[t])];
+        for (size_t t = 0; t < nzone; ++t) Uz[t] = U[static_cast<size_t>(zone[t])];
         return;
     }
     const CutStrip& st = *cut_strip_;
-    st.fetch_zone(U, C.remote);
+    st.fetch_zone(U, cut_remote_);
     size_t r = 0;
     for (size_t t = 0; t < nzone; ++t) {
-        const int c = C.zone[t];
+        const int c = zone[t];
         const int l = cut_lcell(c);
         if (l >= 0) {
-            C.Uz[t] = U[static_cast<size_t>(l)];
+            Uz[t] = U[static_cast<size_t>(l)];
             continue;
         }
-        if (r >= C.remote.size() || st.zone_remote[r] != c) throw std::logic_error("cut-cell wall (3-D): the zone fetch does not match the zone");
-        C.Uz[t] = C.remote[r++];
+        if (r >= cut_remote_.size() || st.zone_remote[r] != c) throw std::logic_error("cut-cell wall (3-D): the zone fetch does not match the zone");
+        Uz[t] = cut_remote_[r++];
     }
 }
 
-// the band fit: per band cell the primitive state, the unlimited gradient (with the wall rows) and, with use_viscous, the quadratic
-// velocity fit's H
-// a band cell's neighbour e, primitive (a mirror image beyond a z wall: its z velocity reversed)
-State Simulation::cut3_neighbour(const Band3& b, int e) const {
-    State Wn = fluid.cons_to_prim(cut3_->Uz[static_cast<size_t>(b.nb[e])]);
-    if (b.nf[e]) Wn[4] = -Wn[4];
-    return Wn;
-}
-
-void Simulation::cut3_fit() {
-    Cut3& C = *cut3_;
-    const auto neighbour = [&](const Band3& b, int e) { return cut3_neighbour(b, e); };
-    const bool viscous = p.use_viscous;
-    const double h = std::min({mesh.dx, mesh.dy, mesh.dz});
-    const int nb = static_cast<int>(C.band.size());
-    C.W.resize(C.band.size());
-    C.ug.resize(C.band.size());
-    C.H.assign(C.band.size(), std::array<double, 18>{});
-    for (int kb = 0; kb < nb; ++kb) {
-        const Band3& b = C.band[static_cast<size_t>(kb)];
-        const State W = fluid.cons_to_prim(C.Uz[static_cast<size_t>(b.slot)]);
-        double g[3][kNVar] = {};
-        pair_sum(b.n, b.pr, 3 * kNVar, &g[0][0], [&](int e, double* o) {
-            const State Wn = neighbour(b, e);
-            for (int q = 0; q < kNVar; ++q) {
-                const double dq = Wn[q] - W[q];
-                for (int a = 0; a < 3; ++a) o[a * kNVar + q] = b.w[e] * b.d[e][a] * dq;
-            }
-        });
-        std::array<State, 3> out{};
-        if (b.walled) {
-            double rv[9];
-            for (int a = 0; a < 3; ++a)
-                for (int bb = 0; bb < 3; ++bb) rv[3 * a + bb] = g[bb][kVel[a]];
-            // the wall rows' parts (velocity rows 0-8, the curvature balance of p 9-11 and of rho 12-14), summed by pairs
-            double wt[15] = {};
-            pair_sum(b.nw, b.wpr, 15, wt, [&](int e, double* o) {
-                for (int q = 0; q < 15; ++q) o[q] = 0.0;
-                if (viscous) {
-                    for (int a = 0; a < 3; ++a)
-                        for (int bb = 0; bb < 3; ++bb) o[3 * a + bb] = -(b.wv[e] * W[kVel[a]] * b.wd[e][bb]);
-                    return;
-                }
-                const double* nf = b.wn[e];
-                const double un = W[1] * nf[0] + W[2] * nf[1] + W[4] * nf[2];
-                const double rhs = -b.wv[e] * un;
-                for (int a = 0; a < 3; ++a)
-                    for (int bb = 0; bb < 3; ++bb) o[3 * a + bb] = rhs * nf[a] * b.wd[e][bb];
-                const double t[3] = {W[1] - un * nf[0], W[2] - un * nf[1], W[4] - un * nf[2]};
-                const double ut = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-                const double wgt = std::max(0.0, 1.0 - std::abs(un) / (kCutCurvAlpha * ut + 1e-300));
-                double Kt[3];
-                apply_sym3(b.wk[e], t, Kt);
-                const double dpdn = wgt * W[0] * (t[0] * Kt[0] + t[1] * Kt[1] + t[2] * Kt[2]);
-                const double cs = fluid.sound_speed(W[3], W[0]);
-                for (int a = 0; a < 3; ++a) {
-                    o[9 + a] = nf[a] * dpdn;
-                    o[12 + a] = nf[a] * dpdn / (cs * cs);
-                }
-            });
-            for (int q = 0; q < 9; ++q) rv[q] += wt[q];
-            for (int a = 0; a < 3; ++a) {
-                g[a][3] += wt[9 + a];
-                g[a][0] += wt[12 + a];
-            }
-            for (const int q : {0, 3}) {
-                const double r[3] = {g[0][q], g[1][q], g[2][q]};
-                double y[3];
-                apply_sym3(b.invs, r, y);
-                for (int a = 0; a < 3; ++a) out[static_cast<size_t>(a)][static_cast<size_t>(q)] = y[a];
-            }
-            for (int p0 = 0; p0 < 9; ++p0) {
-                double z = 0.0;
-                for (int p1 = 0; p1 < 9; ++p1) z += b.invv[p0 * 9 + p1] * rv[p1];
-                out[static_cast<size_t>(p0 % 3)][static_cast<size_t>(kVel[p0 / 3])] = z;
-            }
-            if (b.quad) {   // the velocity's quadratic fit replaces the linear one: gradient at the position and H
-                for (int a = 0; a < 3; ++a) {
-                    double x[9] = {};
-                    pair_sum(b.n, b.pr, 9, x, [&](int e, double* o) {
-                        const State Wn = neighbour(b, e);
-                        for (int p0 = 0; p0 < 9; ++p0) o[p0] = b.qn[e][p0] * (Wn[kVel[a]] - W[kVel[a]]);
-                    });
-                    for (int p0 = 0; p0 < 9; ++p0) x[p0] -= W[kVel[a]] * b.qs[p0];
-                    for (int bb = 0; bb < 3; ++bb) out[static_cast<size_t>(bb)][static_cast<size_t>(kVel[a])] = x[bb] / h;
-                    for (int q = 0; q < 6; ++q) C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * a + q)] = x[3 + q] / (h * h);
-                }
-            }
-        } else {
-            for (int q = 0; q < kNVar; ++q) {
-                const double r[3] = {g[0][q], g[1][q], g[2][q]};
-                double y[3];
-                apply_sym3(b.inv, r, y);
-                for (int a = 0; a < 3; ++a) out[static_cast<size_t>(a)][static_cast<size_t>(q)] = y[a];
-            }
-        }
-        C.W[static_cast<size_t>(kb)] = W;
-        C.ug[static_cast<size_t>(kb)] = out;
-    }
-    for (int kb = 0; kb < nb; ++kb) {   // a linked sliver: its master's fit
-        const int r = C.link[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
-        if (r < 0) continue;
-        const size_t km = static_cast<size_t>(C.band_of[static_cast<size_t>(r)]);
-        C.W[static_cast<size_t>(kb)] = C.W[km];
-        C.ug[static_cast<size_t>(kb)] = C.ug[km];
-        C.H[static_cast<size_t>(kb)] = C.H[km];
-    }
-}
-
-// the limited value of band cell kb at point x (its own state where the extrapolation would leave the physical states)
-State Simulation::cut3_value(int kb, const double* off) const {
-    const Cut3& C = *cut3_;
-    State W = C.W[static_cast<size_t>(kb)];
-    for (int q = 0; q < kNVar; ++q)
-        for (int a = 0; a < 3; ++a) W[q] += C.lg[static_cast<size_t>(kb)][static_cast<size_t>(a)][q] * off[a];
-    if (!(W[0] > 0.0 && W[3] > 0.0)) W = C.W[static_cast<size_t>(kb)];
-    return W;
-}
+void Simulation::cut3_fit() { cut3_->fit(); }
 
 void Simulation::cut3_reconstruct(const BoundaryManager& bm) {
-    Cut3& C = *cut3_;
-    const CutGeometry3& g = C.g;
-    const Mesh& m = mesh;
-    cut3_fit();
-    const int nb = static_cast<int>(C.band.size());
-    C.lg.resize(C.band.size());
-    for (int kb = 0; kb < nb; ++kb) {
-        const Band3& b = C.band[static_cast<size_t>(kb)];
-        const State& W = C.W[static_cast<size_t>(kb)];
-        std::array<State, 3> gr = C.ug[static_cast<size_t>(kb)];
-        State lo = W, hi = W;
-        for (int e = 0; e < b.n; ++e) {
-            const State Wn = cut3_neighbour(b, e);
-            for (int q = 0; q < kNVar; ++q) {
-                lo[q] = std::min(lo[q], Wn[q]);
-                hi[q] = std::max(hi[q], Wn[q]);
-            }
-        }
-        // Barth-Jespersen: no value at a wetted face point or the wall point leaves the range of the neighbours
-        double px[7][3];
-        int np = 0;
-        for (int sd = 0; sd < 6; ++sd) {
-            if (!(b.fb[sd] > 0.0)) continue;
-            for (int a = 0; a < 3; ++a) px[np][a] = b.fd[sd][a];
-            ++np;
-        }
-        if (b.cutk >= 0) {
-            for (int a = 0; a < 3; ++a) px[np][a] = b.wdo[a];
-            ++np;
-        }
-        for (int q = 0; q < kNVar; ++q) {
-            double phi = 1.0;
-            for (int t = 0; t < np; ++t) {
-                double dq = 0.0;
-                for (int a = 0; a < 3; ++a) dq += gr[static_cast<size_t>(a)][q] * px[t][a];
-                if (dq > 0.0) phi = std::min(phi, (hi[q] - W[q]) / dq);
-                else if (dq < 0.0) phi = std::min(phi, (lo[q] - W[q]) / dq);
-            }
-            for (int a = 0; a < 3; ++a) gr[static_cast<size_t>(a)][q] *= phi;
-        }
-        C.lg[static_cast<size_t>(kb)] = gr;
-    }
-    for (int kb = 0; kb < nb; ++kb) {   // a linked sliver: its master's limited gradient
-        const int r = C.link[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
-        if (r < 0) continue;
-        C.lg[static_cast<size_t>(kb)] = C.lg[static_cast<size_t>(C.band_of[static_cast<size_t>(r)])];
-    }
-    // the face states of the band's faces (each side that is a band cell, at the wetted point). The x and y sides of the domain keep theirs;
-    // a face on a z side takes the fit's value too (an extruded body reaches them), with periodic z also its twin across the seam, otherwise
-    // the side's ghost of it on the outer side, so that every layer sees the same face states
-    const bool zper = bm.type(Face::Front) == BCType::Periodic && bm.type(Face::Back) == BCType::Periodic;
-    for (int kb = 0; kb < nb; ++kb) {
-        const Band3& b = C.band[static_cast<size_t>(kb)];
-        for (int sd = 0; sd < 6; ++sd) {
-            if (!(b.fb[sd] > 0.0) || (b.fn[sd] < 0 && sd < 4)) continue;
-            const int lf = cut_lface(b.fg[sd]);
-            if (lf < 0) continue;
-            const State V = fluid.prim_to_cons(cut3_value(kb, b.fd[sd]));
-            (sd % 2 == 0 ? UR_ : UL_)[static_cast<size_t>(lf)] = V;
-            if (b.fn[sd] >= 0) continue;
-            if (zper) {   // the same face seen from the other end of the mesh
-                const int c = b.cell, i = c % mesh.nx, j = (c / mesh.nx) % mesh.ny;
-                const int twin = cut_lface(mesh.zface(i, j, sd == 4 ? mesh.nz : 0));
-                if (twin >= 0) (sd == 4 ? UR_ : UL_)[static_cast<size_t>(twin)] = V;
-            } else {
-                (sd == 4 ? UL_ : UR_)[static_cast<size_t>(lf)] = bm.ghost_state(static_cast<Face>(sd), V, 0.0);
-            }
-        }
-    }
-    C.grad = true;
+    cut3_->reconstruct(
+        [this](int f, bool right, const State& V) {
+            const int lf = cut_lface(f);
+            if (lf >= 0) (right ? UR_ : UL_)[static_cast<size_t>(lf)] = V;
+        },
+        [&bm](int side, const State& V) { return bm.ghost_state(static_cast<Face>(side), V, 0.0); });
 }
 
 void Simulation::cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S) {
-    Cut3& C = *cut3_;
-    const CutGeometry3& g = C.g;
-    const Mesh& m = mesh;
-    const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
-    double fx = 0.0, fy = 0.0, mz = 0.0;
-    for (size_t kc = 0; kc < g.cut.size(); ++kc) {
-        const int c = g.cut[kc], sc = C.s(c), kb = C.band_of[static_cast<size_t>(sc)];
-        const Band3& b = C.band[static_cast<size_t>(kb)];
-        const State Wc = fluid.cons_to_prim(C.Uz[static_cast<size_t>(sc)]);
-        State Ww = Wc;
-        if (mu && C.grad) Ww = cut3_value(kb, b.wdo);
-        const auto& wv = g.wall_vec[kc];
-        const double L = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
-        double pw = Ww[3];
-        if (L > 0.0) {
-            const double nf[3] = {wv[0] / L, wv[1] / L, wv[2] / L};
-            const double un = Ww[1] * nf[0] + Ww[2] * nf[1] + Ww[4] * nf[2];
-            const double t[3] = {Ww[1] - un * nf[0], Ww[2] - un * nf[1], Ww[4] - un * nf[2]};
-            const double ut = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-            const State in = fluid.prim_to_cons({Ww[0], un, ut, Ww[3], 0.0}), mirror = fluid.prim_to_cons({Ww[0], -un, ut, Ww[3], 0.0});
-            double smax = 0.0;
-            const double pstar = riemann.face_flux(in, mirror, 0, smax)[1];
-            S = std::max(S, smax);
-            // the shock-face sensor across the wetted faces and the wall itself (as in 2-D)
-            double phi = 1.0;
-            const double tb = p.shock_blend;
-            if (tb > 0.0) {
-                const double pc = Wc[3] + fluid.p_inf;
-                double sv = std::abs(pstar - Ww[3]) / std::min(pstar + fluid.p_inf, Ww[3] + fluid.p_inf);
-                for (int sd = 0; sd < 6; ++sd) {
-                    if (b.fn[sd] < 0 || !(b.fb[sd] > 0.0)) continue;
-                    const double pn = fluid.cons_to_prim(C.Uz[static_cast<size_t>(C.s(b.fn[sd]))])[3] + fluid.p_inf;
-                    sv = std::max(sv, std::abs(pn - pc) / std::min(pn, pc));
-                }
-                phi = sv > tb ? std::min((sv - tb) / tb, 1.0) : 0.0;
-            }
-            pw = Ww[3] + phi * (pstar - Ww[3]);
-        }
-        const int lc = cut_lcell(c);
-        if (lc >= 0) {
-            State out{};
-            for (int dax = 0; dax < 3; ++dax) {
-                const State& Flo = F_[static_cast<size_t>(cut_lface(b.fg[2 * dax]))];
-                const State& Fhi = F_[static_cast<size_t>(cut_lface(b.fg[2 * dax + 1]))];
-                const double blo = b.fb[2 * dax] * A[dax], bhi = b.fb[2 * dax + 1] * A[dax];
-                for (int q = 0; q < kNVar; ++q) out[q] += Fhi[q] * bhi - Flo[q] * blo;
-            }
-            for (int a = 0; a < 3; ++a) out[kVel[a]] += pw * wv[static_cast<size_t>(a)];
-            const double vol = g.alpha[kc] * V;
-            for (int q = 0; q < kNVar; ++q) R[static_cast<size_t>(lc)][q] = -out[q] / vol;
-        }
-        fx += pw * wv[0];
-        fy += pw * wv[1];
-        mz += (g.wall_mid[kc][0] - p.ibm_cx) * pw * wv[1] - (g.wall_mid[kc][1] - p.ibm_cy) * pw * wv[0];
-        if (g.root[kc] == c && g.alpha[kc] < 1.0) {
-            const double a = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2] + Wc[4] * Wc[4]) + fluid.sound_speed(Wc[3], Wc[0]);
-            S = std::max(S, a / g.alpha[kc]);
-        }
-    }
-    cut_loads_ = {fx, fy, mz};
+    cut3_->fluxes(
+        mu != nullptr, [this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_lface(f))]; },
+        [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; }, S);
+    cut_loads_ = cut3_->loads();
 }
 
 void Simulation::cut3_link_residuals(Field& R) const {
-    const Cut3& C = *cut3_;
-    const double V = mesh.cell_volume();
     std::vector<State> remote;
     if (cut_strip_) cut_strip_->fetch_links(R, remote);
     const auto residual_of = [&](int c) -> const State& {
@@ -1073,149 +100,42 @@ void Simulation::cut3_link_residuals(Field& R) const {
         if (it == lr.end() || *it != c) throw std::logic_error("cut-cell wall (3-D): a linked cell's residual was not fetched");
         return remote[static_cast<size_t>(it - lr.begin())];
     };
-    for (const std::vector<int>& grp : C.groups) {
-        if (std::none_of(grp.begin(), grp.end(), [&](int c) { return cut_lcell(c) >= 0; })) continue;
-        State sum{};
-        double vol = 0.0;
-        for (const int c : grp) {
-            const double v = C.alpha[static_cast<size_t>(C.s(c))] * V;
-            const State& r = residual_of(c);
-            for (int q = 0; q < kNVar; ++q) sum[q] += r[q] * v;
-            vol += v;
-        }
-        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
-        for (const int c : grp) {
-            const int l = cut_lcell(c);
-            if (l >= 0) R[static_cast<size_t>(l)] = sum;
-        }
-    }
+    cut3_->link_residuals([this](int c) { return cut_lcell(c) >= 0; }, residual_of,
+                          [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; });
 }
 
 void Simulation::cut3_link_states(Field& U) const {
-    const Cut3& C = *cut3_;
-    const double V = mesh.cell_volume();
-    for (const std::vector<int>& grp : C.groups) {
-        State sum{};
-        double vol = 0.0;
-        for (const int c : grp) {
-            const double v = C.alpha[static_cast<size_t>(C.s(c))] * V;
-            for (int q = 0; q < kNVar; ++q) sum[q] += U[static_cast<size_t>(c)][q] * v;
-            vol += v;
-        }
-        for (int q = 0; q < kNVar; ++q) sum[q] /= vol;
-        for (const int c : grp) U[static_cast<size_t>(c)] = sum;
-    }
+    // a fresh start on the whole mesh: every link group's control volume one state
+    const std::vector<int>& zone = cut3_->zone();
+    Field& Uz = cut3_->states();
+    for (size_t t = 0; t < zone.size(); ++t) Uz[t] = U[static_cast<size_t>(zone[t])];
+    cut3_->link_states();
+    for (const std::vector<int>& grp : cut3_->link_groups())
+        for (const int c : grp) U[static_cast<size_t>(c)] = Uz[static_cast<size_t>(cut3_->slot(c))];
 }
 
 void Simulation::cut3_post_stage(Field& U) {
     cut3_load_zone(U);
-    Cut3& C = *cut3_;
-    const double V = mesh.cell_volume();
-    const int ns = static_cast<int>(C.srd.size());
-    if (ns > 0) {
-        // the neighbourhood averages, from the states before the redistribution
-        C.Q.resize(C.srd.size());
-        C.qg.resize(C.srd.size());
-        for (int si = 0; si < ns; ++si) {
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            const double vc = C.srd_alpha[static_cast<size_t>(e.slot)] * C.lalpha[static_cast<size_t>(e.slot)] * V;
-            State sum;
-            for (int q = 0; q < kNVar; ++q) sum[q] = vc * C.Uz[static_cast<size_t>(e.slot)][q];
-            for (int t = 0; t < e.nm; ++t) {
-                const double v = e.beta * C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])];
-                for (int q = 0; q < kNVar; ++q) sum[q] += v * C.Uz[static_cast<size_t>(e.mem[t])][q];
-            }
-            for (int q = 0; q < kNVar; ++q) C.Q[static_cast<size_t>(si)][q] = sum[q] / e.vhat;
-        }
-        const auto nb_value = [&](int sn) -> const State& {
-            const int sk = C.srd_of[static_cast<size_t>(sn)];
-            return sk >= 0 ? C.Q[static_cast<size_t>(sk)] : C.Uz[static_cast<size_t>(sn)];
-        };
-        // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
-        for (int si = 0; si < ns; ++si) {
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            const State& Qs = C.Q[static_cast<size_t>(si)];
-            std::array<State, 3> gr{};
-            State lo = Qs, hi = Qs;
-            if (e.grad) {
-                double gs[3 * kNVar] = {};
-                pair_sum(e.nk, e.kpr, 3 * kNVar, gs, [&](int t, double* o) {
-                    State Vk = nb_value(e.k[t]);
-                    if (e.kf[t]) Vk[4] = -Vk[4];   // a mirror image beyond a z wall
-                    for (int q = 0; q < kNVar; ++q) {
-                        const double dq = Vk[q] - Qs[q];
-                        for (int a = 0; a < 3; ++a) o[a * kNVar + q] = e.w[t] * e.d[t][a] * dq;
-                        lo[q] = std::min(lo[q], Vk[q]);
-                        hi[q] = std::max(hi[q], Vk[q]);
-                    }
-                });
-                for (int a = 0; a < 3; ++a)
-                    for (int q = 0; q < kNVar; ++q) gr[static_cast<size_t>(a)][q] = gs[a * kNVar + q];
-                for (int q = 0; q < kNVar; ++q) {
-                    const double r[3] = {gr[0][q], gr[1][q], gr[2][q]};
-                    double y[3];
-                    apply_sym3(e.inv, r, y);
-                    double phi = 1.0;
-                    for (int t = 0; t <= e.nm; ++t) {
-                        const double* od = t == 0 ? e.d0 : e.dm[t - 1];
-                        double dq = 0.0;
-                        for (int a = 0; a < 3; ++a) dq += y[a] * od[a];
-                        if (dq > 0.0) phi = std::min(phi, (hi[q] - Qs[q]) / dq);
-                        else if (dq < 0.0) phi = std::min(phi, (lo[q] - Qs[q]) / dq);
-                    }
-                    for (int a = 0; a < 3; ++a) gr[static_cast<size_t>(a)][q] = y[a] * phi;
-                }
-            }
-            C.qg[static_cast<size_t>(si)] = gr;
-        }
-        // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
-        const auto at = [&](int si, const double* od, int q) {   // neighbourhood si's linear state at offset od from its centroid
-            double v = C.Q[static_cast<size_t>(si)][q];
-            for (int a = 0; a < 3; ++a) v += C.qg[static_cast<size_t>(si)][static_cast<size_t>(a)][q] * od[a];
-            return v;
-        };
-        C.acc.resize(C.touched.size());
-        for (size_t t = 0; t < C.touched.size(); ++t) {
-            const int sn = C.touched[t], sc = C.srd_of[static_cast<size_t>(sn)];
-            for (int q = 0; q < kNVar; ++q)
-                C.acc[t][q] = C.srd_alpha[static_cast<size_t>(sn)] * (sc >= 0 ? at(sc, C.srd[static_cast<size_t>(sc)].d0, q) : C.Uz[static_cast<size_t>(sn)][q]);
-        }
-        for (int si = 0; si < ns; ++si) {
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            for (int t = 0; t < e.nm; ++t) {
-                const int sn = e.mem[t];
-                const double wgt = e.beta / C.srd_count[static_cast<size_t>(sn)];
-                State& a = C.acc[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])];
-                for (int q = 0; q < kNVar; ++q) a[q] += wgt * at(si, e.dm[t], q);
-            }
-        }
-        for (size_t t = 0; t < C.touched.size(); ++t) C.Uz[static_cast<size_t>(C.touched[t])] = C.acc[t];
+    cut3_->post_stage();
+    const Field& Uz = cut3_->states();
+    for (const int c : cut3_->touched_cells()) {
+        const int l = cut_lcell(c);
+        if (l >= 0) U[static_cast<size_t>(l)] = Uz[static_cast<size_t>(cut3_->slot(c))];
     }
-    // a sliver's state: its master's (after the redistribution, which gave the master the volume of the whole control volume)
-    for (const std::vector<int>& grp : C.groups)
-        for (size_t t = 1; t < grp.size(); ++t) C.Uz[static_cast<size_t>(C.s(grp[t]))] = C.Uz[static_cast<size_t>(C.s(grp[0]))];
-    for (const int sn : C.touched) {
-        const int l = cut_lcell(C.zone[static_cast<size_t>(sn)]);
-        if (l >= 0) U[static_cast<size_t>(l)] = C.Uz[static_cast<size_t>(sn)];
-    }
-    for (const std::vector<int>& grp : C.groups)
+    for (const std::vector<int>& grp : cut3_->link_groups())
         for (size_t t = 1; t < grp.size(); ++t) {
             const int l = cut_lcell(grp[t]);
-            if (l >= 0) U[static_cast<size_t>(l)] = C.Uz[static_cast<size_t>(C.s(grp[t]))];
+            if (l >= 0) U[static_cast<size_t>(l)] = Uz[static_cast<size_t>(cut3_->slot(grp[t]))];
         }
 }
 
 void Simulation::cut3_keep_residuals(const Field& R) {
-    Cut3& C = *cut3_;
-    C.Rpre.resize(C.band.size());
-    for (size_t kb = 0; kb < C.band.size(); ++kb) {
-        const int l = cut_lcell(C.band[kb].cell);
-        if (l >= 0) C.Rpre[kb] = R[static_cast<size_t>(l)];
-    }
+    cut3_->keep_residuals([this](int c) { return cut_lcell(c) >= 0; },
+                          [this, &R](int c) -> const State& { return R[static_cast<size_t>(cut_lcell(c))]; });
 }
 
 std::array<double, 3> Simulation::cut3_inventory(const Field& U, const CutStrip* strip) const {
-    const CutGeometry3& g = cut3_->g;
+    const CutGeometry3& g = cut3_->geometry();
     const Mesh& m = mesh;
     const int nxl = strip ? strip->nxl : m.nx, nyl = strip ? strip->nyl : m.ny, i0 = strip ? strip->i0 : 0, j0 = strip ? strip->j0 : 0;
     double sums[3] = {0.0, 0.0, 0.0};
@@ -1237,206 +157,46 @@ std::array<double, 3> Simulation::cut3_inventory(const Field& U, const CutStrip*
 }
 
 const std::array<std::vector<std::vector<int>>, 3>* Simulation::cut3_viscous_skip(const Mesh& lm) {
-    Cut3& C = *cut3_;
     const int key[4] = {cut_strip_ ? cut_strip_->i0 : 0, cut_strip_ ? cut_strip_->j0 : 0, lm.nx, lm.ny};
-    if (std::equal(key, key + 4, C.skip_key)) return &C.skip;
-    std::copy(key, key + 4, C.skip_key);
+    if (std::equal(key, key + 4, cut3_skip_key_)) return &cut3_skip_;
+    std::copy(key, key + 4, cut3_skip_key_);
     const int nxl = lm.nx, nyl = lm.ny, nz = lm.nz, nxf = lm.num_xfaces(), nyf = lm.num_yfaces();
-    C.skip[0].assign(static_cast<size_t>(nyl * nz), {});
-    C.skip[1].assign(static_cast<size_t>((nyl + 1) * nz), {});
-    C.skip[2].assign(static_cast<size_t>(nyl * (nz + 1)), {});
-    const auto add = [&](int fg) {   // a global face, if this strip holds it
+    cut3_skip_[0].assign(static_cast<size_t>(nyl * nz), {});
+    cut3_skip_[1].assign(static_cast<size_t>((nyl + 1) * nz), {});
+    cut3_skip_[2].assign(static_cast<size_t>(nyl * (nz + 1)), {});
+    for (const int fg : cut3_->skipped_faces()) {   // a global face, if this strip holds it
         const int f = cut_lface(fg);
-        if (f < 0) return;
+        if (f < 0) continue;
         if (f < nxf) {
             const int k = f / ((nxl + 1) * nyl), r = f % ((nxl + 1) * nyl);
-            C.skip[0][static_cast<size_t>(k * nyl + r / (nxl + 1))].push_back(r % (nxl + 1));
+            cut3_skip_[0][static_cast<size_t>(k * nyl + r / (nxl + 1))].push_back(r % (nxl + 1));
         } else if (f < nxf + nyf) {
             const int q = f - nxf, k = q / (nxl * (nyl + 1)), r = q % (nxl * (nyl + 1));
-            C.skip[1][static_cast<size_t>(k * (nyl + 1) + r / nxl)].push_back(r % nxl);
+            cut3_skip_[1][static_cast<size_t>(k * (nyl + 1) + r / nxl)].push_back(r % nxl);
         } else {
             const int q = f - nxf - nyf, k = q / (nxl * nyl), r = q % (nxl * nyl);
-            C.skip[2][static_cast<size_t>(k * nyl + r / nxl)].push_back(r % nxl);
-        }
-    };
-    for (const Band3& b : C.band) {
-        const int i = b.cell % mesh.nx, j = (b.cell / mesh.nx) % mesh.ny;
-        for (int sd = 0; sd < 6; ++sd) {
-            if (b.fn[sd] >= 0) {
-                if (!(b.fb[sd] > 0.0) || b.fk[sd] >= 0) add(b.fg[sd]);   // closed, or between two band cells
-            } else if (sd >= 4 && C.zper) {   // a z face at the periodic seam, and its twin, when the cell across the seam is a band cell too
-                const auto it = C.slot.find(mesh.cell(i, j, sd == 4 ? mesh.nz - 1 : 0));
-                if (it == C.slot.end() || C.band_of[static_cast<size_t>(it->second)] < 0) continue;
-                add(b.fg[sd]);
-                add(mesh.zface(i, j, sd == 4 ? mesh.nz : 0));
-            }
+            cut3_skip_[2][static_cast<size_t>(k * nyl + r / nxl)].push_back(r % nxl);
         }
     }
-    for (auto& rows : C.skip)
+    for (auto& rows : cut3_skip_)
         for (auto& r : rows) {
             std::sort(r.begin(), r.end());
             r.erase(std::unique(r.begin(), r.end()), r.end());
         }
-    return &C.skip;
+    return &cut3_skip_;
 }
 
 double Simulation::cut3_viscous(const Field& Rv, Field& R) {
-    Cut3& C = *cut3_;
-    const CutGeometry3& g = C.g;
-    const Mesh& m = mesh;
-    const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
-    const double mu = ns->mu(), k_cond = fluid.transport_law().thermal_conductivity(mu, ns->prandtl());
-    const int nb = static_cast<int>(C.band.size());
-    C.Rvx.assign(C.band.size(), State{});
-    // a band cell's fit of u, v, w (0, 1, 2: quadratic where the cell has one) and T = p / rho (3: linear), at offset r from its position
-    const auto value = [&](int kb, int q, const double* r) {
-        const Band3& b = C.band[static_cast<size_t>(kb)];
-        const State& W = C.W[static_cast<size_t>(kb)];
-        const auto& ug = C.ug[static_cast<size_t>(kb)];
-        if (q == 3) {
-            const double T = W[3] / W[0];
-            double v = T;
-            for (int a = 0; a < 3; ++a) v += ((ug[static_cast<size_t>(a)][3] - T * ug[static_cast<size_t>(a)][0]) / W[0]) * r[a];
-            return v;
-        }
-        const double* H = &C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * q)];
-        double v = W[kVel[q]];
-        for (int a = 0; a < 3; ++a) v += ug[static_cast<size_t>(a)][kVel[q]] * r[a];
-        return v + 0.5 * (H[0] * (r[0] * r[0] - b.M[0]) + 2.0 * H[1] * (r[0] * r[1] - b.M[1]) + 2.0 * H[2] * (r[0] * r[2] - b.M[2]) +
-                          H[3] * (r[1] * r[1] - b.M[3]) + 2.0 * H[4] * (r[1] * r[2] - b.M[4]) + H[5] * (r[2] * r[2] - b.M[5]));
-    };
-    const auto gradient = [&](int kb, int q, const double* r, double* gr) {
-        const State& W = C.W[static_cast<size_t>(kb)];
-        const auto& ug = C.ug[static_cast<size_t>(kb)];
-        if (q == 3) {
-            const double T = W[3] / W[0];
-            for (int a = 0; a < 3; ++a) gr[a] = (ug[static_cast<size_t>(a)][3] - T * ug[static_cast<size_t>(a)][0]) / W[0];
-            return;
-        }
-        const double* H = &C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * q)];
-        double Hr[3];
-        apply_sym3(H, r, Hr);
-        for (int a = 0; a < 3; ++a) gr[a] = ug[static_cast<size_t>(a)][kVel[q]] + Hr[a];
-    };
-    // the stress of a velocity gradient G[a][b] = du_a/dx_b on the axis d (the sweep's expressions)
-    const auto stress = [&](const double (*G)[3], int d, double* tau) {
-        for (int a = 0; a < 3; ++a) {
-            if (a == d) {
-                double others = 0.0;
-                for (int o = 0; o < 3; ++o)
-                    if (o != d) others += G[o][o];
-                tau[a] = mu * (kMuDiag * G[d][d] - kMuOff * others);
-            } else {
-                tau[a] = mu * (G[a][d] + G[d][a]);
-            }
-        }
-    };
-    // a face between band cells ka (lower) and kb (upper) normal to axis d, per unit area: the face point is at offset oa from ka's position
-    // and ob from kb's; the values are the mean of the two fits there, the gradient the mean of the two fits' at the midpoint of the segment
-    // between the positions, its part along the segment replaced by the difference of the values at the positions, carried to the face
-    // point with the mean H (as in 2-D)
-    const auto band_flux = [&](int ka, int kb, int d, const double* oa, const double* ob) -> State {
-        double e0[3], sa[3], sb[3], ps[3];
-        for (int a = 0; a < 3; ++a) {
-            e0[a] = oa[a] - ob[a];
-            sa[a] = 0.5 * e0[a];
-            sb[a] = -0.5 * e0[a];
-            ps[a] = 0.5 * (oa[a] + ob[a]);
-        }
-        const double len = std::sqrt(e0[0] * e0[0] + e0[1] * e0[1] + e0[2] * e0[2]);
-        const double ex[3] = {e0[0] / len, e0[1] / len, e0[2] / len};
-        const double zero[3] = {0.0, 0.0, 0.0};
-        double vf[3], G[3][3], dT[3];
-        for (int q = 0; q < 4; ++q) {
-            if (q < 3) vf[q] = 0.5 * (value(ka, q, oa) + value(kb, q, ob));
-            double ga[3], gb[3], gm[3];
-            gradient(ka, q, sa, ga);
-            gradient(kb, q, sb, gb);
-            for (int a = 0; a < 3; ++a) gm[a] = 0.5 * (ga[a] + gb[a]);
-            const double corr = (value(kb, q, zero) - value(ka, q, zero)) / len - (gm[0] * ex[0] + gm[1] * ex[1] + gm[2] * ex[2]);
-            double* out = q < 3 ? G[q] : dT;
-            for (int a = 0; a < 3; ++a) out[a] = gm[a] + corr * ex[a];
-            if (q < 3) {
-                const double* Ha = &C.H[static_cast<size_t>(ka)][static_cast<size_t>(6 * q)];
-                const double* Hb = &C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * q)];
-                double Hm[6], Hp[3];
-                for (int t = 0; t < 6; ++t) Hm[t] = 0.5 * (Ha[t] + Hb[t]);
-                apply_sym3(Hm, ps, Hp);
-                for (int a = 0; a < 3; ++a) out[a] += Hp[a];
-            }
-        }
-        double tau[3];
-        stress(G, d, tau);
-        return {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + k_cond * dT[d], tau[2]};
-    };
-    // the left-out faces, once each (from the band cell below / left of it): two band cells, not inside a sliver's control volume
-    for (int ka = 0; ka < nb; ++ka) {
-        const Band3& b = C.band[static_cast<size_t>(ka)];
-        for (int d = 0; d < 3; ++d) {
-            const int sd = 2 * d + 1;
-            if (!(b.fb[sd] > 0.0)) continue;
-            int kb = b.fk[sd];
-            if (b.fn[sd] < 0) {
-                if (!(d == 2 && C.zper)) continue;   // the periodic seam: the twin at the bottom layer
-                const int i = b.cell % mesh.nx, j = (b.cell / mesh.nx) % mesh.ny;
-                const auto it = C.slot.find(mesh.cell(i, j, 0));
-                kb = it == C.slot.end() ? -1 : C.band_of[static_cast<size_t>(it->second)];
-            }
-            if (kb < 0) continue;
-            const Band3& bb = C.band[static_cast<size_t>(kb)];
-            if (C.link[static_cast<size_t>(b.slot)] == bb.slot || C.link[static_cast<size_t>(bb.slot)] == b.slot) continue;
-            const State F = band_flux(ka, kb, d, b.fd[sd], bb.fd[sd - 1]);
-            const double ar = b.fb[sd] * A[d];
-            for (int q = 0; q < kNVar; ++q) {
-                C.Rvx[static_cast<size_t>(ka)][q] += F[q] * ar;
-                C.Rvx[static_cast<size_t>(kb)][q] -= F[q] * ar;
-            }
-        }
-    }
-    // the wall of each cut cell: the stress of its no-slip fit at the wall midpoint on the wall vector; no work and no heat (static, adiabatic)
-    double fx = 0.0, fy = 0.0, mz = 0.0, S = 0.0;
-    const double L = step_length_3d(m.dx, m.dy, m.dz), inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
-    for (size_t kc = 0; kc < g.cut.size(); ++kc) {
-        const int sc = C.s(g.cut[kc]), kb = C.band_of[static_cast<size_t>(sc)];
-        const Band3& b = C.band[static_cast<size_t>(kb)];
-        double G[3][3];
-        for (int q = 0; q < 3; ++q) gradient(kb, q, b.wdo, G[q]);
-        const auto& wv = g.wall_vec[kc];
-        double t[3] = {0.0, 0.0, 0.0};
-        for (int d = 0; d < 3; ++d) {
-            double tau[3];
-            stress(G, d, tau);   // the row d of the stress tensor (symmetric)
-            for (int a = 0; a < 3; ++a) t[a] += tau[a] * wv[static_cast<size_t>(d)];
-        }
-        for (int a = 0; a < 3; ++a) C.Rvx[static_cast<size_t>(kb)][kVel[a]] += t[a];
-        fx -= t[0];
-        fy -= t[1];
-        mz -= (g.wall_mid[kc][0] - p.ibm_cx) * t[1] - (g.wall_mid[kc][1] - p.ibm_cy) * t[0];
-        if (C.srd_of[static_cast<size_t>(sc)] < 0 && C.link[static_cast<size_t>(sc)] < 0 && C.lalpha[static_cast<size_t>(sc)] < 1.0) {
-            const State& W = C.W[static_cast<size_t>(kb)];
-            const double sp = viscous_speed_bound(std::max({std::abs(W[1]), std::abs(W[2]), std::abs(W[4])}), fluid.sound_speed(W[3], W[0]), L, inv_h2,
-                                                  viscous_nu_eff(mu, k_cond, fluid.gamma, W[0]));
-            S = std::max(S, sp / C.lalpha[static_cast<size_t>(sc)]);
-        }
-    }
-    // the band's viscous residual: the sweep's part (its faces kept, on the cell's own fluid volume), the fits' faces and the wall
-    for (int kb = 0; kb < nb; ++kb) {
-        const Band3& b = C.band[static_cast<size_t>(kb)];
-        const int l = cut_lcell(b.cell);
-        if (l < 0) continue;
-        const double a = C.alpha[static_cast<size_t>(b.slot)], vol = a * V;
-        for (int q = 0; q < kNVar; ++q)
-            R[static_cast<size_t>(l)][q] = C.Rpre[static_cast<size_t>(kb)][q] + Rv[static_cast<size_t>(l)][q] / a + C.Rvx[static_cast<size_t>(kb)][q] / vol;
-    }
-    cut_loads_[0] += fx;
-    cut_loads_[1] += fy;
-    cut_loads_[2] += mz;
+    const double S = cut3_->viscous(
+        *ns, [this, &Rv](int c) -> const State& { return Rv[static_cast<size_t>(cut_lcell(c))]; }, [this](int c) { return cut_lcell(c) >= 0; },
+        [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; });
+    cut_loads_ = cut3_->loads();
     return S;
 }
 
-Field& Simulation::cut3_sweep_field() { return cut3_->Rsweep; }
+Field& Simulation::cut3_sweep_field() { return cut3_Rsweep_; }
 
-const std::vector<int>& Simulation::cut3_zone() const { return cut3_->zone; }
-const std::vector<std::vector<int>>& Simulation::cut3_groups() const { return cut3_->groups; }
+const std::vector<int>& Simulation::cut3_zone() const { return cut3_->zone(); }
+const std::vector<std::vector<int>>& Simulation::cut3_groups() const { return cut3_->link_groups(); }
 
 }  // namespace fv

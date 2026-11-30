@@ -750,6 +750,82 @@ TEST(cutcell3d_triangulated_bodies_close_and_keep_their_volume) {
     CHECK(sa > 0.0 && sa < circle && sa > 0.998 * circle);
 }
 
+TEST(cutcell3d_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
+    // The 3-D wall on a window of the mesh round the body (the adaptive mesh's finest level uses one) against the wall on the whole mesh: a
+    // sphere (the window inside the mesh) and a cylinder extruded along periodic z (the window spans z). The same cut cells, fractions, walls,
+    // centroids and merge roots bit for bit, the same band, small cells and links, and the same redistributed states
+    const EOS eos = EOS::ideal(1.4);
+    const RiemannSolver rs(eos, RiemannType::HLLC, 0.2);
+    for (const bool sphere : {true, false}) {
+        const double cx = 1.03, cy = 0.97, cz = 1.01, r = 0.37;
+        const Mesh m = sphere ? generate_cartesian_mesh_3d(2.0, 2.0, 2.0, 40, 40, 40) : generate_cartesian_mesh_3d(2.0, 2.0, 0.4, 40, 40, 8);
+        CutGeometry3 g, gw;
+        Mesh w;
+        if (sphere) {
+            const TriMesh tm = sphere_tri_mesh(cx, cy, cz, r, 0.25 * m.dx);
+            const double lo[3] = {cx - r, cy - r, cz - r}, hi[3] = {cx + r, cy + r, cz + r};
+            std::array<int, 6> win{};
+            w = cut_window3(m, lo, hi, false, win);
+            g = build_cut_geometry3(m, tm);
+            gw = build_cut_geometry3(m, tm, &win);
+        } else {
+            const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
+            const Polygon2D poly = circle_polygon(cx, cy, r);
+            int i0 = 0, j0 = 0;
+            const Mesh lw = cut_window(layer, poly, i0, j0);
+            const double lo[3] = {cx - r, cy - r, m.z0}, hi[3] = {cx + r, cy + r, m.z0 + m.Lz};
+            std::array<int, 6> win{};
+            w = cut_window3(m, lo, hi, true, win);
+            CHECK(win[0] == i0 && win[1] == j0 && w.nx == lw.nx && w.ny == lw.ny && win[2] == 0 && w.nz == m.nz);
+            g = extrude_cut_geometry(m, build_cut_geometry(layer, poly));
+            gw = extrude_cut_geometry(w, build_cut_geometry(lw, poly, i0, j0));
+        }
+        CHECK(w.nx < m.nx && w.ny < m.ny && (sphere ? w.nz < m.nz : w.nz == m.nz));
+        const auto global = [&](int c) {
+            return m.cell(gw.i0 + c % w.nx, gw.j0 + (c / w.nx) % w.ny, gw.k0 + c / (w.nx * w.ny));
+        };
+        bool same = gw.cut.size() == g.cut.size();
+        for (size_t k = 0; same && k < g.cut.size(); ++k)
+            same = global(gw.cut[k]) == g.cut[k] && global(gw.root[k]) == g.root[k] && gw.alpha[k] == g.alpha[k] && gw.beta[k] == g.beta[k] &&
+                   gw.wall_vec[k] == g.wall_vec[k] && gw.wall_mid[k] == g.wall_mid[k] && gw.centroid[k] == g.centroid[k] && gw.moment[k] == g.moment[k];
+        CHECK(same);
+        // the walls
+        const ImmersedBoundary body(m, sphere ? "Sphere" : "Cylinder", r, cx, cy, 1.0, 1.0, cz);
+        CutWall3::Options o;
+        o.sphere = sphere;
+        o.radius = r;
+        o.cx = cx;
+        o.cy = cy;
+        o.domain[0] = m.nx;
+        o.domain[1] = m.ny;
+        o.domain[2] = m.nz;
+        o.zper = !sphere;
+        CutWall3 whole(m, g, body, eos, rs, o), win(w, gw, body, eos, rs, o);
+        CHECK(whole.num_band() == win.num_band() && whole.num_small() == win.num_small() && whole.link_groups().size() == win.link_groups().size() &&
+              whole.zone().size() == win.zone().size());
+        // a jittered state on both zones (by the cell of the mesh), then a stage's redistribution
+        const auto state_of = [&](int gc) {
+            const int i = gc % m.nx, j = (gc / m.nx) % m.ny;
+            State u = test_state(eos, 3.0 * m.xc(i), 3.0 * m.yc(j));
+            for (int q = 0; q < 4; ++q) u[q] *= 1.0 + 0.1 * std::sin(1.7 * gc + q);
+            return u;
+        };
+        for (size_t t = 0; t < whole.zone().size(); ++t) whole.states()[t] = state_of(whole.zone()[t]);
+        for (size_t t = 0; t < win.zone().size(); ++t) win.states()[t] = state_of(global(win.zone()[t]));
+        whole.post_stage();
+        win.post_stage();
+        double worst = 0.0;
+        for (size_t t = 0; t < win.zone().size(); ++t) {
+            const State& a = win.states()[t];
+            const State& b = whole.states()[static_cast<size_t>(whole.slot(global(win.zone()[t])))];
+            for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(a[q] - b[q]));
+        }
+        std::printf("    %s: window %d x %d x %d of %d x %d x %d, %zu cut cells, %zu small, redistributed states differ by %.1e\n",
+                    sphere ? "sphere" : "extruded cylinder", w.nx, w.ny, w.nz, m.nx, m.ny, m.nz, win.num_cut(), win.num_small(), worst);
+        CHECK(worst == 0.0);
+    }
+}
+
 TEST(cutcell3d_cut_cells_match_a_sampling) {
     // fluid fraction, centroid and second moments of the sphere's cut cells against a sampling of each cell (24^3 points, the exact sphere:
     // the facets differ from it by far less than the sampling error)
