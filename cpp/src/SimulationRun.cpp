@@ -648,6 +648,7 @@ void Simulation::solve_amr() {
         }
         Rl.swap(Rown);
     };
+    const bool cut = eng.cut_wall();   // the cut-cell wall: fluid-fraction weighted inventory, the wall's own loads
     const auto row = [&](int st, bool write_monitor, bool write_force, bool force_final) {
         scheme->stage_time = t;
         eng.stage_time = t;
@@ -657,17 +658,22 @@ void Simulation::solve_amr() {
             for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) {
                 const State& u = cm.U[static_cast<size_t>(c)];
                 const double a = cm.volume(c);   // (the area in 2-D)
-                sums[0] += u[0] * a;
-                sums[1] += 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] * a;
-                sums[2] += u[3] * a;
                 sums[3] += a;
+                // the cut-cell wall: the inventory it conserves, each leaf weighted by its fluid fraction (the body's leaves count zero)
+                const double af = cut ? a * eng.fluid_fraction(cm, c) : a;
+                if (cut && af == 0.0) continue;
+                sums[0] += u[0] * af;
+                sums[1] += 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] * af;
+                sums[2] += u[3] * af;
             }
         std::array<double, 3> loads{};
         ResSums rs{};
         {
             Field Rl;
             residual_of_state(Rl);
-            if (p.use_ibm) {
+            if (cut) {
+                loads = eng.cut_loads();   // the wall pressures (and shear) of this residual, summed over the wall (every rank: the whole wall)
+            } else if (p.use_ibm) {
                 loads = cell_loads(cm, Rl);
                 if (cell_par)
                     for (double& v : loads) v = cell_par->reduce_sum(v);
@@ -697,6 +703,7 @@ void Simulation::solve_amr() {
                         deterministic[1] += c[1];
                         deterministic[2] += c[2];
                     }
+                    if (cut) deterministic = eng.cut_loads();
                     post->write_forces(st, t, deterministic, mesh, force_final);
                 }
             }
@@ -866,8 +873,8 @@ void Simulation::solve_amr() {
                 throw std::runtime_error("the moving body travelled more than one finest cell in a step (lower the CFL number)");
         }
         if (p.use_ibm) {
-            if (!eng.ghost_ready())
-                throw std::runtime_error("The ghost-cell wall of the immersed body is no longer set up: the cells around the body are "
+            if (!eng.ghost_ready() || (eng.cut_wall() && !eng.cut_ready()))
+                throw std::runtime_error("The wall of the immersed body is no longer set up: the cells around the body are "
                                          "not all at the finest level after a remesh");
             eng.solid_reset(cm, cm.U);
             if (cell_par) cell_par->exchange_solid();

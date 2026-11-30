@@ -430,6 +430,112 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     }
 }
 
+namespace {
+// An adaptive run of `name` with the cut-cell wall, its first mesh made (the body band at the finest level), the engine ready.
+void amr_cut_setup(Simulation& s, const char* name, std::initializer_list<std::pair<const char*, const char*>> kv) {
+    s.setup(params_for(name, kv), false);
+    s.initialize_field();
+    CHECK(s.cell_engine->cut_ready());
+}
+}  // namespace
+
+TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
+    // The adaptive mesh at level 0 is the uniform mesh: on a smooth state its residual with the cut-cell wall (the wall's faces, the band
+    // cells' residuals, the sliver links, viscous terms) equals the uniform solver's to roundoff (the adaptive engine's body forcing rounds
+    // the state through the primitive variables), and so do the loads. Slip cylinder, airfoil with slivers, no-slip cylinder.
+    struct Case {
+        const char* name;
+        const char* nx;
+        const char* ny;
+        const char* viscous;
+    };
+    for (const Case& k : {Case{"IBM Flow over Cylinder", "200", "100", "false"}, Case{"IBM Airfoil", "384", "192", "false"},
+                          Case{"IBM Flow over Cylinder", "200", "100", "true"}}) {
+        Simulation u, a;
+        u.setup(params_for(k.name, {{"ibm_wall", "cut"}, {"nx", k.nx}, {"ny", k.ny}, {"use_mpi", "false"}, {"use_viscous", k.viscous}}), false);
+        amr_cut_setup(a, k.name, {{"ibm_wall", "cut"}, {"nx", k.nx}, {"ny", k.ny}, {"use_mpi", "false"}, {"use_viscous", k.viscous},
+                                  {"use_amr", "true"}, {"amr_max_level", "0"}});
+        const Mesh& m = u.mesh;
+        Field U(static_cast<size_t>(m.num_cells())), Ru, Ra;
+        for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(u.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+        CellMesh& cm = *a.cells;
+        for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l]))];
+        u.residual(U, Ru);
+        a.cell_engine->residual(cm, cm.U, Ra);
+        double big = 0.0, diff = 0.0;
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            const int c = m.cell(cm.ci[l], cm.cj[l]);
+            if (u.cut_->alpha[c] == 0.0) continue;   // the body's cells (reset, no balance)
+            for (int q = 0; q < 4; ++q) {
+                big = std::max(big, std::abs(Ru[c][q]));
+                diff = std::max(diff, std::abs(Ru[c][q] - Ra[l][q]));
+            }
+        }
+        const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();
+        const double dl = std::max({std::abs(lu[0] - la[0]), std::abs(lu[1] - la[1]), std::abs(lu[2] - la[2])}) / (std::abs(lu[0]) + std::abs(lu[1]) + 1e-300);
+        std::printf("    %s%s: residual difference %.2e of max |R| %.2e; loads %.2e relative\n", k.name, std::string(k.viscous) == "true" ? " (no-slip)" : "",
+                    diff / big, big, dl);
+        CHECK(diff < 1e-10 * big);
+        CHECK(dl < 1e-10);
+    }
+}
+
+TEST(cellcut_wall_keeps_a_gas_at_rest_across_level_jumps) {
+    // A gas at rest round the cut-cell wall on an adaptive mesh in a closed box (the body band at the finest level, coarser leaves away
+    // from it): every residual vanishes to roundoff, slip and no-slip
+    for (const char* visc : {"false", "true"}) {
+        const char* w = std::string(visc) == "true" ? "no_slip" : "wall";
+        Simulation a;
+        amr_cut_setup(a, "IBM Flow over Cylinder",
+                      {{"ibm_wall", "cut"}, {"nx", "50"}, {"ny", "25"}, {"use_mpi", "false"}, {"use_viscous", visc}, {"use_amr", "true"}, {"amr_max_level", "2"},
+                       {"bc_xmin", w}, {"bc_xmax", w}, {"bc_ymin", w}, {"bc_ymax", w}});
+        CellMesh& cm = *a.cells;
+        const State rest = a.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0});
+        for (State& s : cm.U) s = rest;
+        Field R;
+        a.cell_engine->residual(cm, cm.U, R);
+        double worst = 0.0;
+        int levels[3] = {0, 0, 0};
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            ++levels[cm.level[l]];
+            if (a.cell_engine->fluid_fraction(cm, l) == 0.0) continue;
+            for (int q = 0; q < 4; ++q) worst = std::max(worst, std::abs(R[l][q]));
+        }
+        std::printf("    %s: %d / %d / %d leaves at levels 0 / 1 / 2, worst residual at rest %.2e\n", std::string(visc) == "true" ? "no-slip" : "slip",
+                    levels[0], levels[1], levels[2], worst);
+        CHECK(levels[0] > 0 && levels[2] > 0);
+        CHECK(worst < 1e-9);
+    }
+}
+
+TEST(cellcut_closed_box_residual_conserves_mass_and_energy) {
+    // A closed box on an adaptive mesh with the cut-cell wall: for any state the residuals of mass and energy weighted by the fluid volumes
+    // of the leaves sum to zero (every face flux enters two cells, the static wall carries neither), slip and no-slip
+    for (const char* visc : {"false", "true"}) {
+        Simulation a;
+        amr_cut_setup(a, "IBM Flow over Cylinder",
+                      {{"ibm_wall", "cut"}, {"nx", "50"}, {"ny", "25"}, {"use_mpi", "false"}, {"use_viscous", visc}, {"use_amr", "true"}, {"amr_max_level", "2"},
+                       {"bc_xmin", std::string(visc) == "true" ? "no_slip" : "wall"}, {"bc_xmax", std::string(visc) == "true" ? "no_slip" : "wall"},
+                       {"bc_ymin", std::string(visc) == "true" ? "no_slip" : "wall"}, {"bc_ymax", std::string(visc) == "true" ? "no_slip" : "wall"}});
+        CellMesh& cm = *a.cells;
+        for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = test_state(a.fluid, 3.0 * cm.xc(l), 3.0 * cm.yc(l));
+        Field R;
+        a.cell_engine->residual(cm, cm.U, R);
+        double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            const double v = cm.volume(l) * a.cell_engine->fluid_fraction(cm, l);
+            sm += v * R[l][0];
+            se += v * R[l][3];
+            am += std::abs(v * R[l][0]);
+            ae += std::abs(v * R[l][3]);
+        }
+        std::printf("    %s: sum of the fluid-volume weighted residuals: mass %.2e, energy %.2e (of the sums of their magnitudes)\n",
+                    std::string(visc) == "true" ? "no-slip" : "slip", std::abs(sm) / am, std::abs(se) / ae);
+        CHECK(std::abs(sm) < 1e-13 * am);
+        CHECK(std::abs(se) < 1e-13 * ae);
+    }
+}
+
 TEST(cutcell_viscous_wall_conserves_mass_and_energy) {
     // ibm_wall = cut, use_viscous, in a closed no-slip box: whatever the state, the residuals of mass and energy weighted by the fluid
     // volumes sum to zero (each face flux enters two cells with opposite signs; the static adiabatic wall carries neither), also where

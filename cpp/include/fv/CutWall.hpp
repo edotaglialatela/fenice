@@ -49,6 +49,11 @@ public:
     Field& states() { return Ug_; }
     // The cells a host must hold the residual of for link_residuals (the members of the link groups), and the groups (master first).
     const std::vector<std::vector<int>>& link_groups() const { return link_groups_; }
+    // The band: the cut cells and their fluid neighbours (window cells, ascending), whose faces the band fits give and whose residuals the
+    // wall sets (fluxes: the cut cells; viscous: all of them).
+    std::vector<int> band_cells() const;
+    // True for a cut cell (fluid with a wall in it).
+    bool is_cut(int c) const { return g_->cut_index(c) >= 0; }
     // The cells post_stage changes besides the slivers: the redistribution's (ascending order of first use).
     const std::vector<int>& touched() const { return srd_touched_; }
 

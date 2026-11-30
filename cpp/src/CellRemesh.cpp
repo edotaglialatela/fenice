@@ -599,7 +599,13 @@ void CellAdaptor::build_band() {
         }
     }
     const ImmersedBoundary ib = body_(generate_cartesian_mesh(mesh_.Lx, mesh_.Ly, NX, NY, mesh_.x0, mesh_.y0));
-    const std::vector<char>& mk = ib.mask();
+    // the cut-cell wall: its cut cells too (a part of the body thinner than a cell has cut cells with no solid centre near them)
+    std::vector<char> with_cut;
+    if (engine_.cut_wall()) {
+        with_cut = ib.mask();
+        for (const int c : engine_.cut_fine_cells(mesh_)) with_cut[static_cast<size_t>(c)] = 1;
+    }
+    const std::vector<char>& mk = engine_.cut_wall() ? with_cut : ib.mask();
     band_i0_ = band_j0_ = 0;
     band_w_ = NX;
     band_h_ = NY;

@@ -108,6 +108,7 @@ double TimeScheme::first_stage(const Field& U, const ResidualFn& res) {
 double TimeScheme::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
     const double s = res(U, R1_);
     axpy(U, U, dt, R1_);
+    if (post_stage) post_stage(U);
     return s;
 }
 
@@ -147,6 +148,7 @@ double ExplicitEuler::advance_fixed_dt(Field& U, const ResidualFn& res, double d
         return s;
     }
     axpy(U, U, dt, R1_);
+    if (post_stage) post_stage(U);   // (as step(): the stage's new state, e.g. the cut-cell wall's small cells redistributed)
     return s;
 }
 
@@ -205,6 +207,7 @@ double SSPRK2::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
         res(U, R1_);
         axpy(tmp_, U, dt, R1_);
     });
+    if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
     res(tmp_, R2_);
     if (guard_) {
         stage_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_);
@@ -213,6 +216,12 @@ double SSPRK2::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
             stage_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_);
         });
         U.swap(g_);
+        return s;
+    }
+    if (post_stage) {
+        axpy(g_, tmp_, dt, R2_);
+        post_stage(g_);
+        euler_combine(U, U, 0.5, g_, 0.5);
         return s;
     }
     ssp_combine(U, tmp_, dt, R2_);
@@ -291,6 +300,7 @@ double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
         res(U, R1_);
         axpy(tmp_, U, dt, R1_);
     });
+    if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
     res(tmp_, R2_);
     if (guard_) {
         stage_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_);
@@ -299,6 +309,10 @@ double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
             stage_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_);
         });
         tmp_.swap(g_);
+    } else if (post_stage) {
+        axpy(g_, tmp_, dt, R2_);
+        post_stage(g_);
+        euler_combine(tmp_, U, 0.75, g_, 0.25);
     } else {
         ssp3_combine(tmp_, U, 0.75, tmp_, 0.25, dt, R2_);
     }
@@ -310,6 +324,12 @@ double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
             stage_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
         });
         U.swap(g_);
+        return s;
+    }
+    if (post_stage) {
+        axpy(g_, tmp_, dt, R3_);
+        post_stage(g_);
+        euler_combine(U, U, 1.0 / 3.0, g_, 2.0 / 3.0);
         return s;
     }
     ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);

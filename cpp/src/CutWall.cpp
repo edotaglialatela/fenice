@@ -1153,6 +1153,13 @@ CutWall2::CutWall2(const Mesh& wm, std::shared_ptr<const CutGeometry> g, const I
     zone_setup();
 }
 
+std::vector<int> CutWall2::band_cells() const {
+    std::vector<int> out;
+    out.reserve(band_.size());
+    for (const BandCell& b : band_) out.push_back(b.cell);
+    return out;
+}
+
 size_t CutWall2::num_linked() const {
     return static_cast<size_t>(std::count_if(link_.begin(), link_.end(), [](int v) { return v >= 0; }));
 }

@@ -245,7 +245,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             pf1 = &gf1;
                         }
                     }
-                    if (pf0 == &W_[fr[0]] && pf1 == &W_[fr[1]] && p0 == &W_[s[0]] && p3 == &W_[s[3]]) {
+                    if (pf0 == &W_[fr[0]] && pf1 == &W_[fr[1]] && p0 == &W_[s[0]] && p3 == &W_[s[3]] && !collect) {
                         const int cells[6] = {fr[0], s[0], s[1], s[2], s[3], fr[1]};
                         for (int k = 0; k < 6; ++k) wst6[6 * nw6 + k] = cells[k];
                         wax6[nw6] = face.axis;
@@ -292,7 +292,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             wr[q] = weno3 ? muscl_->weno3_value(c3, c2, c1) : c2 - 0.5 * apply_limiter(lim, c3 - c2, c2 - c1);
                         }
                     }
-                } else if (weno3 && !wall) {   // WENO3-Z on four leaves: the vector kernel
+                } else if (weno3 && !wall && !collect) {   // WENO3-Z on four leaves: the vector kernel
                     for (int k = 0; k < 4; ++k) wst4[4 * nw4 + k] = s[k];
                     wax4[nw4] = face.axis;
                     wface4[nw4] = f;
@@ -1063,6 +1063,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
         for (int q = 0; q < kNVar; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
         if (visc)
             for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;
+        if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
         if (predicted) {
             if (has_src)
                 for (int q = 0; q < kNVar; ++q) r[q] = r[q] + hsrc_[static_cast<size_t>(c)][q];
@@ -1100,7 +1101,9 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         viscous_fluxes(m, all_faces_);
         s = std::max(s, viscous_speed(m, 0, N));
     }
+    if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
+    if (cut_ready_) cut_links(R, 0, N);
     return s;
 }
 
@@ -1130,11 +1133,13 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
         viscous_fluxes(m, lface_[static_cast<size_t>(l)]);
         s = std::max(s, viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
     }
+    if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
     return s;
 }
 
 void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field& Rl, bool predicted) {
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, predicted);
+    if (cut_ready_ && l == m.max_level) cut_links(Rl, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]);
 }
 
 void CellFluxEngine::clear_registers(const CellMesh& /*m*/, int l) {

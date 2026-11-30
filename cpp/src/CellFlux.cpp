@@ -279,6 +279,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
                                                                    : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), 0.0));
         forced_.resize(static_cast<size_t>(nleaf_));
     } else if (has_body()) {
+        cut_setup(m);   // the cut-cell wall: its geometry (once)
         level_mask_.resize(static_cast<size_t>(m.max_level) + 1);
         solid_.assign(static_cast<size_t>(nleaf_), 0);
         for (int l = 0; l <= m.max_level; ++l) {
@@ -287,6 +288,8 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
                 const ImmersedBoundary ib =
                     phys_.ibm_factory(generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(l), m.ny_at(l), m.x0, m.y0));
                 level_mask_[static_cast<size_t>(l)] = ib.mask();
+                // the cut-cell wall: the finest level's cells with no fluid (a cut cell is fluid whatever its centre)
+                if (cut_wall_ && l == m.max_level) cut_mask(level_mask_[static_cast<size_t>(l)], m.nx_at(l));
                 ibm_rho_ref_ = ib.rho_ref();
                 ibm_p_ref_ = ib.p_ref();
             }
@@ -307,6 +310,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         rebuild_lists(m, nullptr);
     }
     map_ghost_cells(m, whole);
+    map_cut_cells(m);
 
     // steady sources at the leaf centres (a leaf kept by the adapt keeps its value)
     if (inc && phys_.source && !phys_.source_unsteady && src_.size() == static_cast<size_t>(old_n)) {
@@ -1099,7 +1103,13 @@ std::vector<int> CellFluxEngine::ghost_referenced_cells(const CellMesh& m) {
             ghost_ib_ = ib;
         } else {
             ghost_ib_ = std::make_shared<ImmersedBoundary>(phys_.ibm_factory(fine));
-            ghost_ib_->enable_ghost_cells(fine, phys_.ibm_slip, phys_.ibm_curvature);
+            if (cut_wall()) {   // the cut-cell wall: the ghost cells are the cells with no fluid, filled with the curved-wall rule
+                cut_setup(m);
+                std::vector<char> mk = ghost_ib_->mask();
+                cut_mask(mk, m.nx_at(M));
+                ghost_ib_->set_mask(mk);
+            }
+            ghost_ib_->enable_ghost_cells(fine, phys_.ibm_slip, phys_.ibm_curvature || cut_wall());
         }
     }
     const auto& cells = ghost_ib_->referenced_cells();

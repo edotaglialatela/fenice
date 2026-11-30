@@ -264,11 +264,11 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         }
         if (ibm->solid_count() == 0)
             std::printf("[WARNING] The IBM body covers no cell: check its size and position\n");
-        if (p.ibm_cut()) {
+        if (p.ibm_cut() && parse_time_scheme(p.time_scheme) == TimeSchemeType::MusclHancock)
+            throw std::invalid_argument("ibm_wall = cut is not available with MUSCL-Hancock (for now): time_scheme = SSP Runge-Kutta 2");
+        if (p.ibm_cut() && !p.use_amr) {   // (on the adaptive mesh the engine holds the wall: CellPhysics::ibm_cut)
             // the conservative wall: the cells the wall crosses keep their fluid part; only the cells with no fluid in them are solid,
             // so the ghost fill (the values the reconstruction stencils read inside the body) and the solid reset never touch them
-            if (parse_time_scheme(p.time_scheme) == TimeSchemeType::MusclHancock)
-                throw std::invalid_argument("ibm_wall = cut is not available with MUSCL-Hancock (for now): time_scheme = SSP Runge-Kutta 2");
             if (mesh.is3d()) {   // the 3-D wall (SimulationCut3.cpp): its own tables, the same operations
                 cut3_setup(verbose);
                 scheme->post_stage = [this](Field& Us) { cut3_post_stage(Us); };
@@ -473,6 +473,11 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cell_physics.ibm_factory = ibm_factory;
             cell_physics.ibm_curvature = p.ibm_curvature;
             cell_physics.ibm_slip = !p.use_viscous;
+            cell_physics.ibm_cut = p.ibm_cut();
+            cell_physics.cut_options.viscous = p.use_viscous;
+            cell_physics.cut_options.shock_blend = p.shock_blend;
+            cell_physics.cut_options.cx = p.ibm_cx;
+            cell_physics.cut_options.cy = p.ibm_cy;
             if (amr_body_)
                 cell_physics.ibm_velocity = [st = amr_body_](double x, double y, double z, double& bu, double& bv, double& bw) {
                     bu = st->geo.u - st->geo.omega * (y - (st->py + st->geo.y));
@@ -518,9 +523,12 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             const int M = p.amr_max_level;
             const Mesh fine = generate_cartesian_mesh(p.Lx, p.Ly, p.nx << M, p.ny << M, mesh.x0, mesh.y0);
             ImmersedBoundary ib = ibm_factory(fine);
-            ib.enable_ghost_cells(fine, !p.use_viscous, p.ibm_curvature);
-            const int margin = std::max(2, ib.ghost_reach());
-            if (verbose) std::printf("[AMR] Ghost-cell wall: finest-level band of %d cells around the body\n", margin);
+            ib.enable_ghost_cells(fine, !p.use_viscous, p.ibm_curvature || p.ibm_cut());
+            // the cut-cell wall reads up to three cells from a cut cell, and the faces of its band cells read three more (WENO5-Z): a band of
+            // at least six cells round the cut cells keeps all of them at the finest level (a fixed width)
+            const int margin = std::max(p.ibm_cut() ? 6 : 2, ib.ghost_reach());
+            if (verbose)
+                std::printf("[AMR] %s wall: finest-level band of %d cells around the body\n", p.ibm_cut() ? "Cut-cell" : "Ghost-cell", margin);
             if (ib.ghost_fallback_count() > 0)
                 std::printf("[WARNING] %d ghost cells have no fluid around their image point (a part of the body thinner than the "
                             "stencil): they take the nearest fluid cell, first order there\n", ib.ghost_fallback_count());
@@ -568,6 +576,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                     }
                 MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
             };
+            if (p.ibm_cut()) throw std::invalid_argument("ibm_wall = cut runs on one MPI rank on the adaptive mesh (for now)");
             cell_par = std::make_unique<CellParallel>(*cells, *cell_engine, cell_comm);
         }
 #endif
@@ -628,7 +637,10 @@ static void require_ghost_wall(const CellFluxEngine& engine) {
     if (!engine.ghost_ready())
         throw std::runtime_error("The ghost-cell wall of the immersed body could not be set up on the adaptive mesh: the cells around "
                                  "the body are not all at the finest level, or that level has more than 2^31 cells");
-    std::printf("[IBM] Ghost-cell wall active on the finest-level band\n");
+    if (engine.cut_wall() && !engine.cut_ready())
+        throw std::runtime_error("The cut-cell wall of the immersed body could not be set up on the adaptive mesh: the cells it reads are "
+                                 "not all at the finest level");
+    std::printf(engine.cut_wall() ? "[IBM] Cut-cell wall active on the finest-level band\n" : "[IBM] Ghost-cell wall active on the finest-level band\n");
 }
 
 static void mem_trace(const char* where) {
@@ -708,6 +720,7 @@ void Simulation::initialize_field() {
         cell_adaptor->init_adapt([this](CellMesh& m) { fill_cells(m); });
         if (p.use_ibm) require_ghost_wall(*cell_engine);
         if (p.use_ibm) cell_engine->solid_reset(*cells, cells->U);
+        if (cell_engine->cut_ready()) cell_engine->cut_link_states(*cells, cells->U);   // a linked sliver starts from its control volume's average
         mem_trace("init_adapt done");
     }
     if (cell_par && !distributed_init && !share_resumed_) {
