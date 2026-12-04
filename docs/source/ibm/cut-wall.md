@@ -207,7 +207,7 @@ mesh's states to roundoff.
 | adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $6.7\times10^{-5}$, $2.0\times10^{-5}$; slip $4.2\times10^{-4}$, $6.1\times10^{-4}$ | — |
 | adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8333 (the uniform mesh 1.8335) | — |
 | adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
-| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | frequency within 0.01 %; amplitude +0.14, +2.7, +12.9 %; sinking +0.54 %, rising +2.5 %; spin-down: heavy disk within 0.007 of $\omega_0$, the neutral one 0.023, the light one diverges | — |
+| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | at the coarse step: frequency within 0.01 %, amplitude +0.14, +2.7, +12.9 % (both shaped by the lagged coupling, see below; at mass ratio 0.3 with `dt_max` at the uniform mesh's step: frequency +0.70 %, amplitude −2.0 %, the uniform mesh +0.80 %, −1.1 %); sinking +0.54 %, rising +2.5 %; spin-down: heavy disk within 0.007 of $\omega_0$, the neutral one 0.023, the light one diverges | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
