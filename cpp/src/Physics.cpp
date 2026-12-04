@@ -1144,9 +1144,10 @@ double ImmersedBoundary::wall_curvature(double wx, double wy, double nx, double 
 bool ImmersedBoundary::is_solid(const Mesh& m, int i, int j, int k) const {
     if (!sparse_) return mask_[static_cast<size_t>(m.cell(i, j, k))] != 0;
     if (!fresh_solid_.empty() && fresh_solid_.count(m.cell(i, j, k))) return true;
-    if (sbox_on_ && k == 0) {
-        const int a = i - sb_i0_, b = j - sb_j0_;
-        if (a >= 0 && a < sb_w_ && b >= 0 && b < sb_h_) return sbox_[static_cast<size_t>(b) * sb_w_ + a] != 0;
+    if (sbox_on_) {
+        const int a = i - sb_i0_, b = j - sb_j0_, e = k - sb_k0_;
+        if (a >= 0 && a < sb_w_ && b >= 0 && b < sb_h_ && e >= 0 && e < sb_d_)
+            return sbox_[(static_cast<size_t>(e) * sb_h_ + b) * sb_w_ + a] != 0;
     }
     return solid_at(m.xc(i), m.yc(j), m.zc(k));
 }
@@ -1411,6 +1412,8 @@ void ImmersedBoundary::enable_ghost_cells_sparse(const Mesh& fine, bool slip, bo
         sb_j0_ = std::max(0, lo_j - 10);
         sb_w_ = std::min(fine.nx - 1, hi_i + 10) - sb_i0_ + 1;
         sb_h_ = std::min(fine.ny - 1, hi_j + 10) - sb_j0_ + 1;
+        sb_k0_ = 0;
+        sb_d_ = 1;
         sbox_.assign(static_cast<size_t>(sb_w_) * sb_h_, 0);
         for (int j = 0; j < sb_h_; ++j)
             for (int i = 0; i < sb_w_; ++i)
@@ -1431,9 +1434,30 @@ void ImmersedBoundary::enable_ghost_cells_sparse_box(const Mesh& fine, bool slip
     sb_j0_ = j0;
     sb_w_ = w;
     sb_h_ = h;
+    sb_k0_ = 0;
+    sb_d_ = 1;
     sbox_ = solid;
     sbox_on_ = true;
     build_ghosts(fine, slip, curvature, &candidates);
+}
+
+void ImmersedBoundary::enable_ghost_cells_sparse_box3(const Mesh& fine, bool slip, const std::vector<int>& candidates, const std::array<int, 6>& box,
+                                                      const std::vector<char>& solid) {
+    if (shape_ != Shape::Ball || !fine.is3d()) throw std::invalid_argument("ImmersedBoundary: a 3-D solidity box needs a sphere on a 3-D mesh");
+    if (static_cast<long long>(fine.nx) * fine.ny * fine.nz > 2147483647LL)
+        throw std::invalid_argument("ibm_method = ghost: the finest level of the adaptive mesh has more than 2^31 cells");
+    if (solid.size() != static_cast<size_t>(box[3]) * static_cast<size_t>(box[4]) * static_cast<size_t>(box[5]))
+        throw std::invalid_argument("enable_ghost_cells_sparse_box3: the box's solidity has the wrong size");
+    sparse_ = true;
+    sb_i0_ = box[0];
+    sb_j0_ = box[1];
+    sb_k0_ = box[2];
+    sb_w_ = box[3];
+    sb_h_ = box[4];
+    sb_d_ = box[5];
+    sbox_ = solid;
+    sbox_on_ = true;
+    build_ghosts(fine, slip, false, &candidates);
 }
 
 void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, const std::vector<int>* candidates) {

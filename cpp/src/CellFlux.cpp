@@ -258,7 +258,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
     // immersed body: mask of every leaf from the uniform mask of its level (a leaf kept by the adapt keeps its value)
     std::vector<char> old_solid;
     old_solid.swap(solid_);
-    if (has_body() && m.dim == 3) {
+    if (has_body() && m.dim == 3 && !cut_moving()) {
         // per-leaf classification by the centre test of the body's geometry (the uniform mask is that test at the cell centres)
         moving_geometry(m);
         cut_setup(m);   // the cut-cell wall: its geometry (once)
@@ -1150,19 +1150,22 @@ void CellFluxEngine::map_ghost_cells(const CellMesh& m, const CellMesh* whole) {
     ghost_incomplete_.clear();
     ghost_leaf_mask_.assign(static_cast<size_t>(nleaf_), 0);
     if (!has_body()) return;
-    if (m.dim == 3) {
+    if (m.dim == 3 && !cut_moving()) {   // (a moving cut-cell wall on the octree: the table of its window, as in 2-D)
         map_ghost_cells_3d(m, whole);
         return;
     }
-    const int M = m.max_level, NX = m.nx_at(M);
+    const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M);
+    const auto find_fine = [&](const CellMesh& mm, int fc) {
+        return mm.dim == 3 ? mm.find(M, fc % NX, (fc / NX) % NY, fc / (NX * NY)) : mm.find(M, fc % NX, fc / NX);
+    };
     ghost_referenced_cells(m);
     // whether the wall is active is a fact of the whole mesh (given, or looked up in `whole`); a rank keeps the cells whose leaf it has
     const bool known = ghost_whole_ready_ >= 0;
     if (known && ghost_whole_ready_ == 0) return;   // not (yet) all finest-level leaves: the wall is not ready
     const CellMesh& all = whole ? *whole : m;
     for (const int fc : ghost_ib_->referenced_cells()) {
-        if (!known && all.find(M, fc % NX, fc / NX) < 0) return;   // not (yet) a finest-level leaf: the wall is not ready
-        const int leaf = m.find(M, fc % NX, fc / NX);
+        if (!known && find_fine(all, fc) < 0) return;   // not (yet) a finest-level leaf: the wall is not ready
+        const int leaf = find_fine(m, fc);
         if (leaf >= 0) fine_leaf_[fc] = leaf;
     }
     for (const int g : ghost_ib_->ghost_cell_list()) {

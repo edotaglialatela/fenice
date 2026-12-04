@@ -14,14 +14,17 @@ void CellFluxEngine::cut3_setup(const CellMesh& m) {
     if (static_cast<long long>(NX) * NY * NZ > 2147483647LL)
         throw std::invalid_argument("ibm_wall = cut: the finest level has more than 2^31 cells (not available yet)");
     const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);
-    CutWall3::Options o = phys_.cut_options3;
-    o.domain[0] = NX;
-    o.domain[1] = NY;
-    o.domain[2] = NZ;
+    const CutWall3::Options o = cut3_wall_options(m);
     std::array<int, 6> win{};
     Mesh w;
     CutGeometry3 g;
-    if (o.sphere) {   // a triangulated surface clipped to the cells (edges at most a quarter of a finest cell), as on the uniform mesh
+    if (cut_moving()) {   // a moving sphere: the window of its pose with the slack, the centre where the uniform solver's move puts it
+        const ImmersedBoundary::BodyPose& po = cut_body_->built_pose();
+        const CutWall3::Options& b = phys_.cut_options3;
+        const double c[3] = {b.cx + po.x, b.cy + po.y, phys_.cut_cz + po.z};
+        w = cut3_move_window(m, c, win);
+        g = build_cut_geometry3(fine, sphere_tri_mesh(c[0], c[1], c[2], o.radius, 0.25 * std::min({fine.dx, fine.dy, fine.dz})), &win);
+    } else if (o.sphere) {   // a triangulated surface clipped to the cells (edges at most a quarter of a finest cell), as on the uniform mesh
         const double c[3] = {o.cx, o.cy, phys_.cut_cz}, r = o.radius;
         const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
         w = cut_window3(fine, lo, hi, false, win);
@@ -38,6 +41,273 @@ void CellFluxEngine::cut3_setup(const CellMesh& m) {
         g = extrude_cut_geometry(w, build_cut_geometry(lw, poly, i0, j0));
     }
     cut_wall3_ = std::make_shared<CutWall3>(w, std::move(g), *cut_body_, eos_, riemann_, o);
+}
+
+CutWall3::Options CellFluxEngine::cut3_wall_options(const CellMesh& m) const {
+    CutWall3::Options o = phys_.cut_options3;
+    const int M = m.max_level;
+    o.domain[0] = m.nx_at(M);
+    o.domain[1] = m.ny_at(M);
+    o.domain[2] = m.nz_at(M);
+    if (cut_moving()) {   // a moving sphere: its loads about its centre where it is now, the wall's velocity from the pose (as the uniform solver's)
+        const ImmersedBoundary::BodyPose& po = cut_body_->built_pose();
+        o.moving = true;
+        o.cx += po.x;
+        o.cy += po.y;
+        o.cz = phys_.cut_cz;
+        o.cz += po.z;
+    }
+    return o;
+}
+
+Mesh CellFluxEngine::cut3_move_window(const CellMesh& m, const double* c, std::array<int, 6>& win) const {
+    const int M = m.max_level;
+    const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, m.nx_at(M), m.ny_at(M), m.nz_at(M), m.x0, m.y0, m.z0);
+    const double r = phys_.cut_options3.radius;
+    const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
+    Mesh w = cut_window3(fine, lo, hi, false, win);
+    // kCutMoveSlack cells more on every side (inside the mesh; along z the whole axis once it reaches a side, cut_window3's rule): the wall's
+    // geometry does not depend on its window, so the window is taken again only when the body has moved on that far
+    const int n[3] = {fine.nx, fine.ny, fine.nz};
+    for (int d = 0; d < 3; ++d) {
+        int a = std::max(0, win[static_cast<size_t>(d)] - kCutMoveSlack);
+        int b = std::min(n[d] - 1, win[static_cast<size_t>(d)] + win[static_cast<size_t>(d + 3)] - 1 + kCutMoveSlack);
+        if (d == 2 && (a == 0 || b == n[2] - 1)) {
+            a = 0;
+            b = n[2] - 1;
+        }
+        win[static_cast<size_t>(d)] = a;
+        win[static_cast<size_t>(d + 3)] = b - a + 1;
+    }
+    w.nx = win[3];
+    w.ny = win[4];
+    w.nz = win[5];
+    return w;
+}
+
+void CellFluxEngine::cut3_classify(const CellMesh& m) {
+    // a finest leaf of the window is solid when it has no fluid; any other leaf by the centre test (no body near it)
+    const ImmersedBoundary& ib = moving_geometry(m);
+    solid_.assign(static_cast<size_t>(nleaf_), 0);
+#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
+    for (int c = 0; c < nleaf_; ++c) solid_[c] = static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))));
+}
+
+void CellFluxEngine::cut3_ghost_table(const CellMesh& m) {
+    // the window's cells with no fluid are the solid cells (the window covers the body), the candidates in the order of the finest level: the
+    // same table on every rank, that of the uniform solver's moving wall (its mask: the cells with no fluid)
+    const int M = m.max_level;
+    const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, m.nx_at(M), m.ny_at(M), m.nz_at(M), m.x0, m.y0, m.z0);
+    const CutGeometry3& g = cut_wall3_->geometry();
+    const Mesh& w = cut_wall3_->mesh();
+    const std::array<int, 6> box = {g.i0, g.j0, g.k0, w.nx, w.ny, w.nz};
+    std::vector<char> sol(static_cast<size_t>(w.num_cells()), 0);
+    std::vector<int> cand;
+    for (int c = 0; c < w.num_cells(); ++c)
+        if (g.solid[static_cast<size_t>(c)]) {
+            sol[static_cast<size_t>(c)] = 1;
+            const int i = c % w.nx, j = (c / w.nx) % w.ny, k = c / (w.nx * w.ny);
+            cand.push_back(((g.k0 + k) * fine.ny + (g.j0 + j)) * fine.nx + (g.i0 + i));
+        }
+    auto ib = std::make_shared<ImmersedBoundary>(*cut_body_);
+    ib->enable_ghost_cells_sparse_box3(fine, phys_.ibm_slip, cand, box, sol);
+    ghost_ib_ = ib;
+}
+
+void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights) {
+    const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M), NZ = m.nz_at(M);
+    const double hx = m.dx(M), hy = m.dy(M), hz = m.dz(M);
+    // the substep's work and transpiration from the records of its stages (the stage weights of the scheme)
+    if (cut_powers_.size() != weights.size() || cut_convs_.size() != weights.size())
+        throw std::logic_error("cut-cell wall: the stage records do not match the time scheme's stages");
+    {
+        double wsum = 0.0;
+        for (size_t s = 0; s < weights.size(); ++s) wsum += weights[s] * cut_powers_[s];
+        cut_work_ += dt * wsum;
+    }
+    const std::shared_ptr<ImmersedBoundary> old_body = cut_body_;
+    const std::shared_ptr<CutWall3> old_wall = cut_wall3_;
+    const CutGeometry3& og = old_wall->geometry();
+    const Mesh& owin = old_wall->mesh();
+    const auto global = [&](const CutGeometry3& g, const Mesh& w, int c) {
+        return ((g.k0 + c / (w.nx * w.ny)) * NY + (g.j0 + (c / w.nx) % w.ny)) * NX + (g.i0 + c % w.nx);
+    };
+    // the step's transpiration, given back: per old cut cell (finest-level cells), as the uniform solver's
+    std::vector<std::pair<int, State>> given;
+    for (size_t k = 0; k < og.cut.size(); ++k) {
+        State a{};
+        for (size_t s = 0; s < weights.size(); ++s)
+            for (int q = 0; q < kNVar; ++q) a[q] += weights[s] * cut_convs_[s][k][q];
+        for (int q = 0; q < kNVar; ++q) a[q] *= dt;
+        given.push_back({global(og, owin, og.cut[k]), a});
+    }
+    cut_powers_.clear();
+    cut_convs_.clear();
+    const char* not_fine = "The cut-cell wall of the moving body reads a cell that is not at the finest level (the body band did not follow it)";
+    const auto leaf_of = [&](int fc) {
+        const int l = m.find(M, fc % NX, (fc / NX) % NY, fc / (NX * NY));
+        if (l < 0 && !cut_allgather) throw std::runtime_error(not_fine);
+        return l;
+    };
+    // the body at the new pose (the host moved the factory's body); a sphere's spin moves no geometry
+    ibm_geo_.reset();
+    const ImmersedBoundary& now = moving_geometry(m);
+    const ImmersedBoundary::BodyPose& po = old_body->built_pose();
+    const ImmersedBoundary::BodyPose& pn = now.built_pose();
+    const double travel = std::max({std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy, std::abs(pn.z - po.z) / hz});
+    if (travel == 0.0) {   // the geometry stays: the wall's velocity, the amounts back (every rank to the copies it holds)
+        for (const auto& e : given) {
+            const int l = leaf_of(e.first);
+            if (l < 0) continue;
+            const int i = e.first % NX - og.i0, j = (e.first / NX) % NY - og.j0, k = e.first / (NX * NY) - og.k0;
+            const double vol = og.alpha_of(owin.cell(i, j, k)) * m.volume(l);
+            for (int q = 0; q < kNVar; ++q) U[static_cast<size_t>(l)][q] += e.second[q] / vol;
+        }
+        cut_body_->set_velocity(pn.u, pn.v, pn.w);
+        cut_body_->set_angular_velocity(pn.omega, pn.omega_x, pn.omega_y);
+        if (ghost_ib_) {
+            ghost_ib_->set_velocity(pn.u, pn.v, pn.w);
+            ghost_ib_->set_angular_velocity(pn.omega, pn.omega_x, pn.omega_y);
+        }
+        return;
+    }
+    if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a finest cell in a substep (lower the CFL number)");
+    const double ub[3] = {old_body->pose().u, old_body->pose().v, old_body->pose().w};   // the translation during the substep that ends here
+    // the window: kept while the new pose's window lies in it, else the window of the new pose (the old geometry built again on it)
+    const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);
+    const CutWall3::Options& b0 = phys_.cut_options3;
+    const double r = b0.radius, edge = 0.25 * std::min({fine.dx, fine.dy, fine.dz});
+    const double cn[3] = {b0.cx + pn.x, b0.cy + pn.y, phys_.cut_cz + pn.z}, co[3] = {b0.cx + po.x, b0.cy + po.y, phys_.cut_cz + po.z};
+    const auto box_of = [&](const double* c, std::array<int, 6>& wb) {
+        const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
+        cut_window3(fine, lo, hi, false, wb);
+    };
+    const auto inside = [](const std::array<int, 6>& a, const std::array<int, 6>& b) {
+        for (size_t d = 0; d < 3; ++d)
+            if (a[d] < b[d] || a[d] + a[d + 3] > b[d] + b[d + 3]) return false;
+        return true;
+    };
+    std::array<int, 6> win = {og.i0, og.j0, og.k0, owin.nx, owin.ny, owin.nz}, need{};
+    Mesh wm = owin;
+    box_of(cn, need);
+    CutGeometry3 rebuilt;
+    const CutGeometry3* from = &og;
+    if (!inside(need, win)) {
+        wm = cut3_move_window(m, cn, win);
+        std::array<int, 6> old_need{};
+        box_of(co, old_need);
+        if (!inside(old_need, win)) throw std::logic_error("cut-cell wall: the new window does not hold the old pose");
+        rebuilt = build_cut_geometry3(fine, sphere_tri_mesh(co[0], co[1], co[2], r, edge), &win);
+        from = &rebuilt;
+    }
+    const CutGeometry3& a = *from;
+    cut_body_ = std::make_shared<ImmersedBoundary>(now);   // (the old body stays alive with the old wall until the end)
+    auto wall = std::make_shared<CutWall3>(wm, build_cut_geometry3(fine, sphere_tri_mesh(cn[0], cn[1], cn[2], r, edge), &win), *cut_body_, eos_,
+                                           riemann_, cut3_wall_options(m));
+    const CutGeometry3& g = wall->geometry();
+    const int nx = wm.nx, ny = wm.ny, nz = wm.nz, n = wm.num_cells();
+    const int stride[3] = {1, nx, nx * ny};
+    // the faces whose aperture may change: those of the cut cells of either geometry, each once (its lower cell, its axis)
+    std::vector<long long> faces;
+    const auto add_faces = [&](int c) {
+        const int idx[3] = {c % nx, (c / nx) % ny, c / (nx * ny)}, nd[3] = {nx, ny, nz};
+        for (int d = 0; d < 3; ++d) {
+            if (idx[d] > 0) faces.push_back(3LL * (c - stride[d]) + d);
+            if (idx[d] < nd[d] - 1) faces.push_back(3LL * c + d);
+        }
+    };
+    for (const int c : a.cut) add_faces(c);
+    for (const int c : g.cut) add_faces(c);
+    std::sort(faces.begin(), faces.end());
+    faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+    // the cells the move reads (window cells): the cells whose fluid changed, the old cut cells and the cells of the faces whose aperture
+    // changed, each with its 3 x 3 x 3 block, and the new wall's zone and link groups (the uniform solver's set)
+    std::vector<char> mark(static_cast<size_t>(n), 0);
+    const auto block = [&](int c) {
+        const int i = c % nx, j = (c / nx) % ny, k = c / (nx * ny);
+        for (int kk = std::max(0, k - 1); kk <= std::min(nz - 1, k + 1); ++kk)
+            for (int jj = std::max(0, j - 1); jj <= std::min(ny - 1, j + 1); ++jj)
+                for (int ii = std::max(0, i - 1); ii <= std::min(nx - 1, i + 1); ++ii) mark[static_cast<size_t>(wm.cell(ii, jj, kk))] = 1;
+    };
+    for (const int c : a.cut) block(c);
+    for (const int c : g.cut) block(c);
+    for (int c = 0; c < n; ++c)
+        if (a.solid[static_cast<size_t>(c)] != g.solid[static_cast<size_t>(c)]) block(c);
+    for (const long long f : faces) {
+        const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3);
+        if (a.face_beta(wm, lo, 2 * d + 1) != g.face_beta(wm, lo, 2 * d + 1)) {
+            block(lo);
+            block(lo + stride[d]);
+        }
+    }
+    for (const int c : wall->zone()) mark[static_cast<size_t>(c)] = 1;
+    for (const std::vector<int>& grp : wall->link_groups())
+        for (const int c : grp) mark[static_cast<size_t>(c)] = 1;
+    std::vector<int> reads, leaves;
+    for (int c = 0; c < n; ++c)
+        if (mark[static_cast<size_t>(c)]) {
+            reads.push_back(c);
+            leaves.push_back(leaf_of(global(g, wm, c)));
+        }
+    Field Uw(static_cast<size_t>(n), State{});
+    if (cut_allgather) {   // several ranks: the states of the read set from their owners (every rank moves the wall the same way)
+        std::vector<double> mine, all;
+        for (size_t k = 0; k < reads.size(); ++k) {
+            const int l = leaves[k];
+            if (l < 0 || (!owned_mask_.empty() && !owned_mask_[static_cast<size_t>(l)])) continue;
+            mine.push_back(static_cast<double>(reads[k]));
+            mine.insert(mine.end(), U[static_cast<size_t>(l)].begin(), U[static_cast<size_t>(l)].end());
+        }
+        cut_allgather(mine, all);
+        std::vector<char> filled(static_cast<size_t>(n), 0);
+        for (size_t k = 0; k + 6 <= all.size(); k += 6) {
+            const size_t c = static_cast<size_t>(all[k]);
+            for (int q = 0; q < kNVar; ++q) Uw[c][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+            filled[c] = 1;
+        }
+        for (const int c : reads)
+            if (!filled[static_cast<size_t>(c)]) throw std::runtime_error(not_fine);
+    } else {
+        for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
+    }
+    // the given amounts (window cells), then the substep's swept volume across the faces whose aperture changed
+    // (phi = -(dt / 2)(beta_new - beta_old) A u_b . n, as the uniform solver's)
+    std::vector<std::pair<int, State>> extra;
+    for (const auto& e : given)
+        extra.push_back({wm.cell(e.first % NX - g.i0, (e.first / NX) % NY - g.j0, e.first / (NX * NY) - g.k0), e.second});
+    const double A[3] = {hy * hz, hx * hz, hx * hy};
+    for (const long long f : faces) {
+        const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3), hi = lo + stride[d];
+        const double db = g.face_beta(wm, lo, 2 * d + 1) - a.face_beta(wm, lo, 2 * d + 1);
+        if (db == 0.0) continue;
+        const double phi = -0.5 * dt * db * A[d] * ub[d];   // the volume the lower cell gains (the upper one loses)
+        if (phi == 0.0) continue;
+        const int gain = phi > 0.0 ? lo : hi, give = phi > 0.0 ? hi : lo;
+        const int src = a.alpha_of(give) > 0.0 ? give : a.alpha_of(gain) > 0.0 ? gain : -1;
+        if (src < 0) continue;
+        State t, mt;
+        for (int q = 0; q < kNVar; ++q) {
+            t[q] = Uw[static_cast<size_t>(src)][q] * std::abs(phi);
+            mt[q] = -t[q];
+        }
+        extra.push_back({gain, t});
+        extra.push_back({give, mt});
+    }
+    cut_remap3(wm, a, g, Uw, &extra);
+    cut_wall3_ = wall;
+    {   // the remapped states: a sliver's control volume one state, the small cells redistributed
+        const std::vector<int>& zone = wall->zone();
+        Field& Uz = wall->states();
+        for (size_t t = 0; t < zone.size(); ++t) Uz[t] = Uw[static_cast<size_t>(zone[t])];
+        wall->link_states();
+        wall->post_stage();
+        for (const int c : wall->touched_cells()) Uw[static_cast<size_t>(c)] = Uz[static_cast<size_t>(wall->slot(c))];
+        for (const std::vector<int>& grp : wall->link_groups())
+            for (const int c : grp) Uw[static_cast<size_t>(c)] = Uz[static_cast<size_t>(wall->slot(c))];
+    }
+    for (size_t k = 0; k < reads.size(); ++k)   // (every copy this rank holds: owned and halo leaves get the same bits)
+        if (leaves[k] >= 0) U[static_cast<size_t>(leaves[k])] = Uw[static_cast<size_t>(reads[k])];
+    cut_after_move(m);
 }
 
 bool CellFluxEngine::cut3_solid(const CellMesh& m, int leaf, bool fallback) const {
@@ -203,6 +473,11 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
                                    [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
     }
     cut_loads_ = wl.loads();
+    cut_loads6_ = wl.loads6();
+    if (cut_rec_) {   // a moving wall: the stage's work and transpiration (cut3_move)
+        cut_powers_.push_back(wl.wall_power());
+        cut_convs_.push_back(wl.wall_convected());
+    }
 }
 
 void CellFluxEngine::cut3_post_stage(Field& Ul, int b) {

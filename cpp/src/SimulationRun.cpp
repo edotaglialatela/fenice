@@ -807,6 +807,7 @@ void Simulation::solve_amr() {
                     const double s = t_end - cut_t0;
                     q.x += s * cut_p0.u;
                     q.y += s * cut_p0.v;
+                    if (octree) q.z += s * cut_p0.w;   // (a sphere: its spin moves no geometry)
                     q.angle += s * cut_p0.omega;
                     amr_body_->geo = q;
                 }
@@ -883,6 +884,17 @@ void Simulation::solve_amr() {
         update_boundary_values(t, boundaries);
         Field Rl;
         residual_of_state(Rl);
+        if (cut_moving && octree) {   // a sphere: the whole force and moment about its centre, from its cut-cell wall
+            const std::array<double, 6> l = eng.cut_loads6();
+            body_.fx = l[0];
+            body_.fy = l[1];
+            body_.fz = l[2];
+            body_.mx = l[3];
+            body_.my = l[4];
+            body_.mz = l[5];
+            body_.captured = true;
+            return;
+        }
         if (cut_moving) {   // the cut-cell wall: its own loads (the wall pressures and stresses of this residual, moments about the pivot)
             const std::array<double, 3> f = eng.cut_loads();
             body_.fx = f[0];
@@ -986,7 +998,7 @@ void Simulation::solve_amr() {
         if (moving) {
             const std::array<double, 3> w = body_velocity();
             double travel = dt * std::max(std::max(std::abs(w[0]), std::abs(w[1])), octree ? std::abs(w[2]) : 0.0);
-            if (cut_moving) travel += dt * std::abs(amr_body_->geo.omega) * ibm->rotation_reach();   // (its band allows one finest cell of either)
+            if (cut_moving && !octree) travel += dt * std::abs(amr_body_->geo.omega) * ibm->rotation_reach();   // (its band allows one finest cell of either)
             if (travel > h_fine) throw std::runtime_error("the moving body travelled more than one finest cell in a step (lower the CFL number)");
         }
         if (p.use_ibm) {

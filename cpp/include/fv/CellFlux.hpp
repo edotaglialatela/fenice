@@ -240,13 +240,15 @@ public:
     void cut_link_states(const CellMesh& mesh, Field& U);
     // The wall's force (x, y) and moment on the body from the last finest-level pass.
     const std::array<double, 3>& cut_loads() const { return cut_loads_; }
+    // The octree's wall: force (x, y, z) and moment (x, y, z) about the sphere's centre, from the last finest-level pass.
+    const std::array<double, 6>& cut_loads6() const { return cut_loads6_; }
     // The fluid fraction of a leaf: 0 for a solid leaf, the cut cell's fraction, 1 otherwise (the monitor's inventory).
     double fluid_fraction(const CellMesh& mesh, int leaf) const;
-    // A moving body with the cut-cell wall (2-D, CellPhysics::ibm_velocity): the wall follows the body after every substep of the finest level
+    // A moving body with the cut-cell wall (CellPhysics::ibm_velocity; a sphere on the octree): the wall follows the body after every substep of the finest level
     // (CellAdvance::finest_moved). Its geometry is the body's at the pose of the factory (moving_geometry) on a window of the finest level that
     // covers the pose and kCutMoveSlack cells more; a finest leaf of the window is solid when it has no fluid, the ghost table (the values the
     // fits read inside the body) is built from those leaves with the plain rule.
-    bool cut_moving() const { return cut_wall() && dim_ != 3 && static_cast<bool>(phys_.ibm_velocity); }
+    bool cut_moving() const { return cut_wall() && static_cast<bool>(phys_.ibm_velocity); }
     // While on, every finest-level pass keeps the wall's power and transpiration (CellAdvance turns it on for the stages of a finest substep).
     void cut_record(bool on);
     // After a finest substep of length dt (stage weights `weights`, U one entry per leaf): the wall rebuilt at the body's present pose (the host
@@ -262,6 +264,7 @@ public:
     bool cut_band_holds(const CellMesh& mesh);
     // The 2-D wall and the finest level's ghost table as they are (null: none); tests.
     const CutWall2* cut_wall2() const { return cut_wall_.get(); }
+    const CutWall3* cut_wall3() const { return cut_wall3_.get(); }
     const ImmersedBoundary* ghost_table() const { return ghost_ib_.get(); }
     // Several ranks (set by CellParallel): every rank's records gathered on every rank, in rank order. The wall's passes are then
     // collective: every rank runs them at the same points (the finest level's flux pass runs on every rank, holding leaves of it or not).
@@ -482,6 +485,7 @@ private:
     std::unordered_map<int, int> cut_wface_;
     Field cut_R_;
     std::array<double, 3> cut_loads_{};
+    std::array<double, 6> cut_loads6_{};
     bool cut_ready_ = false;
     // a moving wall: the records of the substep's stages, the work so far
     bool cut_rec_ = false;
@@ -493,6 +497,7 @@ private:
     void cut_ghost_table(const CellMesh& m);                 // a moving wall: the sparse ghost table of its solid finest cells
     void cut_classify(const CellMesh& m);                    // a moving wall: solid_ of every leaf from the geometry of the pose
     bool cut_cells_fine(const CellMesh& m, std::vector<int> cells);   // all of these finest cells are finest leaves (collective with a partition)
+    void cut_after_move(const CellMesh& m);                  // a moved wall: classification, ghost table, the wall's leaves and faces, readiness
     void cut_setup(const CellMesh& m);                        // the geometry and the wall (once)
     void cut_mask(std::vector<char>& mask, int nx_fine) const;   // the finest level's solid cells: the window's cells with no fluid
     // after every build (and localize): the zone's leaves, the band faces, cut_ready_ (known: the ranks' verdict, -1: look it up)
@@ -511,6 +516,11 @@ private:
     void cut3_pass(const CellMesh& m, const double* u_target, double& s);
     void cut3_post_stage(Field& Ul, int b);
     void cut3_link_states(Field& U);
+    CutWall3::Options cut3_wall_options(const CellMesh& m) const;   // the options, with a moving sphere's pose
+    Mesh cut3_move_window(const CellMesh& m, const double* c, std::array<int, 6>& win) const;   // the window of a pose, with the slack
+    void cut3_classify(const CellMesh& m);
+    void cut3_ghost_table(const CellMesh& m);
+    void cut3_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights);
     double cut3_fluid_fraction(const CellMesh& m, int leaf) const;          // R[k] = leaf cb + k: a sliver's control volume one residual
     // 3-D: the body built once on the base mesh; a leaf is solid when ImmersedBoundary::solid_at of its centre says so (no mask
     // of a uniform mesh of a level)

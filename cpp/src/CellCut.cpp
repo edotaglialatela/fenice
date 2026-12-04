@@ -16,7 +16,6 @@ namespace fv {
 
 void CellFluxEngine::cut_setup(const CellMesh& m) {
     if (cut_wall_ || cut_wall3_ || !cut_wall()) return;
-    if (phys_.ibm_velocity && m.dim == 3) throw std::invalid_argument("ibm_wall = cut moves a body on the adaptive mesh in 2-D only (for now)");
     // the body's geometry (its polygon, closest wall points and curvature), kept with the wall
     cut_body_ = std::make_shared<ImmersedBoundary>(moving_geometry(m));
     if (m.dim == 3) {   // the octree: CutWall3 (CellCut3.cpp)
@@ -58,6 +57,10 @@ Mesh CellFluxEngine::cut_move_window(const CellMesh& m, const Polygon2D& poly, i
 }
 
 void CellFluxEngine::cut_classify(const CellMesh& m) {
+    if (cut_wall3_) {
+        cut3_classify(m);
+        return;
+    }
     // a finest leaf of the window is solid when it has no fluid; any other leaf by the centre test (no body near it)
     const ImmersedBoundary& ib = moving_geometry(m);
     const CutGeometry& g = *cut_geo_;
@@ -78,6 +81,10 @@ void CellFluxEngine::cut_classify(const CellMesh& m) {
 }
 
 void CellFluxEngine::cut_ghost_table(const CellMesh& m) {
+    if (cut_wall3_) {
+        cut3_ghost_table(m);
+        return;
+    }
     // the window's cells with no fluid are the solid cells (every one of them: the window covers the body), and the candidates in the order
     // of the finest level; the plain ghost rule (the curved-wall rule assumes a wall at rest), as the uniform solver's moving cut wall
     const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M);
@@ -105,31 +112,33 @@ void CellFluxEngine::cut_record(bool on) {
 }
 
 bool CellFluxEngine::cut_band_holds(const CellMesh& m) {
-    if (!cut_wall_) return false;
-    const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M);
+    if (!cut_wall_ && !cut_wall3_) return false;
+    const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M), NZ = m.dim == 3 ? m.nz_at(M) : 1;
     std::vector<int> cells = cut_zone_fine_cells(m);
     if (!ghost_ib_) ghost_referenced_cells(m);
     for (const int c : ghost_ib_->referenced_cells()) cells.push_back(c);
     std::sort(cells.begin(), cells.end());
     cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
     std::vector<int> need;   // the cells, dilated by one finest cell (the travel of a coarse step)
+    const int dk = m.dim == 3 ? 1 : 0;
     for (const int c : cells) {
-        const int i = c % NX, j = c / NX;
-        for (int jj = std::max(0, j - 1); jj <= std::min(NY - 1, j + 1); ++jj)
-            for (int ii = std::max(0, i - 1); ii <= std::min(NX - 1, i + 1); ++ii) need.push_back(jj * NX + ii);
+        const int i = c % NX, j = (c / NX) % NY, k = c / (NX * NY);
+        for (int kk = std::max(0, k - dk); kk <= std::min(NZ - 1, k + dk); ++kk)
+            for (int jj = std::max(0, j - 1); jj <= std::min(NY - 1, j + 1); ++jj)
+                for (int ii = std::max(0, i - 1); ii <= std::min(NX - 1, i + 1); ++ii) need.push_back((kk * NY + jj) * NX + ii);
     }
     return cut_cells_fine(m, need);
 }
 
 bool CellFluxEngine::cut_cells_fine(const CellMesh& m, std::vector<int> cells) {
-    const int M = m.max_level, NX = m.nx_at(M);
+    const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M);
     std::sort(cells.begin(), cells.end());
     cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
     // several ranks with a partition (the set is the same on every rank): each counts the cells it owns as finest leaves, the sum decides
     const bool shared = cut_allgather && !owned_mask_.empty();
     double have = 0.0;
     for (const int c : cells) {
-        const int l = m.find(M, c % NX, c / NX);
+        const int l = m.dim == 3 ? m.find(M, c % NX, (c / NX) % NY, c / (NX * NY)) : m.find(M, c % NX, c / NX);
         if (l >= 0 && (!shared || owned_mask_[static_cast<size_t>(l)])) have += 1.0;
     }
     if (shared) {
@@ -142,7 +151,11 @@ bool CellFluxEngine::cut_cells_fine(const CellMesh& m, std::vector<int> cells) {
 }
 
 void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights) {
-    if (!cut_moving() || !cut_wall_) throw std::logic_error("CellFluxEngine::cut_move: no moving cut-cell wall");
+    if (!cut_moving() || (!cut_wall_ && !cut_wall3_)) throw std::logic_error("CellFluxEngine::cut_move: no moving cut-cell wall");
+    if (cut_wall3_) {   // the octree (CellCut3.cpp)
+        cut3_move(m, U, dt, weights);
+        return;
+    }
     const int M = m.max_level, NX = m.nx_at(M);
     const double hx = m.dx(M), hy = m.dy(M), area = hx * hy;
     // the substep's work and transpiration from the records of its stages (the stage weights of the scheme)
@@ -329,6 +342,10 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     cut_wall_->redistribute(Uw);
     for (size_t k = 0; k < reads.size(); ++k)   // (every copy this rank holds: owned and halo leaves get the same bits)
         if (leaves[k] >= 0) U[static_cast<size_t>(leaves[k])] = Uw[static_cast<size_t>(reads[k])];
+    cut_after_move(m);
+}
+
+void CellFluxEngine::cut_after_move(const CellMesh& m) {
     // the leaves of the new pose: solid classification, ghost table, the wall's leaves and faces (the lists read the solid leaves with WENO5-Z)
     cut_classify(m);
     ghost_ib_.reset();
@@ -367,6 +384,14 @@ std::vector<int> CellFluxEngine::cut_fine_cells(const CellMesh& m) {
 std::vector<int> CellFluxEngine::cut_zone_fine_cells(const CellMesh& m) {
     cut_setup(m);
     std::vector<int> out;
+    if (cut_wall3_ && cut_moving()) {   // the octree's moving wall (the static one's readiness is map_cut_cells3's)
+        const CutGeometry3& g = cut_wall3_->geometry();
+        const Mesh& w = cut_wall3_->mesh();
+        const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M);
+        for (const int c : cut_wall3_->zone())
+            out.push_back(((g.k0 + c / (w.nx * w.ny)) * NY + (g.j0 + (c / w.nx) % w.ny)) * NX + (g.i0 + c % w.nx));
+        return out;
+    }
     if (!cut_wall_) return out;
     const CutGeometry& g = *cut_geo_;
     const int nw = cut_wall_->mesh().nx, NX = m.nx_at(m.max_level);

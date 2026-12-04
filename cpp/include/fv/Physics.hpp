@@ -195,6 +195,9 @@ public:
     // enable_ghost_cells(fine) with that mask, bit for bit.
     void enable_ghost_cells_sparse_box(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates, int i0, int j0, int w,
                                        int h, const std::vector<char>& solid);
+    // The same for a sphere on a 3-D mesh: the box {i0, j0, k0, w, h, d} (`solid` layer by layer, row by row).
+    void enable_ghost_cells_sparse_box3(const Mesh& fine, bool slip, const std::vector<int>& candidates, const std::array<int, 6>& box,
+                                        const std::vector<char>& solid);
     // True after enable_ghost_cells.
     bool ghost_cells() const { return ghost_on_; }
     // Number of ghost cells.
@@ -379,7 +382,7 @@ private:
     int fallback_ = 0;      // ghost cells without an image point (ghost_fallback_count)
     // sparse ghost table of a polygon: the solidity of the cells around the body, tested once (the point-in-polygon test costs the number of edges)
     std::vector<char> sbox_;
-    int sb_i0_ = 0, sb_j0_ = 0, sb_w_ = 0, sb_h_ = 0;
+    int sb_i0_ = 0, sb_j0_ = 0, sb_w_ = 0, sb_h_ = 0, sb_k0_ = 0, sb_d_ = 1;
     bool sbox_on_ = false;
     bool sparse_ = false;   // the ghost wall of enable_ghost_cells_sparse: solidity from solid_at, no arrays over the mesh
     bool is_solid(const Mesh& m, int i, int j, int k) const;   // mask_ (dense) or solid_at of the centre (sparse)

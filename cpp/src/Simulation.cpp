@@ -477,7 +477,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cell_physics.cut_options.shock_blend = p.shock_blend;
             cell_physics.cut_options.cx = p.ibm_cx;
             cell_physics.cut_options.cy = p.ibm_cy;
-            cell_physics.cut_round = lower(p.ibm_shape) == "cylinder";
+            cell_physics.cut_round = lower(p.ibm_shape) == "cylinder" || lower(p.ibm_shape) == "sphere";   // (a spin moves no geometry)
             {   // the octree's 3-D wall
                 CutWall3::Options& o3 = cell_physics.cut_options3;
                 const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
@@ -530,7 +530,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         if (p.use_ibm && mesh.is3d()) {
             // 3-D: a shell of finest leaves around the surface (near_body_surface), wide enough for the ghost cells and their images; the
             // cut-cell wall reads cells up to 6.06 finest widths from the surface (three cells from a cut cell, diagonally): seven
-            const int margin = p.ibm_cut() ? 7 : 6;
+            const int margin = (p.ibm_cut() ? 7 : 6) + (p.ibm_cut() && p.ibm_moving() ? kCutMoveSlack : 0);   // (as in 2-D)
             cell_adaptor->set_body(ibm_factory, margin);
             if (verbose) std::printf("[AMR] Body band: %d finest-level cells on both sides of the surface\n", margin);
         } else if (p.use_ibm) {
