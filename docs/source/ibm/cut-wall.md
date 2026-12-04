@@ -162,6 +162,18 @@ state. At level 0 the octree gives the uniform 3-D wall's residual to roundoff, 
 its layers equal and $w = 0$ bit for bit across the remeshes. Under MPI it gathers and writes as in 2-D: the states and the loads are those of
 the serial run bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks.
 
+**A moving body on the adaptive mesh** (2-D bodies, and a sphere on the octree). The finest level takes $2^M$ substeps in a coarse step; the wall
+follows the body after every one of them, with the move of the uniform mesh above on the substep's length and stage weights. Its window is the
+body's and four finest cells more on every side, kept until the body's own window leaves it (the geometry does not depend on its window, so a
+new window gives the same numbers). The body band is four finest cells wider than a static body's; it is remeshed round the body at the start
+of a coarse step when the cells the wall and its ghost values read, widened by one finest cell, are not all finest leaves. That test depends
+only on the pose and the leaves, so a resumed run remeshes at the same steps. The solid leaves and the ghost values are those of the
+window's cells with no fluid. A body driven by the flow takes the wall's loads at the start of the coarse step and advances its law once for
+the whole step; the substeps move the wall along the velocities of the start, and the last one to the law's pose. Under MPI every rank moves
+the whole wall from the states the move reads, gathered from their owners, and writes the copies it holds. The states are the serial run's
+bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks. At level 0 a move gives the uniform
+mesh's states to roundoff.
+
 <details markdown="1">
 <summary>Evidence for the cut-cell wall</summary>
 
@@ -191,6 +203,11 @@ the serial run bit for bit for any number of ranks, and a checkpoint resumes bit
 | driven: a cylinder on a spring (`features/ibm_spring.py`), frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.10, +0.50, +0.80 % (+0.40, +0.60 % at 40 per diameter); rms error of the trajectory 0.7, 3.3, 4.5 % of the amplitude | 0.1, 0.3, 0.4 %; 0.8, 5.4, 8.1 % |
 | driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), acceleration of the sinking and the rising body | +1.3 %, +4.4 % | +2.0 %, +7.0 % |
 | driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.024 from $t = 0.01$ | — |
+| adaptive mesh, moving: a cylinder or sphere moving in a closed box (2 levels) | 2-D: mass at the roundoff of the box without a body, energy = work of the wall to $2\times10^{-13}$; octree: mass $3\times10^{-14}$, energy = work to $10^{-12}$ | — |
+| adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $6.7\times10^{-5}$, $2.0\times10^{-5}$; slip $4.2\times10^{-4}$, $6.1\times10^{-4}$ | — |
+| adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8333 (the uniform mesh 1.8335) | — |
+| adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
+| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | frequency within 0.01 %; amplitude +0.14, +2.7, +12.9 %; sinking +0.54 %, rising +2.5 %; spin-down: heavy disk within 0.007 of $\omega_0$, the neutral one 0.023, the light one diverges | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
@@ -201,6 +218,12 @@ not the wall. On the octree the sphere's drag is within 0.1 % of the uniform mes
 For a moving body the trajectory and the drag are at least as close as the ghost wall's, but two errors remain open: the spring frequency of a light
 cylinder is 0.5-0.8 % high at 20 cells per diameter (the cut wall's added mass is about 2 % low there; it falls slowly with the cell size, and does not
 change with the time step), and with a slip sphere moving with the gas the error of the state ($2\times10^{-4}$) does not fall from $32^3$ to $64^3$.
+On the adaptive mesh three more remain open. A slip cylinder moving with the gas keeps an error at the wall that does not fall from base $40^2$
+to $80^2$. A body driven by the flow advances once per coarse step from loads that lag by up to $2^M$ finest substeps: a light spring's
+amplitude is 13 % high at mass ratio 0.3, and a light spinning disk diverges. With `dt_max` at the uniform mesh's step both come back to the
+uniform mesh's numbers (amplitude −2.0 %; spin-down within 0.007), so advancing the law every finest substep is the candidate cure. A moving
+sphere rebuilds its triangulated geometry after every finest substep, on every rank: such a run takes about ten times a static sphere's,
+and more ranks do not shorten it.
 
 </details>
 
