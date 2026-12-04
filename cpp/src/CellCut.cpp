@@ -112,13 +112,33 @@ bool CellFluxEngine::cut_band_holds(const CellMesh& m) {
     for (const int c : ghost_ib_->referenced_cells()) cells.push_back(c);
     std::sort(cells.begin(), cells.end());
     cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    std::vector<int> need;   // the cells, dilated by one finest cell (the travel of a coarse step)
     for (const int c : cells) {
         const int i = c % NX, j = c / NX;
         for (int jj = std::max(0, j - 1); jj <= std::min(NY - 1, j + 1); ++jj)
-            for (int ii = std::max(0, i - 1); ii <= std::min(NX - 1, i + 1); ++ii)
-                if (m.find(M, ii, jj) < 0) return false;
+            for (int ii = std::max(0, i - 1); ii <= std::min(NX - 1, i + 1); ++ii) need.push_back(jj * NX + ii);
     }
-    return true;
+    return cut_cells_fine(m, need);
+}
+
+bool CellFluxEngine::cut_cells_fine(const CellMesh& m, std::vector<int> cells) {
+    const int M = m.max_level, NX = m.nx_at(M);
+    std::sort(cells.begin(), cells.end());
+    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    // several ranks with a partition (the set is the same on every rank): each counts the cells it owns as finest leaves, the sum decides
+    const bool shared = cut_allgather && !owned_mask_.empty();
+    double have = 0.0;
+    for (const int c : cells) {
+        const int l = m.find(M, c % NX, c / NX);
+        if (l >= 0 && (!shared || owned_mask_[static_cast<size_t>(l)])) have += 1.0;
+    }
+    if (shared) {
+        std::vector<double> all;
+        cut_allgather({have}, all);
+        have = 0.0;
+        for (const double v : all) have += v;
+    }
+    return have == static_cast<double>(cells.size());
 }
 
 void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights) {
@@ -149,9 +169,11 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     }
     cut_powers_.clear();
     cut_convs_.clear();
+    // the leaf of a finest cell (-1: not held here; on one rank every cell the wall reads must be a finest leaf)
+    const char* not_fine = "The cut-cell wall of the moving body reads a cell that is not at the finest level (the body band did not follow it)";
     const auto leaf_of = [&](int fc) {
         const int l = m.find(M, fc % NX, fc / NX);
-        if (l < 0) throw std::runtime_error("The cut-cell wall of the moving body reads a cell that is not at the finest level (the body band did not follow it)");
+        if (l < 0 && !cut_allgather) throw std::runtime_error(not_fine);
         return l;
     };
     // the body at the new pose (the host moved the factory's body)
@@ -162,8 +184,9 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     const double travel = std::max(std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy) +
                           std::abs(pn.angle - po.angle) * old_body->rotation_reach() / std::min(hx, hy);
     if (travel == 0.0) {   // the geometry stays (a circle turns about its centre, a body at rest): the wall's velocity, the amounts back
-        for (const auto& e : given) {
+        for (const auto& e : given) {   // (every rank adds the same amounts to the copies it holds)
             const int l = leaf_of(e.first);
+            if (l < 0) continue;
             const int c = old_win.cell(e.first % NX - old_geo->i0, e.first / NX - old_geo->j0);
             const double vol = old_geo->alpha[static_cast<size_t>(c)] * area;
             for (int q = 0; q < kNVar; ++q) U[static_cast<size_t>(l)][q] += e.second[q] / vol;
@@ -244,7 +267,26 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
             leaves.push_back(leaf_of(global(*g, win, c)));
         }
     Field Uw(static_cast<size_t>(n), State{});
-    for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
+    if (cut_allgather) {   // several ranks: the states of the read set from their owners (every rank moves the wall the same way)
+        std::vector<double> mine, all;
+        for (size_t k = 0; k < reads.size(); ++k) {
+            const int l = leaves[k];
+            if (l < 0 || (!owned_mask_.empty() && !owned_mask_[static_cast<size_t>(l)])) continue;
+            mine.push_back(static_cast<double>(reads[k]));
+            mine.insert(mine.end(), U[static_cast<size_t>(l)].begin(), U[static_cast<size_t>(l)].end());
+        }
+        cut_allgather(mine, all);
+        std::vector<char> filled(static_cast<size_t>(n), 0);
+        for (size_t k = 0; k + 6 <= all.size(); k += 6) {
+            const size_t c = static_cast<size_t>(all[k]);
+            for (int q = 0; q < kNVar; ++q) Uw[c][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+            filled[c] = 1;
+        }
+        for (const int c : reads)
+            if (!filled[static_cast<size_t>(c)]) throw std::runtime_error(not_fine);
+    } else {
+        for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
+    }
     // the substep's swept volume: phi = -(dt / 2) (beta_new - beta_old) A (u_w . n) per face, exchanged with the state of the cell that gives it
     // (as the uniform solver's cut_move)
     std::vector<std::pair<int, State>> extra;
@@ -285,12 +327,18 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     // the remapped states: a sliver's control volume one state, the small cells redistributed; back to the leaves
     cut_wall_->link_states(Uw);
     cut_wall_->redistribute(Uw);
-    for (size_t k = 0; k < reads.size(); ++k) U[static_cast<size_t>(leaves[k])] = Uw[static_cast<size_t>(reads[k])];
+    for (size_t k = 0; k < reads.size(); ++k)   // (every copy this rank holds: owned and halo leaves get the same bits)
+        if (leaves[k] >= 0) U[static_cast<size_t>(leaves[k])] = Uw[static_cast<size_t>(reads[k])];
     // the leaves of the new pose: solid classification, ghost table, the wall's leaves and faces (the lists read the solid leaves with WENO5-Z)
     cut_classify(m);
     ghost_ib_.reset();
+    const bool shared = cut_allgather && !owned_mask_.empty();   // (a rank's share: the readiness is a fact of the whole mesh)
+    if (shared) {
+        ghost_referenced_cells(m);
+        ghost_whole_ready_ = cut_cells_fine(m, ghost_ib_->referenced_cells()) ? 1 : 0;
+    }
     map_ghost_cells(m, nullptr);
-    map_cut_cells(m, nullptr, -1);
+    map_cut_cells(m, nullptr, shared ? (cut_cells_fine(m, cut_zone_fine_cells(m)) ? 1 : 0) : -1);
     if (six_cell_stencil()) {
         far_cells(m);
         rebuild_lists(m, nullptr);

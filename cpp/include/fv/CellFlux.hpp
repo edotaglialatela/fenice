@@ -492,6 +492,7 @@ private:
     Mesh cut_move_window(const CellMesh& m, const Polygon2D& poly, int& i0, int& j0) const;   // the window of a pose, with the slack
     void cut_ghost_table(const CellMesh& m);                 // a moving wall: the sparse ghost table of its solid finest cells
     void cut_classify(const CellMesh& m);                    // a moving wall: solid_ of every leaf from the geometry of the pose
+    bool cut_cells_fine(const CellMesh& m, std::vector<int> cells);   // all of these finest cells are finest leaves (collective with a partition)
     void cut_setup(const CellMesh& m);                        // the geometry and the wall (once)
     void cut_mask(std::vector<char>& mask, int nx_fine) const;   // the finest level's solid cells: the window's cells with no fluid
     // after every build (and localize): the zone's leaves, the band faces, cut_ready_ (known: the ranks' verdict, -1: look it up)

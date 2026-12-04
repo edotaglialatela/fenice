@@ -1290,6 +1290,26 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
     static const State nan_state = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
                                     std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
                                     std::numeric_limits<double>::quiet_NaN()};
+    // A moving cut-cell wall on several ranks: the table follows the body every finest substep, the halo lists do not; the cells the table
+    // reads come from their owners (every rank calls this together) and each rank fills the ghost leaves it holds.
+    std::unordered_map<int, State> got;
+    const bool gathered = cut_moving() && static_cast<bool>(cut_allgather);
+    if (gathered) {
+        std::vector<double> mine, all;
+        for (const int fc : ghost_ib_->referenced_cells()) {
+            const auto it = fine_leaf_.find(fc);
+            if (it == fine_leaf_.end() || (!owned_mask_.empty() && !owned_mask_[static_cast<size_t>(it->second)])) continue;
+            const State& u = U[static_cast<size_t>(it->second)];
+            mine.push_back(static_cast<double>(fc));
+            mine.insert(mine.end(), u.begin(), u.end());
+        }
+        cut_allgather(mine, all);
+        for (size_t k = 0; k + 6 <= all.size(); k += 6) {
+            State u;
+            for (int q = 0; q < kNVar; ++q) u[static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+            got[static_cast<int>(all[k])] = u;
+        }
+    }
     ghost_ib_->fill_ghost_cells(
         [&](int fc) {
             const auto it = fine_leaf_.find(fc);
@@ -1298,6 +1318,10 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
             return only && !(*only)[static_cast<size_t>(leaf)] ? -1 : leaf;
         },
         [&](int fc) -> const State& {
+            if (gathered) {
+                const auto g = got.find(fc);
+                return g == got.end() ? nan_state : g->second;
+            }
             const auto it = fine_leaf_.find(fc);
             return it == fine_leaf_.end() ? nan_state : U[static_cast<size_t>(it->second)];
         },
