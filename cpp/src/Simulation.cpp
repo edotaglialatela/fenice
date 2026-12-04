@@ -537,7 +537,13 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             // every ghost cell and the cells it reads (and the load probes) at the finest level
             const int M = p.amr_max_level;
             const Mesh fine = generate_cartesian_mesh(p.Lx, p.Ly, p.nx << M, p.ny << M, mesh.x0, mesh.y0);
+            // a moving cut-cell wall: the reach of the body at its placement, so the band's width does not depend on the pose a run starts
+            // from (a resume builds the same band as the run it continues)
+            const bool placed = p.ibm_cut() && p.ibm_moving() && amr_body_;
+            const ImmersedBoundary::BodyPose now = placed ? amr_body_->geo : ImmersedBoundary::BodyPose{};
+            if (placed) amr_body_->geo.x = amr_body_->geo.y = amr_body_->geo.z = amr_body_->geo.angle = 0.0;
             ImmersedBoundary ib = ibm_factory(fine);
+            if (placed) amr_body_->geo = now;
             ib.enable_ghost_cells(fine, !p.use_viscous, p.ibm_curvature || p.ibm_cut());
             // the cut-cell wall reads up to three cells from a cut cell, and the faces of its band cells read three more (WENO5-Z): a band of
             // at least six cells round the cut cells keeps all of them at the finest level (a fixed width)
