@@ -784,7 +784,39 @@ void Simulation::solve_amr() {
     const bool dynamic = moving && p.ibm_dynamic();
     const double h_fine = octree ? std::min(std::min(cm.dx(cm.max_level), cm.dy(cm.max_level)), cm.dz(cm.max_level))
                                  : std::min(cm.dx(cm.max_level), cm.dy(cm.max_level));
+    // A moving cut-cell wall: the wall follows the body after every finest substep (CellFluxEngine::cut_move, at the pose of the substep's
+    // end); the body band, kCutMoveSlack finest cells wider, is remeshed round the body's pose at the start of a coarse step when the cells the
+    // wall reads, dilated by one finest cell (the travel of a coarse step), are not all finest leaves (the leaves and the pose decide: a resume
+    // decides the same).
+    const bool cut_moving = moving && eng.cut_moving();
+    if (cut_moving && cell_par) throw std::runtime_error("ibm_wall = cut moves a body on the adaptive mesh on one rank only (for now): use_mpi = false");
+    int cut_band_remeshes = 0;
+    if (cut_moving)
+        adv.finest_moved = [&](double t_end, double dt_sub) {
+            amr_body_->geo = body_pose(t_end);
+            eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights());
+        };
     const auto place_body = [&] {
+        if (cut_moving) {
+            if (eng.cut_band_holds(cm)) return;
+            const auto r0 = Clock::now();
+            cell_adaptor->body_changed();   // the band round the pose of the moment
+            if (local_run) {
+                cell_par->remesh(*cell_adaptor, true, false);
+            } else {
+                if (cell_par) cell_par->gather_state();
+                cell_adaptor->remesh(true, false);
+                if (cell_par) cell_par->partition();
+            }
+            if (!eng.cut_band_holds(cm) || !eng.cut_ready())
+                throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
+            ++cut_band_remeshes;
+            S = wave_speed();
+            cell_speed_ = S;
+            remesh_wall += seconds_since(r0);
+            profile_add(Section::Remesh, seconds_since(r0));
+            return;
+        }
         const ImmersedBoundary::BodyPose pose = body_pose(t);
         const ImmersedBoundary::BodyPose& g = amr_body_->geo;
         const double shift = std::max(std::max(std::abs(pose.x - g.x), std::abs(pose.y - g.y)), std::abs(pose.angle - g.angle) * ibm->rotation_reach());
@@ -916,8 +948,9 @@ void Simulation::solve_amr() {
         cell_speed_ = S;
         if (moving) {
             const std::array<double, 3> w = body_velocity();
-            if (dt * std::max(std::max(std::abs(w[0]), std::abs(w[1])), octree ? std::abs(w[2]) : 0.0) > h_fine)
-                throw std::runtime_error("the moving body travelled more than one finest cell in a step (lower the CFL number)");
+            double travel = dt * std::max(std::max(std::abs(w[0]), std::abs(w[1])), octree ? std::abs(w[2]) : 0.0);
+            if (cut_moving) travel += dt * std::abs(amr_body_->geo.omega) * ibm->rotation_reach();   // (its band allows one finest cell of either)
+            if (travel > h_fine) throw std::runtime_error("the moving body travelled more than one finest cell in a step (lower the CFL number)");
         }
         if (p.use_ibm) {
             if (!eng.ghost_ready() || (eng.cut_wall() && !eng.cut_ready()))
@@ -937,6 +970,8 @@ void Simulation::solve_amr() {
         bool changed = false;
         if (st % p.amr_refine_every == 0) {
             const auto r0 = Clock::now();
+            // a moving cut-cell wall: the band round the pose of the moment (a function of the pose alone, so a resume remeshes the same)
+            if (cut_moving) cell_adaptor->body_changed();
             if (local_run) {
                 // indicator on the owned leaves and their region, flags gathered, state of the new leaves migrated: no whole mesh
                 changed = cell_par->remesh(*cell_adaptor);
@@ -997,6 +1032,9 @@ void Simulation::solve_amr() {
     if (monitoring) {
         if (mon) std::fclose(mon);
     }
+    if (root && cut_moving)
+        std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e (body band remeshed %d times)\n", eng.cut_work(),
+                    cut_band_remeshes);
     if (root && interrupted) std::printf("\n[INTERRUPTED] Stopping the simulation...\n");
     if (loop.snapshot_due) export_state(step);
     // resident memory of every rank (collective), before the whole mesh is gathered for the files

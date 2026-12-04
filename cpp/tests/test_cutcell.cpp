@@ -430,6 +430,166 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     }
 }
 
+TEST(cutcell_moving_wall_does_not_depend_on_its_window) {
+    // A moving body's wall on two different windows of the mesh (the adaptive mesh takes a new window when the body has moved on, and a
+    // resume takes the window of its own pose): at the same pose the geometry, the zone, band and link groups, the face states, residuals,
+    // loads, power and transpiration of a pass, the remap to the next pose (with amounts added) and the redistribution are bit for bit
+    // those of the same global cells. Cylinder and airfoil (turning), slip and no-slip.
+    for (const bool viscous : {false, true})
+        for (const bool airfoil : {false, true}) {
+            SimParams sp = airfoil ? airfoil_params({{"ibm_wall", "cut"}, {"nx", "192"}, {"ny", "96"}})
+                                   : params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}});
+            sp.use_viscous = viscous;
+            sp.mu = 2e-2;
+            sp.reconstruction = "muscl";
+            sp.time_scheme = "SSP Runge-Kutta 2";
+            sp.ibm_vx = 0.3;
+            sp.ibm_vy = -0.2;
+            sp.ibm_omega = 0.7;
+            Simulation s;
+            s.setup(sp, false);
+            const Mesh& m = s.mesh;
+            ImmersedBoundary::BodyPose pose;
+            pose.x = 0.31 * m.dx;
+            pose.y = -0.23 * m.dy;
+            pose.angle = airfoil ? 0.13 * m.dx / s.ibm->rotation_reach() : 0.0;
+            pose.u = 0.3;
+            pose.v = -0.2;
+            pose.omega = 0.7;
+            s.cut_move(pose, nullptr);   // the body (and its ghost table) at the pose
+            const Polygon2D poly = s.ibm->boundary_polygon();
+            const CutWall2::Options opt = s.cut_options();
+            int a0 = 0, b0 = 0;
+            const Mesh wa = cut_window(m, poly, a0, b0);
+            // the second window: shifted and wider (more cells on every side, unequally)
+            const int c0 = a0 - 3, d0 = b0 - 5;
+            Mesh wb = wa;
+            wb.nx = wa.nx + 3 + 6;
+            wb.ny = wa.ny + 5 + 2;
+            CHECK(c0 >= 0 && d0 >= 0 && c0 + wb.nx <= m.nx && d0 + wb.ny <= m.ny);
+            struct Win {
+                Mesh w;
+                int i0, j0;
+            };
+            const Win W[2] = {{wa, a0, b0}, {wb, c0, d0}};
+            const auto gcell = [&](const Win& v, int c) { return m.cell(v.i0 + c % v.w.nx, v.j0 + c / v.w.nx); };
+            const auto gface = [&](const Win& v, int f) {
+                const int nxf = (v.w.nx + 1) * v.w.ny;
+                if (f < nxf) return m.xface(v.i0 + f % (v.w.nx + 1), v.j0 + f / (v.w.nx + 1));
+                const int r = f - nxf;
+                return m.yface(v.i0 + r % v.w.nx, v.j0 + r / v.w.nx);
+            };
+            // a smooth jittered state, and face fluxes that are a function of the global face
+            Field U(static_cast<size_t>(m.num_cells()));
+            std::mt19937 rng(5);
+            std::uniform_real_distribution<double> jit(0.9, 1.1);
+            for (int c = 0; c < m.num_cells(); ++c) {
+                U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+                for (int q = 0; q < 4; ++q) U[c][q] *= jit(rng);
+            }
+            const int nface = (m.nx + 1) * m.ny + m.nx * (m.ny + 1);
+            Field Fg(static_cast<size_t>(nface));
+            for (int f = 0; f < nface; ++f)
+                for (int q = 0; q < kNVar; ++q) Fg[f][q] = std::sin(0.37 * f + q);
+            // the next pose (a quarter cell on, turned a little more)
+            ImmersedBoundary::BodyPose next = pose;
+            next.x += 0.27 * m.dx;
+            next.y -= 0.19 * m.dy;
+            next.angle += airfoil ? 0.11 * m.dx / s.ibm->rotation_reach() : 0.0;
+            ImmersedBoundary moved = *s.ibm;
+            moved.set_pose(m, next);
+            const Polygon2D poly2 = moved.boundary_polygon();
+            struct Out {
+                std::map<int, std::array<double, 12>> geo;   // per global cell: alpha, root, beta and face_mid of its left and bottom faces, cut data
+                std::vector<int> zone, band, touched;
+                std::vector<std::vector<int>> groups;
+                std::map<std::pair<int, int>, State> face_states;
+                std::map<int, State> R, remapped, linked;
+                std::array<double, 3> loads{};
+                double power = 0.0;
+                std::map<int, State> conv;
+            } out[2];
+            for (int k = 0; k < 2; ++k) {
+                const Win& v = W[k];
+                Out& o = out[k];
+                const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(v.w, poly, v.i0, v.j0));
+                for (int c = 0; c < v.w.num_cells(); ++c) {
+                    const int i = c % v.w.nx, j = c / v.w.nx, ci = g->cut_index(c);
+                    std::array<double, 12> e{};
+                    e[0] = g->alpha[c];
+                    e[1] = gcell(v, g->root[c]);
+                    e[2] = g->beta[v.w.xface(i, j)];
+                    e[3] = g->face_mid[v.w.xface(i, j)];
+                    e[4] = g->beta[v.w.yface(i, j)];
+                    e[5] = g->face_mid[v.w.yface(i, j)];
+                    if (ci >= 0) {
+                        e[6] = g->wall_vec[ci][0];
+                        e[7] = g->wall_vec[ci][1];
+                        e[8] = g->centroid[ci][0];
+                        e[9] = g->centroid[ci][1];
+                        e[10] = g->wall_mid[ci][0];
+                        e[11] = g->moment[ci][1];
+                    }
+                    o.geo[gcell(v, c)] = e;
+                }
+                CutWall2 w(v.w, g, *s.ibm, s.fluid, s.riemann, opt);
+                for (const int c : w.zone()) o.zone.push_back(gcell(v, c));
+                for (const int c : w.band_cells()) o.band.push_back(gcell(v, c));
+                for (const int c : w.touched()) o.touched.push_back(gcell(v, c));
+                for (const std::vector<int>& grp : w.link_groups()) {
+                    o.groups.emplace_back();
+                    for (const int c : grp) o.groups.back().push_back(gcell(v, c));
+                }
+                Field& Ug = w.states();
+                for (const int c : w.zone()) Ug[static_cast<size_t>(c)] = U[gcell(v, c)];
+                w.reconstruct([&](int f, bool right, const State& st) { o.face_states[{gface(v, f), right ? 1 : 0}] = st; });
+                double S = 0.0;
+                w.fluxes(true, [](int) { return true; }, [&](int f) { return &Fg[static_cast<size_t>(gface(v, f))]; },
+                         [&](int c, const State& r) { o.R[gcell(v, c)] = r; }, S);
+                if (viscous) {
+                    w.keep_residuals([](int) { return true; }, [&](int c) -> const State& { return o.R[gcell(v, c)]; });   // (zero for the band's other cells)
+                    w.viscous(*s.ns, nullptr, [](int) { return true; }, [&](int c, const State& r) { o.R[gcell(v, c)] = r; });
+                }
+                o.loads = w.loads();
+                o.power = w.wall_power();
+                for (size_t q = 0; q < w.wall_convected().size(); ++q) o.conv[gcell(v, g->cut[q])] = w.wall_convected()[q];
+                // the remap to the next pose with amounts added (the window's states)
+                const CutGeometry g2 = build_cut_geometry(v.w, poly2, v.i0, v.j0);
+                Field Uw(static_cast<size_t>(v.w.num_cells()));
+                for (int c = 0; c < v.w.num_cells(); ++c) Uw[c] = U[gcell(v, c)];
+                std::vector<std::pair<int, State>> extra;
+                for (size_t q = 0; q < g->cut.size(); ++q) {
+                    State a;
+                    for (int r = 0; r < kNVar; ++r) a[r] = 1e-4 * std::cos(0.5 * gcell(v, g->cut[q]) + r) * m.cell_area();
+                    extra.push_back({g->cut[q], a});
+                }
+                cut_remap(v.w, *g, g2, Uw, &extra);
+                for (int c = 0; c < v.w.num_cells(); ++c) o.remapped[gcell(v, c)] = Uw[c];
+                w.link_states(Uw);
+                w.redistribute(Uw);
+                for (int c = 0; c < v.w.num_cells(); ++c) o.linked[gcell(v, c)] = Uw[c];
+            }
+            // every cell of the smaller window, and every state either window wrote
+            bool same_geo = true, same_sets = out[0].zone == out[1].zone && out[0].band == out[1].band && out[0].touched == out[1].touched &&
+                                              out[0].groups == out[1].groups && out[0].face_states.size() == out[1].face_states.size();
+            for (const auto& [c, e] : out[0].geo) same_geo = same_geo && out[1].geo.count(c) && out[1].geo.at(c) == e;
+            bool same_states = out[0].face_states == out[1].face_states && out[0].R == out[1].R && out[0].conv == out[1].conv &&
+                               out[0].loads == out[1].loads && out[0].power == out[1].power;
+            bool same_remap = true;
+            for (const auto& [c, u] : out[0].remapped) same_remap = same_remap && out[1].remapped.at(c) == u && out[1].linked.at(c) == out[0].linked.at(c);
+            for (const auto& [c, u] : out[1].remapped)   // the wider window's extra cells: untouched
+                if (!out[0].remapped.count(c)) same_remap = same_remap && u == U[c] && out[1].linked.at(c) == U[c];
+            std::printf("    %s, %s: windows %d x %d at (%d, %d) and %d x %d at (%d, %d); %zu zone cells, %zu residuals: geometry %s, sets %s, "
+                        "pass %s, remap %s\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip", wa.nx, wa.ny, a0, b0, wb.nx, wb.ny,
+                        c0, d0, out[0].zone.size(), out[0].R.size(), same_geo ? "same" : "DIFFERENT", same_sets ? "same" : "DIFFERENT",
+                        same_states ? "same" : "DIFFERENT", same_remap ? "same" : "DIFFERENT");
+            CHECK(same_geo);
+            CHECK(same_sets);
+            CHECK(same_states);
+            CHECK(same_remap);
+        }
+}
+
 namespace {
 // An adaptive run of `name` with the cut-cell wall, its first mesh made (the body band at the finest level), the engine ready.
 void amr_cut_setup(Simulation& s, const char* name, std::initializer_list<std::pair<const char*, const char*>> kv) {
@@ -477,6 +637,224 @@ TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
                     diff / big, big, dl);
         CHECK(diff < 1e-10 * big);
         CHECK(dl < 1e-10);
+    }
+}
+
+namespace {
+// The moving cut-cell wall's parameters: a cylinder (or the airfoil) translating and turning, MUSCL, SSP-RK2, the sides given.
+SimParams moving_cut_params(bool airfoil, bool viscous, const char* sides, const char* nx, const char* ny) {
+    SimParams sp = airfoil ? airfoil_params({{"ibm_wall", "cut"}, {"nx", nx}, {"ny", ny}})
+                           : params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", nx}, {"ny", ny}, {"use_mpi", "false"}});
+    sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = sides;
+    sp.use_viscous = viscous;
+    sp.mu = 2e-2;
+    sp.reconstruction = "muscl";
+    sp.time_scheme = "SSP Runge-Kutta 2";
+    sp.ibm_vx = 0.3;
+    sp.ibm_vy = -0.2;
+    sp.ibm_omega = 0.7;
+    sp.use_mpi = false;
+    return sp;
+}
+// One move of an adaptive run's wall to `pose` after a residual of its state (the records of one stage of weight 1, length dt).
+void amr_cut_move(Simulation& a, const ImmersedBoundary::BodyPose& pose, double dt) {
+    CellMesh& cm = *a.cells;
+    CellFluxEngine& eng = *a.cell_engine;
+    Field R;
+    eng.cut_record(true);
+    eng.residual(cm, cm.U, R);
+    eng.cut_record(false);
+    a.amr_body_->geo = pose;
+    eng.cut_move(cm, cm.U, dt, {1.0});
+}
+}  // namespace
+
+TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
+    // A moving body's wall on the adaptive mesh at level 0 (the uniform mesh): one move after a residual (its transpiration given back, its
+    // swept volume exchanged, the remap, the links and the redistribution) gives the uniform solver's fluid fractions, ghost table and states
+    // (to the roundoff of the adaptive engine's forcing), and the loads of the next residual. Cylinder and airfoil, slip and no-slip.
+    for (const bool viscous : {false, true})
+        for (const bool airfoil : {false, true}) {
+            const SimParams sp = moving_cut_params(airfoil, viscous, "wall", airfoil ? "192" : "160", airfoil ? "96" : "80");
+            SimParams sa = sp;
+            sa.use_amr = true;
+            sa.amr_max_level = 0;
+            Simulation u, a;
+            u.setup(sp, false);
+            a.setup(sa, false);
+            a.initialize_field();
+            CHECK(a.cell_engine->cut_ready());
+            const Mesh& m = u.mesh;
+            CellMesh& cm = *a.cells;
+            Field U(static_cast<size_t>(m.num_cells())), R;
+            for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(u.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+            for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l]))];
+            const double dt = 0.4 * m.dx;
+            const ImmersedBoundary::BodyPose pose = u.prescribed_pose(dt);
+            // the uniform solver: a residual (its records), the transpiration of a step of one stage, the move
+            u.cut_powers_.clear();
+            u.cut_convs_.clear();
+            u.residual(U, R);
+            u.cut_added_.clear();
+            for (size_t k = 0; k < u.cut_->cut.size(); ++k) {
+                State t{};
+                for (int q = 0; q < kNVar; ++q) t[q] = (1.0 * u.cut_convs_[0][k][q]) * dt;
+                u.cut_added_.push_back({u.cut_->cut[k], t});
+            }
+            u.cut_step_dt_ = dt;
+            u.cut_move(pose, &U);
+            amr_cut_move(a, pose, dt);
+            bool same_alpha = true;
+            double worst = 0.0;
+            for (int l = 0; l < cm.num_leaves(); ++l) {
+                const int c = m.cell(cm.ci[l], cm.cj[l]);
+                same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == u.cut_->alpha[c];
+                if (u.cut_->alpha[c] == 0.0) continue;
+                for (int q = 0; q < 4; ++q) worst = std::max(worst, std::abs(U[c][q] - cm.U[l][q]) / (std::abs(U[c][q]) + 1.0));
+            }
+            const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.ibm->ghost_cell_list();
+            // the loads of a residual at the new pose
+            Field Ra;
+            u.residual(U, R);
+            a.cell_engine->residual(cm, cm.U, Ra);
+            const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();
+            const double dl = std::max({std::abs(lu[0] - la[0]), std::abs(lu[1] - la[1]), std::abs(lu[2] - la[2])}) / (std::abs(lu[0]) + std::abs(lu[1]) + 1e-300);
+            std::printf("    %s, %s: fluid fractions %s, ghost table %s, states after the move %.2e, loads %.2e relative\n", airfoil ? "airfoil" : "cylinder",
+                        viscous ? "no-slip" : "slip", same_alpha ? "same" : "DIFFERENT", same_ghosts ? "same" : "DIFFERENT", worst, dl);
+            CHECK(same_alpha);
+            CHECK(same_ghosts);
+            CHECK(worst < 1e-12);
+            CHECK(dl < 1e-10);
+        }
+}
+
+TEST(cellcut_moving_wall_conserves_across_level_jumps) {
+    // A moving body's wall on an adaptive mesh with level jumps (two levels below the band): after a move, whatever the state, the residuals
+    // weighted by the fluid volumes sum to minus the transpiration's convected part for the mass and to the wall's power minus it for the
+    // energy (closed box, slip and no-slip, cylinder and turning airfoil); and in a periodic box a uniform state moving with the body has a
+    // zero residual in every leaf.
+    for (const bool viscous : {false, true})
+        for (const bool airfoil : {false, true}) {
+            double closure[2] = {0.0, 0.0}, uniform = 0.0;
+            int levels = 0;
+            for (const char* sides : {"wall", "periodic"}) {
+                const bool box = std::string(sides) == "wall";
+                SimParams sa = moving_cut_params(airfoil, viscous, box && viscous ? "no_slip" : sides, airfoil ? "48" : "40", airfoil ? "24" : "20");
+                sa.use_amr = true;
+                sa.amr_max_level = 2;
+                if (!box) sa.ibm_omega = 0.0;   // (a turning wall does not move with a translating gas)
+                Simulation a;
+                a.setup(sa, false);
+                a.initialize_field();
+                CHECK(a.cell_engine->cut_ready());
+                CellMesh& cm = *a.cells;
+                CellFluxEngine& eng = *a.cell_engine;
+                const double h = cm.dx(cm.max_level);
+                amr_cut_move(a, a.prescribed_pose(0.4 * h), 0.4 * h);
+                CHECK(eng.cut_ready());
+                Field R;
+                if (box) {
+                    for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = test_state(a.fluid, 3.0 * cm.xc(l), 3.0 * cm.yc(l));
+                    eng.residual(cm, cm.U, R);
+                    double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+                    for (int l = 0; l < cm.num_leaves(); ++l) {
+                        const double v = cm.volume(l) * eng.fluid_fraction(cm, l);
+                        sm += v * R[l][0];
+                        se += v * R[l][3];
+                        am += std::abs(v * R[l][0]);
+                        ae += std::abs(v * R[l][3]);
+                    }
+                    double cmass = 0.0, cen = 0.0;
+                    for (const State& t : eng.cut_wall2()->wall_convected()) {
+                        cmass += t[0];
+                        cen += t[3];
+                    }
+                    closure[0] = std::abs(sm + cmass) / am;
+                    closure[1] = std::abs(se + cen - eng.cut_wall2()->wall_power()) / ae;
+                    for (int l = 0; l < cm.num_leaves(); ++l) levels |= 1 << cm.level[l];
+                } else {
+                    const State U0 = a.fluid.prim_to_cons({1.3, 0.3, -0.2, 17.0, 0.0});
+                    for (State& s : cm.U) s = U0;
+                    eng.residual(cm, cm.U, R);
+                    for (int l = 0; l < cm.num_leaves(); ++l) {
+                        const double f = eng.fluid_fraction(cm, l);
+                        if (f > 0.0)
+                            for (int q = 0; q < 4; ++q)
+                                uniform = std::max(uniform, f * std::abs(R[l][q]) * cm.dx(cm.level[l]) / std::max(1.0, std::abs(U0[q])));
+                    }
+                }
+            }
+            std::printf("    %s, %s: closed box mass %.2e, energy minus the work %.2e; uniform state moving with the body %.2e\n",
+                        airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip", closure[0], closure[1], uniform);
+            CHECK(levels == 7);   // leaves at levels 0, 1 and 2
+            CHECK(closure[0] < 1e-13);
+            CHECK(closure[1] < 1e-13);
+            CHECK(uniform < 1e-11);
+        }
+}
+
+TEST(cellcut_moving_wall_after_moves_equals_a_fresh_start_at_the_pose) {
+    // A moving body's wall on the adaptive mesh after several moves (its window taken again on the way) against an adaptive run started at the
+    // final pose: the same fluid fractions of the finest leaves, ghost table, solid leaves and zone, bit for bit (the tables depend on the
+    // pose alone). Cylinder and turning airfoil.
+    for (const bool airfoil : {false, true}) {
+        SimParams sa = moving_cut_params(airfoil, false, "wall", airfoil ? "48" : "40", airfoil ? "24" : "20");
+        sa.use_amr = true;
+        sa.amr_max_level = 2;
+        Simulation a, b;
+        a.setup(sa, false);
+        a.initialize_field();
+        CellMesh& cm = *a.cells;
+        const double h = cm.dx(cm.max_level);
+        double t = 0.0;
+        int remeshes = 0, windows = 0;
+        for (int k = 0; k < 50; ++k) {   // about six finest cells of travel: the band remeshed as the run loop does, the window taken again
+            t += 0.45 * h;
+            if (!a.cell_engine->cut_band_holds(cm)) {
+                a.cell_adaptor->body_changed();
+                a.cell_adaptor->remesh(true, false);
+                ++remeshes;
+            }
+            const int i0 = a.cell_engine->cut_wall2()->geometry().i0;
+            amr_cut_move(a, a.prescribed_pose(t), 0.45 * h);
+            windows += a.cell_engine->cut_wall2()->geometry().i0 != i0 ? 1 : 0;
+        }
+        std::printf("    %s: %d band remeshes, %d new windows on the way\n", airfoil ? "airfoil" : "cylinder", remeshes, windows);
+        if (!airfoil) CHECK(remeshes > 0);   // (the airfoil's refined region covered its travel here)
+        CHECK(windows > 0);
+        const ImmersedBoundary::BodyPose pose = a.prescribed_pose(t);
+        b.setup(sa, false);
+        b.amr_body_->geo = pose;
+        b.initialize_field();
+        const CellFluxEngine &ea = *a.cell_engine, &eb = *b.cell_engine;
+        CellMesh& bm = *b.cells;
+        const int M = cm.max_level, NX = cm.nx_at(M);
+        // per finest cell: the fluid fraction and solid flag of the leaves both meshes hold at the finest level
+        int compared = 0;
+        bool same_cells = true;
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            if (cm.level[l] != M) continue;
+            const int k = bm.find(M, cm.ci[l], cm.cj[l]);
+            if (k < 0) continue;
+            ++compared;
+            same_cells = same_cells && ea.fluid_fraction(cm, l) == eb.fluid_fraction(bm, k) && ea.solid()[l] == eb.solid()[k];
+        }
+        const bool same_ghosts = ea.ghost_table()->ghost_cell_list() == eb.ghost_table()->ghost_cell_list() &&
+                                 ea.ghost_table()->referenced_cells() == eb.ghost_table()->referenced_cells();
+        const auto zone = [&](const CellFluxEngine& e) {
+            std::vector<int> z;
+            const CutWall2& w = *e.cut_wall2();
+            for (const int c : w.zone()) z.push_back((w.geometry().j0 + c / w.mesh().nx) * NX + (w.geometry().i0 + c % w.mesh().nx));
+            return z;
+        };
+        const bool same_zone = zone(ea) == zone(eb);
+        std::printf("    %s: pose (%.4f, %.4f, %.4f) after %.2f finest cells; %d finest leaves compared: cells %s, ghost table %s, zone %s\n",
+                    airfoil ? "airfoil" : "cylinder", pose.x, pose.y, pose.angle, t * 0.3 / h, compared, same_cells ? "same" : "DIFFERENT",
+                    same_ghosts ? "same" : "DIFFERENT", same_zone ? "same" : "DIFFERENT");
+        CHECK(compared > 100);
+        CHECK(same_cells);
+        CHECK(same_ghosts);
+        CHECK(same_zone);
     }
 }
 

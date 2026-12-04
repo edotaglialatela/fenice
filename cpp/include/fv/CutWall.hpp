@@ -25,6 +25,9 @@ class ImmersedBoundary;
 // Cells a window keeps beyond the body's box of cells on every side (inside the domain): the wall's operations read at most a few cells
 // beyond the cells the body crosses (the zone, three cells), so none of them reaches a side of the window that is not a side of the domain.
 constexpr int kCutWindowMargin = 8;
+// A moving body on the adaptive mesh: the finest cells its window and its body band keep beyond those of its pose, so the wall can follow the
+// body for several finest cells before the band is remeshed (fixed constant).
+constexpr int kCutMoveSlack = 4;
 
 // The window of the uniform mesh `m` round the polygon `body`: `m` with the window's cell counts (origin, spacing and extent kept), and its
 // first column and row in `m` (build_cut_geometry takes them); the whole mesh when the window covers it.

@@ -477,6 +477,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cell_physics.cut_options.shock_blend = p.shock_blend;
             cell_physics.cut_options.cx = p.ibm_cx;
             cell_physics.cut_options.cy = p.ibm_cy;
+            cell_physics.cut_round = lower(p.ibm_shape) == "cylinder";
             {   // the octree's 3-D wall
                 CutWall3::Options& o3 = cell_physics.cut_options3;
                 const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
@@ -540,7 +541,8 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             ib.enable_ghost_cells(fine, !p.use_viscous, p.ibm_curvature || p.ibm_cut());
             // the cut-cell wall reads up to three cells from a cut cell, and the faces of its band cells read three more (WENO5-Z): a band of
             // at least six cells round the cut cells keeps all of them at the finest level (a fixed width)
-            const int margin = std::max(p.ibm_cut() ? 6 : 2, ib.ghost_reach());
+            // (a moving cut-cell wall: kCutMoveSlack cells more, so the band is remeshed only after the body has moved on that far)
+            const int margin = std::max(p.ibm_cut() ? 6 : 2, ib.ghost_reach()) + (p.ibm_cut() && p.ibm_moving() ? kCutMoveSlack : 0);
             if (verbose)
                 std::printf("[AMR] %s wall: finest-level band of %d cells around the body\n", p.ibm_cut() ? "Cut-cell" : "Ghost-cell", margin);
             if (ib.ghost_fallback_count() > 0)

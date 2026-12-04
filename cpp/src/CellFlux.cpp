@@ -271,6 +271,14 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
                         : cut3 ? static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))))
                                : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), m.zc(c)));
         forced_.resize(static_cast<size_t>(nleaf_));
+    } else if (has_body() && cut_moving()) {
+        // a moving cut-cell wall: the wall of the present pose (built once, then moved by cut_move; a build keeps it), the finest leaves of
+        // its window solid when they have no fluid, and the ghost table of those cells made again for the leaves of this build
+        moving_geometry(m);
+        cut_setup(m);
+        cut_classify(m);
+        ghost_ib_.reset();
+        forced_.resize(static_cast<size_t>(nleaf_));
     } else if (has_body() && phys_.ibm_velocity) {
         // a moving body: the centre test of its geometry (a two-by-two mesh is enough for that) at the leaf centres, which is the uniform mask of
         // the leaf's level (the same cell centres), with no array over the levels
@@ -1103,7 +1111,10 @@ std::vector<int> CellFluxEngine::ghost_referenced_cells(const CellMesh& m) {
     if (!ghost_ib_) {
         const int M = m.max_level;
         const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(M), m.ny_at(M), m.x0, m.y0);
-        if (phys_.ibm_velocity) {   // a moving body: the table built from the solid cells of the bounding box (the same table, no array over the level)
+        if (cut_moving()) {   // a moving cut-cell wall: the table of its cells with no fluid
+            cut_setup(m);
+            cut_ghost_table(m);
+        } else if (phys_.ibm_velocity) {   // a moving body: the table built from the solid cells of the bounding box (the same table, no array over the level)
             auto ib = std::make_shared<ImmersedBoundary>(moving_geometry(m));
             ib->enable_ghost_cells_sparse(fine, phys_.ibm_slip, phys_.ibm_curvature, ib->solid_cells_near(fine));
             if (ibm_geo_prev_) {

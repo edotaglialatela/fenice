@@ -53,6 +53,10 @@ public:
     ~CellAdvance();
     // Test hook, called before every stage residual with the level and the stage time set in the scheme.
     std::function<void(int level, double stage_time)> stage_hook;
+    // A moving cut-cell wall (CellFluxEngine::cut_moving): called after every substep of the finest level, its new states in the mesh, with the
+    // time at its end and its length (the host moves the body and calls CellFluxEngine::cut_move); the stages of the substep keep the wall's
+    // records for it. The level's body forcing follows the call.
+    std::function<void(double t_end, double dt)> finest_moved;
 
 private:
     double advance(int level, double dt, double t);

@@ -1420,6 +1420,22 @@ void ImmersedBoundary::enable_ghost_cells_sparse(const Mesh& fine, bool slip, bo
     build_ghosts(fine, slip, curvature, &candidates);
 }
 
+void ImmersedBoundary::enable_ghost_cells_sparse_box(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates, int i0,
+                                                     int j0, int w, int h, const std::vector<char>& solid) {
+    if (shape_ == Shape::None || fine.is3d()) throw std::invalid_argument("ImmersedBoundary: a sparse ghost-cell wall with a solidity box needs a 2-D body's geometry");
+    if (static_cast<long long>(fine.nx) * fine.ny > 2147483647LL)
+        throw std::invalid_argument("ibm_method = ghost: the finest level of the adaptive mesh has more than 2^31 cells");
+    if (solid.size() != static_cast<size_t>(w) * static_cast<size_t>(h)) throw std::invalid_argument("enable_ghost_cells_sparse_box: the box's solidity has the wrong size");
+    sparse_ = true;
+    sb_i0_ = i0;
+    sb_j0_ = j0;
+    sb_w_ = w;
+    sb_h_ = h;
+    sbox_ = solid;
+    sbox_on_ = true;
+    build_ghosts(fine, slip, curvature, &candidates);
+}
+
 void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, const std::vector<int>* candidates) {
     if (shape_ == Shape::None || (shape_ == Shape::Ball && !m.is3d()))
         throw std::invalid_argument("ibm_method = ghost: cylinder, airfoil (2-D, or extruded in 3-D) or sphere bodies only");

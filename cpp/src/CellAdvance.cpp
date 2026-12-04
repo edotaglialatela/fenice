@@ -172,14 +172,19 @@ double CellAdvance::advance_own(int l, double dt, double t) {
         outer = scheme_.post_stage;
         scheme_.post_stage = [this, b](Field& Us) { engine_.cut_post_stage(mesh_, Us, b); };
     }
+    // a moving cut-cell wall: the stages of this substep keep the wall's power and transpiration (for finest_moved)
+    const bool move = cut && engine_.cut_moving() && static_cast<bool>(finest_moved);
+    if (move) engine_.cut_record(true);
     double S;
     try {
         S = scheme_.advance_fixed_dt(Ul, res, dt);
     } catch (...) {
         if (cut) scheme_.post_stage = outer;
+        if (move) engine_.cut_record(false);
         throw;
     }
     if (cut) scheme_.post_stage = outer;
+    if (move) engine_.cut_record(false);
     scheme_.swap_work(work_[static_cast<size_t>(l)]);
     if (stage != weights.size()) throw std::logic_error("CellAdvance: the scheme made fewer stages than it declares");
     copy_states(Ul.data(), e - b, mesh_.U.data() + b);   // the result, not the last stage's input
@@ -187,6 +192,7 @@ double CellAdvance::advance_own(int l, double dt, double t) {
         ProfileScope ps(Section::AmrExchange);
         par->exchange_final(l);
     }
+    if (move) finest_moved(t + dt, dt);   // the wall follows the body (before the forcing: the ghost fill of the new pose)
     {
         ProfileScope ps(Section::AmrForce);
         engine_.force_level(mesh_, mesh_.U, l);

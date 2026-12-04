@@ -566,7 +566,9 @@ void CellAdaptor::build_band() {
         const ImmersedBoundary geo = body_(generate_cartesian_mesh(mesh_.Lx, mesh_.Ly, 2, 2, mesh_.x0, mesh_.y0));
         double bx0, bx1, by0, by1;
         if (geo.moving() && geo.bounds(bx0, bx1, by0, by1)) {
-            const std::vector<int> cells = geo.solid_cells_near(generate_cartesian_mesh(mesh_.Lx, mesh_.Ly, NX, NY, mesh_.x0, mesh_.y0));
+            std::vector<int> cells = geo.solid_cells_near(generate_cartesian_mesh(mesh_.Lx, mesh_.Ly, NX, NY, mesh_.x0, mesh_.y0));
+            if (engine_.cut_wall())   // the cut-cell wall: its cut cells too (a part of the body thinner than a cell has no solid centre)
+                for (const int c : engine_.cut_fine_cells(mesh_)) cells.push_back(c);
             int lo_i = NX, hi_i = -1, lo_j = NY, hi_j = -1;
             for (const int c : cells) {
                 lo_i = std::min(lo_i, c % NX);

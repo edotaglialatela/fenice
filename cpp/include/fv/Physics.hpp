@@ -190,6 +190,11 @@ public:
     // solid finest leaves); where they include every ghost cell of `fine` the table is that of enable_ghost_cells(fine) bit for bit.
     // No array over `fine`; for a body built from its geometry; `fine` must have fewer than 2^31 cells.
     void enable_ghost_cells_sparse(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates);
+    // The same with the solidity of the box of `fine` of first cell (i0, j0) and size w x h given (`solid`, row by row: the cut-cell wall's
+    // cells with no fluid), solid_at outside it; any 2-D shape. Where the candidates include every ghost cell, the table is that of
+    // enable_ghost_cells(fine) with that mask, bit for bit.
+    void enable_ghost_cells_sparse_box(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates, int i0, int j0, int w,
+                                       int h, const std::vector<char>& solid);
     // True after enable_ghost_cells.
     bool ghost_cells() const { return ghost_on_; }
     // Number of ghost cells.

@@ -57,6 +57,8 @@ struct CellPhysics {
     // the body) is built from them with the curved-wall rule.
     bool ibm_cut = false;
     CutWall2::Options cut_options;
+    // a moving cut-cell wall (2-D, with ibm_velocity): the body is a circle (its rotation moves the wall along itself)
+    bool cut_round = false;
     // the 3-D wall (an octree): its options (the domain's cell counts are the finest level's, set by the engine) and a sphere's centre z
     CutWall3::Options cut_options3;
     double cut_cz = 0.0;
@@ -240,6 +242,27 @@ public:
     const std::array<double, 3>& cut_loads() const { return cut_loads_; }
     // The fluid fraction of a leaf: 0 for a solid leaf, the cut cell's fraction, 1 otherwise (the monitor's inventory).
     double fluid_fraction(const CellMesh& mesh, int leaf) const;
+    // A moving body with the cut-cell wall (2-D, CellPhysics::ibm_velocity): the wall follows the body after every substep of the finest level
+    // (CellAdvance::finest_moved). Its geometry is the body's at the pose of the factory (moving_geometry) on a window of the finest level that
+    // covers the pose and kCutMoveSlack cells more; a finest leaf of the window is solid when it has no fluid, the ghost table (the values the
+    // fits read inside the body) is built from those leaves with the plain rule.
+    bool cut_moving() const { return cut_wall() && dim_ != 3 && static_cast<bool>(phys_.ibm_velocity); }
+    // While on, every finest-level pass keeps the wall's power and transpiration (CellAdvance turns it on for the stages of a finest substep).
+    void cut_record(bool on);
+    // After a finest substep of length dt (stage weights `weights`, U one entry per leaf): the wall rebuilt at the body's present pose (the host
+    // has moved the factory's body), the states of the leaves remapped conservatively (the substep's transpiration given back, its swept volume
+    // exchanged across the faces whose aperture changed, the slivers linked, the small cells redistributed), then the solid leaves, the ghost
+    // table and the wall's leaves of the new pose. Throws if the body travelled more than half a finest cell, or if the cells the new wall reads
+    // are not all finest leaves (the band did not follow the body).
+    void cut_move(const CellMesh& mesh, Field& U, double dt, const std::vector<double>& weights);
+    // The work of the moving wall's pressure and shear on the fluid since the start (the stage powers weighted over every substep).
+    double cut_work() const { return cut_work_; }
+    // The remesh trigger of a moving cut-cell wall: true if every finest cell the wall and its ghost table read, dilated by one finest cell (the
+    // travel of a coarse step), is a finest leaf of `mesh` (a function of the leaves and the pose alone).
+    bool cut_band_holds(const CellMesh& mesh);
+    // The 2-D wall and the finest level's ghost table as they are (null: none); tests.
+    const CutWall2* cut_wall2() const { return cut_wall_.get(); }
+    const ImmersedBoundary* ghost_table() const { return ghost_ib_.get(); }
     // Several ranks (set by CellParallel): every rank's records gathered on every rank, in rank order. The wall's passes are then
     // collective: every rank runs them at the same points (the finest level's flux pass runs on every rank, holding leaves of it or not).
     std::function<void(const std::vector<double>& mine, std::vector<double>& all)> cut_allgather;
@@ -460,6 +483,15 @@ private:
     Field cut_R_;
     std::array<double, 3> cut_loads_{};
     bool cut_ready_ = false;
+    // a moving wall: the records of the substep's stages, the work so far
+    bool cut_rec_ = false;
+    std::vector<double> cut_powers_;
+    std::vector<std::vector<State>> cut_convs_;
+    double cut_work_ = 0.0;
+    CutWall2::Options cut_wall_options() const;              // the options, with a moving wall's pose and motion
+    Mesh cut_move_window(const CellMesh& m, const Polygon2D& poly, int& i0, int& j0) const;   // the window of a pose, with the slack
+    void cut_ghost_table(const CellMesh& m);                 // a moving wall: the sparse ghost table of its solid finest cells
+    void cut_classify(const CellMesh& m);                    // a moving wall: solid_ of every leaf from the geometry of the pose
     void cut_setup(const CellMesh& m);                        // the geometry and the wall (once)
     void cut_mask(std::vector<char>& mask, int nx_fine) const;   // the finest level's solid cells: the window's cells with no fluid
     // after every build (and localize): the zone's leaves, the band faces, cut_ready_ (known: the ranks' verdict, -1: look it up)
