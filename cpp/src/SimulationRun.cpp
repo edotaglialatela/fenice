@@ -791,9 +791,27 @@ void Simulation::solve_amr() {
     const bool cut_moving = moving && eng.cut_moving();
     if (cut_moving && cell_par) throw std::runtime_error("ibm_wall = cut moves a body on the adaptive mesh on one rank only (for now): use_mpi = false");
     int cut_band_remeshes = 0;
+    // A body driven by the flow: its law is advanced once per coarse step, before the step, from the loads of the step's start (cut_p1, the pose
+    // at the step's end); the finest substeps move the wall along the velocities of the start (cut_p0) and the last one to cut_p1.
+    ImmersedBoundary::BodyPose cut_p0, cut_p1;
+    double cut_t0 = 0.0;
+    int cut_sub = 0, cut_nsub = 1;
     if (cut_moving)
         adv.finest_moved = [&](double t_end, double dt_sub) {
-            amr_body_->geo = body_pose(t_end);
+            if (dynamic) {
+                if (++cut_sub == cut_nsub) {
+                    amr_body_->geo = cut_p1;
+                } else {
+                    ImmersedBoundary::BodyPose q = cut_p0;
+                    const double s = t_end - cut_t0;
+                    q.x += s * cut_p0.u;
+                    q.y += s * cut_p0.v;
+                    q.angle += s * cut_p0.omega;
+                    amr_body_->geo = q;
+                }
+            } else {
+                amr_body_->geo = body_pose(t_end);
+            }
             eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights());
         };
     const auto place_body = [&] {
@@ -864,6 +882,14 @@ void Simulation::solve_amr() {
         update_boundary_values(t, boundaries);
         Field Rl;
         residual_of_state(Rl);
+        if (cut_moving) {   // the cut-cell wall: its own loads (the wall pressures and stresses of this residual, moments about the pivot)
+            const std::array<double, 3> f = eng.cut_loads();
+            body_.fx = f[0];
+            body_.fy = f[1];
+            body_.mz = f[2];
+            body_.captured = true;
+            return;
+        }
         const std::vector<char>& solid = eng.solid();
         std::vector<double> mine;   // level, ci, cj, ex, ey per solid leaf
         for (int l = 0; l <= cm.max_level; ++l)
@@ -940,10 +966,20 @@ void Simulation::solve_amr() {
         double dt = std::min(scheme->cfl * h0 / std::max(S, 1e-10), p.t_end - t);
         if (p.dt_max > 0.0) dt = std::min(dt, p.dt_max);
         dt = std::min(dt, t_stop - t);
+        if (cut_moving && dynamic) {   // the law first (its inputs are the loads of the start): the poses of the finest substeps
+            if (!body_.captured) throw std::logic_error("the loads of the body were not taken at the start of the step");
+            cut_t0 = t;
+            cut_p0 = body_pose(t);
+            advance_body(dt);
+            cut_p1 = body_pose(t + dt);
+            cut_sub = 0;
+            cut_nsub = 1 << cm.max_level;
+        }
         {
             ProfileScope ps(Section::Step);
             S = adv.step(dt, t);
         }
+        if (cut_moving && dynamic && cut_sub != cut_nsub) throw std::logic_error("the moving cut-cell wall missed a finest substep");
         check_progress(t, dt, S, st, p.time_scheme.c_str());
         cell_speed_ = S;
         if (moving) {
@@ -959,7 +995,7 @@ void Simulation::solve_amr() {
             eng.solid_reset(cm, cm.U);
             if (cell_par) cell_par->exchange_solid();
         }
-        if (dynamic) {
+        if (dynamic && !cut_moving) {
             if (!body_.captured) throw std::logic_error("the loads of the body were not taken at the start of the step");
             advance_body(dt);
         }
