@@ -10,10 +10,12 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <exception>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace fv {
 
@@ -23,8 +25,8 @@ using V3 = std::array<double, 3>;
 using P2 = std::array<double, 2>;
 
 // Sutherland-Hodgman in 2-D: keep the side x_axis >= c (lower) or x_axis < c (upper, i.e. not >= c); orientation kept.
-std::vector<P2> clip2(const std::vector<P2>& in, int axis, double c, bool lower) {
-    std::vector<P2> out;
+void clip2(const std::vector<P2>& in, int axis, double c, bool lower, std::vector<P2>& out) {
+    out.clear();
     const size_t n = in.size();
     for (size_t k = 0; k < n; ++k) {
         const P2& a = in[k];
@@ -38,26 +40,31 @@ std::vector<P2> clip2(const std::vector<P2>& in, int axis, double c, bool lower)
             out.push_back(x);
         }
     }
-    return out;
 }
 
+// A triangle clipped by the six sides of a cell box, on the stack: a clip adds at most one point per two of its points (the in/out changes),
+// so 3 points never grow past 28.
+struct Poly3 {
+    V3 p[32];
+    size_t n = 0;
+};
+
 // the same in 3-D for a planar polygon (the clip of a triangle by the cell box)
-std::vector<V3> clip3(const std::vector<V3>& in, int axis, double c, bool lower) {
-    std::vector<V3> out;
-    const size_t n = in.size();
+void clip3(const Poly3& in, int axis, double c, bool lower, Poly3& out) {
+    out.n = 0;
+    const size_t n = in.n;
     for (size_t k = 0; k < n; ++k) {
-        const V3& a = in[k];
-        const V3& b = in[(k + 1) % n];
+        const V3& a = in.p[k];
+        const V3& b = in.p[(k + 1) % n];
         const bool ia = (a[static_cast<size_t>(axis)] >= c) == lower, ib = (b[static_cast<size_t>(axis)] >= c) == lower;
-        if (ia) out.push_back(a);
+        if (ia) out.p[out.n++] = a;
         if (ia != ib) {
             const double t = (c - a[static_cast<size_t>(axis)]) / (b[static_cast<size_t>(axis)] - a[static_cast<size_t>(axis)]);
             V3 x = {a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])};
             x[static_cast<size_t>(axis)] = c;
-            out.push_back(x);
+            out.p[out.n++] = x;
         }
     }
-    return out;
 }
 
 // signed area and first moments (integrals of u, v) of a polygon in the plane, in coordinates relative to (u0, v0)
@@ -77,15 +84,17 @@ void poly_area2(const std::vector<P2>& p, double u0, double v0, double& a, doubl
 }
 
 // Integrals over a planar polygon (3-D, coordinates X relative to the box centre, fan triangulation, exact for polynomials up to degree 3):
-// area, int X_a (3), int X_a X_b (xx, xy, xz, yy, yz, zz) and the third moments t[a][b][c] = int X_a X_b X_c.
+// the ones the divergence theorem of a cell reads: area, int X_a, int X_a^2, int X_a^3, and int X^2 Y, X^2 Z, Y^2 Z.
 struct PolyInt {
     double area = 0.0;
     double m1[3] = {0.0, 0.0, 0.0};
-    double m2[6] = {};
-    double m3[3][3][3] = {};
+    double m2[3] = {0.0, 0.0, 0.0};    // int X_a^2
+    double m3[3] = {0.0, 0.0, 0.0};    // int X_a^3
+    double m3o[3] = {0.0, 0.0, 0.0};   // int X^2 Y, int X^2 Z, int Y^2 Z
 };
-void integrate(const std::vector<V3>& p, const V3& xc, PolyInt& r) {
-    const size_t n = p.size();
+void integrate(const Poly3& poly, const V3& xc, PolyInt& r) {
+    const V3* p = poly.p;
+    const size_t n = poly.n;
     if (n < 3) return;
     V3 x0;
     for (int a = 0; a < 3; ++a) x0[static_cast<size_t>(a)] = p[0][static_cast<size_t>(a)] - xc[static_cast<size_t>(a)];
@@ -102,38 +111,30 @@ void integrate(const std::vector<V3>& p, const V3& xc, PolyInt& r) {
         const V3* v[3] = {&x0, &x1, &x2};
         r.area += A;
         for (int a = 0; a < 3; ++a) r.m1[a] += A / 3.0 * ((*v[0])[static_cast<size_t>(a)] + (*v[1])[static_cast<size_t>(a)] + (*v[2])[static_cast<size_t>(a)]);
-        const int pr[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
-        for (int q = 0; q < 6; ++q) {
-            const int a = pr[q][0], b = pr[q][1];
+        for (int a = 0; a < 3; ++a) {
             double s = 0.0, sa = 0.0, sb = 0.0;
             for (int i = 0; i < 3; ++i) {
-                s += (*v[i])[static_cast<size_t>(a)] * (*v[i])[static_cast<size_t>(b)];
+                s += (*v[i])[static_cast<size_t>(a)] * (*v[i])[static_cast<size_t>(a)];
                 sa += (*v[i])[static_cast<size_t>(a)];
-                sb += (*v[i])[static_cast<size_t>(b)];
+                sb += (*v[i])[static_cast<size_t>(a)];
             }
-            r.m2[q] += A / 12.0 * (s + sa * sb);
+            r.m2[a] += A / 12.0 * (s + sa * sb);
         }
-        // int lambda_i lambda_j lambda_k = A / 10 (i = j = k), A / 30 (two equal), A / 60 (all different)
-        for (int a = 0; a < 3; ++a)
-            for (int b = a; b < 3; ++b)
-                for (int c = b; c < 3; ++c) {
-                    double s = 0.0;
-                    for (int i = 0; i < 3; ++i)
-                        for (int j = 0; j < 3; ++j)
-                            for (int k = 0; k < 3; ++k) {
-                                const double w = (i == j && j == k) ? 1.0 / 10.0 : ((i == j || j == k || i == k) ? 1.0 / 30.0 : 1.0 / 60.0);
-                                s += w * (*v[i])[static_cast<size_t>(a)] * (*v[j])[static_cast<size_t>(b)] * (*v[k])[static_cast<size_t>(c)];
-                            }
-                    const double t = A * s;
-                    // every ordering of (a, b, c)
-                    const int ix[6][3] = {{a, b, c}, {a, c, b}, {b, a, c}, {b, c, a}, {c, a, b}, {c, b, a}};
-                    bool done[3][3][3] = {};
-                    for (const auto& o : ix) {
-                        if (done[o[0]][o[1]][o[2]]) continue;
-                        done[o[0]][o[1]][o[2]] = true;
-                        r.m3[o[0]][o[1]][o[2]] += t;
+        // int X_a X_b X_c: int lambda_i lambda_j lambda_k = A / 10 (i = j = k), A / 30 (two equal), A / 60 (all different)
+        const auto third = [&](int a, int b, int c) {
+            double s = 0.0;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    for (int k = 0; k < 3; ++k) {
+                        const double w = (i == j && j == k) ? 1.0 / 10.0 : ((i == j || j == k || i == k) ? 1.0 / 30.0 : 1.0 / 60.0);
+                        s += w * (*v[i])[static_cast<size_t>(a)] * (*v[j])[static_cast<size_t>(b)] * (*v[k])[static_cast<size_t>(c)];
                     }
-                }
+            return A * s;
+        };
+        for (int a = 0; a < 3; ++a) r.m3[a] += third(a, a, a);
+        r.m3o[0] += third(0, 0, 1);
+        r.m3o[1] += third(0, 0, 2);
+        r.m3o[2] += third(1, 1, 2);
     }
 }
 
@@ -304,26 +305,46 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
     const auto fidx = [&](int d, int i, int j, int k) {
         return (static_cast<size_t>(k - r0[2]) * fn[d][1] + (j - r0[1])) * fn[d][0] + (i - r0[0]);
     };
-    // the triangles straddling each grid plane of the region
+    // the triangles straddling each grid plane of the region: planes X with a < X <= c (a vertex on X is on the + side: a triangle with all
+    // vertices >= X does not cross it); X_p grows with p, so they are a run of planes, found from a guess and the predicate itself
+    std::vector<std::vector<int>> at[3];
     for (int d = 0; d < 3; ++d) {
-        const int du = (d + 1) % 3, dv = (d + 2) % 3;
-        std::vector<std::vector<int>> at(static_cast<size_t>(rn[d] + 1));
+        at[d].resize(static_cast<size_t>(rn[d] + 1));
+        const int pmin = r0[d], pmax = r1[d] + 1;
+        const auto X = [&](int p) { return o3[d] + p * h3[d]; };
+        const auto guess = [&](double x) {
+            const double g = std::floor((x - o3[d]) / h3[d]);
+            return g < pmin ? pmin : (g > pmax ? pmax : static_cast<int>(g));
+        };
         for (size_t ti = 0; ti < body.t.size(); ++ti) {
             double a = 1e300, c = -1e300;
             for (const int vi : body.t[ti]) {
                 a = std::min(a, body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)]);
                 c = std::max(c, body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)]);
             }
-            // planes X with a < X <= c (a vertex on X is on the + side: a triangle with all vertices >= X does not cross it)
-            for (int p = r0[d]; p <= r1[d] + 1; ++p) {
-                const double X = o3[d] + p * h3[d];
-                if (a < X && X <= c) at[static_cast<size_t>(p - r0[d])].push_back(static_cast<int>(ti));
-            }
+            int p0 = guess(a);   // the first plane with X > a
+            while (p0 > pmin && X(p0 - 1) > a) --p0;
+            while (p0 <= pmax && !(X(p0) > a)) ++p0;
+            int p1 = guess(c);   // the last plane with X <= c
+            while (p1 < pmax && X(p1 + 1) <= c) ++p1;
+            while (p1 >= pmin && !(X(p1) <= c)) --p1;
+            for (int p = p0; p <= p1; ++p) at[d][static_cast<size_t>(p - pmin)].push_back(static_cast<int>(ti));
         }
-        for (int p = r0[d]; p <= r1[d] + 1; ++p) {
-            const auto& tris = at[static_cast<size_t>(p - r0[d])];
+    }
+    // the slices, one plane per task (a plane writes only its own faces); each loop is clipped to a column of faces once, then to the faces
+    // of the column: the same polygons, in the same order per face, as clipping it to each face
+    const int nplane = (rn[0] + 1) + (rn[1] + 1) + (rn[2] + 1);
+    std::vector<std::exception_ptr> plane_error(static_cast<size_t>(nplane));
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int task = 0; task < nplane; ++task) {
+        try {
+            int d = 0, pr = task;
+            while (pr > rn[d]) pr -= rn[d++] + 1;
+            const int p = r0[d] + pr, du = (d + 1) % 3, dv = (d + 2) % 3;
+            const auto& tris = at[d][static_cast<size_t>(pr)];
             if (tris.empty()) continue;
             const double X = o3[d] + p * h3[d];
+            std::vector<P2> half, strip, q;   // (buffers kept across the clips)
             for (const auto& loop : slice(body, tris, d, X)) {
                 double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
                 for (const P2& q : loop) {
@@ -334,13 +355,15 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
                 }
                 const int iu0 = std::max(r0[du], index(du, ulo)), iu1 = std::min(r1[du], index(du, uhi));
                 const int iv0 = std::max(r0[dv], index(dv, vlo)), iv1 = std::min(r1[dv], index(dv, vhi));
-                for (int iv = iv0; iv <= iv1; ++iv)
-                    for (int iu = iu0; iu <= iu1; ++iu) {
-                        const double u0 = o3[du] + iu * h3[du], v0 = o3[dv] + iv * h3[dv];
-                        std::vector<P2> q = clip2(loop, 0, u0, true);
-                        q = clip2(q, 0, u0 + h3[du], false);
-                        q = clip2(q, 1, v0, true);
-                        q = clip2(q, 1, v0 + h3[dv], false);
+                for (int iu = iu0; iu <= iu1; ++iu) {
+                    const double u0 = o3[du] + iu * h3[du];
+                    clip2(loop, 0, u0, true, half);
+                    clip2(half, 0, u0 + h3[du], false, strip);
+                    if (strip.empty()) continue;
+                    for (int iv = iv0; iv <= iv1; ++iv) {
+                        const double v0 = o3[dv] + iv * h3[dv];
+                        clip2(strip, 1, v0, true, half);
+                        clip2(half, 1, v0 + h3[dv], false, q);
                         if (q.size() < 3) continue;
                         double a, mu, mv;
                         poly_area2(q, u0 + 0.5 * h3[du], v0 + 0.5 * h3[dv], a, mu, mv);
@@ -353,9 +376,14 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
                         f.mu += mu;
                         f.mv += mv;
                     }
+                }
             }
+        } catch (...) {
+            plane_error[static_cast<size_t>(task)] = std::current_exception();
         }
     }
+    for (const auto& e : plane_error)   // the error the serial order meets first
+        if (e) std::rethrow_exception(e);
     // the pieces of the triangles in each cell box: the divergence-theorem sums of the solid (coordinates from the box centre), the wall
     struct CellSum {
         double vol3 = 0.0;          // 3 x solid volume, from the pieces
@@ -365,49 +393,87 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
         double wa = 0.0, wm[3] = {0.0, 0.0, 0.0};   // wall area and its first moment (absolute coordinates)
         bool pieces = false;
     };
-    std::vector<CellSum> cs(ncell);
-    for (const auto& t : body.t) {
+    // The triangles listed per cell of their bounding boxes (ascending, as the sums below add them), then one cell per task: each cell adds
+    // its pieces in triangle order whatever the thread count.
+    std::vector<V3> unit_normal(body.t.size());
+    std::vector<std::array<int, 6>> tbox(body.t.size());   // i0, j0, k0, i1, j1, k1; i0 > i1 for a triangle of no area
+    std::vector<int> start(ncell + 1, 0);
+    for (size_t ti = 0; ti < body.t.size(); ++ti) {
+        const auto& t = body.t[ti];
         const V3 &a = body.v[static_cast<size_t>(t[0])], &b = body.v[static_cast<size_t>(t[1])], &c = body.v[static_cast<size_t>(t[2])];
         const double e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
         double nv[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
         const double nl = std::sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
-        if (!(nl > 0.0)) continue;
-        for (double& q : nv) q /= nl;
-        int i0[3], i1[3];
-        for (int d = 0; d < 3; ++d) {
-            i0[d] = index(d, std::min({a[static_cast<size_t>(d)], b[static_cast<size_t>(d)], c[static_cast<size_t>(d)]}));
-            i1[d] = index(d, std::max({a[static_cast<size_t>(d)], b[static_cast<size_t>(d)], c[static_cast<size_t>(d)]}));
+        std::array<int, 6>& bx = tbox[ti];
+        if (!(nl > 0.0)) {
+            bx = {1, 0, 0, 0, 0, 0};
+            continue;
         }
-        for (int k = i0[2]; k <= i1[2]; ++k)
-            for (int j = i0[1]; j <= i1[1]; ++j)
-                for (int i = i0[0]; i <= i1[0]; ++i) {
-                    const int ijk[3] = {i, j, k};
-                    std::vector<V3> poly = {a, b, c};
-                    V3 xc;
-                    for (int d = 0; d < 3 && poly.size() >= 3; ++d) {
-                        const double X0 = o3[d] + ijk[d] * h3[d];
-                        xc[static_cast<size_t>(d)] = X0 + 0.5 * h3[d];
-                        if (ijk[d] > 0) poly = clip3(poly, d, X0, true);
-                        if (ijk[d] < n3[d] - 1) poly = clip3(poly, d, X0 + h3[d], false);
-                    }
-                    if (poly.size() < 3) continue;
-                    PolyInt pi;
-                    integrate(poly, xc, pi);
-                    if (!(pi.area > 0.0)) continue;
-                    CellSum& s = cs[rc(i, j, k)];
-                    s.pieces = true;
-                    s.vol3 += nv[0] * pi.m1[0] + nv[1] * pi.m1[1] + nv[2] * pi.m1[2];
-                    const int dia[3] = {0, 3, 5};
-                    for (int q = 0; q < 3; ++q) {
-                        s.m1[q] += nv[q] * pi.m2[dia[q]];
-                        s.m2d[q] += nv[q] * pi.m3[q][q][q];
-                    }
-                    s.m2o[0] += nv[0] * pi.m3[0][0][1];   // xy: n_x int X^2 Y
-                    s.m2o[1] += nv[0] * pi.m3[0][0][2];   // xz: n_x int X^2 Z
-                    s.m2o[2] += nv[1] * pi.m3[1][1][2];   // yz: n_y int Y^2 Z
-                    s.wa += pi.area;
-                    for (int q = 0; q < 3; ++q) s.wm[q] += pi.m1[q] + pi.area * xc[static_cast<size_t>(q)];
+        for (double& q : nv) q /= nl;
+        unit_normal[ti] = {nv[0], nv[1], nv[2]};
+        for (int d = 0; d < 3; ++d) {
+            bx[static_cast<size_t>(d)] = index(d, std::min({a[static_cast<size_t>(d)], b[static_cast<size_t>(d)], c[static_cast<size_t>(d)]}));
+            bx[static_cast<size_t>(d + 3)] = index(d, std::max({a[static_cast<size_t>(d)], b[static_cast<size_t>(d)], c[static_cast<size_t>(d)]}));
+        }
+        for (int k = bx[2]; k <= bx[5]; ++k)
+            for (int j = bx[1]; j <= bx[4]; ++j)
+                for (int i = bx[0]; i <= bx[3]; ++i) ++start[rc(i, j, k) + 1];
+    }
+    for (size_t q = 0; q < ncell; ++q) start[q + 1] += start[q];
+    std::vector<int> cell_tris(static_cast<size_t>(start[ncell]));
+    {
+        std::vector<int> fill(start.begin(), start.end() - 1);
+        for (size_t ti = 0; ti < body.t.size(); ++ti) {
+            const std::array<int, 6>& bx = tbox[ti];
+            for (int k = bx[2]; k <= bx[5]; ++k)
+                for (int j = bx[1]; j <= bx[4]; ++j)
+                    for (int i = bx[0]; i <= bx[3]; ++i) cell_tris[static_cast<size_t>(fill[rc(i, j, k)]++)] = static_cast<int>(ti);
+        }
+    }
+    std::vector<CellSum> cs(ncell);
+#pragma omp parallel for schedule(dynamic, 16)
+    for (int qc = 0; qc < static_cast<int>(ncell); ++qc) {
+        const size_t q = static_cast<size_t>(qc);
+        const int ijk[3] = {r0[0] + qc % rn[0], r0[1] + (qc / rn[0]) % rn[1], r0[2] + qc / (rn[0] * rn[1])};
+        CellSum& s = cs[q];
+        Poly3 buf[2];
+        for (int e = start[q]; e < start[q + 1]; ++e) {
+            const size_t ti = static_cast<size_t>(cell_tris[static_cast<size_t>(e)]);
+            const auto& t = body.t[ti];
+            Poly3* poly = &buf[0];
+            Poly3* spare = &buf[1];
+            poly->n = 3;
+            for (size_t v = 0; v < 3; ++v) poly->p[v] = body.v[static_cast<size_t>(t[v])];
+            V3 xc;
+            for (int d = 0; d < 3 && poly->n >= 3; ++d) {
+                const double X0 = o3[d] + ijk[d] * h3[d];
+                xc[static_cast<size_t>(d)] = X0 + 0.5 * h3[d];
+                if (ijk[d] > 0) {
+                    clip3(*poly, d, X0, true, *spare);
+                    std::swap(poly, spare);
                 }
+                if (ijk[d] < n3[d] - 1) {
+                    clip3(*poly, d, X0 + h3[d], false, *spare);
+                    std::swap(poly, spare);
+                }
+            }
+            if (poly->n < 3) continue;
+            PolyInt pi;
+            integrate(*poly, xc, pi);
+            if (!(pi.area > 0.0)) continue;
+            const V3& nv = unit_normal[ti];
+            s.pieces = true;
+            s.vol3 += nv[0] * pi.m1[0] + nv[1] * pi.m1[1] + nv[2] * pi.m1[2];
+            for (int a = 0; a < 3; ++a) {
+                s.m1[a] += nv[static_cast<size_t>(a)] * pi.m2[a];
+                s.m2d[a] += nv[static_cast<size_t>(a)] * pi.m3[a];
+            }
+            s.m2o[0] += nv[0] * pi.m3o[0];   // xy: n_x int X^2 Y
+            s.m2o[1] += nv[0] * pi.m3o[1];   // xz: n_x int X^2 Z
+            s.m2o[2] += nv[1] * pi.m3o[2];   // yz: n_y int Y^2 Z
+            s.wa += pi.area;
+            for (int a = 0; a < 3; ++a) s.wm[a] += pi.m1[a] + pi.area * xc[static_cast<size_t>(a)];
+        }
     }
     // per cell: the fluid fraction, centroid and second moments (the box minus the solid)
     std::vector<double> alpha(ncell, 1.0);

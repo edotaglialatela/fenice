@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -267,7 +268,7 @@ void CutWall3::setup() {
     const Img here;   // a point of a cell inside the mesh (no image)
     // the zone: every cell within three of a cut cell
     {
-        std::vector<int> cells;
+        std::vector<char> in_zone(static_cast<size_t>(n), 0);
         const int reach = 3;
         for (const int c : g.cut) {
             int i, j, k;
@@ -276,12 +277,12 @@ void CutWall3::setup() {
                 for (int jj = std::max(0, j - reach); jj <= std::min(ny - 1, j + reach); ++jj)
                     for (int ii = std::max(0, i - reach); ii <= std::min(nx - 1, i + reach); ++ii) {
                         const Img im = image(ii, jj, kk);
-                        if (im.cell >= 0) cells.push_back(im.cell);
+                        if (im.cell >= 0) in_zone[static_cast<size_t>(im.cell)] = 1;
                     }
         }
-        std::sort(cells.begin(), cells.end());
-        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-        C.zone = std::move(cells);
+        C.zone.clear();   // (ascending)
+        for (int c = 0; c < n; ++c)
+            if (in_zone[static_cast<size_t>(c)]) C.zone.push_back(c);
     }
     const size_t nzone = C.zone.size();
     C.slot.reserve(nzone * 2);
@@ -339,7 +340,8 @@ void CutWall3::setup() {
     C.band_of.assign(nzone, -1);
     for (size_t b = 0; b < cells.size(); ++b) C.band_of[static_cast<size_t>(C.s(cells[b]))] = static_cast<int>(b);
     C.band.resize(cells.size());
-    for (size_t bi = 0; bi < cells.size(); ++bi) {
+    // the fit of each band cell (one cell per task: it writes only its own entry, the same bits whatever the thread count)
+    const auto fit = [&](size_t bi, int& fallback, int& linear) {
         Band3& b = C.band[bi];
         const int c = cells[bi];
         b.cell = c;
@@ -468,7 +470,7 @@ void CutWall3::setup() {
             inverse_sym3(A, det, b.inv);
             inverse_sym3(As, sdet, b.invs);
         } else {
-            ++C.fallback;
+            ++fallback;
             b.nw = 0;
             gather(false);
             inverse_sym3(A, det_sym3(A), b.inv);
@@ -562,7 +564,7 @@ void CutWall3::setup() {
                 });
                 for (int p0 = 0; p0 < 9; ++p0) b.qs[p0] = (constrained ? Ki[p0 * nk + 9] : 0.0) + sq[p0];
             } else {
-                ++C.linear;
+                ++linear;
             }
         }
         // the six faces
@@ -598,6 +600,23 @@ void CutWall3::setup() {
             const double wr[3] = {wm[0] - m.xc(i + off[0]), wm[1] - m.yc(j + off[1]), wm[2] - m.zc(k + off[2])};
             for (int a = 0; a < 3; ++a) b.wdo[a] = wr[a] - rc[a];
         }
+    };
+    {
+        int fallback = 0, linear = 0;
+        const int nband = static_cast<int>(cells.size());
+        std::vector<std::exception_ptr> error(cells.size());
+#pragma omp parallel for schedule(dynamic, 8) reduction(+ : fallback, linear)
+        for (int bq = 0; bq < nband; ++bq) {
+            try {
+                fit(static_cast<size_t>(bq), fallback, linear);
+            } catch (...) {
+                error[static_cast<size_t>(bq)] = std::current_exception();
+            }
+        }
+        for (const auto& e : error)   // the error the serial order meets first
+            if (e) std::rethrow_exception(e);
+        C.fallback += fallback;
+        C.linear += linear;
     }
     // a linked sliver evaluates its master's fit: the same position and second moments
     for (Band3& b : C.band) {

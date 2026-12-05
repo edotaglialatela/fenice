@@ -1815,6 +1815,79 @@ TEST(cutcell3d_sphere_geometry_does_not_depend_on_its_window) {
     CHECK(same);
 }
 
+TEST(cutcell3d_geometry_and_wall_do_not_depend_on_the_thread_count) {
+    // The geometry build (slices per plane, triangle pieces per cell) and the wall's fits (per band cell) run on the OpenMP threads: on 1, 2
+    // and 7 threads the same geometry bit for bit (a sphere off the nodes on a window, a cube on the grid planes, a turned cube), and walls
+    // built on 1 and 7 threads give the same residual (a moving sphere, slip and no-slip; the residual itself on one thread).
+    const Mesh m = generate_cartesian_mesh_3d(2.0, 2.0, 2.0, 48, 48, 48);
+    const double I3[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const double c1 = std::cos(0.37), s1 = std::sin(0.37), c2 = std::cos(0.91), s2 = std::sin(0.91);
+    const double Rt[3][3] = {{c1 * c2, -s1, c1 * s2}, {s1 * c2, c1, s1 * s2}, {-s2, 0.0, c2}};
+    const double c[3] = {1.013, 0.987, 1.004}, r = 0.3;
+    const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
+    std::array<int, 6> win{};
+    cut_window3(m, lo, hi, false, win);
+    struct Body {
+        const char* name;
+        TriMesh b;
+        const std::array<int, 6>* window;
+    };
+    const Body bodies[] = {{"sphere on a window", sphere_tri_mesh(c[0], c[1], c[2], r, 0.25 * m.dx), &win},
+                           {"cube on the grid planes", cube_mesh(1.0, 1.0, 1.0, 0.5, I3), nullptr},
+                           {"turned cube", cube_mesh(1.013, 0.987, 1.004, 0.41, Rt), nullptr}};
+    const auto same = [](const CutGeometry3& a, const CutGeometry3& b) {
+        return a.i0 == b.i0 && a.j0 == b.j0 && a.k0 == b.k0 && a.solid == b.solid && a.cut == b.cut && a.alpha == b.alpha && a.beta == b.beta &&
+               a.face_mid == b.face_mid && a.wall_vec == b.wall_vec && a.wall_area == b.wall_area && a.wall_mid == b.wall_mid &&
+               a.centroid == b.centroid && a.moment == b.moment && a.root == b.root;
+    };
+    for (const Body& bd : bodies) {
+        CutGeometry3 g1;
+        bool all = true;
+        for (const int threads : {1, 2, 7}) {
+#ifdef _OPENMP
+            omp_set_num_threads(threads);
+#endif
+            const CutGeometry3 g = build_cut_geometry3(m, bd.b, bd.window);
+            if (threads == 1)
+                g1 = g;
+            else
+                all = all && same(g, g1);
+        }
+        std::printf("    %s: %zu cut cells, 2 and 7 threads %s\n", bd.name, g1.cut.size(), all ? "same" : "DIFFERENT");
+        CHECK(g1.cut.size() > 100);
+        CHECK(all);
+    }
+    for (const bool viscous : {false, true}) {
+        const SimParams sp = moving_cut3_params(viscous, viscous ? "no_slip" : "wall", "32", "16", "16");
+        Field R1;
+        bool all = true;
+        for (const int threads : {1, 7}) {
+#ifdef _OPENMP
+            omp_set_num_threads(threads);
+#endif
+            Simulation s;
+            s.setup(sp, false);   // (the wall is built here)
+#ifdef _OPENMP
+            omp_set_num_threads(1);
+#endif
+            const Mesh& sm = s.mesh;
+            Field U(static_cast<size_t>(sm.num_cells())), R;
+            for (int q = 0; q < sm.num_cells(); ++q)
+                U[static_cast<size_t>(q)] = test_state3(s.fluid, sm.xc(q % sm.nx), sm.yc((q / sm.nx) % sm.ny), sm.zc(q / (sm.nx * sm.ny)));
+            s.residual(U, R);
+            if (threads == 1)
+                R1 = R;
+            else
+                all = all && R == R1;
+        }
+        std::printf("    moving sphere, %s: residual with the wall built on 7 threads %s\n", viscous ? "no-slip" : "slip", all ? "same" : "DIFFERENT");
+        CHECK(all);
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(omp_get_num_procs());
+#endif
+}
+
 TEST(cellcut3d_moving_wall_conserves_across_level_jumps) {
     // A moving sphere's wall on an octree with level jumps: after a move, whatever the state, the residuals weighted by the fluid volumes sum
     // to minus the transpiration's convected part for the mass and to the wall's power minus it for the energy (closed box, slip and no-slip).
