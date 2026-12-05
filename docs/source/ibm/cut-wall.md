@@ -226,8 +226,11 @@ For a moving body the trajectory and the drag are at least as close as the ghost
 diameter and converges at first order, the order of its drag; against the exact linear response of a cylinder in a gas (the added mass
 $\rho\pi R^2 K_1(x)/(xK_0(x)+K_1(x))$, $x = sR/c$, builds up over the acoustic time, so a constant added mass is no reference for a body started
 impulsively or released) the spring and gravity trajectories are within 1.5 % of the amplitude and 0.6 %. The radiation damping fitted on the heavy
-cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40 and 80 per diameter), and with a slip sphere moving with
-the gas the error of the state ($3\times10^{-6}$, left by the eight-interval average of the apertures) does not fall from $32^3$ to $64^3$: both open.
+cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40 and 80 per diameter): open. With a slip sphere moving
+with the gas the error of the state ($3\times10^{-6}$ after one diameter) does not fall from $32^3$ to $64^3$: it is the error of the eight-interval
+average of the apertures. A face's open fraction has a kink in time each time a vertex of the triangulated surface crosses the face's plane, several
+per face and step, so a sampled average converges only as the square of the interval (16 intervals would give about $8\times10^{-7}$, 32 give
+$2\times10^{-7}$ at 57 % more run time); eight are kept.
 On the adaptive mesh a body driven by the flow gives the uniform mesh's trajectories. One more item remains open there: a moving
 sphere rebuilds its triangulated geometry and the wall's fits after every finest substep, on every rank: the threads of a rank share that
 work, but more ranks do not shorten it, and such a run takes a few times a static sphere's.
