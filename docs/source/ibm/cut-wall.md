@@ -206,14 +206,15 @@ mesh's states to roundoff.
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ | — |
 | moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.834 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.47 %); the step-to-step noise of $C_d$ about half the ghost wall's | moving: 1.847 and 2.786 |
 | moving: Mach 2 cylinder and sphere started through a gas at rest | every run finishes with $\rho, p > 0$ | — |
-| driven: a cylinder on a spring (`features/ibm_spring.py`), frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.10, +0.50, +0.80 % (+0.40, +0.60 % at 40 per diameter); rms error of the trajectory 0.7, 3.3, 4.5 % of the amplitude | 0.1, 0.3, 0.4 %; 0.8, 5.4, 8.1 % |
-| driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), acceleration of the sinking and the rising body | +1.3 %, +4.4 % | +2.0 %, +7.0 % |
+| driven: a cylinder on a spring (`features/ibm_spring.py`) against the exact linear response of its impulsive start, frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.04, +0.20, +0.32 % (+0.02, +0.11, +0.17 % at 40 per diameter); rms error of the trajectory 0.2, 1.1, 1.5 % of the amplitude (0.1, 0.8, 1.1 %) | −0.18, −0.81, −1.08 % (−0.06, −0.32, −0.50 %); 0.9, 5.1, 7.6 % (0.7, 1.2, 2.6 %) |
+| driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), displacement of the sinking and the rising body at $t$ = 0.6, 0.9, 1.2 against the exact linear response | within 0.33 %, 0.56 % | within 0.63 %, 3.1 % |
+| driven: a heavy cylinder (mass ratio 1000) in harmonic motion on a spring, the added mass from the in-phase wall force against the exact 1.0535 $\rho\pi R^2$ at 10, 20, 40, 80 per diameter | −1.39, −0.89, −0.47, −0.21 % (first order) | +1.22, +1.51, +0.51 % (10 to 40 per diameter) |
 | driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.024 from $t = 0.01$ | — |
 | adaptive mesh, moving: a cylinder or sphere moving in a closed box (2 levels) | 2-D: mass at the roundoff of the box without a body, energy = work of the wall to $2\times10^{-13}$; octree: mass $3\times10^{-14}$, energy = work to $10^{-12}$ | — |
 | adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $5\times10^{-12}$, $1.3\times10^{-11}$; slip $2\times10^{-9}$, $1.2\times10^{-11}$ (roundoff) | — |
 | adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8333 (the uniform mesh 1.8335) | — |
 | adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
-| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | frequency +0.10, +0.60, +0.80 %, amplitude −0.15, −0.97, −1.7 % (the uniform mesh +0.10, +0.50, +0.80 %; −0.17, −0.92, −1.1 %); sinking +1.3 %, rising +4.0 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) | — |
+| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | against the exact linear responses: frequency +0.04, +0.22, +0.34 %, amplitude +0.05, −0.06, +0.06 %, within 0.10, 0.53, 0.86 % of the amplitude of the uniform mesh's trajectory; displacement of the sinking and the rising body within 0.38 %, 0.45 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
@@ -221,11 +222,13 @@ On the sphere the cut-cell drag is 3 % above the ghost wall's at 20 cells per di
 drag still rises from 10 to 20 cells per diameter, so which is closer is not settled at these meshes.
 On the adaptive mesh the drag of both walls moves by the same 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field,
 not the wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
-For a moving body the trajectory and the drag are at least as close as the ghost wall's, but two errors remain open: the spring frequency of a light
-cylinder is 0.5-0.8 % high at 20 cells per diameter (the cut wall's added mass is about 2 % low there; it falls slowly with the cell size, and does not
-change with the time step), and with a slip sphere moving with the gas the error of the state ($3\times10^{-6}$, left by the eight-interval average of
-the apertures) does not fall from $32^3$ to $64^3$.
-On the adaptive mesh a body driven by the flow gives the uniform mesh's trajectories, the added-mass error included. One more item remains open there: a moving
+For a moving body the trajectory and the drag are at least as close as the ghost wall's. The added mass of the cut wall is 0.9 % low at 20 cells per
+diameter and converges at first order, the order of its drag; against the exact linear response of a cylinder in a gas (the added mass
+$\rho\pi R^2 K_1(x)/(xK_0(x)+K_1(x))$, $x = sR/c$, builds up over the acoustic time, so a constant added mass is no reference for a body started
+impulsively or released) the spring and gravity trajectories are within 1.5 % of the amplitude and 0.6 %. The radiation damping fitted on the heavy
+cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40 and 80 per diameter), and with a slip sphere moving with
+the gas the error of the state ($3\times10^{-6}$, left by the eight-interval average of the apertures) does not fall from $32^3$ to $64^3$: both open.
+On the adaptive mesh a body driven by the flow gives the uniform mesh's trajectories. One more item remains open there: a moving
 sphere rebuilds its triangulated geometry and the wall's fits after every finest substep, on every rank: the threads of a rank share that
 work, but more ranks do not shorten it, and such a run takes a few times a static sphere's.
 

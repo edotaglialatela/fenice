@@ -70,3 +70,35 @@ def riemann(x, t, left=(1.0, 0.0, 1.0), right=(0.125, 0.0, 0.1), gamma=1.4, x0=0
                     c = 2 / (g + 1) * (cR - (g - 1) / 2 * (uR - s))
                     out[:, i] = (rR * (c / cR) ** (2 / (g - 1)), u, pR * (c / cR) ** (2 * g / (g - 1)))
     return out[0], out[1], out[2]
+
+
+def cylinder_added_mass(s, radius=1.0, c=1.0):
+    """Added mass of a rigid circular cylinder in a gas at rest (2-D, linear acoustics, inviscid), per unit rho pi R^2, at the Laplace variable s:
+    K1(x) / (x K0(x) + K1(x)), x = s R / c. It tends to 1 (the incompressible value) as s -> 0; at s = i w its real part is the added mass of a
+    harmonic motion and -w times its imaginary part the radiation damping (1.0535 and 0.0467 w at w R / c = 0.169). Needs mpmath (s may be complex)."""
+    import mpmath as mp
+    x = mp.mpmathify(s) * radius / c
+    k1 = mp.besselk(1, x)
+    return k1 / (x * mp.besselk(0, x) + k1)
+
+
+def cylinder_spring_release(t, mass, stiffness, v0, radius, rho, c):
+    """Displacement x(t) of a cylinder (mass and spring stiffness per unit depth) started at x = 0 with the velocity v0 in a gas at rest (density rho,
+    sound speed c): the inverse Laplace transform of m v0 / (s^2 (m + rho pi R^2 m_a(s)) + k), m_a of `cylinder_added_mass`. Needs mpmath."""
+    import mpmath as mp
+    rv = rho * np.pi * radius * radius
+
+    def X(s):
+        return mass * v0 / (s * s * (mass + rv * cylinder_added_mass(s, radius, c)) + stiffness)
+    return np.array([float(mp.invertlaplace(X, float(tt), method="dehoog")) for tt in np.atleast_1d(t)])
+
+
+def cylinder_force_release(t, mass, force, radius, rho, c):
+    """Displacement of a cylinder (mass per unit depth) at rest in a gas at rest, pushed from t = 0 by a constant force (per unit depth): the inverse
+    Laplace transform of F / (s^3 (m + rho pi R^2 m_a(s))), m_a of `cylinder_added_mass`. Needs mpmath."""
+    import mpmath as mp
+    rv = rho * np.pi * radius * radius
+
+    def Y(s):
+        return force / (s ** 3 * (mass + rv * cylinder_added_mass(s, radius, c)))
+    return np.array([float(mp.invertlaplace(Y, float(tt), method="talbot")) for tt in np.atleast_1d(t)])

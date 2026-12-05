@@ -143,16 +143,23 @@ $\rho\pi R^2$ in an incompressible fluid, $1.0535\,\rho\pi R^2$ at $kR=0.169$ in
 
 $$(m+m_a)\,\ddot x + k\,x = 0 \ \ \Rightarrow\ \ \omega^2=\frac{k}{m+m_a},\qquad\qquad (m+m_a)\,\ddot{\mathbf x}=-(m-\rho_cV)\,\mathbf g .$$
 
+In a gas the added mass of a body started impulsively or released builds up over the acoustic time, so for the cylinder the studies compare with the
+exact linear response instead: the added mass $m_a(s)=\rho\pi R^2\,K_1(x)/\bigl(xK_0(x)+K_1(x)\bigr)$, $x=sR/c$, in
+$\hat x=m v_0/\bigl(s^2(m+m_a(s))+k\bigr)$ (spring) and $\hat y=F/\bigl(s^3(m+m_a(s))\bigr)$ (a force step), inverted numerically (`fenice.exact`).
+
 | Study | What it checks |
 |---|---|
 | `features/ibm_ghost.py --check` | serial $=$ 2-7 ranks bit for bit, uniform and adaptive (quadtree and octree), prescribed and driven bodies (a sphere with strips along y and along x); a sphere started in a gas at rest on the octree against the uniform mesh of its finest resolution (the 40-step mean of the force within 2 % of the peak); resume with `--only resume` |
-| `features/ibm_spring.py` | the spring oscillator $(m+m_a)\ddot x+kx=0$: frequency within 0.4 %, stable down to $m=0.3\rho V$ |
-| `features/ibm_gravity.py`, `ibm_gravity3d.py` | $(m+m_a)\ddot{\mathbf x}=-(m-\rho_cV)\mathbf g$ in a stratified isothermal gas: cylinder and sphere at mass ratios 3, 1 and 0.5 |
+| `features/ibm_spring.py` | a cylinder on a spring started impulsively, against the exact linear response: frequency within 1.1 %, trajectory within 7.6 % of the amplitude at 20 cells per diameter (2.6 % at 40), stable down to $m=0.3\rho V$ |
+| `features/ibm_gravity.py`, `ibm_gravity3d.py` | bodies released in a stratified isothermal gas at mass ratios 3, 1 and 0.5: the cylinder against the exact linear response of a force step, the sphere against $(m+m_a)\ddot{\mathbf x}=-(m-\rho_cV)\mathbf g$ |
 | `features/ibm_spin_sphere.py` | a sphere spun up in a viscous gas at rest: the torque against the exact Stokes transient (within 2 % at 10 cells per diameter), spin about x and y equal to spin about z with the axes relabelled (roundoff) |
 | `features/ibm_flutter.py` | pitch and plunge of a sprung NACA 0012: decay at the reduced velocity 1.5, growth at 2, against the inviscid flutter boundary 1.70 (reported, not gated) ([pitching airfoil]({{root}}cases/airfoil-pitch.html#pitch-and-plunge-flutter)) |
 | `features/ibm_pitch_response.py` | a sprung NACA 0012 released in the flow, its pitch free: damping, effective stiffness, and the divergence boundary $K<0.075$ against the static polar (two meshes) ([pitching airfoil]({{root}}cases/airfoil-pitch.html)) |
 | `features/ibm_spin_down.py` | a cylinder released with a spin in a viscous gas at rest, its rotation free: the angular velocity against the exact transient $\hat\omega=I\omega_0/\bigl(Is+2\pi\mu R^2(2+xK_0(x)/K_1(x))\bigr)$, $x=R\sqrt{s/\nu}$ (within 0.3 % of $\omega_0$ from $t=0.1$ and within 2.5 % from $t=0.01$, at $\rho_b/\rho=10$, 1 and 0.1); a sphere with $\hat\omega=I\omega_0/\bigl(Is+\tfrac{8\pi}{3}\mu R^3\,\tfrac{x^2+3x+3}{x+1}\bigr)$ (within 1.4 % of $\omega_0$ from $t=0.1$ at 10 cells per diameter, 7.7 % from $t=0.01$: the first steps after an impulsive release are not resolved; spin about x and about z equal); the stability limit of the loose coupling in $\rho_b/\rho$ against $h/R$ and the CFL number |
 | `features/ibm_falling_sphere.py` | a sphere falling to its terminal speed (Re 32, Mach 0.13, octree, 30 diameters of fall): terminal speed 7 % below the Schiller-Naumann reference (band 10 %), the load of a sphere prescribed at that speed equal to the free fall's within 1 % |
 
-The gravity studies agree for the sinking bodies (cylinder 0.8 %, sphere 0.3 % at the finest mesh) and the neutral body stays. A body lighter than the gas it displaces rises about 12 % faster than the
-reference in both the cylinder and the sphere. The cause is not isolated (it does not depend on the time step, and the 3-D start-up transient decays faster than the 2-D one), so that case is reported, not gated.
+The neutral bodies stay. With the ghost-cell wall the cylinder's displacement is within 0.6 % of the exact response when it sinks and 3.1 % ahead of it when it rises (about 0.6 % of
+excess static buoyancy times the small net force of the light body); on the adaptive mesh the spring's light cylinder (mass ratio 0.3) is 5.4 % above the
+exact amplitude, outside its 4 % band (open). The sinking sphere is within 0.3 % of the constant-added-mass law at the finest mesh; a sphere lighter than the
+gas it displaces rises about 12 % faster than that law. The cause is not isolated (it does not depend on the time step, and the 3-D start-up transient
+decays faster than the 2-D one), so that case is reported, not gated.

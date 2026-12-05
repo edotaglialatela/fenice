@@ -92,8 +92,8 @@ GROUPS = {
         "sod_sensitivity": (["features/sod_sensitivity.py"], "quick", 0.01),   # C1c: Sobol indices of the Sod L1 error (CFL, resolution, limiter), 320 runs
         "cylinder_mesh_transition": (["features/cylinder_mesh_transition.py"], "long", None),
         "ibm_free_stream": (["features/ibm_free_stream.py"], "quick", None),   # a body carried by a uniform stream leaves it uniform (uniform / AMR, 2-D / 3-D)
-        "ibm_spring": (["features/ibm_spring.py"], "quick", None),   # a cylinder on a spring in a gas at rest against the added-mass ODE (20 cells per diameter)
-        "ibm_gravity": (["features/ibm_gravity.py"], "quick", None),   # a cylinder released in a stratified gas: weight and buoyancy against the added-mass ODE
+        "ibm_spring": (["features/ibm_spring.py"], "quick", None),   # a cylinder on a spring in a gas at rest against the exact linear response (20 cells per diameter)
+        "ibm_gravity": (["features/ibm_gravity.py"], "quick", None),   # a cylinder released in a stratified gas: weight and buoyancy against the exact linear response
         "ibm_spring_full": (["features/ibm_spring.py", "--full"], "medium", None),   # ... and 40 cells per diameter, and the time-step check
         "ibm_gravity3d": (["features/ibm_gravity3d.py"], "medium", None),   # the same with a sphere in 3-D (the rising body is reported, not gated)
         "ibm_flutter": (["features/ibm_flutter.py"], "medium", None),   # pitch and plunge of a sprung airfoil against the inviscid flutter boundary (reported, not gated)
