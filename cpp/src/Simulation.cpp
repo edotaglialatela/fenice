@@ -1274,6 +1274,8 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
     };
     const std::shared_ptr<const CutGeometry> from = cut_;
     const CutGeometry& a = *from;
+    const Polygon2D old_poly = ibm->boundary_polygon();   // the body's motion over the step (before `old`, the built pose, moves on)
+    const double move_x = pose.x - old.x, move_y = pose.y - old.y, turn = round ? 0.0 : pose.angle - old.angle;
     ibm->set_pose(mesh, pose);   // the body at the pose (its mask by the centre test, replaced below)
     auto g = std::make_shared<const CutGeometry>(build_cut_geometry(mesh, ibm->boundary_polygon()));
     // the wall of the new pose (it does not depend on the states): mask, ghost table, the wall's tables
@@ -1284,6 +1286,32 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
     // the cells the remap, the link states and the redistribution read (with io: fetched into the view U, the same set on every rank): the
     // cells whose fluid changed, the old cut cells (their transpiration given back) and the cells of the faces whose aperture changed, each
     // with its 3 x 3 block (the partners, donors and the exchanges' sources), and the new wall's zone
+    // the apertures of the faces of the cut cells of either pose averaged over the step (swept_apertures: exact for a translation); the
+    // other faces keep theirs
+    std::vector<double> bbar;
+    std::vector<int> bfaces;
+    if (U) {
+        const int nx = mesh.nx;
+        std::vector<char> seen(static_cast<size_t>(mesh.num_faces()), 0);
+        std::vector<SweptFace> sf;
+        const auto add = [&](int f, int axis, int i, int j) {
+            if (seen[static_cast<size_t>(f)]) return;
+            seen[static_cast<size_t>(f)] = 1;
+            bfaces.push_back(f);
+            sf.push_back({axis, i, j, 0, a.beta[static_cast<size_t>(f)], g->beta[static_cast<size_t>(f)]});
+        };
+        for (const CutGeometry* gg : {&a, g.get()})
+            for (const int c : gg->cut) {
+                const int i = c % nx, j = c / nx;
+                add(mesh.xface(i, j), 0, i, j);
+                add(mesh.xface(i + 1, j), 0, i + 1, j);
+                add(mesh.yface(i, j), 1, i, j);
+                add(mesh.yface(i, j + 1), 1, i, j + 1);
+            }
+        const std::vector<double> avg = swept_apertures(mesh, old_poly, move_x, move_y, turn, px, py, sf);
+        bbar.assign(a.beta.begin(), a.beta.end());   // (the start's apertures: no exchange)
+        for (size_t k = 0; k < bfaces.size(); ++k) bbar[static_cast<size_t>(bfaces[k])] = avg[k];
+    }
     std::vector<int> reads;
     if (U) {
         const int nx = mesh.nx, ny = mesh.ny, n = mesh.num_cells();
@@ -1297,17 +1325,21 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
             if (from->alpha[static_cast<size_t>(c)] != g->alpha[static_cast<size_t>(c)]) block(c);
         for (const int c : from->cut) block(c);
         for (int j = 0; j < ny; ++j)
-            for (int i = 1; i < nx; ++i)
-                if (from->beta[static_cast<size_t>(mesh.xface(i, j))] != g->beta[static_cast<size_t>(mesh.xface(i, j))]) {
+            for (int i = 1; i < nx; ++i) {
+                const size_t f = static_cast<size_t>(mesh.xface(i, j));
+                if (from->beta[f] != g->beta[f] || bbar[f] != from->beta[f]) {
                     block(mesh.cell(i - 1, j));
                     block(mesh.cell(i, j));
                 }
+            }
         for (int j = 1; j < ny; ++j)
-            for (int i = 0; i < nx; ++i)
-                if (from->beta[static_cast<size_t>(mesh.yface(i, j))] != g->beta[static_cast<size_t>(mesh.yface(i, j))]) {
+            for (int i = 0; i < nx; ++i) {
+                const size_t f = static_cast<size_t>(mesh.yface(i, j));
+                if (from->beta[f] != g->beta[f] || bbar[f] != from->beta[f]) {
                     block(mesh.cell(i, j - 1));
                     block(mesh.cell(i, j));
                 }
+            }
         for (const int c : wall->zone()) mark[static_cast<size_t>(c)] = 1;
         for (const std::vector<int>& grp : wall->link_groups())
             for (const int c : grp) mark[static_cast<size_t>(c)] = 1;
@@ -1316,17 +1348,17 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
         if (io) io->load(reads, *U);
     }
     if (U) {
-        // the step's swept volume: the fluxes of the step used the apertures of its start; with their average over the step the volume a
-        // cell gains is the wall's swept volume (exact where the apertures vary linearly in time). The difference is a volume per face,
-        // phi = -(dt / 2) (beta_new - beta_old) A (u_w . n), equal and opposite for its two cells: exchanged here with the state of the cell
-        // that gives it (conservative; a uniform state then fills the new volumes exactly)
+        // the step's swept volume: the fluxes of the step used the apertures of its start; with their average over the step (bbar) the
+        // volume a cell gains is the wall's swept volume (exact for a translation). The difference is a volume per face,
+        // phi = -dt (bbar - beta_old) A (u_w . n), equal and opposite for its two cells: exchanged here with the state of the cell that gives
+        // it (conservative; a uniform state then fills the new volumes exactly)
         const int nx = mesh.nx, ny = mesh.ny;
         const auto exchange = [&](int ca, int cb, int f, bool xface, double x, double y) {
-            const double db = g->beta[static_cast<size_t>(f)] - a.beta[static_cast<size_t>(f)];
+            const double db = bbar[static_cast<size_t>(f)] - a.beta[static_cast<size_t>(f)];
             if (db == 0.0) return;
             double u, v;
             wall_velocity(x, y, u, v);
-            const double phi = -0.5 * dt * db * (xface ? mesh.dy : mesh.dx) * (xface ? u : v);   // the volume cell ca gains (cb loses)
+            const double phi = -dt * db * (xface ? mesh.dy : mesh.dx) * (xface ? u : v);   // the volume cell ca gains (cb loses)
             if (phi == 0.0) return;
             const int gain = phi > 0.0 ? ca : cb, give = phi > 0.0 ? cb : ca;
             const int src = a.alpha[static_cast<size_t>(give)] > 0.0 ? give : a.alpha[static_cast<size_t>(gain)] > 0.0 ? gain : -1;

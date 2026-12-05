@@ -202,8 +202,8 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     }
     const CutGeometry3& a = *from;
     cut_body_ = std::make_shared<ImmersedBoundary>(now);   // (the old body stays alive with the old wall until the end)
-    auto wall = std::make_shared<CutWall3>(wm, build_cut_geometry3(fine, sphere_tri_mesh(cn[0], cn[1], cn[2], r, edge), &win), *cut_body_, eos_,
-                                           riemann_, cut3_wall_options(m));
+    const TriMesh body = sphere_tri_mesh(cn[0], cn[1], cn[2], r, edge);
+    auto wall = std::make_shared<CutWall3>(wm, build_cut_geometry3(fine, body, &win), *cut_body_, eos_, riemann_, cut3_wall_options(m));
     const CutGeometry3& g = wall->geometry();
     const int nx = wm.nx, ny = wm.ny, nz = wm.nz, n = wm.num_cells();
     const int stride[3] = {1, nx, nx * ny};
@@ -220,6 +220,18 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     for (const int c : g.cut) add_faces(c);
     std::sort(faces.begin(), faces.end());
     faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+    // their apertures averaged over the substep (swept_apertures3, from the new pose back to the old one: the same samples)
+    std::vector<double> bbar;
+    {
+        std::vector<SweptFace> sf;
+        for (const long long f : faces) {
+            const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3);
+            const int idx[3] = {lo % nx, (lo / nx) % ny, lo / (nx * ny)};
+            sf.push_back({d, idx[0] + (d == 0 ? 1 : 0), idx[1] + (d == 1 ? 1 : 0), idx[2] + (d == 2 ? 1 : 0), a.face_beta(wm, lo, 2 * d + 1),
+                          g.face_beta(wm, lo, 2 * d + 1)});
+        }
+        bbar = swept_apertures3(fine, body, {co[0] - cn[0], co[1] - cn[1], co[2] - cn[2]}, sf, win[0], win[1], win[2]);
+    }
     // the cells the move reads (window cells): the cells whose fluid changed, the old cut cells and the cells of the faces whose aperture
     // changed, each with its 3 x 3 x 3 block, and the new wall's zone and link groups (the uniform solver's set)
     std::vector<char> mark(static_cast<size_t>(n), 0);
@@ -233,9 +245,9 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     for (const int c : g.cut) block(c);
     for (int c = 0; c < n; ++c)
         if (a.solid[static_cast<size_t>(c)] != g.solid[static_cast<size_t>(c)]) block(c);
-    for (const long long f : faces) {
-        const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3);
-        if (a.face_beta(wm, lo, 2 * d + 1) != g.face_beta(wm, lo, 2 * d + 1)) {
+    for (size_t fi = 0; fi < faces.size(); ++fi) {
+        const int lo = static_cast<int>(faces[fi] / 3), d = static_cast<int>(faces[fi] % 3);
+        if (a.face_beta(wm, lo, 2 * d + 1) != g.face_beta(wm, lo, 2 * d + 1) || bbar[fi] != a.face_beta(wm, lo, 2 * d + 1)) {
             block(lo);
             block(lo + stride[d]);
         }
@@ -271,16 +283,16 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
         for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
     }
     // the given amounts (window cells), then the substep's swept volume across the faces whose aperture changed
-    // (phi = -(dt / 2)(beta_new - beta_old) A u_b . n, as the uniform solver's)
+    // (phi = -dt (bbar - beta_old) A u_b . n, as the uniform solver's)
     std::vector<std::pair<int, State>> extra;
     for (const auto& e : given)
         extra.push_back({wm.cell(e.first % NX - g.i0, (e.first / NX) % NY - g.j0, e.first / (NX * NY) - g.k0), e.second});
     const double A[3] = {hy * hz, hx * hz, hx * hy};
-    for (const long long f : faces) {
-        const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3), hi = lo + stride[d];
-        const double db = g.face_beta(wm, lo, 2 * d + 1) - a.face_beta(wm, lo, 2 * d + 1);
+    for (size_t fi = 0; fi < faces.size(); ++fi) {
+        const int lo = static_cast<int>(faces[fi] / 3), d = static_cast<int>(faces[fi] % 3), hi = lo + stride[d];
+        const double db = bbar[fi] - a.face_beta(wm, lo, 2 * d + 1);
         if (db == 0.0) continue;
-        const double phi = -0.5 * dt * db * A[d] * ub[d];   // the volume the lower cell gains (the upper one loses)
+        const double phi = -dt * db * A[d] * ub[d];   // the volume the lower cell gains (the upper one loses)
         if (phi == 0.0) continue;
         const int gain = phi > 0.0 ? lo : hi, give = phi > 0.0 ? hi : lo;
         const int src = a.alpha_of(give) > 0.0 ? give : a.alpha_of(gain) > 0.0 ? gain : -1;

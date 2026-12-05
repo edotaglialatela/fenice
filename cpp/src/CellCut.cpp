@@ -243,6 +243,31 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     }
     const CutGeometry& a = *from;
     auto g = std::make_shared<const CutGeometry>(build_cut_geometry(win, poly, i0, j0));
+    // the apertures of the faces of the cut cells of either pose averaged over the substep (swept_apertures: exact for a translation); the
+    // other faces keep theirs
+    std::vector<double> bbar(a.beta.begin(), a.beta.end());
+    {
+        std::vector<char> seen(static_cast<size_t>(win.num_faces()), 0);
+        std::vector<SweptFace> sf;
+        std::vector<int> bfaces;
+        const auto add = [&](int f, int axis, int i, int j) {
+            if (seen[static_cast<size_t>(f)]) return;
+            seen[static_cast<size_t>(f)] = 1;
+            bfaces.push_back(f);
+            sf.push_back({axis, i, j, 0, a.beta[static_cast<size_t>(f)], g->beta[static_cast<size_t>(f)]});
+        };
+        for (const CutGeometry* gg : {&a, g.get()})
+            for (const int c : gg->cut) {
+                const int i = c % win.nx, j = c / win.nx;
+                add(win.xface(i, j), 0, i, j);
+                add(win.xface(i + 1, j), 0, i + 1, j);
+                add(win.yface(i, j), 1, i, j);
+                add(win.yface(i, j + 1), 1, i, j + 1);
+            }
+        const std::vector<double> avg = swept_apertures(win, old_body->boundary_polygon(), pn.x - po.x, pn.y - po.y,
+                                                        phys_.cut_round ? 0.0 : pn.angle - po.angle, px, py, sf, i0, j0);
+        for (size_t k = 0; k < bfaces.size(); ++k) bbar[static_cast<size_t>(bfaces[k])] = avg[k];
+    }
     cut_body_ = std::make_shared<ImmersedBoundary>(now);   // (the old body stays alive with the old wall until the end)
     auto wall = std::make_shared<CutWall2>(win, g, *cut_body_, eos_, riemann_, cut_wall_options());
     const auto wcell = [&](int fc) { return win.cell(fc % NX - i0, fc / NX - j0); };
@@ -259,17 +284,21 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
         if (a.alpha[static_cast<size_t>(c)] != g->alpha[static_cast<size_t>(c)]) block(c);
     for (const int c : a.cut) block(c);
     for (int j = 0; j < ny; ++j)
-        for (int i = 1; i < nx; ++i)
-            if (a.beta[static_cast<size_t>(win.xface(i, j))] != g->beta[static_cast<size_t>(win.xface(i, j))]) {
+        for (int i = 1; i < nx; ++i) {
+            const size_t f = static_cast<size_t>(win.xface(i, j));
+            if (a.beta[f] != g->beta[f] || bbar[f] != a.beta[f]) {
                 block(win.cell(i - 1, j));
                 block(win.cell(i, j));
             }
+        }
     for (int j = 1; j < ny; ++j)
-        for (int i = 0; i < nx; ++i)
-            if (a.beta[static_cast<size_t>(win.yface(i, j))] != g->beta[static_cast<size_t>(win.yface(i, j))]) {
+        for (int i = 0; i < nx; ++i) {
+            const size_t f = static_cast<size_t>(win.yface(i, j));
+            if (a.beta[f] != g->beta[f] || bbar[f] != a.beta[f]) {
                 block(win.cell(i, j - 1));
                 block(win.cell(i, j));
             }
+        }
     for (const int c : wall->zone()) mark[static_cast<size_t>(c)] = 1;
     for (const std::vector<int>& grp : wall->link_groups())
         for (const int c : grp) mark[static_cast<size_t>(c)] = 1;
@@ -300,16 +329,16 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     } else {
         for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
     }
-    // the substep's swept volume: phi = -(dt / 2) (beta_new - beta_old) A (u_w . n) per face, exchanged with the state of the cell that gives it
-    // (as the uniform solver's cut_move)
+    // the substep's swept volume: phi = -dt (bbar - beta_old) A (u_w . n) per face, exchanged with the state of the cell that gives it (as the
+    // uniform solver's cut_move)
     std::vector<std::pair<int, State>> extra;
     for (const auto& e : given) extra.push_back({wcell(e.first), e.second});
     const auto exchange = [&](int ca, int cb, int f, bool xface, double x, double y) {
-        const double db = g->beta[static_cast<size_t>(f)] - a.beta[static_cast<size_t>(f)];
+        const double db = bbar[static_cast<size_t>(f)] - a.beta[static_cast<size_t>(f)];
         if (db == 0.0) return;
         double u, v;
         wall_velocity(x, y, u, v);
-        const double phi = -0.5 * dt * db * (xface ? hy : hx) * (xface ? u : v);   // the volume cell ca gains (cb loses)
+        const double phi = -dt * db * (xface ? hy : hx) * (xface ? u : v);   // the volume cell ca gains (cb loses)
         if (phi == 0.0) return;
         const int gain = phi > 0.0 ? ca : cb, give = phi > 0.0 ? cb : ca;
         const int src = a.alpha[static_cast<size_t>(give)] > 0.0 ? give : a.alpha[static_cast<size_t>(gain)] > 0.0 ? gain : -1;

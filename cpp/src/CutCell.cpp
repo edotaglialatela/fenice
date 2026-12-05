@@ -415,6 +415,75 @@ std::vector<double> cut_closure_defects(const Mesh& m, const CutGeometry& g, boo
     return out;
 }
 
+std::vector<double> swept_apertures(const Mesh& m, const Polygon2D& body, double tx, double ty, double turn, double px, double py,
+                                    const std::vector<SweptFace>& faces, int i0, int j0) {
+    const std::vector<P>& v = body.pts;
+    const size_t nv = v.size();
+    if (nv < 3) throw std::invalid_argument("swept_apertures: the body needs at least three vertices");
+    // the polygon at s: a translation alone moves every vertex by s t (no rounding of a rotation by zero)
+    const auto placed = [&](double s, Polygon2D& q) {
+        q.pts.resize(nv);
+        if (turn == 0.0) {
+            for (size_t k = 0; k < nv; ++k) q.pts[k] = {v[k][0] + s * tx, v[k][1] + s * ty};
+            return;
+        }
+        const double ca = std::cos(s * turn), sa = std::sin(s * turn);
+        for (size_t k = 0; k < nv; ++k) {
+            const double ex = v[k][0] - px, ey = v[k][1] - py;
+            q.pts[k] = {px + ca * ex - sa * ey + s * tx, py + sa * ex + ca * ey + s * ty};
+        }
+    };
+    const int n = static_cast<int>(faces.size());
+    std::vector<double> out(faces.size(), 0.0);
+#pragma omp parallel for schedule(dynamic, 8)
+    for (int fi = 0; fi < n; ++fi) {
+        const SweptFace& f = faces[static_cast<size_t>(fi)];
+        // the face's segment: an x-face runs along y from its lower end, a y-face along x; `fa` is the coordinate constant along it
+        const int along = f.axis == 0 ? 1 : 0, fa = 1 - along;
+        const double x = m.x0 + (i0 + f.i) * m.dx, y = m.y0 + (j0 + f.j) * m.dy, len = f.axis == 0 ? m.dy : m.dx;
+        const P e0 = {x, y}, e1 = {f.axis == 0 ? x : x + len, f.axis == 0 ? y + len : y};
+        std::vector<double> ss;
+        if (turn == 0.0) {
+            // the events of a translation: a vertex crosses the face's line, an edge passes an end of the face
+            const double d[2] = {tx, ty};
+            if (d[fa] != 0.0)
+                for (size_t k = 0; k < nv; ++k) {
+                    const double s = ((fa == 0 ? x : y) - v[k][static_cast<size_t>(fa)]) / d[fa];
+                    if (s > 0.0 && s < 1.0) ss.push_back(s);
+                }
+            for (size_t k = 0; k < nv; ++k) {
+                const P& a = v[k];
+                const P& b = v[(k + 1) % nv];
+                const double ex = b[0] - a[0], ey = b[1] - a[1], den = tx * ey - ty * ex, ee = ex * ex + ey * ey;
+                if (den == 0.0 || !(ee > 0.0)) continue;
+                for (const P& e : {e0, e1}) {
+                    const double s = ((e[0] - a[0]) * ey - (e[1] - a[1]) * ex) / den;
+                    if (!(s > 0.0 && s < 1.0)) continue;
+                    const double lam = ((e[0] - a[0] - s * tx) * ex + (e[1] - a[1] - s * ty) * ey) / ee;
+                    if (lam >= -1e-12 && lam <= 1.0 + 1e-12) ss.push_back(s);
+                }
+            }
+            std::sort(ss.begin(), ss.end());
+            ss.erase(std::unique(ss.begin(), ss.end()), ss.end());
+        } else {
+            for (int k = 1; k < kCutSweepSamples; ++k) ss.push_back(static_cast<double>(k) / kCutSweepSamples);
+        }
+        // the trapezoid rule from s = 0 to 1 through the inner points (exact for a translation: linear between its events)
+        Polygon2D q;
+        double s0 = 0.0, b0 = f.b0, sum = 0.0, mid = 0.5;
+        for (const double s : ss) {
+            placed(s, q);
+            const double b = outside_length(q, along, x, y, len, mid);
+            sum += 0.5 * (s - s0) * (b0 + b);
+            s0 = s;
+            b0 = b;
+        }
+        sum += 0.5 * (1.0 - s0) * (b0 + f.b1);
+        out[static_cast<size_t>(fi)] = sum;
+    }
+    return out;
+}
+
 int CutGeometry3::cut_index(int c) const {
     const auto it = std::lower_bound(cut.begin(), cut.end(), c);
     return (it != cut.end() && *it == c) ? static_cast<int>(it - cut.begin()) : -1;

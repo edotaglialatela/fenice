@@ -119,8 +119,14 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 
 * the convected part of the transpiration, $\Delta t\sum_s w_s\,\mathbf U_w(\mathbf u_w\cdot\mathbf L_c)$ with the time scheme's stage weights, is given
   back to the cell it left;
-* the step's apertures averaged over the two poses enter as a volume per face, $\phi_f = -\tfrac{\Delta t}{2}(\beta_f^{n+1}-\beta_f^{n})A_f\,\mathbf u_w\cdot\mathbf n_f$,
-  passed between the face's two cells with the state of the cell that gives it, so a cell's volume changes by the swept volume of the wall;
+* the apertures of the faces of the cut cells averaged over the step, $\bar\beta_f = \int_0^1\beta_f(s)\,ds$ along the body's motion, enter as a
+  volume per face, $\phi_f = -\Delta t\,(\bar\beta_f-\beta_f^{n})A_f\,\mathbf u_w\cdot\mathbf n_f$, passed between the face's two cells with the state
+  of the cell that gives it, so a cell's volume changes by the swept volume of the wall. For a translating polygon the wetted length of a face is
+  linear in $s$ between the instants where a vertex crosses the face's line or an edge passes an end of the face: the average is exact there and
+  a uniform state moving with the body stays uniform to roundoff. A turning polygon and a sphere are averaged by the trapezoid rule on eight
+  sub-intervals of the step (a sphere's face area varies smoothly; the volume a cell is not given is about 1/60 of what the two poses alone
+  leave). The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error per step of
+  order $(|\mathbf u_w|\Delta t/h)^2$ that does not shrink with the mesh at a fixed CFL number;
 * every cell keeps its amount $\alpha V\mathbf U$ over its new volume; a cell the body covers gives its amount to its neighbour across its most
   wetted face; a cell the body uncovers takes a share of a neighbour's amount (the two take the state of their pooled amount over their pooled
   volume);
@@ -195,8 +201,8 @@ mesh's states to roundoff.
 | octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.565, 3.616 (the uniform mesh at the same time 3.567, 3.620) | — |
 | octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) | — |
 | octree: Mach 2 sphere, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
-| moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $1.3\times10^{-3}$, $9.1\times10^{-4}$; no-slip $6.3\times10^{-5}$, $1.5\times10^{-5}$ | — |
-| moving: the same with a sphere (one diameter, $32^3$ and $64^3$) | slip $2.0\times10^{-4}$, $2.3\times10^{-4}$; no-slip $2.7\times10^{-5}$, $1.2\times10^{-5}$ | — |
+| moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) | — |
+| moving: the same with a sphere (one diameter, $32^3$ and $64^3$) | slip $3.0\times10^{-6}$, $3.4\times10^{-6}$; no-slip $4.3\times10^{-7}$, $1.9\times10^{-7}$ | — |
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ | — |
 | moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.834 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.47 %); the step-to-step noise of $C_d$ about half the ghost wall's | moving: 1.847 and 2.786 |
 | moving: Mach 2 cylinder and sphere started through a gas at rest | every run finishes with $\rho, p > 0$ | — |
@@ -204,7 +210,7 @@ mesh's states to roundoff.
 | driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), acceleration of the sinking and the rising body | +1.3 %, +4.4 % | +2.0 %, +7.0 % |
 | driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.024 from $t = 0.01$ | — |
 | adaptive mesh, moving: a cylinder or sphere moving in a closed box (2 levels) | 2-D: mass at the roundoff of the box without a body, energy = work of the wall to $2\times10^{-13}$; octree: mass $3\times10^{-14}$, energy = work to $10^{-12}$ | — |
-| adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $6.7\times10^{-5}$, $2.0\times10^{-5}$; slip $4.2\times10^{-4}$, $6.1\times10^{-4}$ | — |
+| adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $5\times10^{-12}$, $1.3\times10^{-11}$; slip $2\times10^{-9}$, $1.2\times10^{-11}$ (roundoff) | — |
 | adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8333 (the uniform mesh 1.8335) | — |
 | adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
 | adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | at the coarse step: frequency within 0.01 %, amplitude +0.14, +2.7, +12.9 % (both shaped by the lagged coupling, see below; at mass ratio 0.3 with `dt_max` at the uniform mesh's step: frequency +0.70 %, amplitude −2.0 %, the uniform mesh +0.80 %, −1.1 %); sinking +0.54 %, rising +2.5 %; spin-down: heavy disk within 0.007 of $\omega_0$, the neutral one 0.023, the light one diverges | — |
@@ -217,9 +223,9 @@ On the adaptive mesh the drag of both walls moves by the same 0.5-0.8 % against 
 not the wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
 For a moving body the trajectory and the drag are at least as close as the ghost wall's, but two errors remain open: the spring frequency of a light
 cylinder is 0.5-0.8 % high at 20 cells per diameter (the cut wall's added mass is about 2 % low there; it falls slowly with the cell size, and does not
-change with the time step), and with a slip sphere moving with the gas the error of the state ($2\times10^{-4}$) does not fall from $32^3$ to $64^3$.
-On the adaptive mesh three more remain open. A slip cylinder moving with the gas keeps an error at the wall that does not fall from base $40^2$
-to $80^2$. A body driven by the flow advances once per coarse step from loads that lag by up to $2^M$ finest substeps: a light spring's
+change with the time step), and with a slip sphere moving with the gas the error of the state ($3\times10^{-6}$, left by the eight-interval average of
+the apertures) does not fall from $32^3$ to $64^3$.
+On the adaptive mesh two more remain open. A body driven by the flow advances once per coarse step from loads that lag by up to $2^M$ finest substeps: a light spring's
 amplitude is 13 % high at mass ratio 0.3, and a light spinning disk diverges. With `dt_max` at the uniform mesh's step both come back to the
 uniform mesh's numbers (amplitude −2.0 %; spin-down within 0.007), so advancing the law every finest substep is the candidate cure. A moving
 sphere rebuilds its triangulated geometry and the wall's fits after every finest substep, on every rank: the threads of a rank share that

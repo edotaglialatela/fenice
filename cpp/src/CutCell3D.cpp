@@ -671,4 +671,86 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
     return g;
 }
 
+std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const std::array<double, 3>& t, const std::vector<SweptFace>& faces,
+                                     int i0, int j0, int k0) {
+    const double o3[3] = {m.x0, m.y0, m.z0}, h3[3] = {m.dx, m.dy, m.dz};
+    const int off[3] = {i0, j0, k0};
+    // the faces by plane (axis, plane index of the whole mesh), ascending
+    std::map<std::pair<int, int>, std::vector<size_t>> by_plane;
+    for (size_t fi = 0; fi < faces.size(); ++fi) {
+        const SweptFace& f = faces[fi];
+        const int idx[3] = {f.i, f.j, f.k};
+        by_plane[{f.axis, off[f.axis] + idx[f.axis]}].push_back(fi);
+    }
+    std::vector<std::pair<std::pair<int, int>, const std::vector<size_t>*>> planes;
+    for (const auto& e : by_plane) planes.push_back({e.first, &e.second});
+    std::vector<double> inner(faces.size(), 0.0);
+    std::vector<std::exception_ptr> plane_error(planes.size());
+    const int np = static_cast<int>(planes.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int task = 0; task < np; ++task) {
+        try {
+            const int d = planes[static_cast<size_t>(task)].first.first, p = planes[static_cast<size_t>(task)].first.second;
+            const int du = (d + 1) % 3, dv = (d + 2) % 3;
+            const std::vector<size_t>& list = *planes[static_cast<size_t>(task)].second;
+            const double X = o3[d] + p * h3[d], A = h3[du] * h3[dv];
+            // the triangles the plane can meet during the step (the body at s is the body at 0 shifted by s t: its slice by X is the slice
+            // of the body at 0 by X - s t_d, shifted by s (t_du, t_dv))
+            const double xlo = std::min(X, X - t[static_cast<size_t>(d)]), xhi = std::max(X, X - t[static_cast<size_t>(d)]);
+            std::vector<int> near;
+            for (size_t ti = 0; ti < body.t.size(); ++ti) {
+                double a = 1e300, c = -1e300;
+                for (const int vi : body.t[ti]) {
+                    a = std::min(a, body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)]);
+                    c = std::max(c, body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)]);
+                }
+                if (c >= xlo && a <= xhi) near.push_back(static_cast<int>(ti));
+            }
+            std::vector<int> tris;
+            std::vector<P2> half, strip, q;
+            for (int k = 1; k < kCutSweepSamples; ++k) {
+                const double s = static_cast<double>(k) / kCutSweepSamples, Xs = X - s * t[static_cast<size_t>(d)];
+                tris.clear();
+                for (const int ti : near) {   // the triangles straddling Xs (a vertex on it counts as above, as in the builder)
+                    bool above = false, below = false;
+                    for (const int vi : body.t[static_cast<size_t>(ti)]) (body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)] >= Xs ? above : below) = true;
+                    if (above && below) tris.push_back(ti);
+                }
+                std::vector<std::vector<P2>> loops;
+                if (!tris.empty()) loops = slice(body, tris, d, Xs);
+                for (auto& loop : loops)
+                    for (P2& pt : loop) {
+                        pt[0] += s * t[static_cast<size_t>(du)];
+                        pt[1] += s * t[static_cast<size_t>(dv)];
+                    }
+                for (const size_t fi : list) {
+                    const SweptFace& f = faces[fi];
+                    const int idx[3] = {off[0] + f.i, off[1] + f.j, off[2] + f.k};
+                    const double u0 = o3[du] + idx[du] * h3[du], v0 = o3[dv] + idx[dv] * h3[dv];
+                    double a = 0.0;
+                    for (const auto& loop : loops) {
+                        clip2(loop, 0, u0, true, half);
+                        clip2(half, 0, u0 + h3[du], false, strip);
+                        if (strip.empty()) continue;
+                        clip2(strip, 1, v0, true, half);
+                        clip2(half, 1, v0 + h3[dv], false, q);
+                        if (q.size() < 3) continue;
+                        double qa, mu, mv;
+                        poly_area2(q, u0 + 0.5 * h3[du], v0 + 0.5 * h3[dv], qa, mu, mv);
+                        a += qa;
+                    }
+                    inner[fi] += std::min(std::max(1.0 - a / A, 0.0), 1.0);
+                }
+            }
+        } catch (...) {
+            plane_error[static_cast<size_t>(task)] = std::current_exception();
+        }
+    }
+    for (const auto& e : plane_error)
+        if (e) std::rethrow_exception(e);
+    std::vector<double> out(faces.size());
+    for (size_t fi = 0; fi < faces.size(); ++fi) out[fi] = (0.5 * (faces[fi].b0 + faces[fi].b1) + inner[fi]) / kCutSweepSamples;
+    return out;
+}
+
 }  // namespace fv

@@ -79,6 +79,26 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body, int i0 = 0,
 // or, with `edges`, v = wall_vec_edges (the consistency of the face apertures with the clipped edges); unit-test helpers.
 std::vector<double> cut_closure_defects(const Mesh& m, const CutGeometry& g, bool edges = false);
 
+// Number of sub-intervals of a step on which the apertures of a moving wall are sampled where they are not integrated exactly (a turning
+// polygon, a translating sphere).
+constexpr int kCutSweepSamples = 8;
+
+// A face of a mesh for the swept apertures: its axis (0: the face below cell (i, j, k) along x, 1: along y, 2: along z) and that cell (window
+// numbers), and its apertures at the start and the end of the step (the geometries' own).
+struct SweptFace {
+    int axis = 0, i = 0, j = 0, k = 0;
+    double b0 = 1.0, b1 = 1.0;
+};
+
+// The apertures of `faces` averaged over a step in which the body polygon moves rigidly from `body` (s = 0): translated by (tx, ty) and
+// turned by `turn` about (px, py) (the pivot at s = 0) at s = 1, both linearly in s; on the mesh `m` with the window offset (i0, j0) (as
+// build_cut_geometry). The end values are the faces' b0, b1. A translation: exact (the length of a face outside the body is linear in s
+// between the events where a vertex crosses the face's line or an edge passes an end of the face; the trapezoid rule between them); with a
+// turn: the trapezoid rule on kCutSweepSamples sub-intervals. Over a step the volume a cell's faces sweep is then dt u . (minus the wall
+// vector at the start) plus the change of these averages from the start (the moving wall's swept-volume exchange).
+std::vector<double> swept_apertures(const Mesh& m, const Polygon2D& body, double tx, double ty, double turn, double px, double py,
+                                    const std::vector<SweptFace>& faces, int i0 = 0, int j0 = 0);
+
 // Cut-cell geometry of a body on a uniform 3-D mesh, stored per cut cell only (the whole-mesh part is one byte per cell). A cut cell has
 // fluid and at least one face that is not wholly open; every other cell is a whole fluid cell or a cell of the body (`solid`). The six
 // faces of a cell are numbered x-, x+, y-, y+, z-, z+. As in 2-D the wall vector closes each cut cell: the sum over its faces of aperture
@@ -133,5 +153,12 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
 
 // Per cut cell (order of g.cut): |sum over the faces of beta A n + wall_vec| (unit-test helper).
 std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);
+
+// The open fractions of `faces` (SweptFace, window numbers of the window (i0, j0, k0) of the 3-D mesh `m`) averaged over a step in which the
+// closed triangulated body translates from `body` (s = 0) by `t` (s = 1): the trapezoid rule on kCutSweepSamples sub-intervals, the end
+// values the faces' b0, b1, the inner samples 1 - (solid area of the face) / (its area) from the slices of the translated body (as
+// build_cut_geometry3's).
+std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const std::array<double, 3>& t, const std::vector<SweptFace>& faces,
+                                     int i0 = 0, int j0 = 0, int k0 = 0);
 
 }  // namespace fv

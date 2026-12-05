@@ -1990,3 +1990,129 @@ TEST(cellcut3d_moving_wall_after_moves_equals_a_fresh_start_at_the_pose) {
     CHECK(same_ghosts);
     CHECK(same_zone);
 }
+
+namespace {
+
+// The volume defect per cell of a translation by (Tx, Ty) of the body from geometry a to b with the face apertures `bbar` averaged over the
+// move: alpha_b - alpha_a + (sum over the faces of bbar A (T . n_out)) / (cell area); the largest |defect| over the mesh and their sum.
+void move_defect(const Mesh& m, const CutGeometry& a, const CutGeometry& b, const std::vector<double>& bbar, double Tx, double Ty, double& worst,
+                 double& sum) {
+    worst = sum = 0.0;
+    for (int j = 0; j < m.ny; ++j)
+        for (int i = 0; i < m.nx; ++i) {
+            const int c = m.cell(i, j);
+            const double flow = (bbar[static_cast<size_t>(m.xface(i + 1, j))] - bbar[static_cast<size_t>(m.xface(i, j))]) * m.dy * Tx +
+                                (bbar[static_cast<size_t>(m.yface(i, j + 1))] - bbar[static_cast<size_t>(m.yface(i, j))]) * m.dx * Ty;
+            const double d = b.alpha[static_cast<size_t>(c)] - a.alpha[static_cast<size_t>(c)] + flow / m.cell_area();
+            worst = std::max(worst, std::abs(d));
+            sum += d;
+        }
+}
+
+}  // namespace
+
+TEST(cutcell_swept_apertures_make_a_translation_conserve_volume) {
+    // A body translated by less than half a cell: its geometries at the two poses and the apertures of the faces of their cut cells averaged
+    // over the move (swept_apertures, exact for a translation) give every cell its exact change of fluid volume; the trapezoid rule on the
+    // two poses' apertures does not where a grid node enters or leaves the body during the move
+    const Mesh m = generate_cartesian_mesh(1.0, 1.0, 40, 40);
+    Polygon2D tri;
+    tri.pts = {{0.25, 0.3}, {0.75, 0.325}, {0.4, 0.7}};   // (its first vertex on a grid node)
+    for (const Polygon2D& body : {circle_polygon(0.5, 0.5, 0.2), tri}) {
+        for (const std::array<double, 2> T : {std::array<double, 2>{0.3 * m.dx, 0.17 * m.dy}, std::array<double, 2>{-0.45 * m.dx, 0.0}}) {
+            Polygon2D moved = body;
+            for (auto& p : moved.pts) p = {p[0] + T[0], p[1] + T[1]};
+            const CutGeometry a = build_cut_geometry(m, body), b = build_cut_geometry(m, moved);
+            std::vector<SweptFace> sf;
+            std::vector<int> fid;
+            std::vector<char> seen(static_cast<size_t>(m.num_faces()), 0);
+            const auto add = [&](int f, int axis, int i, int j) {
+                if (seen[static_cast<size_t>(f)]) return;
+                seen[static_cast<size_t>(f)] = 1;
+                fid.push_back(f);
+                sf.push_back({axis, i, j, 0, a.beta[static_cast<size_t>(f)], b.beta[static_cast<size_t>(f)]});
+            };
+            for (const CutGeometry* g : {&a, &b})
+                for (const int c : g->cut) {
+                    const int i = c % m.nx, j = c / m.nx;
+                    add(m.xface(i, j), 0, i, j);
+                    add(m.xface(i + 1, j), 0, i + 1, j);
+                    add(m.yface(i, j), 1, i, j);
+                    add(m.yface(i, j + 1), 1, i, j + 1);
+                }
+            const std::vector<double> avg = swept_apertures(m, body, T[0], T[1], 0.0, 0.0, 0.0, sf);
+            std::vector<double> bbar = a.beta, trap = a.beta;
+            for (size_t k = 0; k < fid.size(); ++k) {
+                bbar[static_cast<size_t>(fid[k])] = avg[k];
+                trap[static_cast<size_t>(fid[k])] = 0.5 * (sf[k].b0 + sf[k].b1);
+            }
+            double w, s, wt, st;
+            move_defect(m, a, b, bbar, T[0], T[1], w, s);
+            move_defect(m, a, b, trap, T[0], T[1], wt, st);
+            std::printf("    %s, move (%.2f, %.2f) cells: largest volume defect %.2e (trapezoid %.2e), sum %.1e\n",
+                        body.pts.size() == 3 ? "triangle" : "circle", T[0] / m.dx, T[1] / m.dy, w, wt, s);
+            CHECK(w < 1e-12);
+            CHECK(std::abs(s) < 1e-12);
+            CHECK(wt > 1e-6);   // (the defect the averages remove)
+        }
+    }
+}
+
+TEST(cutcell3d_swept_apertures_shrink_the_volume_defect_of_a_moving_sphere) {
+    // A sphere translated obliquely by less than half a cell: with its faces' open fractions averaged over the move (swept_apertures3, the
+    // trapezoid rule on kCutSweepSamples sub-intervals) the largest change of a cell's fluid volume that the faces do not account for is far
+    // below that of the trapezoid rule on the two poses
+    const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 16, 16, 16);
+    const double r = 0.27, edge = 0.25 * m.dx, T[3] = {0.31 * m.dx, -0.22 * m.dy, 0.13 * m.dz};
+    const TriMesh b0 = sphere_tri_mesh(0.5, 0.5, 0.5, r, edge), b1 = sphere_tri_mesh(0.5 + T[0], 0.5 + T[1], 0.5 + T[2], r, edge);
+    const CutGeometry3 a = build_cut_geometry3(m, b0), b = build_cut_geometry3(m, b1);
+    const int nx = m.nx, ny = m.ny, nz = m.nz, stride[3] = {1, nx, nx * ny};
+    std::vector<long long> faces;
+    for (const CutGeometry3* g : {&a, &b})
+        for (const int c : g->cut) {
+            const int idx[3] = {c % nx, (c / nx) % ny, c / (nx * ny)}, nd[3] = {nx, ny, nz};
+            for (int d = 0; d < 3; ++d) {
+                if (idx[d] > 0) faces.push_back(3LL * (c - stride[d]) + d);
+                if (idx[d] < nd[d] - 1) faces.push_back(3LL * c + d);
+            }
+        }
+    std::sort(faces.begin(), faces.end());
+    faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+    std::vector<SweptFace> sf;
+    for (const long long f : faces) {
+        const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3);
+        const int idx[3] = {lo % nx, (lo / nx) % ny, lo / (nx * ny)};
+        sf.push_back({d, idx[0] + (d == 0 ? 1 : 0), idx[1] + (d == 1 ? 1 : 0), idx[2] + (d == 2 ? 1 : 0), a.face_beta(m, lo, 2 * d + 1),
+                      b.face_beta(m, lo, 2 * d + 1)});
+    }
+    // from the new pose back to the old one (as the moves do): the same samples
+    const std::vector<double> avg = swept_apertures3(m, b1, {-T[0], -T[1], -T[2]}, sf);
+    const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
+    const auto defects = [&](bool trapezoid, double& worst, double& sum) {
+        std::map<long long, double> bb;   // (lower cell, axis) -> averaged open fraction
+        for (size_t k = 0; k < faces.size(); ++k) bb[faces[k]] = trapezoid ? 0.5 * (sf[k].b0 + sf[k].b1) : avg[k];
+        worst = sum = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int idx[3] = {c % nx, (c / nx) % ny, c / (nx * ny)}, nd[3] = {nx, ny, nz};
+            double flow = 0.0;
+            for (int d = 0; d < 3; ++d) {
+                const auto beta = [&](int lo) {
+                    const auto it = bb.find(3LL * lo + d);
+                    return it != bb.end() ? it->second : a.face_beta(m, lo, 2 * d + 1);
+                };
+                const double up = idx[d] < nd[d] - 1 ? beta(c) : 1.0, down = idx[d] > 0 ? beta(c - stride[d]) : 1.0;
+                flow += (up - down) * A[d] * T[d];
+            }
+            const double dd = b.alpha_of(c) - a.alpha_of(c) + flow / V;
+            worst = std::max(worst, std::abs(dd));
+            sum += dd;
+        }
+    };
+    double w, s, wt, st;
+    defects(false, w, s);
+    defects(true, wt, st);
+    std::printf("    largest volume defect %.2e (trapezoid on the two poses %.2e), sums %.1e, %.1e\n", w, wt, s, st);
+    CHECK(w < wt / 20.0);
+    // (the faces cancel in the sum: what is left is the geometries' own rounding of the fluid volume, the same for both)
+    CHECK(std::abs(s - st) < 1e-11 && std::abs(s) < 1e-9);
+}
