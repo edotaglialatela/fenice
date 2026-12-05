@@ -187,7 +187,7 @@ mesh's states to roundoff.
 |---|---|---|
 | closed $2\times2$ box, slip walls, cylinder, $t = 4$ (the box of the [ghost-wall properties](wall.html)) | mass $1.5\times10^{-13}$, energy $1.8\times10^{-12}$ at $320^2$ (roundoff, as without a body); a gas at rest stays exactly at rest | mass +0.36 % at $320^2$, first order in $h$ |
 | the same box, viscous ($\mu = 2\times10^{-3}$), no-slip walls | mass and energy at the roundoff of the box without a body | — |
-| Mach 2 wedge, exact oblique shock (`verification/ibm_wedge.py`), pressure error at 50, 100, 200 cells per unit | 6.2e-4, 1.3e-4, 5.2e-5 (order 1.3 at the finest pair: the wedge's nose) | 2.3e-2, 7.7e-4, 6.3e-5 |
+| Mach 2 wedge, exact oblique shock (`verification/ibm_wedge.py`), pressure error 2.5-5 cells above the face at 50, 100, 200, 400 cells per unit | 6.2e-4, 1.3e-4, 5.2e-5, 2.7e-5 (orders 1.3, 0.95: the nose's entropy spike, below) | 2.3e-2, 7.7e-4, 6.3e-5, 9.8e-6 |
 | Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 | 2.5e-3, 1.3e-3 (with `ibm_curvature` 1.8e-3, 7.6e-4) |
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ | Mach 10 with WENO5-Z diverges |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_ghost.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908 | 1.896, 1.884 |
@@ -222,6 +222,12 @@ On the sphere the cut-cell drag is 3 % above the ghost wall's at 20 cells per di
 drag still rises from 10 to 20 cells per diameter, so which is closer is not settled at these meshes.
 On the adaptive mesh the drag of both walls moves by the same 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field,
 not the wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
+On the Mach 2 wedge the cut wall makes an entropy spike in the first eight or so cells from the sharp nose, where the attached shock forms
+(about 1 % in $\ln(p/ho^\gamma)$ next to the wall, the same strength on every mesh). The flow along the inclined face crosses grid lines and spreads
+it over more cells as the mesh is refined, so the error a fixed number of cells above the face falls only at order 1 or so; at a fixed distance
+(0.05 to 0.10 from the face) it converges at second order (5.6e-6 at 400 cells per unit). With the face on a grid line the spike stays in the
+first row and the error converges at order 2.5. The ghost wall makes no such spike on the inclined face. The shock blend of the wall pressure at
+the nose makes 20-40 % of the spike; the slopes, their limiter and the redistribution of the small cells at the nose do not change it. Open.
 For a moving body the trajectory and the drag are at least as close as the ghost wall's. The added mass of the cut wall is 0.9 % low at 20 cells per
 diameter and converges at first order, the order of its drag; against the exact linear response of a cylinder in a gas (the added mass
 $\rho\pi R^2 K_1(x)/(xK_0(x)+K_1(x))$, $x = sR/c$, builds up over the acoustic time, so a constant added mass is no reference for a body started
