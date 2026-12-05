@@ -72,12 +72,12 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) on a uniform mesh or on the adaptive mesh (quadtree or octree), and a
-moving body (a cylinder or polygon in 2-D, a sphere in 3-D; prescribed or driven by the flow, as on [Moving bodies](moving-bodies.html)) on a uniform
-mesh; serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
-cells away from the x and y sides (a sphere from every side). Not available (the run stops with a message): a moving body on the adaptive mesh or a
-moving body extruded along z, MUSCL-Hancock, `positivity_fallback`, `ibm_curvature` itself (the curved-wall ghost values are always on), and an octree
-whose finest level would have more than $2^{31}$ cells.
+A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving body (a cylinder or polygon in 2-D, a sphere in 3-D;
+prescribed or driven by the flow, as on [Moving bodies](moving-bodies.html)), on a uniform mesh or on the adaptive mesh (quadtree or octree);
+serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
+cells away from the x and y sides (a sphere from every side). Not available (the run stops with a message): a moving body extruded along z,
+a moving body with `reconstruction = weno5` on the adaptive mesh on more than one rank, MUSCL-Hancock, `positivity_fallback`, `ibm_curvature`
+itself (the curved-wall ghost values are always on), and an octree whose finest level would have more than $2^{31}$ cells.
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
 and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
