@@ -222,8 +222,8 @@ On the adaptive mesh three more remain open. A slip cylinder moving with the gas
 to $80^2$. A body driven by the flow advances once per coarse step from loads that lag by up to $2^M$ finest substeps: a light spring's
 amplitude is 13 % high at mass ratio 0.3, and a light spinning disk diverges. With `dt_max` at the uniform mesh's step both come back to the
 uniform mesh's numbers (amplitude −2.0 %; spin-down within 0.007), so advancing the law every finest substep is the candidate cure. A moving
-sphere rebuilds its triangulated geometry after every finest substep, on every rank: such a run takes about ten times a static sphere's,
-and more ranks do not shorten it.
+sphere rebuilds its triangulated geometry and the wall's fits after every finest substep, on every rank: the threads of a rank share that
+work, but more ranks do not shorten it, and such a run takes a few times a static sphere's.
 
 </details>
 
