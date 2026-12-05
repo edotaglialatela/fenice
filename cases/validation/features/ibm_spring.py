@@ -1,6 +1,6 @@
 """A cylinder on a spring in a gas at rest: the body driven by the flow against the exact linear response.
 
-    python cases/validation/features/ibm_spring.py                 # three mass ratios at 20 cells per diameter (seconds)
+    python cases/validation/features/ibm_spring.py                 # three mass ratios at 20 cells per diameter (minutes; the exact responses are cached)
     python cases/validation/features/ibm_spring.py --full          # ... and at 40 cells per diameter, and the time-step check
     python cases/validation/features/ibm_spring.py --wall cut      # the same with the cut-cell wall (default: the ghost-cell wall)
 
@@ -16,7 +16,8 @@ from the exact one at mass ratios 1 / 0.3, and the exact trajectory leads it by 
 alike, x = exp(-s t) (a sin(w t) + b cos(w t)) over t = 0.1 .. 7 (two periods: the sides do not reflect), and compared by frequency and amplitude;
 the rms error of x(t) is in units of the exact amplitude.
 
-Bands, fixed before the runs against this reference (both walls): at 20 cells per diameter the frequency within 1.5 %, the amplitude within 3 %, the
+Bands, set after the exploratory runs against this reference (uniform mesh, 20 cells per diameter, mass ratios 1 and 0.3, both walls) and before the
+study runs (both walls): at 20 cells per diameter the frequency within 1.5 %, the amplitude within 3 %, the
 rms error within 10 %; at 40 cells per diameter the frequency within 1 % and the rms error within 6 %, and at most 0.8 of the one at 20 (mass ratios
 1 and 0.3); no divergence at any mass ratio; the whole time-step error (fluid scheme and coupling together: the same run at CFL 0.4 and 0.1) at most
 2 % of the amplitude; time outputs that clamp a step move the trajectory by at most 1 %. On the adaptive mesh (60^2 base cells and two levels, the
@@ -105,7 +106,8 @@ def reference(ratio, t):
 
 def exact_response(ratio):
     """The exact linear x(t) of the impulsive start at the times T_FIT (computed once, cached in the study folder)."""
-    path = study.study_dir(STUDY) / f"exact_mu{ratio:g}.npy"
+    key = f"mu{ratio:g}_v{V0:g}_R{R:g}_c{C_SOUND:.6g}_t{T_FIT[0]:g}-{T_FIT[-1]:g}x{len(T_FIT)}"   # the settings the curve depends on
+    path = study.study_dir(STUDY) / f"exact_{key}.npy"
     if path.exists():
         return np.load(path)
     m = ratio * RHO_PR2

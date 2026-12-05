@@ -16,7 +16,7 @@ added mass builds up over the acoustic time, and a constant-acceleration fit rea
 either wall. The mass ratio m / (rho_c V) is 3 (it sinks), 1 (neutral: it must stay, the check of the buoyancy itself) and 0.5 (it rises). The
 hydrostatic state is not exactly balanced by the scheme (a transient of the second order in the cell size) and the neutral body measures that.
 
-Bands, fixed before the runs against the exact response (both walls): the displacement at t = 0.6, 0.9 and 1.2 within 2 % of the exact one for the
+Bands, set after the exploratory runs against the exact response (20 cells per diameter, both walls) and before the study runs: the displacement at t = 0.6, 0.9 and 1.2 within 2 % of the exact one for the
 sinking body and within 5 % for the rising one; the neutral body displaced at most 5 % of the sinking body's displacement at t = 1.2. With the
 ghost-cell wall the rising body stays about 3 % ahead (+2.8 / +2.9 / +3.9 % at t = 1.2 and 10 / 20 / 40 cells per diameter): about 0.6 % of excess
 static buoyancy (the held body's load) multiplied by the small net force of the light body.
