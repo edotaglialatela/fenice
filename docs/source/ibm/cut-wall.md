@@ -174,8 +174,8 @@ body's and four finest cells more on every side, kept until the body's own windo
 new window gives the same numbers). The body band is four finest cells wider than a static body's; it is remeshed round the body at the start
 of a coarse step when the cells the wall and its ghost values read, widened by one finest cell, are not all finest leaves. That test depends
 only on the pose and the leaves, so a resumed run remeshes at the same steps. The solid leaves and the ghost values are those of the
-window's cells with no fluid. A body driven by the flow takes the wall's loads at the start of the coarse step and advances its law once for
-the whole step; the substeps move the wall along the velocities of the start, and the last one to the law's pose. Under MPI every rank moves
+window's cells with no fluid. A body driven by the flow advances its law after every finest substep, over that substep, from the wall's loads of
+the substep's first stage (the coupling of the uniform mesh at the finest step), and the wall moves to the law's pose. Under MPI every rank moves
 the whole wall from the states the move reads, gathered from their owners, and writes the copies it holds. The states are the serial run's
 bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks. At level 0 a move gives the uniform
 mesh's states to roundoff.
@@ -213,7 +213,7 @@ mesh's states to roundoff.
 | adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $5\times10^{-12}$, $1.3\times10^{-11}$; slip $2\times10^{-9}$, $1.2\times10^{-11}$ (roundoff) | — |
 | adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8333 (the uniform mesh 1.8335) | — |
 | adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
-| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | at the coarse step: frequency within 0.01 %, amplitude +0.14, +2.7, +12.9 % (both shaped by the lagged coupling, see below; at mass ratio 0.3 with `dt_max` at the uniform mesh's step: frequency +0.70 %, amplitude −2.0 %, the uniform mesh +0.80 %, −1.1 %); sinking +0.54 %, rising +2.5 %; spin-down: heavy disk within 0.007 of $\omega_0$, the neutral one 0.023, the light one diverges | — |
+| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | frequency +0.10, +0.60, +0.80 %, amplitude −0.15, −0.97, −1.7 % (the uniform mesh +0.10, +0.50, +0.80 %; −0.17, −0.92, −1.1 %); sinking +1.3 %, rising +4.0 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
@@ -225,9 +225,7 @@ For a moving body the trajectory and the drag are at least as close as the ghost
 cylinder is 0.5-0.8 % high at 20 cells per diameter (the cut wall's added mass is about 2 % low there; it falls slowly with the cell size, and does not
 change with the time step), and with a slip sphere moving with the gas the error of the state ($3\times10^{-6}$, left by the eight-interval average of
 the apertures) does not fall from $32^3$ to $64^3$.
-On the adaptive mesh two more remain open. A body driven by the flow advances once per coarse step from loads that lag by up to $2^M$ finest substeps: a light spring's
-amplitude is 13 % high at mass ratio 0.3, and a light spinning disk diverges. With `dt_max` at the uniform mesh's step both come back to the
-uniform mesh's numbers (amplitude −2.0 %; spin-down within 0.007), so advancing the law every finest substep is the candidate cure. A moving
+On the adaptive mesh a body driven by the flow gives the uniform mesh's trajectories, the added-mass error included. One more item remains open there: a moving
 sphere rebuilds its triangulated geometry and the wall's fits after every finest substep, on every rank: the threads of a rank share that
 work, but more ranks do not shorten it, and such a run takes a few times a static sphere's.
 

@@ -487,6 +487,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     cut_loads_ = wl.loads();
     cut_loads6_ = wl.loads6();
     if (cut_rec_) {   // a moving wall: the stage's work and transpiration (cut3_move)
+        if (cut_powers_.empty()) cut_sub_loads_ = cut_loads6_;   // (the first stage)
         cut_powers_.push_back(wl.wall_power());
         cut_convs_.push_back(wl.wall_convected());
     }

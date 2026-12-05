@@ -586,6 +586,7 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
     }
     cut_loads_ = w.loads();
     if (cut_rec_) {   // a moving wall, a stage of a finest substep: its power and transpiration (cut_move gives them back)
+        if (cut_powers_.empty()) cut_sub_loads_ = {cut_loads_[0], cut_loads_[1], cut_loads_[2], 0.0, 0.0, 0.0};   // (the first stage)
         cut_powers_.push_back(w.wall_power());
         cut_convs_.push_back(w.wall_convected());
     }

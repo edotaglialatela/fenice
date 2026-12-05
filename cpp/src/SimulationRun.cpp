@@ -792,28 +792,29 @@ void Simulation::solve_amr() {
     if (cut_moving && cell_par && p.reconstruction == "weno5")
         throw std::runtime_error("ibm_wall = cut with a moving body and reconstruction = weno5 runs on the adaptive mesh on one rank only (for now)");
     int cut_band_remeshes = 0;
-    // A body driven by the flow: its law is advanced once per coarse step, before the step, from the loads of the step's start (cut_p1, the pose
-    // at the step's end); the finest substeps move the wall along the velocities of the start (cut_p0) and the last one to cut_p1.
-    ImmersedBoundary::BodyPose cut_p0, cut_p1;
-    double cut_t0 = 0.0;
+    // A body driven by the flow: its law is advanced after every finest substep over that substep, from the cut-cell wall's loads of the substep's
+    // first stage (the wall lies wholly on the finest level; every rank holds the same loads), then the wall moves to the new pose: the uniform
+    // mesh's coupling at the finest step.
     int cut_sub = 0, cut_nsub = 1;
     if (cut_moving)
         adv.finest_moved = [&](double t_end, double dt_sub) {
             if (dynamic) {
-                if (++cut_sub == cut_nsub) {
-                    amr_body_->geo = cut_p1;
+                const std::array<double, 6>& l = eng.cut_substep_loads();
+                body_.fx = l[0];
+                body_.fy = l[1];
+                if (octree) {   // a sphere: the whole force and moment about its centre
+                    body_.fz = l[2];
+                    body_.mx = l[3];
+                    body_.my = l[4];
+                    body_.mz = l[5];
                 } else {
-                    ImmersedBoundary::BodyPose q = cut_p0;
-                    const double s = t_end - cut_t0;
-                    q.x += s * cut_p0.u;
-                    q.y += s * cut_p0.v;
-                    if (octree) q.z += s * cut_p0.w;   // (a sphere: its spin moves no geometry)
-                    q.angle += s * cut_p0.omega;
-                    amr_body_->geo = q;
+                    body_.mz = l[2];
                 }
-            } else {
-                amr_body_->geo = body_pose(t_end);
+                body_.captured = true;
+                advance_body(dt_sub);
+                ++cut_sub;
             }
+            amr_body_->geo = body_pose(t_end);
             eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights());
         };
     const auto place_body = [&] {
@@ -973,18 +974,13 @@ void Simulation::solve_amr() {
     };
     engine.advance = [&](int st, double t_stop) {
         if (moving) place_body();
-        if (dynamic) capture_loads();
+        if (dynamic && !cut_moving) capture_loads();
         // the time-step length of the base mesh: min(dx, dy) in 2-D, 2 / sum 1/h in 3-D (Simulation::dt_length)
         const double h0 = octree ? step_length_3d(cm.dx(0), cm.dy(0), cm.dz(0)) : step_length_2d(cm.dx(0), cm.dy(0));
         double dt = std::min(scheme->cfl * h0 / std::max(S, 1e-10), p.t_end - t);
         if (p.dt_max > 0.0) dt = std::min(dt, p.dt_max);
         dt = std::min(dt, t_stop - t);
-        if (cut_moving && dynamic) {   // the law first (its inputs are the loads of the start): the poses of the finest substeps
-            if (!body_.captured) throw std::logic_error("the loads of the body were not taken at the start of the step");
-            cut_t0 = t;
-            cut_p0 = body_pose(t);
-            advance_body(dt);
-            cut_p1 = body_pose(t + dt);
+        if (cut_moving && dynamic) {   // (the law is advanced by the finest substeps)
             cut_sub = 0;
             cut_nsub = 1 << cm.max_level;
         }

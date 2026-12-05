@@ -242,6 +242,9 @@ public:
     const std::array<double, 3>& cut_loads() const { return cut_loads_; }
     // The octree's wall: force (x, y, z) and moment (x, y, z) about the sphere's centre, from the last finest-level pass.
     const std::array<double, 6>& cut_loads6() const { return cut_loads6_; }
+    // A moving wall, while cut_record is on: the loads of the first stage of the finest substep (2-D: force x, y and moment; the octree: the six of
+    // cut_loads6), what the law of a body driven by the flow is advanced with over that substep.
+    const std::array<double, 6>& cut_substep_loads() const { return cut_sub_loads_; }
     // The fluid fraction of a leaf: 0 for a solid leaf, the cut cell's fraction, 1 otherwise (the monitor's inventory).
     double fluid_fraction(const CellMesh& mesh, int leaf) const;
     // A moving body with the cut-cell wall (CellPhysics::ibm_velocity; a sphere on the octree): the wall follows the body after every substep of the finest level
@@ -490,6 +493,7 @@ private:
     // a moving wall: the records of the substep's stages, the work so far
     bool cut_rec_ = false;
     std::vector<double> cut_powers_;
+    std::array<double, 6> cut_sub_loads_{};
     std::vector<std::vector<State>> cut_convs_;
     double cut_work_ = 0.0;
     CutWall2::Options cut_wall_options() const;              // the options, with a moving wall's pose and motion
