@@ -111,7 +111,7 @@ override them. See the [BC formulas]({{root}}modules/Boundaries.html).
 | `output_root` | `<repo>/results` | Parent of the per-case output folder |
 | `max_steps` | `0` | Stop after N steps (≤ 0: run to `t_end`) |
 | `dump_state` | *(empty)* | Write the final state to this `.npz` (regression tests) |
-| `monitor_interval` | `0` | Append domain averages (mass, kinetic and total energy), and with IBM the body loads (Fx, Fy, Cd, Cl, Cm), to `<case>_monitor.csv` every N steps (0: off) |
+| `monitor_interval` | `0` | Append the mass, kinetic and total energy (domain averages; on the adaptive mesh times the volume of a base cell, see [Monitor]({{root}}modules/IO.html#monitor-monitor_interval)), and with IBM the body loads (Fx, Fy, Cd, Cl, Cm), to `<case>_monitor.csv` every N steps (0: off) |
 | `vtk_format` | `binary` | VTK data arrays: `binary` (inline base64 Float32: about half the size, faster to write) or `ascii` (plain text). Both are valid XML; `fenice.read_vtr` (Python package) reads either |
 
 ## Parallelism

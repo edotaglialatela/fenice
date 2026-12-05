@@ -67,10 +67,22 @@ and last step) to `<case>_monitor.csv`:
 step,t,mass,kinetic_energy,total_energy
 ```
 
-The three columns are cell averages of $\rho$, $\tfrac12\rho|\mathbf u|^2$ and $\rho E$ over
-the whole domain. Under MPI they are all-reduced, so the file matches the serial one. The
-monitor is much cheaper than snapshots for integral histories. The 3-D Taylor-Green
-validation computes its dissipation rate $-dE_k/dt$ from it.
+The three columns are the integrals of $q = \rho$, $\tfrac12\rho|\mathbf u|^2$ and $\rho E$ over
+the domain $\Omega$, divided by a number of cells:
+
+* on a uniform mesh, by the number of cells $N$: $Q = \frac1N\sum_c q_c = \frac1{|\Omega|}\int_\Omega q\,dV$,
+  the cell average;
+* on the adaptive mesh (`use_amr`), by the number of cells of the base mesh $N_0$ (`nx` $\times$ `ny`
+  $\times$ `nz`): $Q = \frac1{N_0}\int_\Omega q\,dV = \frac{V_0}{|\Omega|}\int_\Omega q\,dV$. This is the
+  cell average times the volume $V_0$ of one base cell (its area in 2-D); multiply by $N_0$ for the
+  integral, or divide by $V_0$ to compare with a uniform run.
+
+With the cut-cell wall (`ibm_wall = cut`) each cell counts with its fluid fraction ($\alpha_c q_c$; a
+cell of the body counts zero), so the columns are the inventory the wall conserves, still divided by
+$N$ or $N_0$ (the body's volume is not taken out). With the ghost-cell wall the body's cells count
+with the state they hold. Under MPI the columns are all-reduced, so the file matches the serial one.
+The monitor is much cheaper than snapshots for integral histories. The 3-D Taylor-Green validation
+computes its dissipation rate $-dE_k/dt$ from it.
 
 With an immersed body (`use_ibm`) five columns follow: `Fx,Fy,Cd,Cl,Cm`, the loads of the
 fluid on the body and their coefficients (see
