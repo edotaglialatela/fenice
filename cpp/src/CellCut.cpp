@@ -496,9 +496,10 @@ void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
         if (std::binary_search(sorted.begin(), sorted.end(), f)) cut_bface_.push_back(f);
 }
 
-void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e) {
+void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into) {
     CutWall2& w = *cut_wall_;
-    Field& Ug = w.states();
+    if (into && into->size() != w.states().size()) into->assign(w.states().size(), State{});
+    Field& Ug = into ? *into : w.states();
     std::vector<double> mine;
     std::vector<char> filled(Ug.size(), 0);   // (before a partition every rank sends the whole zone: the same states several times)
     for (const int c : w.zone()) {
@@ -526,9 +527,9 @@ void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e) {
         if (!filled[static_cast<size_t>(c)]) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
 }
 
-void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double& s) {
+void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double& s, double half_dt) {
     if (cut_wall3_) {
-        cut3_pass(m, u_target, s);
+        cut3_pass(m, u_target, s, half_dt);
         return;
     }
     CutWall2& w = *cut_wall_;
@@ -542,15 +543,30 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
     };
     if (muscl_) {
         // the faces of the band cells this rank computes: the reconstruction's states (collected, not solved), each band cell's side
-        // replaced by its fit's value at the face's wetted midpoint, then the Riemann problems
-        collect_ = true;
-        collect_level_ = m.max_level;
-        fluxes(m, cut_bface_, u_target);
-        collect_ = false;
-        w.reconstruct([&](int wf, bool right, const State& st) {
-            const auto it = cut_wface_.find(wf);
-            if (it != cut_wface_.end()) (right ? PR_ : PL_)[static_cast<size_t>(it->second)] = st;
-        });
+        // replaced by its fit's value at the face's wetted midpoint, then the Riemann problems. MUSCL-Hancock: the states predict_cells left
+        // (the other sides predicted), the band's sides predicted from its fits, with the sources of the zone's leaves (gathered)
+        CutWall2::Predictor pred;
+        Field srcz;
+        if (half_dt > 0.0) {
+            pred.half_dt = half_dt;
+            if (phys_.body || phys_.source || phys_.rhs_sources) {
+                cut_gather_zone(hsrc_, 0, nleaf_, &srcz);
+                pred.source = [&srcz](int c) { return &srcz[static_cast<size_t>(c)]; };
+            }
+        } else {
+            collect_ = true;
+            collect_level_ = m.max_level;
+            fluxes(m, cut_bface_, u_target);
+            collect_ = false;
+        }
+        const long long r0 = w.num_reverted();
+        w.reconstruct(
+            [&](int wf, bool right, const State& st) {
+                const auto it = cut_wface_.find(wf);
+                if (it != cut_wface_.end()) (right ? PR_ : PL_)[static_cast<size_t>(it->second)] = st;
+            },
+            half_dt > 0.0 ? &pred : nullptr);
+        hancock_reverted_ += w.num_reverted() - r0;
         for (const int f : cut_bface_) {
             double sm = 0.0;
             F_[static_cast<size_t>(f)] = riemann_.face_flux(PL_[static_cast<size_t>(f)], PR_[static_cast<size_t>(f)], m.faces[static_cast<size_t>(f)].axis, sm);

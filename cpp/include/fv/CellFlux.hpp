@@ -514,16 +514,20 @@ private:
     void map_cut_cells(const CellMesh& m, const CellMesh* whole, int known);
     void cut_filter_faces(const CellMesh& m);                 // the band faces this rank computes (after every change of the lists)
     bool cut_owns(int c) const;                               // window cell c is a leaf this rank owns
-    void cut_gather_zone(const Field& src, int b, int e);    // the zone's states into the wall from src[k] = leaf b + k (owners: gathered)
+    // the zone's states into the wall from src[k] = leaf b + k (owners: gathered); `into`: into that field instead (window cells)
+    void cut_gather_zone(const Field& src, int b, int e, Field* into = nullptr);
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
-    void cut_pass(const CellMesh& m, const double* u_target, double& s);   // after the finest level's fluxes
+    // after the finest level's fluxes; half_dt > 0 (MUSCL-Hancock, the finest level predicted): the band's sides predicted by the wall, the
+    // others kept as predict_cells left them
+    void cut_pass(const CellMesh& m, const double* u_target, double& s, double half_dt = 0.0);
+    double cut_half_dt_ = 0.0;   // MUSCL-Hancock: the half step predict_cells last used on the finest level
     void cut_links(Field& R, int cb, int ce) const;
     template <class Wall> void cut_links_of(const Wall& wall, Field& R, int cb, int ce) const;
     void cut3_setup(const CellMesh& m);
     bool cut3_solid(const CellMesh& m, int leaf, bool fallback) const;   // a finest leaf in the window: no fluid; else `fallback`
     void map_cut_cells3(const CellMesh& m, const CellMesh* whole, int known);
-    void cut3_gather_zone(const Field& src, int b, int e);
-    void cut3_pass(const CellMesh& m, const double* u_target, double& s);
+    void cut3_gather_zone(const Field& src, int b, int e, Field* into = nullptr);   // (into: by zone slot)
+    void cut3_pass(const CellMesh& m, const double* u_target, double& s, double half_dt = 0.0);
     void cut3_post_stage(Field& Ul, int b);
     void cut3_link_states(Field& U);
     CutWall3::Options cut3_wall_options(const CellMesh& m) const;   // the options, with a moving sphere's pose

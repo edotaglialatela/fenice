@@ -1218,6 +1218,106 @@ TEST(cutcell_moving_wall_keeps_a_uniform_state_moving_with_the_body) {
         }
 }
 
+TEST(cutcell_hancock_primitive_rate_is_the_euler_rate) {
+    // MUSCL-Hancock on the cut wall: cut_primitive_rate of a linear primitive field is the primitive form of -div F(U) at the point, F from
+    // central differences of the conservative fluxes (2-D and 3-D, ideal and stiffened gas)
+    for (const EOS& eos : {EOS::ideal(1.4), EOS::stiffened(4.4, 6.0e3)})
+        for (const bool three : {false, true}) {
+            const State W0 = {1.3, 0.4, -0.7, 2.0e4, three ? 0.25 : 0.0};
+            const State g[3] = {{0.2, -0.3, 0.5, 900.0, three ? 0.1 : 0.0}, {-0.1, 0.6, 0.2, -700.0, three ? -0.4 : 0.0}, {0.3, 0.1, -0.2, 400.0, 0.7}};
+            const auto flux = [&](const State& W, int a) {
+                const State U = eos.prim_to_cons(W);
+                const int k = a == 0 ? 1 : a == 1 ? 2 : 4;
+                const double un = W[k], p = W[3];
+                State F;
+                for (int q = 0; q < kNVar; ++q) F[q] = U[q] * un;
+                F[k] += p;
+                F[3] += p * un;
+                return F;
+            };
+            const double eps = 1e-4;
+            State dUdt{};
+            for (int a = 0; a < (three ? 3 : 2); ++a) {
+                State Wp = W0, Wm = W0;
+                for (int q = 0; q < kNVar; ++q) {
+                    Wp[q] += eps * g[a][q];
+                    Wm[q] -= eps * g[a][q];
+                }
+                const State Fp = flux(Wp, a), Fm = flux(Wm, a);
+                for (int q = 0; q < kNVar; ++q) dUdt[q] -= (Fp[q] - Fm[q]) / (2.0 * eps);
+            }
+            // the primitive rate of that conservative rate (central differences of cons_to_prim along it)
+            const State U0 = eos.prim_to_cons(W0);
+            State Up = U0, Um = U0;
+            for (int q = 0; q < kNVar; ++q) {
+                Up[q] += eps * dUdt[q];
+                Um[q] -= eps * dUdt[q];
+            }
+            const State Wa = eos.cons_to_prim(Up), Wb = eos.cons_to_prim(Um);
+            const State rate = cut_primitive_rate(eos, W0, g[0], g[1], three ? &g[2] : nullptr);
+            double worst = 0.0;
+            for (int q = 0; q < kNVar; ++q) {
+                const double ref = (Wa[q] - Wb[q]) / (2.0 * eps);
+                worst = std::max(worst, std::abs(rate[q] - ref) / (1.0 + std::abs(ref)));
+            }
+            std::printf("    %s, %s: largest relative difference %.2e\n", three ? "3-D" : "2-D", eos.p_inf > 0.0 ? "stiffened" : "ideal", worst);
+            CHECK(worst < 1e-6);
+        }
+}
+
+TEST(cutcell_hancock_keeps_a_gas_at_rest_and_a_state_moving_with_the_body) {
+    // MUSCL-Hancock on the cut wall (the band's face and wall states predicted from its fits): a gas at rest round a cylinder and a sphere, and
+    // a uniform state translating with the cylinder, keep a zero residual in every fluid cell
+    for (const bool sphere : {false, true}) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"use_viscous", "false"}, {"ibm_wall", "cut"}, {"ibm_shape", sphere ? "Sphere" : "Cylinder"},
+                                                       {"ibm_radius", "0.1013"}, {"ibm_cz", "0.2037"}, {"nx", "160"}, {"ny", "80"},
+                                                       {"nz", sphere ? "16" : "1"}, {"Lz", "0.4"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"},
+                                                       {"use_mpi", "false"}, {"reconstruction", "muscl"}, {"time_scheme", "MUSCL-Hancock"}}),
+                false);
+        s.scheme->predictor_half_dt = 1e-3;
+        Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0})), R;
+        s.residual(U, R);
+        s.scheme->predictor_half_dt = 0.0;
+        const Mesh& m = s.mesh;
+        double worst = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int r = c % (m.nx * m.ny);
+            if (s.ibm->mask()[static_cast<size_t>(c)] || std::abs(m.xc(r % m.nx) - 1.0) > 0.45 || std::abs(m.yc(r / m.nx) - 1.0) > 0.3) continue;
+            for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(R[c][q]));
+        }
+        std::printf("    %s, MUSCL-Hancock: worst residual at rest round the body %.3e\n", sphere ? "sphere" : "cylinder", worst);
+        CHECK(worst < 1e-10);
+    }
+    SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}});
+    sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = "periodic";
+    sp.use_viscous = false;
+    sp.reconstruction = "muscl";
+    sp.time_scheme = "MUSCL-Hancock";
+    sp.ibm_vx = 0.3;
+    sp.ibm_vy = -0.2;
+    Simulation s;
+    s.setup(sp, false);
+    const Mesh& m = s.mesh;
+    ImmersedBoundary::BodyPose pose;
+    pose.x = 0.3 * m.dx;
+    pose.y = -0.2 * m.dy;
+    pose.u = 0.3;
+    pose.v = -0.2;
+    s.cut_move(pose, nullptr);
+    const State U0 = s.fluid.prim_to_cons({1.3, 0.3, -0.2, 17.0, 0.0});
+    Field U(static_cast<size_t>(m.num_cells()), U0), R;
+    s.scheme->predictor_half_dt = 1e-3;
+    s.residual(U, R);
+    s.scheme->predictor_half_dt = 0.0;
+    double worst = 0.0;
+    for (int c = 0; c < m.num_cells(); ++c)
+        if (s.cut_->alpha[c] > 0.0)
+            for (int q = 0; q < 4; ++q) worst = std::max(worst, s.cut_->alpha[c] * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
+    std::printf("    cylinder moving with the gas, MUSCL-Hancock: largest residual %.2e\n", worst);
+    CHECK(worst < 1e-11);
+}
+
 TEST(cutcell3d_extruded_geometry_closes_and_repeats_the_layer) {
     // the 3-D geometry of a body extruded along z: every layer repeats the 2-D cut cells (fluid fraction, apertures, centroid), the z faces
     // of a cut cell are wetted like its fluid fraction, and each cut cell closes (sum of beta A n + wall vector = 0) to roundoff

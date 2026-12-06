@@ -424,6 +424,7 @@ void CellFluxEngine::predict_cells(const CellMesh& m, int l, double half_dt) {
     // (hx = half_dt / dx as the uniform solver's predictor, so a level-0 mesh gets its bits)
     const double hx = half_dt / m.dx(l), hy = half_dt / m.dy(l), hz = dim_ == 3 ? half_dt / m.dz(l) : 0.0;
     const int ns = ns_, cb = lown_b_[sl], ce = lown_e_[sl];
+    if (l == m.max_level) cut_half_dt_ = half_dt;   // the cut-cell wall predicts its band with the finest level's half step (cut_pass)
     long long reverted = 0;
 #pragma omp parallel for schedule(static) reduction(+ : reverted) if (ce - cb >= kOmpMinWork)
     for (int c = cb; c < ce; ++c) {
@@ -1134,7 +1135,7 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
         viscous_fluxes(m, lface_[static_cast<size_t>(l)]);
         s = std::max(s, viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
     }
-    if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
+    if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s, predicted ? cut_half_dt_ : 0.0);   // the cut-cell wall: its band's faces and residuals
     return s;
 }
 

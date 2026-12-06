@@ -361,6 +361,7 @@ StepResult MusclHancock::step(Field& U, const ResidualFn& res, double min_delta,
     }
     predictor_half_dt = 0.0;
     axpy(U, U, dt, R1_);
+    if (post_stage) post_stage(U);   // (as the other schemes: the step's new state, e.g. the cut-cell wall's small cells redistributed)
     s_prev_ = s;
     return {dt, s};
 }

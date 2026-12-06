@@ -13,6 +13,40 @@
 
 namespace fv {
 
+State cut_primitive_rate(const EOS& eos, const State& W, const State& gx, const State& gy, const State* gz) {
+    const double rho = W[0], u = W[1], v = W[2], p = W[3], w = W[4];
+    const double c = eos.sound_speed(p, rho), rc2 = rho * c * c;
+    State a;   // the advective part, -(u.grad) W
+    for (int q = 0; q < kNVar; ++q) a[q] = -(u * gx[q] + v * gy[q]);
+    double div = gx[1] + gy[2];
+    if (gz) {
+        for (int q = 0; q < kNVar; ++q) a[q] -= w * (*gz)[q];
+        div += (*gz)[4];
+    }
+    a[0] -= rho * div;
+    a[1] -= gx[3] / rho;
+    a[2] -= gy[3] / rho;
+    a[3] -= rc2 * div;
+    if (gz) a[4] -= (*gz)[3] / rho;
+    return a;
+}
+
+State cut_predicted_state(const EOS& eos, const State& W, const State& Wt, const State* src, double half_dt, long long& reverted) {
+    State Wp;
+    for (int q = 0; q < kNVar; ++q) Wp[q] = W[q] + half_dt * Wt[q];
+    State U = eos.prim_to_cons(Wp);
+    if (src)
+        for (int q = 0; q < kNVar; ++q) U[q] += half_dt * (*src)[q];
+    if (U[0] > kEosEps && 0.5 * (U[1] * U[1] + U[2] * U[2] + U[4] * U[4]) < U[0] * (U[3] - eos.p_inf)) return U;
+    ++reverted;
+    return eos.prim_to_cons(W);
+}
+
+State CutWall2::point_state(int k, const State& W) {
+    if (!(half_dt_ > 0.0)) return fluid_.prim_to_cons(W);
+    return cut_predicted_state(fluid_, W, Wt_[static_cast<size_t>(k)], Sp_.empty() ? nullptr : &Sp_[static_cast<size_t>(k)], half_dt_, reverted_);
+}
+
 Mesh cut_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0) {
     if (m.is3d()) throw std::invalid_argument("cut_window: 2-D meshes only");
     if (body.pts.empty()) throw std::invalid_argument("cut_window: no body");
@@ -123,6 +157,7 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             State W = Wc;
             for (int q = 0; q < kNVar; ++q) W[q] = W_[b][q] + gx_[b][q] * (xm - band_[b].x) + gy_[b][q] * (ym - band_[b].y);
             if (W[0] > 0.0 && W[3] > 0.0) Ww = W;   // the cell's own state where the extrapolation would leave the physical states
+            if (half_dt_ > 0.0) Ww = fluid_.cons_to_prim(point_state(b, Ww));   // MUSCL-Hancock: the wall state at the middle of the step
         }
         // the wall: the reflective Riemann problem along its normal (out of the fluid); its normal momentum flux is the wall pressure,
         // no mass crosses the wall; a static wall does no work (a moving one: the pressure times the wall velocity on the wall vector)
@@ -600,7 +635,7 @@ void CutWall2::fit() {
     }
 }
 
-void CutWall2::reconstruct(const FaceState& set_face_state) {
+void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pred) {
     const CutGeometry& g = *g_;
     const Mesh& m = m_;
     const Field& U = Ug_;
@@ -666,13 +701,27 @@ void CutWall2::reconstruct(const FaceState& set_face_state) {
         gx_[k] = gx_[band_of_[r]];
         gy_[k] = gy_[band_of_[r]];
     }
+    // MUSCL-Hancock: each band cell's primitive rate at its position from its limited gradients, and its source (a sliver: its master's)
+    half_dt_ = pred ? pred->half_dt : 0.0;
+    Sp_.clear();
+    if (half_dt_ > 0.0) {
+        Wt_.resize(band_.size());
+        for (int k = 0; k < nb; ++k) Wt_[k] = cut_primitive_rate(fluid_, W_[k], gx_[k], gy_[k], nullptr);
+        if (pred->source) {
+            Sp_.assign(band_.size(), State{});
+            for (int k = 0; k < nb; ++k) {
+                const int r = link_[band_[k].cell];
+                if (const State* sp = pred->source(r >= 0 ? r : band_[k].cell)) Sp_[k] = *sp;
+            }
+        }
+    }
     // the face states of the faces of band cells: each side that is a band cell, from its centroid to the face's wetted midpoint (MPI: every
     // face the strip holds, those of the strip interfaces too, which both strips compute)
     const auto value_at = [&](int bi, double x, double y) {
         State W = W_[bi];
         for (int q = 0; q < kNVar; ++q) W[q] += gx_[bi][q] * (x - band_[bi].x) + gy_[bi][q] * (y - band_[bi].y);
         if (!(W[0] > 0.0 && W[3] > 0.0)) W = W_[bi];
-        return fluid_.prim_to_cons(W);
+        return point_state(bi, W);
     };
     for (int k = 0; k < nb; ++k) {
         const int c = band_[k].cell, i = c % nx, j = c / nx;

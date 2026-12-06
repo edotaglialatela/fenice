@@ -405,10 +405,11 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
     cut_filter_faces(m);
 }
 
-void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e) {
+void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e, Field* into) {
     CutWall3& wl = *cut_wall3_;
-    Field& Uz = wl.states();
     const std::vector<int>& zone = wl.zone();
+    if (into && into->size() != zone.size()) into->assign(zone.size(), State{});
+    Field& Uz = into ? *into : wl.states();
     std::vector<double> mine;
     std::vector<char> filled(zone.size(), 0);
     for (size_t t = 0; t < zone.size(); ++t) {
@@ -436,7 +437,7 @@ void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e) {
         if (!f) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
 }
 
-void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double& s) {
+void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double& s, double half_dt) {
     CutWall3& wl = *cut_wall3_;
     const Mesh& wm = wl.mesh();
     cut3_gather_zone(*us_, 0, nleaf_);
@@ -447,16 +448,28 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         return it->second;
     };
     if (muscl_) {
-        collect_ = true;
-        collect_level_ = m.max_level;
-        fluxes(m, cut_bface_, u_target);
-        collect_ = false;
+        CutWall2::Predictor pred;   // MUSCL-Hancock: as in 2-D (cut_pass)
+        Field srcz;
+        if (half_dt > 0.0) {
+            pred.half_dt = half_dt;
+            if (phys_.body || phys_.source || phys_.rhs_sources) {
+                cut3_gather_zone(hsrc_, 0, nleaf_, &srcz);
+                pred.source = [&srcz, &wl](int c) { return &srcz[static_cast<size_t>(wl.slot(c))]; };
+            }
+        } else {
+            collect_ = true;
+            collect_level_ = m.max_level;
+            fluxes(m, cut_bface_, u_target);
+            collect_ = false;
+        }
+        const long long r0 = wl.num_reverted();
         wl.reconstruct(
             [&](int wf, bool right, const State& st) {
                 const auto it = cut_wface_.find(wf);
                 if (it != cut_wface_.end()) (right ? PR_ : PL_)[static_cast<size_t>(it->second)] = st;
             },
-            [&](int side, const State& inner) { return bc_.ghost_state(static_cast<Face>(side), inner, 0.0); });
+            [&](int side, const State& inner) { return bc_.ghost_state(static_cast<Face>(side), inner, 0.0); }, half_dt > 0.0 ? &pred : nullptr);
+        hancock_reverted_ += wl.num_reverted() - r0;
         for (const int f : cut_bface_) {
             double sm = 0.0;
             F_[static_cast<size_t>(f)] = riemann_.face_flux(PL_[static_cast<size_t>(f)], PR_[static_cast<size_t>(f)], m.faces[static_cast<size_t>(f)].axis, sm);

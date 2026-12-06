@@ -964,7 +964,12 @@ State CutWall3::value(int kb, const double* off) const {
     return W;
 }
 
-void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost) {
+State CutWall3::point_state(int kb, const State& W) {
+    if (!(half_dt_ > 0.0)) return fluid_.prim_to_cons(W);
+    return cut_predicted_state(fluid_, W, Wt_[static_cast<size_t>(kb)], Sp_.empty() ? nullptr : &Sp_[static_cast<size_t>(kb)], half_dt_, reverted_);
+}
+
+void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, const CutWall2::Predictor* pred) {
     Cut3& C = *c_;
     fit();
     const int nb = static_cast<int>(C.band.size());
@@ -1010,6 +1015,24 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost) 
         if (r < 0) continue;
         C.lg[static_cast<size_t>(kb)] = C.lg[static_cast<size_t>(C.band_of[static_cast<size_t>(r)])];
     }
+    // MUSCL-Hancock: each band cell's primitive rate from its limited gradients, and its source (a sliver: its master's)
+    half_dt_ = pred ? pred->half_dt : 0.0;
+    Sp_.clear();
+    if (half_dt_ > 0.0) {
+        Wt_.resize(C.band.size());
+        for (int kb = 0; kb < nb; ++kb) {
+            const std::array<State, 3>& lg = C.lg[static_cast<size_t>(kb)];
+            Wt_[static_cast<size_t>(kb)] = cut_primitive_rate(fluid_, C.W[static_cast<size_t>(kb)], lg[0], lg[1], &lg[2]);
+        }
+        if (pred->source) {
+            Sp_.assign(C.band.size(), State{});
+            for (int kb = 0; kb < nb; ++kb) {
+                const Band3& b = C.band[static_cast<size_t>(kb)];
+                const int r = C.link[static_cast<size_t>(b.slot)];
+                if (const State* sp = pred->source(r >= 0 ? C.zone[static_cast<size_t>(r)] : b.cell)) Sp_[static_cast<size_t>(kb)] = *sp;
+            }
+        }
+    }
     // the face states of the band's faces (each side that is a band cell, at the wetted point). The x and y sides of the domain keep theirs;
     // a face on a z side takes the fit's value too (an extruded body reaches them), with periodic z also its twin across the seam, otherwise
     // the side's ghost of it on the outer side, so that every layer sees the same face states
@@ -1018,7 +1041,7 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost) 
         const Band3& b = C.band[static_cast<size_t>(kb)];
         for (int sd = 0; sd < 6; ++sd) {
             if (!(b.fb[sd] > 0.0) || (b.fn[sd] < 0 && sd < 4)) continue;
-            const State V = fluid_.prim_to_cons(value(kb, b.fd[sd]));
+            const State V = point_state(kb, value(kb, b.fd[sd]));
             set_face_state(b.fg[sd], sd % 2 == 0, V);
             if (b.fn[sd] >= 0) continue;
             if (zper) {   // the same face seen from the other end of the mesh
@@ -1048,6 +1071,7 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         const State Wc = fluid_.cons_to_prim(C.Uz[static_cast<size_t>(sc)]);
         State Ww = Wc;
         if (reconstructed && C.grad) Ww = value(kb, b.wdo);
+        if (reconstructed && C.grad && half_dt_ > 0.0) Ww = fluid_.cons_to_prim(point_state(kb, Ww));   // MUSCL-Hancock: the middle of the step
         const auto& wv = g.wall_vec[kc];
         const double L = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
         double pw = Ww[3];

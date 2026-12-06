@@ -208,7 +208,9 @@ public:
     // transpiration and swept volume, the links and the redistribution), on the same view of the whole mesh.
     void cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io = nullptr);
     void cut3_load_zone(const Field& U);               // the zone's states (as cut_load_zone)
-    void cut3_reconstruct(const BoundaryManager& bm);                           // the band fit and the face states of the band's faces
+    void cut3_zone_values(const Field& U, Field& out);   // the zone's values of any cell field (by zone slot), as cut3_load_zone
+    // the band fit and the face states of the band's faces (MUSCL-Hancock: half_dt > 0, predicted, with the sources hsrc or none)
+    void cut3_reconstruct(const BoundaryManager& bm, double half_dt = 0.0, const Field* hsrc = nullptr);
     void cut3_fit();
     void cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S);   // the cut cells' balances, the wall pressures, the loads
     void cut3_keep_residuals(const Field& R);          // use_viscous: the band's residual before the viscous term
@@ -231,6 +233,11 @@ public:
     int cut_lface(int f) const;
     void cut_zone_setup();
     void cut_load_zone(const Field& U);   // the zone's states from U (this strip's cells, and with MPI the other strips')
+    // MUSCL-Hancock's first step evaluates a plain residual for the wave speed before its predicted one: a moving cut wall's records of
+    // that one (the first of one more than the stages) are no stage of the update
+    void drop_wave_speed_residual();
+    void cut_zone_values(const Field& U, Field& out);   // the zone's values of any cell field U into `out` (window cells), as cut_load_zone
+    Field cut_hsrc_;   // MUSCL-Hancock: the zone's source terms (window cells), for the band's predictor
     void cut_post_stage(Field& U);        // after every stage: the small cells' states redistributed, a sliver's its master's
     // A moving body (2-D, uniform mesh): the wall at `pose`. The mask, ghost table and cut geometry are built there together; with U the
     // states are remapped conservatively from the previous geometry (cut_remap, with the step's transpiration given back and its swept volume

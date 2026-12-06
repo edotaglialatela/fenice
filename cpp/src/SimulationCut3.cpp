@@ -186,9 +186,11 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
     }
 }
 
-void Simulation::cut3_load_zone(const Field& U) {
+void Simulation::cut3_load_zone(const Field& U) { cut3_zone_values(U, cut3_->states()); }
+
+void Simulation::cut3_zone_values(const Field& U, Field& Uz) {
     const std::vector<int>& zone = cut3_->zone();
-    Field& Uz = cut3_->states();
+    if (Uz.size() != zone.size()) Uz.assign(zone.size(), State{});
     const size_t nzone = zone.size();
     if (!cut_strip_) {
         for (size_t t = 0; t < nzone; ++t) Uz[t] = U[static_cast<size_t>(zone[t])];
@@ -211,19 +213,29 @@ void Simulation::cut3_load_zone(const Field& U) {
 
 void Simulation::cut3_fit() { cut3_->fit(); }
 
-void Simulation::cut3_reconstruct(const BoundaryManager& bm) {
+void Simulation::cut3_reconstruct(const BoundaryManager& bm, double half_dt, const Field* hsrc) {
+    CutWall2::Predictor pred;
+    pred.half_dt = half_dt;
+    if (half_dt > 0.0 && hsrc) {   // the zone's sources, every rank the same (as in 2-D)
+        cut3_zone_values(*hsrc, cut_hsrc_);
+        pred.source = [this](int c) { return &cut_hsrc_[static_cast<size_t>(cut3_->slot(c))]; };
+    }
+    const long long r0 = cut3_->num_reverted();
     cut3_->reconstruct(
         [this](int f, bool right, const State& V) {
             const int lf = cut_lface(f);
             if (lf >= 0) (right ? UR_ : UL_)[static_cast<size_t>(lf)] = V;
         },
-        [&bm](int side, const State& V) { return bm.ghost_state(static_cast<Face>(side), V, 0.0); });
+        [&bm](int side, const State& V) { return bm.ghost_state(static_cast<Face>(side), V, 0.0); }, half_dt > 0.0 ? &pred : nullptr);
+    hancock_reverted_ += cut3_->num_reverted() - r0;
 }
 
 void Simulation::cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S) {
+    const long long r0 = cut3_->num_reverted();
     cut3_->fluxes(
         mu != nullptr, [this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_lface(f))]; },
         [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; }, S);
+    hancock_reverted_ += cut3_->num_reverted() - r0;
     cut_loads_ = cut3_->loads();
 }
 

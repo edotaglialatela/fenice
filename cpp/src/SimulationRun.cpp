@@ -403,6 +403,7 @@ void Simulation::solve() {
         if (cut_on()) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
             if (cut_) cut_move(body_pose(tt), &U);
             else cut3_move(body_pose(tt), &U);
+            hancock_sides_.clear();   // (the solid cells follow the wall)
             return;
         }
         if (ibm->move_to(mesh, body_pose(tt))) {
@@ -493,6 +494,7 @@ void Simulation::solve() {
         check_progress(t, r.dt, r.s_max, st, p.time_scheme.c_str());
         if (cut_on() && moving) {   // the work of the wall in this step: its stage powers with the scheme's stage weights
             const std::vector<double> wgt = scheme->stage_weights();
+            drop_wave_speed_residual();
             if (cut_powers_.size() != wgt.size()) throw std::logic_error("cut-cell wall: the stage powers do not match the time scheme's stages");
             double w = 0.0;
             for (size_t s = 0; s < wgt.size(); ++s) w += wgt[s] * cut_powers_[s];
@@ -1656,6 +1658,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         check_progress(t, sr.dt, sr.s_max, st, p.time_scheme.c_str());
         if (cut_on() && moving) {   // as in the serial loop: the wall's work and the transpiration's convected parts of the step
             const std::vector<double> wgt = scheme->stage_weights();
+            drop_wave_speed_residual();
             if (cut_powers_.size() != wgt.size()) throw std::logic_error("cut-cell wall: the stage powers do not match the time scheme's stages");
             double w = 0.0;
             for (size_t s = 0; s < wgt.size(); ++s) w += wgt[s] * cut_powers_[s];

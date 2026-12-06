@@ -264,8 +264,6 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         }
         if (ibm->solid_count() == 0)
             std::printf("[WARNING] The IBM body covers no cell: check its size and position\n");
-        if (p.ibm_cut() && parse_time_scheme(p.time_scheme) == TimeSchemeType::MusclHancock)
-            throw std::invalid_argument("ibm_wall = cut is not available with MUSCL-Hancock (for now): time_scheme = SSP Runge-Kutta 2");
         if (p.ibm_cut() && !p.use_amr) {   // (on the adaptive mesh the engine holds the wall: CellPhysics::ibm_cut)
             // the conservative wall: the cells the wall crosses keep their fluid part; only the cells with no fluid in them are solid,
             // so the ghost fill (the values the reconstruction stencils read inside the body) and the solid reset never touch them
@@ -1079,16 +1077,32 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         if (mu) {
             ProfileScope ps(Section::Reconstruct);
             mu->reconstruct(UL_, UR_, *Uc, nx, ny, mh);
-            if (cut_)   // the cut band: from where the averages sit
-                cut_wall_->reconstruct([this](int f, bool right, const State& st) {
-                    const int lf = cut_lface(f);
-                    if (lf >= 0) (right ? UR_ : UL_)[static_cast<size_t>(lf)] = st;
-                });
         }
         if (predictor_dt > 0.0) {
             ProfileScope ps(Section::Reconstruct);
             hancock_reverted_ += static_cast<long long>(mu->hancock_predict(UL_, UR_, m, predictor_dt, wrap_x, wrap_y, mh.solid, hsrc, &mh.exchange_faces, mh.solid_sides, mh.exchange_axis));
             mu->hancock_wall_ghosts(UL_, UR_, m, mh);
+        }
+        if (mu && cut_) {
+            // the cut band: from where the averages sit. MUSCL-Hancock: after the predictor (and its MPI exchange), the band's sides of its
+            // faces predicted from its own gradients (the sides on the domain's boundary keep the predictor's states)
+            ProfileScope ps(Section::Reconstruct);
+            {
+                CutWall2::Predictor pred;
+                pred.half_dt = predictor_dt;
+                if (hsrc) {   // the zone's sources, every rank the same (the wall states of the whole wall give the loads)
+                    cut_zone_values(*hsrc, cut_hsrc_);
+                    pred.source = [this](int c) { return &cut_hsrc_[static_cast<size_t>(c)]; };
+                }
+                const long long r0 = cut_wall_->num_reverted();
+                cut_wall_->reconstruct(
+                    [this](int f, bool right, const State& st) {
+                        const int lf = cut_lface(f);
+                        if (lf >= 0) (right ? UR_ : UL_)[static_cast<size_t>(lf)] = st;
+                    },
+                    predictor_dt > 0.0 ? &pred : nullptr);
+                hancock_reverted_ += cut_wall_->num_reverted() - r0;
+            }
         }
         {
             ProfileScope ps(Section::Flux);
@@ -1109,10 +1123,13 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
                 for (int q = 0; q < kNVar; ++q)
                     r[q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[q] * dxl - fb[q] * dxl)) * inv_area;
             }
-        if (cut_)   // the cells the wall crosses: their wetted faces and the wall
+        if (cut_) {   // the cells the wall crosses: their wetted faces and the wall
+            const long long r0 = cut_wall_->num_reverted();
             cut_wall_->fluxes(
                 mu != nullptr, [this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_lface(f))]; },
                 [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; }, S);
+            hancock_reverted_ += cut_wall_->num_reverted() - r0;
+        }
     }
     if (ns) {
         if (cut_) {   // the band's residual before the viscous term (the wall's viscous pass rebuilds the band's viscous part), and its fit
@@ -1190,8 +1207,16 @@ int Simulation::cut_lface(int f) const {
     return i >= 0 && i < nxl && j >= 0 && j < nyl ? nxf_l + nyf_l + (k * nyl + j) * nxl + i : -1;
 }
 
-void Simulation::cut_load_zone(const Field& U) {
-    Field& Ug = cut_wall_->states();
+void Simulation::drop_wave_speed_residual() {
+    if (dynamic_cast<const MusclHancock*>(scheme.get()) == nullptr || cut_powers_.size() != scheme->stage_weights().size() + 1) return;
+    cut_powers_.erase(cut_powers_.begin());
+    if (!cut_convs_.empty()) cut_convs_.erase(cut_convs_.begin());
+}
+
+void Simulation::cut_load_zone(const Field& U) { cut_zone_values(U, cut_wall_->states()); }
+
+void Simulation::cut_zone_values(const Field& U, Field& Ug) {
+    if (Ug.size() != cut_wall_->states().size()) Ug.assign(cut_wall_->states().size(), State{});
     const std::vector<int>& zone = cut_wall_->zone();
     if (!cut_strip_) {
         for (const int c : zone) Ug[static_cast<size_t>(c)] = U[static_cast<size_t>(c)];
@@ -1629,12 +1654,15 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         if (mu) {
             ProfileScope ps(Section::Reconstruct);
             mu->reconstruct_3d(UL_, UR_, Uv, m, mh);
-            if (cut3_) cut3_reconstruct(bm);   // the cut band: from where the averages sit
         }
         if (predictor_dt > 0.0) {
             ProfileScope ps(Section::Reconstruct);
             hancock_reverted_ += static_cast<long long>(mu->hancock_predict_3d(UL_, UR_, m, predictor_dt, wrap, mh.solid, hsrc, &mh.exchange_faces, mh.solid_sides, mh.exchange_axis));
             mu->hancock_wall_ghosts(UL_, UR_, m, mh);
+        }
+        if (mu && cut3_) {   // the cut band: from where the averages sit (MUSCL-Hancock: after the predictor, as in 2-D)
+            ProfileScope ps(Section::Reconstruct);
+            cut3_reconstruct(bm, predictor_dt, hsrc);
         }
         ProfileScope ps(Section::Flux);
         S = riemann.compute_flux(UL_, UR_, m, F_);

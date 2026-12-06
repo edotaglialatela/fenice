@@ -49,6 +49,8 @@ where $\varphi$ is the shock-face weight of `shock_blend` applied to the largest
 itself: the star pressure where a shock reaches the wall, the reconstructed pressure in smooth flow (the acoustic term of $p^*$ turns the small normal velocity
 of a smooth flow at the wall into entropy). `shock_blend = 0` uses the star pressure everywhere.
 
+**MUSCL-Hancock.** With `time_scheme = MUSCL-Hancock` every point state of a cell next to the wall (its wetted face midpoints and its wall midpoint) is advanced by half a step with the cell's own rate, the primitive form of the Euler equations at its centroid from its limited gradients, $\mathbf W_t = -(\mathbf u\cdot\nabla)\mathbf W - \bigl(\rho\,\nabla\cdot\mathbf u,\ \nabla p/\rho,\ \rho c^2\,\nabla\cdot\mathbf u\bigr)$, plus half a step of its body force and sources; a state that would lose positive density or pressure keeps its limited value. The other cells take the regular predictor, and the faces on the domain's sides keep its states. The wall pressure and the wall's transpiration are then those of the middle of the step. On the supersonic vortex the wall's pressure error with MUSCL-Hancock is 0.9 times that of SSP-RK2 at 160 cells per radius, observed order 2.0.
+
 **Viscous fluxes (`use_viscous`).** The velocity next to a no-slip wall is fitted by a quadratic that keeps every cell's average (the neighbours' averages, with their
 second moments, as equations; zero velocity at the wall midpoints of the block), with $\mathbf u = 0$ imposed exactly at the midpoint of the control volume's own wall;
 density and pressure keep zero normal gradients (adiabatic wall). On a face between two such cells the viscous flux is taken at the wetted midpoint, with the
@@ -74,8 +76,8 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving body (a cylinder or polygon in 2-D, a sphere in 3-D;
 prescribed or driven by the flow, as on [Moving bodies](moving-bodies.html)), on a uniform mesh or on the adaptive mesh (quadtree or octree);
-serial, OpenMP or MPI, Euler or SSP Runge-Kutta, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
-cells away from the x and y sides (a sphere from every side). Not available (the run stops with a message): a moving body extruded along z, MUSCL-Hancock, `positivity_fallback`, `ibm_curvature`
+serial, OpenMP or MPI, Euler, SSP Runge-Kutta or MUSCL-Hancock (a static or prescribed body), any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
+cells away from the x and y sides (a sphere from every side). Not available (the run stops with a message): a moving body extruded along z, MUSCL-Hancock with a body driven by the flow, `positivity_fallback`, `ibm_curvature`
 itself (the curved-wall ghost values are always on), and an octree whose finest level would have more than $2^{31}$ cells.
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
