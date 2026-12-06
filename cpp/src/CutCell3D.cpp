@@ -11,7 +11,9 @@
 #include <cmath>
 #include <deque>
 #include <exception>
+#include <limits>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -192,11 +194,13 @@ std::vector<std::vector<P2>> slice(const TriMesh& b, const std::vector<int>& tri
 
 }  // namespace
 
-TriMesh sphere_tri_mesh(double cx, double cy, double cz, double r, double max_edge) {
+namespace {
+// The unit sphere of sphere_tri_mesh for one radius and edge bound (only the subdivision count depends on them).
+void unit_sphere(double r, double max_edge, std::vector<V3>& v, std::vector<std::array<int, 3>>& t) {
     const double g = (1.0 + std::sqrt(5.0)) / 2.0;
-    std::vector<V3> v = {{-1, g, 0}, {1, g, 0}, {-1, -g, 0}, {1, -g, 0}, {0, -1, g}, {0, 1, g}, {0, -1, -g}, {0, 1, -g},
-                         {g, 0, -1}, {g, 0, 1}, {-g, 0, -1}, {-g, 0, 1}};
-    std::vector<std::array<int, 3>> t = {{0, 11, 5}, {0, 5, 1},  {0, 1, 7},   {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4},
+    v = {{-1, g, 0}, {1, g, 0}, {-1, -g, 0}, {1, -g, 0}, {0, -1, g}, {0, 1, g}, {0, -1, -g}, {0, 1, -g},
+         {g, 0, -1}, {g, 0, 1}, {-g, 0, -1}, {-g, 0, 1}};
+    t = {{0, 11, 5}, {0, 5, 1},  {0, 1, 7},   {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4},
                                          {11, 10, 2}, {10, 7, 6}, {7, 1, 8},  {3, 9, 4},  {3, 4, 2},   {3, 2, 6}, {3, 6, 8},
                                          {3, 8, 9},  {4, 9, 5},  {2, 4, 11}, {6, 2, 10}, {8, 6, 7},   {9, 8, 1}};
     const auto unit = [](V3 p) {
@@ -230,10 +234,25 @@ TriMesh sphere_tri_mesh(double cx, double cy, double cz, double r, double max_ed
         t = std::move(nt);
         edge *= 0.5;
     }
+}
+}   // namespace
+
+TriMesh sphere_tri_mesh(double cx, double cy, double cz, double r, double max_edge) {
+    // a moving sphere asks for the same unit sphere at every pose: the last one is kept (the vertices below are computed as before)
+    static std::mutex lock;
+    static double key_r = -1.0, key_e = -1.0;
+    static std::vector<V3> v;
+    static std::vector<std::array<int, 3>> t;
+    std::lock_guard<std::mutex> hold(lock);
+    if (!(r == key_r && max_edge == key_e)) {
+        unit_sphere(r, max_edge, v, t);
+        key_r = r;
+        key_e = max_edge;
+    }
     TriMesh m;
     m.v.reserve(v.size());
     for (const V3& p : v) m.v.push_back({cx + r * p[0], cy + r * p[1], cz + r * p[2]});
-    m.t = std::move(t);
+    m.t = t;
     return m;
 }
 
@@ -265,7 +284,8 @@ double tri_mesh_slice_area(const TriMesh& b, int d, double X) {
     return area;
 }
 
-CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::array<int, 6>* window) {
+CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::array<int, 6>* window, const CutGather* gather, int part,
+                                 int parts) {
     if (!m.is3d()) throw std::invalid_argument("build_cut_geometry3: 3-D meshes only");
     if (body.t.empty()) throw std::invalid_argument("build_cut_geometry3: an empty body");
     const int n3[3] = {m.nx, m.ny, m.nz};
@@ -431,8 +451,18 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
         }
     }
     std::vector<CellSum> cs(ncell);
+    // the cells this rank sums: every cell, or (several ranks) every parts-th cell holding triangles
+    const bool shared = gather && *gather && parts > 1;
+    std::vector<int> mine_cells;
+    if (shared) {
+        int busy = 0;
+        for (size_t q = 0; q < ncell; ++q)
+            if (start[q + 1] > start[q] && busy++ % parts == part) mine_cells.push_back(static_cast<int>(q));
+    }
+    const int ntask = shared ? static_cast<int>(mine_cells.size()) : static_cast<int>(ncell);
 #pragma omp parallel for schedule(dynamic, 16)
-    for (int qc = 0; qc < static_cast<int>(ncell); ++qc) {
+    for (int task = 0; task < ntask; ++task) {
+        const int qc = shared ? mine_cells[static_cast<size_t>(task)] : task;
         const size_t q = static_cast<size_t>(qc);
         const int ijk[3] = {r0[0] + qc % rn[0], r0[1] + (qc / rn[0]) % rn[1], r0[2] + qc / (rn[0] * rn[1])};
         CellSum& s = cs[q];
@@ -473,6 +503,31 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
             s.m2o[2] += nv[1] * pi.m3o[2];   // yz: n_y int Y^2 Z
             s.wa += pi.area;
             for (int a = 0; a < 3; ++a) s.wm[a] += pi.m1[a] + pi.area * xc[static_cast<size_t>(a)];
+        }
+    }
+    if (shared) {   // every rank's sums: (cell, the 14 sums) of the cells with pieces
+        std::vector<double> mine, all;
+        for (const int qc : mine_cells) {
+            const CellSum& s = cs[static_cast<size_t>(qc)];
+            if (!s.pieces) continue;
+            mine.push_back(static_cast<double>(qc));
+            mine.push_back(s.vol3);
+            mine.insert(mine.end(), {s.m1[0], s.m1[1], s.m1[2], s.m2d[0], s.m2d[1], s.m2d[2], s.m2o[0], s.m2o[1], s.m2o[2], s.wa, s.wm[0],
+                                     s.wm[1], s.wm[2]});
+        }
+        (*gather)(mine, all);
+        for (size_t k = 0; k + 15 <= all.size(); k += 15) {
+            CellSum& s = cs[static_cast<size_t>(all[k])];
+            const double* v = &all[k + 1];
+            s.pieces = true;
+            s.vol3 = v[0];
+            for (int a = 0; a < 3; ++a) {
+                s.m1[a] = v[1 + a];
+                s.m2d[a] = v[4 + a];
+                s.m2o[a] = v[7 + a];
+                s.wm[a] = v[11 + a];
+            }
+            s.wa = v[10];
         }
     }
     // per cell: the fluid fraction, centroid and second moments (the box minus the solid)
@@ -672,7 +727,7 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
 }
 
 std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const std::array<double, 3>& t, const std::vector<SweptFace>& faces,
-                                     int i0, int j0, int k0) {
+                                     int i0, int j0, int k0, int part, int parts) {
     const double o3[3] = {m.x0, m.y0, m.z0}, h3[3] = {m.dx, m.dy, m.dz};
     const int off[3] = {i0, j0, k0};
     // the faces by plane (axis, plane index of the whole mesh), ascending
@@ -682,8 +737,10 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
         const int idx[3] = {f.i, f.j, f.k};
         by_plane[{f.axis, off[f.axis] + idx[f.axis]}].push_back(fi);
     }
-    std::vector<std::pair<std::pair<int, int>, const std::vector<size_t>*>> planes;
-    for (const auto& e : by_plane) planes.push_back({e.first, &e.second});
+    std::vector<std::pair<std::pair<int, int>, const std::vector<size_t>*>> planes, all_planes;
+    for (const auto& e : by_plane) all_planes.push_back({e.first, &e.second});
+    for (size_t p = 0; p < all_planes.size(); ++p)
+        if (static_cast<int>(p % static_cast<size_t>(parts)) == part) planes.push_back(all_planes[p]);
     std::vector<double> inner(faces.size(), 0.0);
     std::vector<std::exception_ptr> plane_error(planes.size());
     const int np = static_cast<int>(planes.size());
@@ -707,7 +764,8 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
                 if (c >= xlo && a <= xhi) near.push_back(static_cast<int>(ti));
             }
             std::vector<int> tris;
-            std::vector<P2> half, strip, q;
+            std::vector<P2> half, q;
+            std::map<int, std::vector<std::vector<P2>>> strips;
             for (int k = 1; k < kCutSweepSamples; ++k) {
                 const double s = static_cast<double>(k) / kCutSweepSamples, Xs = X - s * t[static_cast<size_t>(d)];
                 tris.clear();
@@ -723,14 +781,24 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
                         pt[0] += s * t[static_cast<size_t>(du)];
                         pt[1] += s * t[static_cast<size_t>(dv)];
                     }
+                // the slice clipped to the column strip u0 <= u <= u0 + h of each column of faces, once per column (the same
+                // operations a face would do; the faces of a column share them)
+                strips.clear();
                 for (const size_t fi : list) {
                     const SweptFace& f = faces[fi];
                     const int idx[3] = {off[0] + f.i, off[1] + f.j, off[2] + f.k};
                     const double u0 = o3[du] + idx[du] * h3[du], v0 = o3[dv] + idx[dv] * h3[dv];
+                    auto col = strips.find(idx[du]);
+                    if (col == strips.end()) {
+                        std::vector<std::vector<P2>> cs(loops.size());
+                        for (size_t li = 0; li < loops.size(); ++li) {
+                            clip2(loops[li], 0, u0, true, half);
+                            clip2(half, 0, u0 + h3[du], false, cs[li]);
+                        }
+                        col = strips.emplace(idx[du], std::move(cs)).first;
+                    }
                     double a = 0.0;
-                    for (const auto& loop : loops) {
-                        clip2(loop, 0, u0, true, half);
-                        clip2(half, 0, u0 + h3[du], false, strip);
+                    for (const std::vector<P2>& strip : col->second) {
                         if (strip.empty()) continue;
                         clip2(strip, 1, v0, true, half);
                         clip2(half, 1, v0 + h3[dv], false, q);
@@ -748,8 +816,9 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
     }
     for (const auto& e : plane_error)
         if (e) std::rethrow_exception(e);
-    std::vector<double> out(faces.size());
-    for (size_t fi = 0; fi < faces.size(); ++fi) out[fi] = (0.5 * (faces[fi].b0 + faces[fi].b1) + inner[fi]) / kCutSweepSamples;
+    std::vector<double> out(faces.size(), std::numeric_limits<double>::quiet_NaN());
+    for (const auto& pl : planes)
+        for (const size_t fi : *pl.second) out[fi] = (0.5 * (faces[fi].b0 + faces[fi].b1) + inner[fi]) / kCutSweepSamples;
     return out;
 }
 

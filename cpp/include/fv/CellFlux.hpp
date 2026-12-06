@@ -272,6 +272,8 @@ public:
     // Several ranks (set by CellParallel): every rank's records gathered on every rank, in rank order. The wall's passes are then
     // collective: every rank runs them at the same points (the finest level's flux pass runs on every rank, holding leaves of it or not).
     std::function<void(const std::vector<double>& mine, std::vector<double>& all)> cut_allgather;
+    // this rank and the rank count of cut_allgather (a moving wall's ranks share the swept apertures of a move)
+    int cut_rank = 0, cut_ranks = 1;
 
     // --- distributed runs (see CellParallel) ---
     // What this rank does: without a partition the engine computes every face and advances every leaf.

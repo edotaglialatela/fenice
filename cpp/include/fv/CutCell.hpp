@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <vector>
 
 #include "fv/Core.hpp"
@@ -149,7 +150,11 @@ double tri_mesh_slice_area(const TriMesh& b, int d, double X);
 // not small.
 // With `window` (first cell and cell counts along x, y, z: a box of `m` holding the body's cells and their neighbours) the cells are numbered in
 // the window and `solid` covers it only; every number is that of the whole mesh.
-CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::array<int, 6>* window = nullptr);
+// `gather` (several ranks, this one `part` of `parts`): the ranks share the sums of the triangle pieces per cell, every parts-th cell
+// that holds triangles each, and gather them (every rank's doubles on every rank, in rank order); the same geometry as one rank's.
+using CutGather = std::function<void(const std::vector<double>& mine, std::vector<double>& all)>;
+CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::array<int, 6>* window = nullptr, const CutGather* gather = nullptr,
+                                 int part = 0, int parts = 1);
 
 // Per cut cell (order of g.cut): |sum over the faces of beta A n + wall_vec| (unit-test helper).
 std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);
@@ -157,8 +162,9 @@ std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);
 // The open fractions of `faces` (SweptFace, window numbers of the window (i0, j0, k0) of the 3-D mesh `m`) averaged over a step in which the
 // closed triangulated body translates from `body` (s = 0) by `t` (s = 1): the trapezoid rule on kCutSweepSamples sub-intervals, the end
 // values the faces' b0, b1, the inner samples 1 - (solid area of the face) / (its area) from the slices of the translated body (as
-// build_cut_geometry3's).
+// build_cut_geometry3's). With parts > 1 only the planes of faces numbered part, part + parts, ... (ascending (axis, plane)) are
+// computed, the other faces left NaN: the ranks of a run share the planes (each face's value is that of the whole computation).
 std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const std::array<double, 3>& t, const std::vector<SweptFace>& faces,
-                                     int i0 = 0, int j0 = 0, int k0 = 0);
+                                     int i0 = 0, int j0 = 0, int k0 = 0, int part = 0, int parts = 1);
 
 }  // namespace fv

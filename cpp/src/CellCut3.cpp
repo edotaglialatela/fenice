@@ -203,7 +203,10 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     const CutGeometry3& a = *from;
     cut_body_ = std::make_shared<ImmersedBoundary>(now);   // (the old body stays alive with the old wall until the end)
     const TriMesh body = sphere_tri_mesh(cn[0], cn[1], cn[2], r, edge);
-    auto wall = std::make_shared<CutWall3>(wm, build_cut_geometry3(fine, body, &win), *cut_body_, eos_, riemann_, cut3_wall_options(m));
+    const bool share_build = cut_allgather && cut_ranks > 1;   // (several ranks: they share the sums of the build)
+    const CutGather gather_fn = cut_allgather;
+    CutGeometry3 ngeo = build_cut_geometry3(fine, body, &win, share_build ? &gather_fn : nullptr, cut_rank, cut_ranks);
+    auto wall = std::make_shared<CutWall3>(wm, std::move(ngeo), *cut_body_, eos_, riemann_, cut3_wall_options(m));
     const CutGeometry3& g = wall->geometry();
     const int nx = wm.nx, ny = wm.ny, nz = wm.nz, n = wm.num_cells();
     const int stride[3] = {1, nx, nx * ny};
@@ -230,7 +233,21 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
             sf.push_back({d, idx[0] + (d == 0 ? 1 : 0), idx[1] + (d == 1 ? 1 : 0), idx[2] + (d == 2 ? 1 : 0), a.face_beta(wm, lo, 2 * d + 1),
                           g.face_beta(wm, lo, 2 * d + 1)});
         }
-        bbar = swept_apertures3(fine, body, {co[0] - cn[0], co[1] - cn[1], co[2] - cn[2]}, sf, win[0], win[1], win[2]);
+        const bool share = cut_allgather && cut_ranks > 1;
+        bbar = swept_apertures3(fine, body, {co[0] - cn[0], co[1] - cn[1], co[2] - cn[2]}, sf, win[0], win[1], win[2], share ? cut_rank : 0,
+                                share ? cut_ranks : 1);
+        if (share) {   // each rank computed a share of the planes: (face, value) of every rank
+            std::vector<double> mine, all;
+            for (size_t fi = 0; fi < bbar.size(); ++fi)
+                if (bbar[fi] == bbar[fi]) {
+                    mine.push_back(static_cast<double>(fi));
+                    mine.push_back(bbar[fi]);
+                }
+            cut_allgather(mine, all);
+            for (size_t k = 0; k + 2 <= all.size(); k += 2) bbar[static_cast<size_t>(all[k])] = all[k + 1];
+            for (const double b : bbar)
+                if (!(b == b)) throw std::logic_error("cut-cell wall: a swept aperture was computed by no rank");
+        }
     }
     // the cells the move reads (window cells): the cells whose fluid changed, the old cut cells and the cells of the faces whose aperture
     // changed, each with its 3 x 3 x 3 block, and the new wall's zone and link groups (the uniform solver's set)

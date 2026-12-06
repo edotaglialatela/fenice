@@ -67,8 +67,11 @@ public:
     // The mesh (with its state U) and the engine (built for the mesh) must outlive the object.
     CellParallel(CellMesh& mesh, CellFluxEngine& engine, CellComm comm) : mesh_(mesh), engine_(engine), comm_(std::move(comm)) {
         // the cut-cell wall: every rank runs the whole wall from the states its owners gather (CellFluxEngine::cut_allgather)
-        if (comm_.size > 1)
+        if (comm_.size > 1) {
             engine_.cut_allgather = [this](const std::vector<double>& mine, std::vector<double>& all) { allgather_records(mine, all); };
+            engine_.cut_rank = comm_.rank;
+            engine_.cut_ranks = comm_.size;
+        }
     }
     // Every rank's doubles gathered on every rank, in rank order (collective).
     void allgather_records(const std::vector<double>& mine, std::vector<double>& all) const;
