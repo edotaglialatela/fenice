@@ -192,22 +192,40 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
     g.beta.assign(static_cast<size_t>(m.num_faces()), 1.0);
     g.face_mid.assign(static_cast<size_t>(m.num_faces()), 0.5);
 
+    double bx0 = pts[0][0], bx1 = bx0, by0 = pts[0][1], by1 = by0;   // the body's box
+    for (size_t k = 0; k < nv; ++k) {
+        bx0 = std::min(bx0, pts[k][0]);
+        bx1 = std::max(bx1, pts[k][0]);
+        by0 = std::min(by0, pts[k][1]);
+        by1 = std::max(by1, pts[k][1]);
+    }
+    // the cells the body's box covers, and one more round (the cells that can be cut, solid or next to a sliver)
+    const int ci0 = std::max(0, static_cast<int>(std::floor((bx0 - m.x0) / dx)) - 1 - i0w);
+    const int ci1 = std::min(nx - 1, static_cast<int>(std::floor((bx1 - m.x0) / dx)) + 1 - i0w);
+    const int cj0 = std::max(0, static_cast<int>(std::floor((by0 - m.y0) / dy)) - 1 - j0w);
+    const int cj1 = std::min(ny - 1, static_cast<int>(std::floor((by1 - m.y0) / dy)) + 1 - j0w);
+    // the work arrays over those cells only (a moving body builds its geometry every step: no array of the whole mesh but the results)
+    const int ki0 = std::max(0, ci0 - 1), kj0 = std::max(0, cj0 - 1);
+    const int knx = std::max(0, std::min(nx - 1, ci1 + 1) - ki0 + 1), kny = std::max(0, std::min(ny - 1, cj1 + 1) - kj0 + 1);
+    const size_t nk = static_cast<size_t>(knx) * static_cast<size_t>(kny);
+    const auto K = [&](int c) {   // a cell's slot (only cells of the box are stored)
+        return static_cast<size_t>(c / nx - kj0) * static_cast<size_t>(knx) + static_cast<size_t>(c % nx - ki0);
+    };
+    const auto in_box = [&](int c) {
+        const int i = c % nx - ki0, j = c / nx - kj0;
+        return i >= 0 && i < knx && j >= 0 && j < kny;
+    };
+    std::vector<std::array<double, 2>> wvec(nk, {0.0, 0.0});
+    std::vector<std::array<double, 2>> wmid(nk, {0.0, 0.0});
+    std::vector<double> wlen(nk, 0.0);
+    std::vector<char> crossed(nk, 0);
+    std::vector<char> thin(nk, 0), incut(nk, 0);
+    std::vector<std::array<double, 2>> fcen(nk, {0.0, 0.0});
+    std::vector<std::array<double, 3>> fmom(nk, {0.0, 0.0, 0.0});
     // the cells each edge crosses: walk the edge's bounding box of cells and clip (exact topology: a cell is cut iff an edge crosses it)
-    std::vector<std::array<double, 2>> wvec(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
-    std::vector<std::array<double, 2>> wmid(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
-    std::vector<double> wlen(static_cast<size_t>(m.num_cells()), 0.0);
-    std::vector<char> crossed(static_cast<size_t>(m.num_cells()), 0);
-    std::vector<char> thin(static_cast<size_t>(m.num_cells()), 0), incut(static_cast<size_t>(m.num_cells()), 0);
-    std::vector<std::array<double, 2>> fcen(static_cast<size_t>(m.num_cells()), {0.0, 0.0});
-    std::vector<std::array<double, 3>> fmom(static_cast<size_t>(m.num_cells()), {0.0, 0.0, 0.0});
-    double bx0 = pts[0][0], bx1 = bx0, by0 = pts[0][1], by1 = by0;
     for (size_t k = 0; k < nv; ++k) {
         const P& a = pts[k];
         const P& b = pts[(k + 1) % nv];
-        bx0 = std::min(bx0, a[0]);
-        bx1 = std::max(bx1, a[0]);
-        by0 = std::min(by0, a[1]);
-        by1 = std::max(by1, a[1]);
         const int i0 = std::max(0, static_cast<int>(std::floor((std::min(a[0], b[0]) - m.x0) / dx)) - 1 - i0w);
         const int i1 = std::min(nx - 1, static_cast<int>(std::floor((std::max(a[0], b[0]) - m.x0) / dx)) + 1 - i0w);
         const int j0 = std::max(0, static_cast<int>(std::floor((std::min(a[1], b[1]) - m.y0) / dy)) - 1 - j0w);
@@ -221,7 +239,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
                 // an edge on a face of the cell (grid-aligned) is the wall of the cell its outward normal (ey, -ex) points into
                 if (ex == 0.0 && (a[0] == x0 || a[0] == x0 + dx) && (a[0] == x0 ? ey <= 0.0 : ey >= 0.0)) continue;
                 if (ey == 0.0 && (a[1] == y0 || a[1] == y0 + dy) && (a[1] == y0 ? ex >= 0.0 : ex <= 0.0)) continue;
-                const int c = m.cell(i, j);
+                const size_t c = K(m.cell(i, j));
                 const double s = t1 - t0;
                 // out of the fluid = into the body = minus the outward normal (ey, -ex) of a counter-clockwise edge
                 wvec[c][0] += -ey * s;
@@ -238,35 +256,32 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
         throw std::invalid_argument("build_cut_geometry: the body must lie inside the domain");
 
     // fractions: cut cells by area, the others fluid or solid by their centre (only cells inside the body's box can be solid)
-    const int ci0 = std::max(0, static_cast<int>(std::floor((bx0 - m.x0) / dx)) - 1 - i0w);
-    const int ci1 = std::min(nx - 1, static_cast<int>(std::floor((bx1 - m.x0) / dx)) + 1 - i0w);
-    const int cj0 = std::max(0, static_cast<int>(std::floor((by0 - m.y0) / dy)) - 1 - j0w);
-    const int cj1 = std::min(ny - 1, static_cast<int>(std::floor((by1 - m.y0) / dy)) + 1 - j0w);
     for (int j = cj0; j <= cj1; ++j)
         for (int i = ci0; i <= ci1; ++i) {
             const int c = m.cell(i, j);
+            const size_t kc = K(c);
             const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
-            if (crossed[c] && wlen[c] > 0.0) {
+            if (crossed[kc] && wlen[kc] > 0.0) {
                 double bcx, bcy;
                 const double solid = area_in_box(pts, x0, x0 + dx, y0, y0 + dy, bcx, bcy);
                 const double a = 1.0 - solid / (dx * dy);
                 if (a > kCutMinFraction) {
                     g.alpha[c] = a;
                     g.cut.push_back(c);
-                    incut[c] = 1;
+                    incut[kc] = 1;
                     // the fluid part's centroid: the square's minus the body part's, weighted by their areas
                     const double fa = dx * dy - solid;
-                    fcen[c] = {((x0 + 0.5 * dx) * dx * dy - bcx * solid) / fa, ((y0 + 0.5 * dy) * dx * dy - bcy * solid) / fa};
+                    fcen[kc] = {((x0 + 0.5 * dx) * dx * dy - bcx * solid) / fa, ((y0 + 0.5 * dy) * dx * dy - bcy * solid) / fa};
                     // its second moments about the centroid: the square's minus the body part's (local coordinates)
                     const std::array<double, 3> bm = moments_in_box(pts, x0, x0 + dx, y0, y0 + dy);
-                    const double lx = fcen[c][0] - x0, ly = fcen[c][1] - y0;
-                    fmom[c] = {(dx * dx * dx * dy / 3.0 - bm[0]) / fa - lx * lx, (dx * dx * dy * dy / 4.0 - bm[1]) / fa - lx * ly,
+                    const double lx = fcen[kc][0] - x0, ly = fcen[kc][1] - y0;
+                    fmom[kc] = {(dx * dx * dx * dy / 3.0 - bm[0]) / fa - lx * lx, (dx * dx * dy * dy / 4.0 - bm[1]) / fa - lx * ly,
                                (dx * dy * dy * dy / 3.0 - bm[2]) / fa - ly * ly};
                 } else {
                     // crossed with too little fluid (a sliver under a wall that runs along a grid line, an edge through a corner): solid;
                     // its fluid goes with it, and its wetted faces become the wall of the cells beyond them (below)
                     g.alpha[c] = 0.0;
-                    thin[c] = 1;
+                    thin[kc] = 1;
                     g.removed.push_back(c);
                     const double fa = dx * dy - solid;
                     if (fa > 0.0) {
@@ -285,6 +300,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
         for (int i = std::max(0, ci0 - 1); i <= std::min(nx - 1, ci1 + 1); ++i) {
             const int c = m.cell(i, j);
             if (!(g.alpha[c] > 0.0)) continue;
+            const size_t kc = K(c);
             const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
             bool walled = false;
             // the four faces: (neighbour, axis of the face's segment (1: along y), its lower end, its length, outward normal)
@@ -292,28 +308,29 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
             const double fx0[4] = {x0, x0 + dx, x0, x0}, fy0[4] = {y0, y0, y0, y0 + dy};
             const double nxo[4] = {-1.0, 1.0, 0.0, 0.0}, nyo[4] = {0.0, 0.0, -1.0, 1.0};
             for (int s = 0; s < 4; ++s) {
-                if (nbs[s] < 0 || !thin[nbs[s]]) continue;
+                if (nbs[s] < 0 || !in_box(nbs[s]) || !thin[K(nbs[s])]) continue;
                 const bool xf = s < 2;
                 double mid = 0.5;
                 const double w = outside_length(body, xf ? 1 : 0, fx0[s], fy0[s], xf ? dy : dx, mid) * (xf ? dy : dx);
                 if (!(w > 0.0)) continue;
                 const double px = xf ? fx0[s] : fx0[s] + mid * dx, py = xf ? fy0[s] + mid * dy : fy0[s];
-                wvec[c][0] += nxo[s] * w;
-                wvec[c][1] += nyo[s] * w;
-                wmid[c][0] += w * px;
-                wmid[c][1] += w * py;
-                wlen[c] += w;
+                wvec[kc][0] += nxo[s] * w;
+                wvec[kc][1] += nyo[s] * w;
+                wmid[kc][0] += w * px;
+                wmid[kc][1] += w * py;
+                wlen[kc] += w;
                 walled = true;
             }
-            if (walled && !incut[c]) {
+            if (walled && !incut[kc]) {
                 g.cut.push_back(c);
-                incut[c] = 1;
-                fcen[c] = {m.xc(i + i0w), m.yc(j + j0w)};
-                fmom[c] = {dx * dx / 12.0, 0.0, dy * dy / 12.0};
+                incut[kc] = 1;
+                fcen[kc] = {m.xc(i + i0w), m.yc(j + j0w)};
+                fmom[kc] = {dx * dx / 12.0, 0.0, dy * dy / 12.0};
             }
         }
     std::sort(g.cut.begin(), g.cut.end());
-    for (const int c : g.cut) {
+    for (const int c0 : g.cut) {
+        const size_t c = K(c0);
         g.wall_vec_edges.push_back(wvec[c]);
         g.centroid.push_back(fcen[c]);
         g.moment.push_back(fmom[c]);
