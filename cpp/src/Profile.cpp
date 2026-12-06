@@ -28,7 +28,7 @@ const char* section_name(Section s) {
                                           "flux",              "divergence",       "viscous",         "padded copy",     "padded corner fix",
                                           "viscous conversion", "viscous sweep",    "update axpy",     "update SSP-RK2",  "update SSP-RK3",
                                           "IBM forcing",      "body force",      "source",          "snapshot (VTK)",
-                                          "checkpoint"};
+                                          "checkpoint",       "cut wall: residual", "cut wall: redistribution", "cut wall: move"};
     return names[static_cast<size_t>(s)];
 }
 

@@ -58,6 +58,10 @@ enum class Section {
     Source,             // uniform mesh: source terms added to the residual
     Snapshot,           // uniform mesh: the VTK file of a save interval
     Checkpoint,         // uniform mesh: the .npz checkpoint
+    CutResidual,        // the cut-cell wall's part of a residual (nested in the sections round it: the zone's states, the band's fits and
+                        // face states, the cut cells' balances, the wall's viscous pass, the links; AMR: the finest level's cut pass)
+    CutStage,           // the cut-cell wall after each stage: the small cells' redistribution and the links
+    CutMove,            // a moving cut-cell wall: the geometry, the wall and its band built again at the new pose, the swept cells
     kCount
 };
 

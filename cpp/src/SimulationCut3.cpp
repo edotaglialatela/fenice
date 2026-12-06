@@ -1,6 +1,7 @@
 // The cut-cell wall on a 3-D uniform mesh (ibm_wall = "cut"): the host side of CutWall3 (CutWall3.cpp holds the wall's operations). The wall
 // runs on the whole mesh as its window; this file loads the zone's states (serial: copied; MPI: this strip's and the others' fetched) and writes
 // only the cells and faces of this strip, so any rank count gives the serial bits.
+#include "fv/Profile.hpp"
 #include "fv/Simulation.hpp"
 
 #include <algorithm>
@@ -61,6 +62,7 @@ CutWall3::Options Simulation::cut3_options() const {
 }
 
 void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io) {
+    ProfileScope profile(Section::CutMove);
     const Mesh& m = mesh;
     const ImmersedBoundary::BodyPose& old = ibm->built_pose();
     // a sphere: its spin does not move its geometry
@@ -186,7 +188,10 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
     }
 }
 
-void Simulation::cut3_load_zone(const Field& U) { cut3_zone_values(U, cut3_->states()); }
+void Simulation::cut3_load_zone(const Field& U) {
+    ProfileScope profile(Section::CutResidual);
+    cut3_zone_values(U, cut3_->states());
+}
 
 void Simulation::cut3_zone_values(const Field& U, Field& Uz) {
     const std::vector<int>& zone = cut3_->zone();
@@ -214,6 +219,7 @@ void Simulation::cut3_zone_values(const Field& U, Field& Uz) {
 void Simulation::cut3_fit() { cut3_->fit(); }
 
 void Simulation::cut3_reconstruct(const BoundaryManager& bm, double half_dt, const Field* hsrc) {
+    ProfileScope profile(Section::CutResidual);
     CutWall2::Predictor pred;
     pred.half_dt = half_dt;
     if (half_dt > 0.0 && hsrc) {   // the zone's sources, every rank the same (as in 2-D)
@@ -233,6 +239,7 @@ void Simulation::cut3_reconstruct(const BoundaryManager& bm, double half_dt, con
 }
 
 void Simulation::cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S) {
+    ProfileScope profile(Section::CutResidual);
     const long long r0 = cut3_->num_reverted();
     cut3_->fluxes(
         mu != nullptr, [this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_lface(f))]; },
@@ -242,6 +249,7 @@ void Simulation::cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S)
 }
 
 void Simulation::cut3_link_residuals(Field& R) const {
+    ProfileScope profile(Section::CutResidual);
     std::vector<State> remote;
     if (cut_strip_) cut_strip_->fetch_links(R, remote);
     const auto residual_of = [&](int c) -> const State& {
@@ -267,7 +275,8 @@ void Simulation::cut3_link_states(Field& U) const {
 }
 
 void Simulation::cut3_post_stage(Field& U) {
-    cut3_load_zone(U);
+    ProfileScope profile(Section::CutStage);
+    cut3_zone_values(U, cut3_->states());
     cut3_->post_stage();
     const Field& Uz = cut3_->states();
     for (const int c : cut3_->touched_cells()) {
@@ -282,6 +291,7 @@ void Simulation::cut3_post_stage(Field& U) {
 }
 
 void Simulation::cut3_keep_residuals(const Field& R) {
+    ProfileScope profile(Section::CutResidual);
     cut3_->keep_residuals([this](int c) { return cut_lcell(c) >= 0; },
                           [this, &R](int c) -> const State& { return R[static_cast<size_t>(cut_lcell(c))]; });
 }
@@ -339,6 +349,7 @@ const std::array<std::vector<std::vector<int>>, 3>* Simulation::cut3_viscous_ski
 }
 
 double Simulation::cut3_viscous(const Field& Rv, Field& R) {
+    ProfileScope profile(Section::CutResidual);
     const double S = cut3_->viscous(
         *ns, [this, &Rv](int c) -> const State& { return Rv[static_cast<size_t>(cut_lcell(c))]; }, [this](int c) { return cut_lcell(c) >= 0; },
         [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; });

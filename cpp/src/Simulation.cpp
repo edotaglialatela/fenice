@@ -1092,6 +1092,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             // the cut band: from where the averages sit. MUSCL-Hancock: after the predictor (and its MPI exchange), the band's sides of its
             // faces predicted from its own gradients (the sides on the domain's boundary keep the predictor's states)
             ProfileScope ps(Section::Reconstruct);
+            ProfileScope pc(Section::CutResidual);
             {
                 CutWall2::Predictor pred;
                 pred.half_dt = predictor_dt;
@@ -1130,6 +1131,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
                     r[q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[q] * dxl - fb[q] * dxl)) * inv_area;
             }
         if (cut_) {   // the cells the wall crosses: their wetted faces and the wall
+            ProfileScope pc(Section::CutResidual);
             const long long r0 = cut_wall_->num_reverted();
             cut_wall_->fluxes(
                 mu != nullptr, [this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_lface(f))]; },
@@ -1139,15 +1141,18 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     }
     if (ns) {
         if (cut_) {   // the band's residual before the viscous term (the wall's viscous pass rebuilds the band's viscous part), and its fit
+            ProfileScope pc(Section::CutResidual);
             cut_wall_->keep_residuals([this](int c) { return cut_lcell(c) >= 0; },
                                       [this, &R](int c) -> const State& { return R[static_cast<size_t>(cut_lcell(c))]; });
             if (!mu) cut_wall_->fit();
         }
         const double s_visc = viscous_into(R);
         S = std::max(S, s_visc);
-        if (cut_)
+        if (cut_) {
+            ProfileScope pc(Section::CutResidual);
             S = std::max(S, cut_wall_->viscous(*ns, nullptr, [this](int c) { return cut_lcell(c) >= 0; },
                                                [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; }));
+        }
     }
 
     if (hsrc) {
@@ -1170,6 +1175,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
 // ---------------------------------------------------------------------------
 
 void Simulation::cut_link_residuals(Field& R) const {
+    ProfileScope profile(Section::CutResidual);
     // MPI: the residuals of the members other strips own (a group may straddle a strip interface)
     std::vector<State> remote;
     if (cut_strip_) cut_strip_->fetch_links(R, remote);
@@ -1250,7 +1256,10 @@ void Simulation::cut_zone_flags() {
     }
 }
 
-void Simulation::cut_load_zone(const Field& U) { cut_zone_values(U, cut_wall_->states()); }
+void Simulation::cut_load_zone(const Field& U) {
+    ProfileScope profile(Section::CutResidual);
+    cut_zone_values(U, cut_wall_->states());
+}
 
 void Simulation::cut_zone_values(const Field& U, Field& Ug) {
     if (Ug.size() != cut_wall_->states().size()) Ug.assign(cut_wall_->states().size(), State{});
@@ -1273,7 +1282,8 @@ void Simulation::cut_zone_values(const Field& U, Field& Ug) {
 }
 
 void Simulation::cut_post_stage(Field& U) {
-    cut_load_zone(U);
+    ProfileScope profile(Section::CutStage);
+    cut_zone_values(U, cut_wall_->states());
     cut_wall_->post_stage();
     const Field& Ug = cut_wall_->states();
     for (const int c : cut_wall_->touched()) {
@@ -1303,6 +1313,7 @@ CutWall2::Options Simulation::cut_options() const {
 }
 
 void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io) {
+    ProfileScope profile(Section::CutMove);
     const ImmersedBoundary::BodyPose& old = ibm->built_pose();
     const double travel = std::max(std::abs(pose.x - old.x) / mesh.dx, std::abs(pose.y - old.y) / mesh.dy) +
                           std::abs(pose.angle - old.angle) * ibm->rotation_reach() / std::min(mesh.dx, mesh.dy);

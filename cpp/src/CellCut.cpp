@@ -7,6 +7,7 @@
 // faces of the band it computes (a face shared by two ranks is computed by both, from the same fits). The sliver links gather the group
 // members' residuals, the redistribution the zone's stage states. So the wall's operations, its loads and its wave speed are the serial
 // ones on every rank, for any number of ranks.
+#include "fv/Profile.hpp"
 #include "fv/CellFlux.hpp"
 
 #include <algorithm>
@@ -151,6 +152,7 @@ bool CellFluxEngine::cut_cells_fine(const CellMesh& m, std::vector<int> cells) {
 }
 
 void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights) {
+    ProfileScope profile(Section::CutMove);
     if (!cut_moving() || (!cut_wall_ && !cut_wall3_)) throw std::logic_error("CellFluxEngine::cut_move: no moving cut-cell wall");
     if (cut_wall3_) {   // the octree (CellCut3.cpp)
         cut3_move(m, U, dt, weights);
@@ -528,6 +530,7 @@ void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into
 }
 
 void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double& s, double half_dt) {
+    ProfileScope profile(Section::CutResidual);
     if (cut_wall3_) {
         cut3_pass(m, u_target, s, half_dt);
         return;
@@ -673,6 +676,7 @@ void CellFluxEngine::cut_links_of(const Wall& wall, Field& R, int cb, int ce) co
 }
 
 void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {
+    ProfileScope profile(Section::CutStage);
     (void)m;
     if (!cut_ready_) return;
     if (cut_wall3_) {
