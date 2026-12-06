@@ -69,7 +69,7 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
 - **MPI == serial** bit for bit. Any new stencil that crosses a rank interface needs a halo (padded state, `CrossGhosts`, IBM halos, mass-flow average all-reduced).
   Local meshes use the exact global `dx/dy`. Strips need >= 2 cells; z is never split.
 - **Fused paths agree.** The fused uniform residual (also the fourth-order ones, `fourth_order_residual_2d` / `_3d`) and the two-pass path (`FENICE_NO_FUSED=1`) give identical bits; anything the residual reads goes in both.
-  The fused 2-D viscous residual equals the gradient version `viscous_residual` (kept as the test reference).
+  The fused 2-D viscous residual equals the gradient version `viscous_residual` (kept as the test reference). With the cut-cell wall the fused 2-D residual takes the wall's face states (`FaceOverride`) and equals the two passes (`cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit`).
 - **Periodic seams are exact** (wrap-around halos, `CrossGhosts::periodic_*`); `periodic_translation_invariance` guards it.
 - **3-D tests** (extrusion equals 2-D per layer; rotated-plane, axis permutation, translation invariance) must keep passing when touching 3-D stencils.
 - **Time step**: `Simulation::dt_length` is `min(dx,dy)` in 2-D and `2/(1/dx+1/dy+1/dz)` in 3-D. The convective and viscous eigenvalues share one budget

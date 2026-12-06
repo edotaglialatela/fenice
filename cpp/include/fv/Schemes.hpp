@@ -19,6 +19,13 @@ RiemannType parse_riemann(const std::string& s);
 
 enum class Limiter;   // defined below
 
+// The cut-cell wall's part of a fused 2-D pass: per face of the mesh, bit 0 / 1: the left / right state is the one in UL / UR (it replaces
+// the reconstruction, as the wall's states replace it in the two-pass path); bit 2: the face's flux is also written to `F` (the wall reads it).
+struct FaceOverride {
+    const std::vector<unsigned char>* bits = nullptr;
+    Field* F = nullptr;
+};
+
 // HLLC-family face-flux solver (stateless, thread-safe).
 class RiemannSolver {
 public:
@@ -39,8 +46,10 @@ public:
     // First-order scheme on a 2-D mesh (nz = 1) in one pass over rows of faces: R gets the flux balance of the cells,
     // ((0 - (Fr dy - Fl dy)) - (Ft dx - Fb dx)) / area, of the fluxes between the cell states U; the faces of the sides take UL / UR
     // (BoundaryManager::apply_boundary_conditions; the faces between two cells need not be set) and the face fluxes are never
-    // stored. Same values as compute_flux followed by the divergence. Returns the maximum wave speed.
-    double first_order_residual_2d(const Field& UL, const Field& UR, const Field& U, const Mesh& m, Field& R) const;
+    // stored. Same values as compute_flux followed by the divergence. Returns the maximum wave speed. `ov`: the faces whose states are given and
+    // whose fluxes are kept (the cut-cell wall).
+    double first_order_residual_2d(const Field& UL, const Field& UR, const Field& U, const Mesh& m, Field& R,
+                                   const FaceOverride* ov = nullptr) const;
 
     // Like face_flux_batch for faces whose left / right states are the MUSCL reconstruction from the primitive states
     // W[st[4k]] .. W[st[4k+3]] (two cells each side of face k) with limiter `lim`: wl = c1 + 0.5 phi(c1 - c0, c2 - c1),
@@ -199,9 +208,10 @@ public:
 
     // The same for a 2-D mesh (nz = 1), with the flux balance of the cells taken in the same pass: R gets what muscl_fluxes
     // followed by the divergence of the face fluxes, ((0 - (Fr dy - Fl dy)) - (Ft dx - Fb dx)) / area, gives, but the face
-    // fluxes never go to memory (a row of them at a time). Returns the maximum wave speed.
+    // fluxes never go to memory (a row of them at a time). Returns the maximum wave speed. `ov`: the faces whose states are given (they
+    // replace the reconstructed ones) and whose fluxes are kept (the cut-cell wall); the same bits as the two passes with those states.
     double muscl_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
-                             const Halos& h, Field& R) const;
+                             const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
 
     // The same for a 3-D mesh (nz > 1): the balance ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume) in the
     // same pass, a plane of cells at a time (the face fluxes of a plane are kept, not the whole face array).

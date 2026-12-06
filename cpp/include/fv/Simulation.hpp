@@ -254,6 +254,11 @@ public:
     Field cut_fo_local_, cut_fo_zone_;
     void cut_zone_values(const Field& U, Field& out);   // the zone's values of any cell field U into `out` (window cells), as cut_load_zone
     Field cut_hsrc_;   // MUSCL-Hancock: the zone's source terms (window cells), for the band's predictor
+    // 2-D: the fused residual with the wall's face states (FaceOverride): per face of the (strip) mesh its bits, and the faces set in them
+    std::vector<unsigned char> cut_ovr_;
+    std::vector<int> cut_ovr_set_;
+    bool cut_fused_ = true;   // (a test turns it off to compare with the two passes)
+    FaceOverride cut_face_override(const Mesh& m, bool reconstructed);   // the wall's face states into UL_ / UR_ (with a reconstruction) and the bits
     void cut_post_stage(Field& U);        // after every stage: the small cells' states redistributed, a sliver's its master's
     // A moving body (2-D, uniform mesh): the wall at `pose`. The mask, ghost table and cut geometry are built there together; with U the
     // states are remapped conservatively from the previous geometry (cut_remap, with the step's transpiration given back and its swept volume

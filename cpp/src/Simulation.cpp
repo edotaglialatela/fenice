@@ -891,7 +891,11 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     }
     if (cut_) cut_load_zone(*Uc);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nxf = m.num_xfaces();
-    const bool fused = fused_enabled() && !cut_;   // the cut-cell wall reads the stored face fluxes: the two-pass path (the same bits)
+    // the cut-cell wall: the fused pass takes its face states and keeps the fluxes it reads (cut_face_override); MUSCL-Hancock, the fourth-order
+    // flux and the positivity repairs keep the two passes (the same bits)
+    const bool cut_fused = cut_ && cut_fused_ && fused_enabled() && !(mu && scheme && scheme->predictor_half_dt > 0.0) &&
+                           !(mu && p.fourth_flux()) && !fb_active_;
+    const bool fused = fused_enabled() && (!cut_ || cut_fused);
     constexpr int D = kHaloDepth;
 
     TangentialHalos th;
@@ -1059,16 +1063,20 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         hancock_reverted_ += stayed;
     } else if (mu && predictor_dt == 0.0 && fused && fused_recon(*mu, fourth, fb_active_)) {
         // reconstruction, Riemann solver and flux balance in one pass over rows of faces: the face fluxes are not stored
+        FaceOverride ov;
+        if (cut_) ov = cut_face_override(m, true);
         ProfileScope ps(Section::Flux);
-        S = mu->muscl_residual_2d(riemann, UL_, UR_, *Uc, m, mh, R);
+        S = mu->muscl_residual_2d(riemann, UL_, UR_, *Uc, m, mh, R, cut_ ? &ov : nullptr);
     } else if (fourth && fused) {
         // flux_quadrature = fourth: reconstruction, point values, Riemann solves, correction and balance in one pass over rows
         ProfileScope ps(Section::Flux);
         const bool per[2] = {per_x, per_y};
         S = mu->fourth_order_residual_2d(riemann, UL_, UR_, *Uc, m, mh, per, R);
     } else if (!mu && fused) {
+        FaceOverride ov;
+        if (cut_) ov = cut_face_override(m, false);
         ProfileScope ps(Section::Flux);   // first order: the same pass, the states of the faces are the cells
-        S = riemann.first_order_residual_2d(UL_, UR_, *Uc, m, R);
+        S = riemann.first_order_residual_2d(UL_, UR_, *Uc, m, R, cut_ ? &ov : nullptr);
     } else {
         if (fourth) {
             {
@@ -1130,14 +1138,14 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
                 for (int q = 0; q < kNVar; ++q)
                     r[q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[q] * dxl - fb[q] * dxl)) * inv_area;
             }
-        if (cut_) {   // the cells the wall crosses: their wetted faces and the wall
-            ProfileScope pc(Section::CutResidual);
-            const long long r0 = cut_wall_->num_reverted();
-            cut_wall_->fluxes(
-                mu != nullptr, [this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_lface(f))]; },
-                [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; }, S);
-            hancock_reverted_ += cut_wall_->num_reverted() - r0;
-        }
+    }
+    if (cut_) {   // the cells the wall crosses: their wetted faces and the wall
+        ProfileScope pc(Section::CutResidual);
+        const long long r0 = cut_wall_->num_reverted();
+        cut_wall_->fluxes(
+            mu != nullptr, [this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_lface(f))]; },
+            [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_lcell(c))] = r; }, S);
+        hancock_reverted_ += cut_wall_->num_reverted() - r0;
     }
     if (ns) {
         if (cut_) {   // the band's residual before the viscous term (the wall's viscous pass rebuilds the band's viscous part), and its fit
@@ -1173,6 +1181,46 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
 // ---------------------------------------------------------------------------
 // Cut-cell wall (ibm_wall = "cut") in 2-D: the host side of CutWall2 (the zone's states, the strip's cells and faces)
 // ---------------------------------------------------------------------------
+
+FaceOverride Simulation::cut_face_override(const Mesh& m, bool reconstructed) {
+    ProfileScope profile(Section::CutResidual);
+    const size_t nf = static_cast<size_t>(m.num_faces());
+    if (cut_ovr_.size() != nf) {
+        cut_ovr_.assign(nf, 0);
+        cut_ovr_set_.clear();
+    }
+    for (const int f : cut_ovr_set_) cut_ovr_[static_cast<size_t>(f)] = 0;
+    cut_ovr_set_.clear();
+    const auto mark = [this](int f, unsigned char bit) {
+        if (!cut_ovr_[static_cast<size_t>(f)]) cut_ovr_set_.push_back(f);
+        cut_ovr_[static_cast<size_t>(f)] |= bit;
+    };
+    // the fluxes the wall reads: the faces of its zone's cells (those of the cut cells among them)
+    for (const int c : cut_wall_->zone()) {
+        const int l = cut_lcell(c);
+        if (l < 0) continue;
+        const int i = l % m.nx, j = l / m.nx;
+        for (const int f : {m.xface(i, j, 0), m.xface(i + 1, j, 0), m.yface(i, j, 0), m.yface(i, j + 1, 0)}) mark(f, 4);
+    }
+    // with a reconstruction, the band's face states (as the two passes write them after the reconstruction)
+    if (reconstructed) {
+        const long long r0 = cut_wall_->num_reverted(), f0 = cut_wall_->num_first_order();
+        cut_wall_->reconstruct(
+            [this, &mark](int f, bool right, const State& st) {
+                const int lf = cut_lface(f);
+                if (lf < 0) return;
+                (right ? UR_ : UL_)[static_cast<size_t>(lf)] = st;
+                mark(lf, right ? 2 : 1);
+            },
+            nullptr, nullptr);
+        hancock_reverted_ += cut_wall_->num_reverted() - r0;
+        cut_first_order_ += cut_wall_->num_first_order() - f0;
+    }
+    FaceOverride ov;
+    ov.bits = &cut_ovr_;
+    ov.F = &F_;
+    return ov;
+}
 
 void Simulation::cut_link_residuals(Field& R) const {
     ProfileScope profile(Section::CutResidual);

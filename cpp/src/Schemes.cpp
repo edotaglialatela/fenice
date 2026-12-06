@@ -265,6 +265,23 @@ void RiemannSolver::muscl_face_flux_batch(Limiter lim, const State* W, const int
     }
 }
 
+namespace {
+// The primitive MUSCL states on both sides of the face whose stencil starts at W[q * plane + at] (cells at + p * stride, p = 0..3).
+inline void muscl_face_states(Limiter lim, const double* W, size_t plane, size_t at, size_t stride, bool planar, State& wl, State& wr) {
+    for (int q = 0; q < kNVar; ++q) {
+        if (planar && q == 4) {   // rho w = 0 in 2-D: the limited reconstruction of +0 is +0
+            wl[q] = wr[q] = 0.0;
+            continue;
+        }
+        const double* p = W + q * plane + at;
+        const double c0 = p[0], c1 = p[stride], c2 = p[2 * stride], c3 = p[3 * stride];
+        const double bq = c2 - c1;
+        wl[q] = c1 + 0.5 * apply_limiter(lim, c1 - c0, bq);
+        wr[q] = c2 - 0.5 * apply_limiter(lim, c3 - c2, bq);
+    }
+}
+}   // namespace
+
 void RiemannSolver::muscl_line_flux_batch(Limiter lim, const double* W, size_t plane, size_t base, size_t stride, int axis, int n,
                                           State* F, double* smax, bool planar) const {
     int done = 0;
@@ -276,17 +293,7 @@ void RiemannSolver::muscl_line_flux_batch(Limiter lim, const double* W, size_t p
 #endif
     for (int k = done; k < n; ++k) {
         State wl, wr;
-        for (int q = 0; q < kNVar; ++q) {
-            if (planar && q == 4) {   // rho w = 0 in 2-D: the limited reconstruction of +0 is +0
-                wl[q] = wr[q] = 0.0;
-                continue;
-            }
-            const double* p = W + q * plane + base + k;
-            const double c0 = p[0], c1 = p[stride], c2 = p[2 * stride], c3 = p[3 * stride];
-            const double bq = c2 - c1;
-            wl[q] = c1 + 0.5 * apply_limiter(lim, c1 - c0, bq);
-            wr[q] = c2 - 0.5 * apply_limiter(lim, c3 - c2, bq);
-        }
+        muscl_face_states(lim, W, plane, base + static_cast<size_t>(k), stride, planar, wl, wr);
         F[k] = face_flux(eos_.prim_to_cons(wl), eos_.prim_to_cons(wr), axis, smax[k]);
     }
 }
@@ -776,6 +783,8 @@ struct FusedGrid {
     const State* iface_hi;
     const State* xiface_lo;   // ... and across the left / right interface of strips along x, one state per row (index j, or k * ny + j in 3-D)
     const State* xiface_hi;
+    const unsigned char* ovr;   // the cut-cell wall (FaceOverride): per face, its given sides (bits 0, 1) and whether its flux is kept (bit 2)
+    State* Fkeep;               // ... where the kept fluxes go
     size_t P(int ii, int jj, int kk) const { return (static_cast<size_t>(kk) * PY + jj) * PX + ii; }
 };
 
@@ -838,8 +847,17 @@ void weno_line_states(const FusedGrid& g, size_t base, size_t stride, int cnt, S
 // k; for axis 2 the z faces i = 0..nx-1 of row j at face index k along z. Faces with a full four-cell stencil are reconstructed
 // and solved together; the faces of a side without a halo take the first-order states through the conservative-primitive round
 // trip. Face t along the axis lies between the cells t-1 and t, padded positions t+1 and t+2 (stencil t .. t+3).
-void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, double& local, FusedScratch& s) {
+void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, double& local, FusedScratch& s, bool keep = true) {
     const int nx = g.nx, ny = g.ny, nz = g.nz, pad = g.pad, zp = g.zp;
+    const int f0 = axis == 0 ? g.m->xface(0, j, k) : (axis == 1 ? g.m->yface(0, j, k) : g.m->zface(0, j, k));
+    // the cut-cell wall's states of the faces of a chunk, in place of the computed ones
+    const auto given = [&](int i0, int cnt) {
+        for (int c = 0; c < cnt; ++c) {
+            const unsigned char b = g.ovr[f0 + i0 + c];
+            if (b & 1) s.ul[c] = (*g.UL)[static_cast<size_t>(f0 + i0 + c)];
+            if (b & 2) s.ur[c] = (*g.UR)[static_cast<size_t>(f0 + i0 + c)];
+        }
+    };
     const int n_a = axis == 0 ? nx : (axis == 1 ? ny : nz);
     const size_t stride = axis == 0 ? 1 : (axis == 1 ? static_cast<size_t>(g.PX) : static_cast<size_t>(g.PX) * g.PY);
     const int ni = axis == 0 ? nx + 1 : nx;
@@ -872,6 +890,7 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
             s.ur[c] = Uc[cr];
             s.ax[c] = axis;
         }
+        if (g.ovr) given(i0, cnt);
         g.riemann->face_flux_batch(s.ul, s.ur, s.ax, cnt, F_line + i0, s.sm);
         for (int c = 0; c < cnt; ++c)
             if (s.sm[c] > local) local = s.sm[c];
@@ -884,29 +903,43 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
         if (g.weno) {
             weno_line_states(g, base, stride, cnt, s.ul, s.ur);
             for (int c = 0; c < cnt; ++c) s.ax[c] = axis;
+            if (g.ovr) given(i0, cnt);
             g.riemann->face_flux_batch(s.ul, s.ur, s.ax, cnt, F_line + i0, s.sm);
         } else {
             g.riemann->muscl_line_flux_batch(g.lim, g.Wp, g.plane, base, stride, axis, cnt, F_line + i0, s.sm, nz == 1);
+            for (int c = 0; g.ovr && c < cnt; ++c) {   // a face with a given side: solved again from its states (its speed too)
+                const unsigned char b = g.ovr[f0 + i0 + c];
+                if (!(b & 3)) continue;
+                State wl, wr;
+                muscl_face_states(g.lim, g.Wp, g.plane, base + static_cast<size_t>(c), stride, nz == 1, wl, wr);
+                const State ul = (b & 1) ? (*g.UL)[static_cast<size_t>(f0 + i0 + c)] : g.eos->prim_to_cons(wl);
+                const State ur = (b & 2) ? (*g.UR)[static_cast<size_t>(f0 + i0 + c)] : g.eos->prim_to_cons(wr);
+                F_line[i0 + c] = g.riemann->face_flux(ul, ur, axis, s.sm[c]);
+            }
         }
         for (int c = 0; c < cnt; ++c)
             if (s.sm[c] > local) local = s.sm[c];
     }
-    // the faces of the sides: first-order ghost states through the round trip, then the Riemann solver
-    const int f0 = axis == 0 ? g.m->xface(0, j, k) : (axis == 1 ? g.m->yface(0, j, k) : g.m->zface(0, j, k));
+    // the faces of the sides: first-order ghost states through the round trip, then the Riemann solver (a side the cut-cell wall gives is
+    // taken as it is, as the two passes take it after the reconstruction)
     for (int i = 0; i < ni; ++i) {
         if (i >= first && i <= last) {
             i = last;   // skip the reconstructed run
             continue;
         }
         State ul = (*g.UL)[f0 + i], ur = (*g.UR)[f0 + i];
+        const unsigned char b = g.ovr ? g.ovr[f0 + i] : 0;
         if (g.Wp != nullptr) {
-            ul = g.eos->prim_to_cons(g.eos->cons_to_prim(ul));
-            ur = g.eos->prim_to_cons(g.eos->cons_to_prim(ur));
+            if (!(b & 1)) ul = g.eos->prim_to_cons(g.eos->cons_to_prim(ul));
+            if (!(b & 2)) ur = g.eos->prim_to_cons(g.eos->cons_to_prim(ur));
         }
         double sp = 0.0;
         F_line[i] = g.riemann->face_flux(ul, ur, axis, sp);
         if (sp > local) local = sp;
     }
+    if (g.ovr && keep)   // the fluxes the wall reads
+        for (int i = 0; i < ni; ++i)
+            if (g.ovr[f0 + i] & 4) g.Fkeep[f0 + i] = F_line[i];
 }
 
 // The primitive state padded by `pad` cells (edge replication; halos, `pad` deep, replace it where present). The layouts of Halos reduce to
@@ -1064,6 +1097,15 @@ double MusclReconstruction::muscl_fluxes(const RiemannSolver& riemann, const Fie
 
 namespace {
 
+// The cut-cell wall's overrides on a grid: the face bits, and the kept fluxes' field sized to the mesh's faces.
+void set_override(FusedGrid& g, const FaceOverride* ov, const Mesh& m) {
+    if (!ov || !ov->bits) return;
+    if (ov->bits->size() != static_cast<size_t>(m.num_faces()) || !ov->F) throw std::logic_error("FaceOverride: not the mesh's faces");
+    ov->F->resize(static_cast<size_t>(m.num_faces()));
+    g.ovr = ov->bits->data();
+    g.Fkeep = ov->F->data();
+}
+
 // The row-pipelined residual of a 2-D mesh for a grid description (MUSCL or first order); see MusclReconstruction::muscl_residual_2d.
 double fused_residual_2d(const FusedGrid& g, const Mesh& m, Field& R) {
     const int nx = m.nx, ny = m.ny;
@@ -1084,7 +1126,7 @@ double fused_residual_2d(const FusedGrid& g, const Mesh& m, Field& R) {
         const int j1 = static_cast<int>(static_cast<long long>(ny) * (tid + 1) / nthreads);
         if (j0 < j1) {
             std::vector<State> fx(nx + 1), below(nx), above(nx);
-            fused_line(g, 1, j0, 0, below.data(), local, scratch);
+            fused_line(g, 1, j0, 0, below.data(), local, scratch, j0 == 0);   // (a seam: the thread below keeps its fluxes)
             for (int j = j0; j < j1; ++j) {
                 fused_line(g, 0, j, 0, fx.data(), local, scratch);
                 fused_line(g, 1, j + 1, 0, above.data(), local, scratch);
@@ -1106,14 +1148,16 @@ double fused_residual_2d(const FusedGrid& g, const Mesh& m, Field& R) {
 }   // namespace
 
 double MusclReconstruction::muscl_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U,
-                                              const Mesh& m, const Halos& h, Field& R) const {
+                                              const Mesh& m, const Halos& h, Field& R, const FaceOverride* ov) const {
     thread_local std::vector<double> W_pad;
     thread_local std::vector<char> S_pad;
     int PX, PY, zp;
     const int pad = scheme_ == Reconstruction::Weno5 ? 3 : kHaloDepth;
     pad_primitives(eos_, U, m, h, W_pad, PX, PY, zp, pad);
     R.resize(U.size());
-    return fused_residual_2d(make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad), m, R);
+    FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad);
+    set_override(g, ov, m);
+    return fused_residual_2d(g, m, R);
 }
 
 namespace {
@@ -1181,7 +1225,8 @@ double MusclReconstruction::muscl_residual_3d(const RiemannSolver& riemann, cons
     return fused_residual_3d(make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad), m, R);
 }
 
-double RiemannSolver::first_order_residual_2d(const Field& UL, const Field& UR, const Field& U, const Mesh& m, Field& R) const {
+double RiemannSolver::first_order_residual_2d(const Field& UL, const Field& UR, const Field& U, const Mesh& m, Field& R,
+                                              const FaceOverride* ov) const {
     R.resize(U.size());
     FusedGrid g{};
     g.riemann = this;
@@ -1195,6 +1240,7 @@ double RiemannSolver::first_order_residual_2d(const Field& UL, const Field& UR, 
     g.nz = m.nz;
     g.weno = 0;
     g.solid = nullptr;
+    set_override(g, ov, m);
     return fused_residual_2d(g, m, R);
 }
 

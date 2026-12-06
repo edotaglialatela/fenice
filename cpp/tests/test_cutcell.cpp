@@ -6,6 +6,9 @@
 #include "fv/CutWall.hpp"
 
 #include <map>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace {
 
@@ -1316,6 +1319,60 @@ TEST(cutcell_hancock_keeps_a_gas_at_rest_and_a_state_moving_with_the_body) {
             for (int q = 0; q < 4; ++q) worst = std::max(worst, s.cut_->alpha[c] * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
     std::printf("    cylinder moving with the gas, MUSCL-Hancock: largest residual %.2e\n", worst);
     CHECK(worst < 1e-11);
+}
+
+TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
+    // ibm_wall = cut in 2-D: the fused residual takes the wall's face states in place of the reconstructed ones and keeps the fluxes the
+    // wall reads; it gives the two-pass residual and wave speed bit for bit (MUSCL with the viscous wall, WENO3-Z, first order; 1, 3, 7
+    // threads), and the same bits whatever the thread count
+    struct Run {
+        const char* recon;
+        const char* visc;
+        const char* scheme;
+    };
+    for (const Run run : {Run{"muscl", "true", "SSP Runge-Kutta 2"}, Run{"weno3", "false", "SSP Runge-Kutta 3"}, Run{"none", "false", "SSP Runge-Kutta 2"}}) {
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
+                                                       {"use_viscous", run.visc}, {"reconstruction", run.recon}, {"time_scheme", run.scheme}}),
+                false);
+        const Mesh& m = s.mesh;
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) {   // a smooth flow with gradients everywhere
+            const double x = m.xc(c % m.nx), y = m.yc(c / m.nx);
+            U[static_cast<size_t>(c)] =
+                s.fluid.prim_to_cons({1.0 + 0.2 * std::sin(3.0 * x + y), 0.4 + 0.2 * std::cos(2.0 * y), 0.3 * std::sin(x - y), 10.0 + std::cos(x + 2.0 * y), 0.0});
+        }
+        Field Rref;
+        double Sref = 0.0;
+        bool same = true, given = false;
+        for (const int threads : {1, 3, 7}) {
+#ifdef _OPENMP
+            omp_set_num_threads(threads);
+#else
+            (void)threads;
+#endif
+            Field Rf, Rt;
+            s.cut_fused_ = true;
+            const double Sf = s.residual(U, Rf);
+            given = given || !s.cut_ovr_set_.empty();
+            s.cut_fused_ = false;
+            const double St = s.residual(U, Rt);
+            s.cut_fused_ = true;
+            if (Rref.empty()) {
+                Rref = Rt;
+                Sref = St;
+            }
+            same = same && Sf == St && St == Sref && Rf.size() == Rt.size() && Rt.size() == Rref.size();
+            for (size_t c = 0; same && c < Rf.size(); ++c)
+                for (int q = 0; q < kNVar; ++q) same = same && Rf[c][q] == Rt[c][q] && Rt[c][q] == Rref[c][q];
+        }
+#ifdef _OPENMP
+        omp_set_num_threads(omp_get_num_procs());
+#endif
+        std::printf("    %s%s: fused == two passes %s\n", run.recon, run.visc[0] == 't' ? " (viscous)" : "", same ? "yes" : "NO");
+        CHECK(same);
+        CHECK(given);
+    }
 }
 
 TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_scheme) {

@@ -30,7 +30,7 @@ midpoint is the length-weighted midpoint of the clipped body edges. A polygon ed
 
 ## Fluxes
 
-The regular flux pass runs on the whole mesh (two-pass path, so the face fluxes are stored); the residual of every cut cell is then rebuilt from its wetted faces
+The regular flux pass runs on the whole mesh, with the band's face states in place of the reconstructed ones and the fluxes of the faces round the wall kept (in 2-D on a uniform mesh the one-pass residual takes them; MUSCL-Hancock, the fourth-order flux, the positivity repairs, 3-D and the adaptive mesh store every face flux in two passes, with the same bits); the residual of every cut cell is then rebuilt from its wetted faces
 and its wall:
 
 $$\alpha_c V\,\mathbf R_c = -\sum_{f\in\partial c}\beta_f A_f\,\mathbf F_f - \bigl[0,\ p_w\mathbf L_c,\ 0\bigr]^\top + \bigl[0,\ \boldsymbol\tau_w\mathbf L_c,\ 0\bigr]^\top .$$
