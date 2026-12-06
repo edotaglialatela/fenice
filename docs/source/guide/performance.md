@@ -33,8 +33,8 @@ runner and 63 / 101 against 30 / 32 ns on an Apple-silicon one (shared machines:
 * The viscous cell quantities (velocities, temperature and the gradients from the four neighbours) and the viscous time-step bound of
 AMR meshes also run four leaves at a time, for runs of consecutive leaves whose neighbours are leaves (the others take the scalar
 path).
-* On the 720×360 airfoil (50 steps, one thread) all the vector kernels together save 3.6 s: 4.9 s against 8.5 s with `FENICE_NO_SIMD=1`
-(Ryzen 7 7800X3D, MSVC).
+* On the 720×360 airfoil (50 steps, one thread) all the vector kernels together save 3.1 s: 4.6 s against 7.7 s with `FENICE_NO_SIMD=1`
+(workstation, gcc).
 * The kernels are written once, on a small set of operations (`SimdOps.hpp`: add, subtract, multiply, divide,
 square root, comparisons that give a mask, bit logic and the selection of a lane) that each instruction set provides as one block of
 that file: a value is four doubles, one AVX2 register or two NEON registers.
@@ -120,14 +120,14 @@ physical cores up to 24, and the counts above 24 use both hardware threads of a 
 
 The speed-up compares a run with the same case on one core, so it says how well a case parallelises, not what it costs. The adaptive cases parallelise less (their levels are small and the remesh
 is a fixed part of the step) but they start from far less work. On the same finest mesh the adaptive time loop is the shorter one at every worker count, and the adaptive airfoil on **one** thread
-(4.9 s) is faster than the uniform run on 16 threads (13.6 s):
+(4.8 s) is faster than the uniform run on 16 threads (12.1 s):
 
 | same finest mesh, time loop | uniform | adaptive | adaptive / uniform |
 |---|---:|---:|---:|
-| 2-D airfoil, Re 1000, 2 levels, 1 thread | 104.6 s | 5.0 s | 0.048 (21x faster) |
-| 2-D airfoil, 16 threads | 13.6 s | 0.9 s | 0.067 (15x faster) |
-| 3-D octree sphere, Re 20, 2 levels, 1 thread | - | - | 0.34-0.42 (2.4-2.9x faster) |
-| 3-D octree sphere, 16 threads | - | - | 0.27-0.30 (3.4-3.7x faster) |
+| 2-D airfoil, Re 1000, 2 levels, 1 thread | 93.6 s | 4.8 s | 0.051 (19x faster) |
+| 2-D airfoil, 16 threads | 12.1 s | 0.85 s | 0.070 (14x faster) |
+| 3-D octree sphere, Re 20, 2 levels, 1 thread | - | - | 0.37-0.43 (2.3-2.7x faster) |
+| 3-D octree sphere, 16 threads | - | - | 0.29-0.33 (3.0-3.5x faster) |
 
 The measurements, and the error each pair reaches, are on the [AMR]({{root}}modules/AMR.html#against-the-uniform-solver-on-the-same-finest-mesh) page; the table of speed-ups below is therefore read for the scaling of each case, not for the ranking of the cases.
 
@@ -135,10 +135,10 @@ The measurements, and the error each pair reaches, are on the [AMR]({{root}}modu
 |---|---:|---:|---:|---:|
 | uniform 2-D MUSCL $4096^2$ | 89.1 s | 10.1x (48 ranks) | 9.6x (48 threads) | 11.8x (6 x 8) |
 | uniform 2-D `weno3` $2048^2$ | 42.7 s | 10.8x (48 ranks) | 11.3x (48 threads) | 12.3x (4 x 12) |
-| uniform 3-D MUSCL $256^3$ | 55.6 s | 7.3x (16 ranks) | 5.4x (16 threads) | 8.1x (12 x 4) |
-| AMR airfoil, MUSCL | 19.2 s | 5.2x (48 ranks) | 5.5x (48 threads) | 4.8x (24 x 2) |
-| AMR airfoil, `weno5` | 37.5 s | 7.7x (48 ranks) | 7.4x (48 threads) | 7.1x (24 x 2) |
-| AMR octree sphere | 4.54 s | 2.5x (16 ranks) | 3.9x (16 threads) | 1.9x (12 x 2) |
+| uniform 3-D MUSCL $256^3$ | 53.8 s | 8.7x (16 ranks) | 6.1x (24 threads) | 10.4x (12 x 4) |
+| AMR airfoil, MUSCL | 19.1 s | 5.3x (48 ranks) | 5.7x (24 threads) | 4.9x (24 x 2) |
+| AMR airfoil, `weno5` | 35.8 s | 7.7x (48 ranks) | 7.4x (48 threads) | 6.9x (24 x 2) |
+| AMR octree sphere | 4.51 s | 2.6x (16 ranks) | 3.9x (16 threads) | 2.0x (8 x 3) |
 
 <figure>
 <img src="{{root}}img/workstation_speedup.png" alt="Speed-up of the six cases on MPI ranks, OpenMP threads and ranks x threads">
@@ -151,11 +151,11 @@ The measurements, and the error each pair reaches, are on the [AMR]({{root}}modu
 </figure>
 
 * **The uniform cases stop at 7 to 12 times the single-core speed**, whatever the mix of ranks and threads, and gain little past 16 to 24 workers: the same ceiling for MPI and OpenMP,
-  as expected of passes over the whole array that are limited by the memory of the node. The hybrid runs (6 ranks of 8 threads, 4 of 12, 12 of 4) are 8 to 17 % faster than the best pure mode on the uniform meshes.
-* **The adaptive cases scale less, and stay ahead in time.** The speed-ups of 4.8 to 7.7 (airfoil) and 1.9 to 3.9 (octree sphere) are against a run that is already 2.4 to 21 times shorter than the uniform one (table above); the part that limits them is the remesh, measured below.
-* **MPI against OpenMP** is close on the uniform cases (ranks ahead on the 3-D mesh, 7.3x against 5.4x on 16 workers). On the adaptive meshes OpenMP is ahead up to 16 workers, and the remesh grows with the ranks:
-  on the octree sphere 16 ranks take 1.79 s with 1.23 s in the remesh, 48 ranks take 2.9 s with 2.4 s in it, and 16 threads take 1.16 s. Use MPI to go beyond one node; on one node prefer threads, or a few ranks of several threads.
-* **`weno5` scales better than MUSCL on the adaptive airfoil** (7.7x against 5.2x on 48 ranks): the larger arithmetic cost per cell hides part of the remesh (34 % of the time loop against 43 % for MUSCL on 48 ranks). On the uniform meshes the schemes differ little (10.1x for MUSCL and 10.8x for `weno3` on 48 ranks).
+  as expected of passes over the whole array that are limited by the memory of the node. The hybrid runs (6 ranks of 8 threads, 4 of 12, 12 of 4) are 8 to 20 % faster than the best pure mode on the uniform meshes.
+* **The adaptive cases scale less, and stay ahead in time.** The speed-ups of 4.9 to 7.7 (airfoil) and 2.0 to 3.9 (octree sphere) are against a run that is already 2.3 to 19 times shorter than the uniform one (table above); the part that limits them is the remesh, measured below.
+* **MPI against OpenMP** is close on the uniform cases (ranks ahead on the 3-D mesh, 8.7x against 6.0x on 16 workers). On the adaptive meshes OpenMP is ahead up to 16 workers, and the remesh grows with the ranks:
+  on the octree sphere 16 ranks take 1.77 s with 1.19 s in the remesh, 48 ranks take 2.9 s with 2.3 s in it, and 16 threads take 1.17 s. Use MPI to go beyond one node; on one node prefer threads, or a few ranks of several threads.
+* **`weno5` scales better than MUSCL on the adaptive airfoil** (7.7x against 5.3x on 48 ranks): the larger arithmetic cost per cell hides part of the remesh (36 % of the time loop against 45 % for MUSCL on 48 ranks). On the uniform meshes the schemes differ little (10.1x for MUSCL and 10.8x for `weno3` on 48 ranks).
 * A mesh of a few thousand cells gains nothing from threads: loops under 4096 items run on one thread, so the fork/join of a longer loop would cost more than the work; MPI strips or one thread suit such cases.
 * The results are bitwise equal for every rank and thread count; only the time changes.
 
@@ -185,8 +185,8 @@ The table of every run, with the time split by section, is `results/validation/w
 * **Thread placement.** With an explicit `--threads N` of at most the physical cores the process may use, on a machine with SMT, the solver puts one thread on each physical core: two threads on the
   two siblings of one core compete for the same vector units (division, square root) while other cores idle. The cores come from the topology the system reports (Windows and Linux), so no processor is named.
   Nothing is placed with the default thread count (all logical CPUs), under MPI (the ranks of a node would overlap; leave that to `mpiexec`), when `OMP_PLACES`, `OMP_PROC_BIND`, `GOMP_CPU_AFFINITY` or `KMP_AFFINITY`
-  is set, or with `FENICE_NO_PIN=1`. The results do not depend on the placement. On a desktop with 8 physical cores, 8 threads on a viscous MUSCL run went 4-5 % faster in wall time (the flux and viscous passes about 10 %);
-  the effect on the workstation, whose Linux scheduler already spreads threads, has not been measured.
+  is set, or with `FENICE_NO_PIN=1`. The results do not depend on the placement. On the workstation, whose Linux scheduler already spreads threads, placed and unplaced runs take the same time within 3 % at 8, 16 and 24 threads
+  (`results/validation/ws_extra`); a system that puts two threads on one core gains more from it.
 
 **Where the time goes.** `FENICE_PROFILE=1` prints the total time step and residual sections on uniform runs, including the time updates, viscous padding and conversion, viscous sweep, IBM forcing, body force and sources.
 
@@ -195,7 +195,7 @@ The table of every run, with the time split by section, is `results/validation/w
 * Nested sections are inclusive, so the total and its children must not be summed together.
 * With the switch off, profile sections only take the cached flag check.
 * An AMR time step is also split into the stage copy, the face fluxes (primitive state and virtual cells, convective faces, viscous cell quantities, viscous faces), the flux registers, the gather into the cell residuals, the forcing and the halo exchanges (`amr: ...`), and `fetch_leaves` into its frontier, classification, exchange, serving and collection (`fetch: ...`).
-* On one node a single process on all threads is faster than MPI ranks: on a 3-D sphere with 73 k leaves, 200 steps took 4.6 s on 16 threads against 10 s on 8 ranks (the remesh is 7 % of the first and 28 % of the second). Use MPI to go beyond one node, not within it.
+* On one node a single process on all threads is faster than MPI ranks: on the octree sphere of the scaling table, 16 threads take 1.17 s against 2.16 s on 8 ranks (the remesh is 16 % of the first and 57 % of the second). Use MPI to go beyond one node, not within it.
 
 ## Adaptive meshes
 

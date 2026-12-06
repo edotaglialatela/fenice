@@ -58,16 +58,16 @@ The runs are cached by their tag in `results/validation/amr_octree_q8/` (a rerun
 
 | finest cells / D | base, levels | leaves at the end | run to | $C_d$ at $t = 30$ | time loop |
 |---:|---|---:|---:|---:|---:|
-| 20 | 5, 2 | 76 120 | 30 | 3.5124 | 870 s |
-| 40 | 10, 2 | 283 544 | 30 | 3.5456 | 10 980 s |
-| 80 | 10, 3 | 913 236 | 60 | 3.5598 | 28 761 s (66 085 steps) |
+| 20 | 5, 2 | 76 323 | 30 | 3.5109 | 146 s |
+| 40 | 10, 2 | 283 628 | 30 | 3.5399 | 1 109 s |
+| 80 | 10, 3 | 915 616 | 60 | 3.5488 | 29 499 s (66 084 steps) |
 
-The 80-cell run was continued to $t = 60$, where $C_d = 3.5517$; its peak memory is 1.9 GB.
+The 80-cell run was continued to $t = 60$, where $C_d = 3.5406$; its peak memory is 1.9 GB.
 
 <figure>
 <img src="{{root}}img/ibm_sphere_octree.png" style="width:100%">
 <figcaption>The octree runs (Re 20, <code>cases/validation/amr/octree_sphere.py</code>). Top: drag histories at 20, 40 and 80 cells per diameter (the 80-cell run to $t = 60$), and $C_d$ at $t = 30$ against the finest cell size.
-Bottom: speed on the mid-plane $z = L_z/2$ of the 80-cell run at $t = 60$ (the circle is the sphere), and a zoom around the body with the boundaries between the refinement levels of the leaves (913 236 leaves; the body and its band stay at the finest level).
+Bottom: speed on the mid-plane $z = L_z/2$ of the 80-cell run at $t = 60$ (the circle is the sphere), and a zoom around the body with the boundaries between the refinement levels of the leaves (915 616 leaves; the body and its band stay at the finest level).
 The wake is steady and symmetric; the blocks far from the sphere are the coarse leaves.</figcaption>
 </figure>
 
@@ -85,12 +85,12 @@ vorticity of the boundary layer and is steady, with no shedding at Re 20. Only t
 (<code>octree_sphere_3d.py --volume</code>; <code>--orbit 90</code> turns the camera as well).</figcaption>
 </figure>
 
-* Over the three meshes at $t = 30$ the observed order is 1.23, far from the formal 2, so $F_s = 3$: fine-grid GCI 0.9 %, extrapolated $C_d$ 3.570.
-* The finest run is **not settled at $t = 30$**: its drag falls by 0.0027 (0.08 %) every 10 time units, 3.5598 at $t = 30$, 3.5571 at 40, 3.5544 at 50 and 3.5517 at 60, with no sign of slowing,
-  so the 0.23 % between $t = 30$ and $t = 60$ is as large as the GCI above. The two coarser runs stop at $t = 30$ and may drift in the same way, so the
+* Over the three meshes at $t = 30$ the observed order is 1.71, not within 10 % of the formal 2, so $F_s = 3$: fine-grid GCI 0.33 %, extrapolated $C_d$ 3.553.
+* The finest run is **not settled at $t = 30$**: its drag falls by 0.0027 (0.08 %) every 10 time units, 3.5488 at $t = 30$, 3.5460 at 40, 3.5433 at 50 and 3.5406 at 60, with no sign of slowing,
+  so the 0.23 % between $t = 30$ and $t = 60$ is two thirds of the GCI above. The two coarser runs stop at $t = 30$ and may drift in the same way, so the
   extrapolated value is indicative; a longer run would be needed to say where the drag at 80 cells per diameter settles.
 
-On the adaptive octree (`cases/validation/amr/octree_q8.py`) the same sphere at an equal finest resolution of 20 cells per diameter gives $C_d$ within about 0.1 % of the uniform solver (Re 20 and 100), in 0.3-0.5 of the time (whole runs on 16 threads) and with 76 k leaves against 432 k cells; see [AMR]({{root}}modules/AMR.html).
+On the adaptive octree (`cases/validation/amr/octree_q8.py`) the same sphere at an equal finest resolution of 20 cells per diameter gives $C_d$ within about 0.1 % of the uniform solver (Re 20 and 100), in 0.23-0.33 of the time (whole runs) and with 76 k leaves against 432 k cells; see [AMR]({{root}}modules/AMR.html).
 
 ## Related
 

@@ -11,7 +11,7 @@ against the leaves and the resident memory.
 
 The figure plots the wall time against the threads for both: the adaptive curve lies below the uniform one at every thread
 count; the gap narrows slowly (the adaptive step parallelises less well than the uniform one) but stays large.
-The 3-D octree sphere of octree_q8.py (time loop 0.09-0.13 of the uniform solver, read from its summary.json) is drawn beside it.
+The 3-D octree sphere of octree_q8.py (whole run on 16 threads against the uniform solver, read from its timing.json) is drawn beside it.
 """
 import json
 
@@ -78,7 +78,8 @@ def main():
     names = ["airfoil 2-D\n(16 threads)", "sphere 3-D, Re 20\n(16 threads)"]
     sph = json.loads((fenice.RESULTS / "validation" / "amr_octree_q8" / "summary.json").read_text())["runs"]
     sph_leaves = sph["re20_oct_ghost_b5M2"]["leaves"]
-    sph_time = sph["re20_oct_ghost_b5M2"]["wall"] / sph["re20_uni_ghost_n20"]["wall"]
+    tim = json.loads((fenice.RESULTS / "validation" / "amr_octree_q8" / "timing.json").read_text())
+    sph_time = tim["re20_oct_ghost_b5M2"]["thread"]["16"] / tim["re20_uni_ghost_n20"]["thread"]["16"]   # 16 threads, as labelled
     leaf_share = [leaves / cells, sph_leaves / 432e3]
     time_share = [amr[16]["wall"] / uni[16]["wall"], sph_time]   # sphere: octree_q8.py, time loop octree / uniform
     x = np.arange(2)

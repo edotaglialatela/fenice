@@ -106,7 +106,7 @@ step costs one flux evaluation and one Riemann solve per face, where SSP-RK2 nee
   SIMD setting, and an AMR run at level 0 equals the uniform run. Fused and two-pass residuals agree bit for bit.
 * A wall modelled by an immersed boundary carries a small remaining offset of order $\Delta t$ (cylinder at Re 40: 0.08 % in the drag at CFL 0.25, 0.14 % at CFL 0.5, against SSP-RK2).
 
-On the desktop CPU it was tested on, a step took about 0.6-0.7 of the SSP-RK2 time on large 2-D meshes and 0.7-0.8 in 3-D (a 512x512 mesh: 0.66 on one thread, parity at 16 threads).
+On the workstation of the [performance guide]({{root}}guide/performance.html) (`hancock_cost`, ms per step, threads pinned) a step takes 0.64-0.67 of the SSP-RK2 time on one thread on 2-D meshes of $1024^2$ and $2048^2$ (0.62 at $512^2$) and 0.53-0.71 on 8 to 48 threads (0.59-0.81 at $512^2$). In 3-D ($96^3$, $128^3$) it is 0.67-0.69 on one thread and 0.79 on 8, about the same as SSP-RK2 on 16 to 24 threads, and slower on 48 (1.3-1.7 times), where the two-pass residual (`FENICE_NO_FUSED=1`) is the faster of the two.
 
 {{widget:timeScheme}}
 

@@ -37,8 +37,8 @@ parallelises less well, so the comparison that means anything is at **the same f
 
 | same finest mesh, 16 OpenMP threads | uniform cells | adaptive leaves | adaptive time loop / uniform |
 |---|---:|---:|---:|
-| 2-D airfoil, Re 1000, 2 levels | 4.1 M | 268 k (6.5 %) | 0.07 (**15× faster**) |
-| 3-D sphere, Re 20, 2 levels | 432 k | 76 k (18 %) | 0.27-0.30 (**3.4-3.7× faster**) |
+| 2-D airfoil, Re 1000, 2 levels | 4.1 M | 268 k (6.5 %) | 0.07 (**14× faster**) |
+| 3-D sphere, Re 20, 2 levels | 432 k | 76 k (18 %) | 0.29-0.33 (**3.0-3.5× faster**) |
 
 The same solution costs a fraction of the uniform time, on one thread and on 16, and the fraction shrinks as the levels deepen. The sections below
 describe the engine; the last one measures it.
@@ -87,13 +87,13 @@ Against WENO3-Z on the same adaptive mesh (`cases/validation/amr/weno5_amr.py`, 
 | isentropic vortex, one period, base 40 + 1 level | $L_2$ density error | 1.01e-2 | 8.12e-3 | 0.80 |
 | Sod, base 100 + 1 level | $L_1$ density error | 3.60e-3 | 3.15e-3 | 0.88 |
 | Shu-Osher, base 200 + 1 level | $L_1$ density error (reference: uniform WENO5-Z, 3200 cells) | 7.38e-2 | 2.99e-2 | 0.40 |
-| cavity Re 400, base 32 + 1 level | RMS of centreline $u$ / $v$ against the tabulated values | 4.23e-3 / 4.40e-3 | 3.65e-3 / 3.53e-3 | 0.86 / 0.80 |
-| cylinder Re 40, 20 finest cells per diameter | $C_d$ (uniform 400×200: 1.9047 / 1.9041) | 1.9424 | 1.8922 | 0.974 |
-| cost per step, 1 thread / 16 threads / 4 ranks | wall time | 40.4 / 9.3 / 15.6 ms | 50.8 / 10.3 / 17.8 ms | 1.26 / 1.11 / 1.14 |
+| cavity Re 400, base 32 + 1 level | RMS of centreline $u$ / $v$ against the tabulated values | 4.15e-3 / 4.28e-3 | 3.58e-3 / 3.43e-3 | 0.86 / 0.80 |
+| cylinder Re 40, 20 finest cells per diameter | $C_d$ (uniform 400×200: 1.9047 / 1.9041) | 1.9422 | 1.8918 | 0.974 |
+| cost per step, 1 thread / 16 threads / 4 ranks | wall time | 37.8 / 8.8 / 14.8 ms | 47.8 / 9.5 / 18.5 ms | 1.26 / 1.07 / 1.25 |
 
 The bands fixed before the runs are met (vortex: not above WENO3-Z; the tubes: within 5 % of WENO3-Z and no new over- or undershoot above $10^{-3}$ of the
 jump); the cavity, the cylinder and the cost are reported. The gain is largest where smooth structure is carried through the fine leaves (Shu-Osher) and
-small where the seam or a shock sets the error. On the vortex the adaptive error stays about 30 times that of the uniform WENO5-Z run on the finest grid:
+small where the seam or a shock sets the error. On the vortex the adaptive error stays about 32 times that of the uniform WENO5-Z run on the finest grid:
 the seam, not the reconstruction, limits a smooth solution (see the [manufactured solutions]({{root}}cases/manufactured-solution.html)).
 
 ## Faces and the residual
@@ -309,10 +309,10 @@ over uniform cells and time over uniform time for the 2-D airfoil and the 3-D oc
 | | 2-D airfoil, 2 levels | 3-D sphere, Re 20, 2 levels |
 |---|---:|---:|
 | uniform cells at the finest resolution | 4 147 200 | 432 000 |
-| adaptive leaves at the end | 268 299 (6.5 %) | 76 120 (18 %) |
-| time loop, adaptive / uniform, 1 thread | 5.0 s / 104.6 s: **21× faster** | 0.34-0.42 (steady state): **2.4-2.9× faster** |
-| time loop, adaptive / uniform, 16 threads | 0.9 s / 13.6 s: **15× faster** | 0.27-0.30 (steady state): **3.4-3.7× faster** |
-| difference of the result | loads of the fine mesh (see the [airfoil]({{root}}cases/airfoil.html) page) | $C_d$ within 0.02-0.13 % (Re 20 and 100, see the [sphere]({{root}}cases/sphere.html) page) |
+| adaptive leaves at the end | 268 287 (6.5 %) | 76 323 (18 %) |
+| time loop, adaptive / uniform, 1 thread | 4.8 s / 93.6 s: **19× faster** | 0.37-0.43 (steady state): **2.3-2.7× faster** |
+| time loop, adaptive / uniform, 16 threads | 0.85 s / 12.1 s: **14× faster** | 0.29-0.33 (steady state): **3.0-3.5× faster** |
+| difference of the result | loads of the fine mesh (see the [airfoil]({{root}}cases/airfoil.html) page) | $C_d$ within 0.01-0.12 % (Re 20 and 100, see the [sphere]({{root}}cases/sphere.html) page) |
 
 Two things make the adaptive solver win by more than the cell count would suggest at first sight, and one limits the gain:
 
@@ -320,32 +320,32 @@ Two things make the adaptive solver win by more than the cell count would sugges
   one coarse step of the adaptive run (200 against 50 here), the adaptive one subcycles only the fine levels, which hold a small part of the cells.
 * The 2-D airfoil needs 6.5 % of the cells, the 3-D sphere 17 %, at only two levels: a refined region of a given thickness is a smaller fraction of the
   domain the finer the target resolution is, so the saving grows with the number of levels.
-* The adaptive run has overhead that a uniform mesh does not (the face list, the virtual cells, the flux registers, the remesh), and its step scales less well on threads (below). With more cores the ratio therefore creeps up (0.048 on one thread, 0.067 on 16 for the airfoil), it does not reverse.
+* The adaptive run has overhead that a uniform mesh does not (the face list, the virtual cells, the flux registers, the remesh), and its step scales less well on threads (below). With more cores the ratio therefore creeps up (0.051 on one thread, 0.070 on 16 for the airfoil), it does not reverse.
 
-A coarse uniform mesh is of course cheaper than a fine adaptive one (the 192×96 airfoil mesh takes 2.9 s); but it does not resolve the flow, and what
-counts is the time to a given error: AMR reaches the loads of the 768×384 mesh in 13.6 s against 200.4 s (see the [airfoil]({{root}}cases/airfoil.html) page).
+A coarse uniform mesh is of course cheaper than a fine adaptive one (the 192×96 airfoil mesh takes 0.7 s); but it does not resolve the flow, and what
+counts is the time to a given error: AMR reaches the loads of the 768×384 mesh in 8.7 s against 16.3 s (see the [airfoil]({{root}}cases/airfoil.html) page).
 
 ### Scaling on one node
 
-The same airfoil run (720×360 base mesh, 2 levels, 50 steps, 268 299 leaves):
+The same airfoil run (720×360 base mesh, 2 levels, 50 steps, 268 287 leaves):
 
 | run | wall time | speed-up | of which remesh |
 |---|---:|---:|---:|
-| serial, 1 thread | 4.89 s | 1.0 | 0.84 s |
-| OpenMP, 2 / 4 / 8 / 16 threads | 2.74 / 1.81 / 1.28 / 0.87 s | 1.8 / 2.7 / 3.8 / 5.6 | 0.48 / 0.32 / 0.25 / 0.22 s |
-| uniform 2880×1440, 1 / 16 threads (200 steps) | 104.6 / 13.6 s | 1.0 / 7.7 | |
-| MPI, 2 / 4 / 8 / 16 ranks, each rank its share of the mesh | 3.84 / 2.43 / 1.53 / 0.95 s | 1.3 / 2.0 / 3.2 / 5.2 | 1.59 / 1.00 / 0.62 / 0.47 s |
+| serial, 1 thread | 4.69 s | 1.0 | 0.80 s |
+| OpenMP, 2 / 4 / 8 / 16 threads | 2.63 / 1.74 / 1.24 / 0.83 s | 1.8 / 2.7 / 3.8 / 5.7 | 0.46 / 0.31 / 0.24 / 0.21 s |
+| uniform 2880×1440, 1 / 16 threads (200 steps) | 93.6 / 12.1 s | 1.0 / 7.7 | |
+| MPI, 2 / 4 / 8 / 16 ranks, each rank its share of the mesh | 3.74 / 2.36 / 1.53 / 0.91 s | 1.3 / 2.0 / 3.1 / 5.1 | 1.56 / 0.98 / 0.66 / 0.46 s |
 
-Every final state is bit for bit the serial one (`amr_mpi.py`). Up to 16 workers OpenMP threads are ahead of MPI ranks at every count, and the two meet at 16 (5.6× and 5.2×);
+Every final state is bit for bit the serial one (`amr_mpi.py`). Up to 16 workers OpenMP threads are ahead of MPI ranks at every count, and the two meet at 16 (5.7× and 5.1×);
 the uniform solver gains 7.7× on 16 threads and its time stays 15 times higher.
 
 * The adaptive step parallelises less well than the uniform sweep because its levels are small (loops
 under 4096 items run on one thread), the remesh scales less than the stepping, and 50 steps are short (the remesh and the setup are a fixed part of them, which a long run
-amortises less than it looks: the remesh stays 17-25 % of the time loop on threads, and 41-49 % on ranks).
+amortises less than it looks: the remesh stays 17-25 % of the time loop on threads, and 42-50 % on ranks).
 * The remesh of a rank's share costs 0.5-1.6 s against 0.2-0.5 s on threads,
 while the stepping alone scales on ranks as well as on threads, so MPI is for runs that do not fit in the memory of one node, or that go beyond it.
-* The larger airfoil (1440×720 base mesh, 1.06 M leaves, 50 steps) takes 19.2 s serial, 3.5 s on 16 threads (5.5×) and 4.3 s on 16 ranks (4.5×), and its best time on MPI is 3.7 s on 48 ranks (5.2×);
-with WENO5-Z the same run takes 37.5 s serial and 4.9 s on 48 ranks (7.7×), and the remesh is a smaller share of it (34 % against 43 % for MUSCL on 48 ranks). The scaling over 1 to 48 workers of this and
+* The larger airfoil (1440×720 base mesh, 1.06 M leaves, 50 steps) takes 19.1 s serial, 3.4 s on 16 threads (5.7×) and 4.2 s on 16 ranks (4.6×), and its best time on MPI is 3.6 s on 48 ranks (5.3×);
+with WENO5-Z the same run takes 35.8 s serial and 4.7 s on 48 ranks (7.7×), and the remesh is a smaller share of it (36 % against 45 % for MUSCL on 48 ranks). The scaling over 1 to 48 workers of this and
 of the other adaptive and uniform cases is on the [Performance]({{root}}guide/performance.html#scaling-on-a-24-core-workstation) page.
 
 <figure style="margin:1em 0;">
@@ -360,15 +360,15 @@ The 3-D sphere (octree, 76 k leaves, Re 20, 200 steps from the steady state), ti
 
 | Workers | OpenMP threads (s) | MPI ranks (s) | Remesh share (ranks) | MB per rank at the end (peak) |
 |---|---|---|---|---|
-| 1 | 29.6 | | | |
-| 2 | | 19.2 | 8 % | |
-| 4 | 9.4 | 11.7 | 11 % | |
-| 8 | 7.1 | 7.5 | 16 % | 63 (77) |
-| 16 | 4.9 | | | 111 (142), one process of 16 threads |
-| 24 | 4.9 | 5.0 | 30 % | 59 (76) |
-| 48 | 4.8 | 5.1 | 38 % | 65 (76) |
+| 1 | 30.5 | | | |
+| 2 | | 18.8 | 8 % | |
+| 4 | 9.2 | 11.5 | 11 % | |
+| 8 | 6.8 | 7.6 | 17 % | 64 (78) |
+| 16 | 4.9 | | | 111 (144), one process of 16 threads |
+| 24 | 4.7 | 4.9 | 31 % | 60 (77) |
+| 48 | 4.7 | 5.0 | 42 % | 66 (77) |
 
-Threads reach 6.0× on 16 and gain nothing more on 24 and 48.
+Threads reach 6.3× on 16 and gain little more on 24 and 48.
 
 <figure style="margin:1em 0;">
 <img src="{{root}}img/amr_memory.png" style="width:100%">

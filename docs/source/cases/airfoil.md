@@ -85,18 +85,19 @@ rms load error with respect to the 768×384 run (circles $C_l$, squares $C_d$).<
 
 | run | cells | wall time | rms error of $C_d$ | rms error of $C_l$ |
 |---|---:|---:|---:|---:|
-| uniform 192×96 | 18 432 | 2.9 s | 0.043 | 0.29 |
-| uniform 384×192 | 73 728 | 23.3 s | 0.026 | 0.20 |
-| uniform 768×384 | 294 912 | 200.4 s | (reference) | (reference) |
-| AMR, 192×96 + 2 levels | 23 304 | 13.6 s | 0.010 | 0.048 |
+| uniform 192×96 | 18 432 | 0.7 s | 0.043 | 0.29 |
+| uniform 384×192 | 73 728 | 3.5 s | 0.026 | 0.20 |
+| uniform 768×384 | 294 912 | 16.3 s | (reference) | (reference) |
+| AMR, 192×96 + 2 levels | 23 304 | 8.7 s | 0.010 | 0.048 |
 
 The errors are rms differences of $C_d(t)$ and $C_l(t)$ from the 768×384 run over
 $1 \le t \le 6$ (this is the impulsive start of the flow, not a statistically steady state).
 The comparison that matters is the time to a given error. AMR reaches the loads of the fine mesh (8 % of its cells)
-in 13.6 s against 200.4 s, about 15× faster, and it is four times more accurate than the uniform 384×192 run at a lower cost
-(13.6 s against 23.3 s, lift error 0.048 against 0.20). The cheap uniform 192×96 run takes 2.9 s, but its lift error
+in 8.7 s against 16.3 s, and its lift error is four times smaller than that of the uniform 384×192 run, which takes 3.5 s
+(lift error 0.048 against 0.20). The cheap uniform 192×96 run takes 0.7 s, but its lift error
 is about 6× larger: "AMR is slower than the coarse mesh" compares two runs of different accuracy. The wall times
-are one run each on the workstation.
+are one run each on the workstation with the solver's default thread count; for the same finest mesh on 1 to 16 threads see the
+[AMR]({{root}}modules/AMR.html#against-the-uniform-solver-on-the-same-finest-mesh) page.
 
 Caveats. The window is an impulsive start, not a statistically steady flow, so these figures are not a converged
 work-precision study. With more cores the advantage shrinks slightly because AMR parallelises worse than the uniform
