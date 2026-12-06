@@ -81,7 +81,7 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
   Change a scalar kernel and its vector twin together. A kernel uses only the operations of `SimdOps.hpp` (no intrinsics); a new operation goes into every backend. Keep CPU-independent code out of that file. Keep a new vector kernel only if it is faster with MSVC too.
 - **IBM**: the ghost-cell wall is the only wall (`ibm_method`, `amr_refine_ibm` are retired keys). `apply_forcing` (ghost fill) inside every residual (all RK stages);
   `apply_solid_reset` once per complete step only. With AMR the body band is always at the finest level and a run stops if the wall is not ready.
-  `cases/validation/features/ibm_ghost.py --check` must keep passing (serial vs 2-7 ranks, uniform and AMR).
+  `cases/validation/features/ibm_ghost.py --check` must keep passing (serial vs 2-7 ranks, uniform and AMR; CI runs 2-4 ranks on every push, `benchmarks.yml` 2-7 weekly).
 - **Body driven by the flow** (`ibm_mass > 0` for its translation, `ibm_inertia > 0` for its rotation; uniform mesh, serial or MPI): the loads that advance it (forces and the moments about the pivot of the current pose; a centre of mass off the pivot, `ibm_cm_x` / `ibm_cm_y`, only changes the local law `coupled_accelerations`) are those of the first stage of each step, summed over the solid cells in ascending
   global cell order (`ibm_load_terms` / `sum_load_terms`, global coordinates), never per-rank partial sums; every rank advances its own copy of `body_` from the same bits. With AMR the same moments ride in the sorted (level, ci, cj, ck) sum of `capture_loads`.
   A cell the body leaves is filled from leaves the owning rank must hold (`CellFluxEngine::fresh_reads`, kept in `CellParallel::build`). `dynamic_*` cases of `ibm_ghost.py --check` guard it.
@@ -109,7 +109,7 @@ Numerics for the analysis tools (spectra, modal decomposition, sensitivity, load
 - Unit tests: `TEST(name)` / `CHECK` / `CHECK_NEAR`; temporary files under `tmp_dir()`. Add a case to `CASES` in `regression.py` only together with a validated reference
   (`--create-missing` adds references without touching existing ones).
 - For a change that must not move the bits, dump final states (`dump_state`) before and after and compare hashes (also with `FENICE_NO_SIMD=1` and `FENICE_FULL_REBUILD=1`).
-- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check`, `ibm_ghost.py --check`, MMS quick study.
+- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check --ranks 4`, `ibm_ghost.py --check --ranks 4`, MMS quick study; the 5-7 rank runs of both are in `benchmarks.yml` (weekly). Keep every job under its 45-minute limit.
   Warnings are errors there (`-DFV_WERROR=ON`, `build.ps1 -Werror`); a Linux job runs the unit tests under the address and undefined-behaviour checks (`cmake --preset sanitize`).
 - Documentation: public C++ declarations carry a `//` comment directly above them (that is the API reference). Images live in `docs/img/`, prefixed by case.
   Validation figures come from `cases/validation/<group>/<study>.py --docs`. Never commit generated HTML.

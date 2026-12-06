@@ -1,6 +1,6 @@
 """Ghost-cell (sharp-interface) IBM wall: MPI against serial, bit for bit.
 
-    python cases/validation/features/ibm_ghost.py --check     # serial against 2 to 7 MPI ranks, thirteen cases
+    python cases/validation/features/ibm_ghost.py --check [--ranks N]   # serial against 2 to N MPI ranks (default 7; CI on every push: 4)
     python cases/validation/features/ibm_ghost.py --negative-control   # a resume from a changed body pose must differ (the resume check can fail)
     python cases/validation/features/ibm_ghost.py --loads     # cylinder Re = 40: monitor loads against a control volume (hours)
 
@@ -609,7 +609,8 @@ def loads_study(args):
 
 def main():
     ap = study.parser(__doc__.splitlines()[0])
-    ap.add_argument("--check", action="store_true", help="MPI (2..7 ranks) against serial, bit for bit")
+    ap.add_argument("--check", action="store_true", help="MPI (2..N ranks) against serial, bit for bit")
+    ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7; strips cut along x need 5)")
     ap.add_argument("--only", help="with --check: only the cases whose name starts with this")
     ap.add_argument("--negative-control", action="store_true", help="a resume without the body pose in the checkpoint must differ from the whole run")
     ap.add_argument("--loads", action="store_true", help="cylinder Re = 40: monitor loads against a control volume")
@@ -618,7 +619,7 @@ def main():
         raise SystemExit(0 if resume_negative_control() else 1)
     if not (args.check or args.loads):
         ap.error("choose --check, --loads or --negative-control")
-    raise SystemExit(check(7, args.only) if args.check else loads_study(args))
+    raise SystemExit(check(args.ranks, args.only) if args.check else loads_study(args))
 
 
 if __name__ == "__main__":
