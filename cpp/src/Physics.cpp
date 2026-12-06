@@ -974,6 +974,15 @@ void ImmersedBoundary::rebuild_with_mask(const Mesh& m, const std::vector<char>&
     build_ghosts(m, slip_, curvature_, nullptr);
 }
 
+void ImmersedBoundary::rebuild_with_solid_cells(const Mesh& m, const std::vector<int>& clear, const std::vector<int>& solid) {
+    if (!ghost_on_ || sparse_ || mask_.size() != static_cast<size_t>(m.num_cells()))
+        throw std::logic_error("ImmersedBoundary::rebuild_with_solid_cells: a dense ghost-cell wall of the same mesh");
+    for (const int c : clear) mask_[static_cast<size_t>(c)] = 0;
+    for (const int c : solid) mask_[static_cast<size_t>(c)] = 1;
+    // the dense table visits the cells in ascending order and only solid cells become ghost cells: the same table from the solid cells alone
+    build_ghosts(m, slip_, curvature_, &solid);
+}
+
 Polygon2D ImmersedBoundary::boundary_polygon() const {
     if (shape_ == Shape::Circle) return circle_polygon(cx_, cy_, r_);
     if (shape_ == Shape::Polygon) return poly_;
@@ -1186,7 +1195,7 @@ void ImmersedBoundary::enable_motion(double px, double py) {
     for (const auto& q : ref_poly_.pts) reach_ = std::max(reach_, std::hypot(q[0] - px, q[1] - py));
 }
 
-void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose) {
+void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose, bool mask) {
     if (shape_ == Shape::Polygon) {
         const double ca = std::cos(pose.angle), sa = std::sin(pose.angle);
         poly_.pts.resize(ref_poly_.pts.size());
@@ -1204,6 +1213,7 @@ void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose) {
         px1_ = x1;
         py0_ = y0;
         py1_ = y1;
+        if (!mask) return;
         std::fill(mask_.begin(), mask_.end(), 0);
         for (int j = 0; j < ny_; ++j)
             for (int i = 0; i < nx_; ++i) {
@@ -1214,18 +1224,19 @@ void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose) {
         cx_ = ref_cx_ + pose.x;
         cy_ = ref_cy_ + pose.y;
         cz_ = ref_cz_ + pose.z;
+        if (!mask) return;
         for (int k = 0; k < nz_; ++k)
             for (int j = 0; j < ny_; ++j)
                 for (int i = 0; i < nx_; ++i) mask_[m.cell(i, j, k)] = solid_at(m.xc(i), m.yc(j), m.zc(k));
     }
 }
 
-void ImmersedBoundary::set_pose(const Mesh& m, const BodyPose& pose) {
+void ImmersedBoundary::set_pose(const Mesh& m, const BodyPose& pose, bool mask) {
     if (!moving_) throw std::logic_error("ImmersedBoundary::set_pose: enable_motion first");
     mesh_ = m;
     pose_ = pose;
     built_ = pose;
-    place_geometry(m, pose);
+    place_geometry(m, pose, mask);
 }
 
 void ImmersedBoundary::restore_geometry(const Mesh& m, const BodyPose& built) {

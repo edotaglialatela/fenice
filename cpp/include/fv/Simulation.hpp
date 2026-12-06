@@ -179,11 +179,26 @@ public:
     void load_boundary_functions();
     void update_boundary_values(double stage_time, BoundaryManager& manager) const;
     std::unique_ptr<ImmersedBoundary> ibm;                      // optional obstacle
-    // ibm_wall = "cut" in 2-D: the cut-cell geometry of the body on the whole mesh (null for the ghost-cell wall), the wall's operations
-    // (CutWall2, on the whole mesh as its window), and the force and moment of the wall on the body from the last residual.
+    // ibm_wall = "cut" in 2-D: the cut-cell geometry of the body (null for the ghost-cell wall) and the wall's operations (CutWall2), both on
+    // a window of the mesh round the body (cut_window: every cell the wall reads, numbered in the window; the cells outside it are whole fluid
+    // cells), and the force and moment of the wall on the body from the last residual.
     std::shared_ptr<const CutGeometry> cut_;
     std::unique_ptr<CutWall2> cut_wall_;
     std::array<double, 3> cut_loads_{};
+    // The window's cells and faces against the mesh's: a window cell / face -> its mesh cell / face, a mesh cell -> its window cell (-1 outside
+    // the window), the fluid fraction of a mesh cell (1 outside the window). The map keeps the order (both are numbered row by row).
+    int cut_mcell(int w) const;
+    int cut_mface(int w) const;
+    int cut_wcell(int c) const;
+    double cut_alpha(int c) const;
+    // A window cell / face -> its index in this strip (MPI) or in the mesh (serial), -1 for another strip's.
+    int cut_wlcell(int w) const { return cut_lcell(cut_mcell(w)); }
+    int cut_wlface(int w) const { return cut_lface(cut_mface(w)); }
+    // A fresh start on the whole mesh's states U: a linked sliver's control volume one state (CutWall2::link_states on the window).
+    void cut_link_states(Field& U) const;
+    // The zone's cells and the link groups' cells as mesh cells (ascending), for the MPI fetch plans.
+    std::vector<int> cut_zone_mesh_cells() const;
+    std::vector<std::vector<int>> cut_groups_mesh_cells() const;
     void cut_link_residuals(Field& R) const;   // a sliver and its master move as one control volume (MPI: the members' residuals fetched)
     // MPI strips (run_mpi): every rank computes the band fits, the wall pressures and shear, the redistribution and the links of the whole
     // wall from the zone's states (the serial operations in the serial order) and writes only the cells and faces of its own strip.
@@ -254,7 +269,7 @@ public:
     std::vector<char> cut_fo_;
     std::function<const std::vector<char>*()> fb_solid_;   // positivity_fallback: the solid cells of the field it checks (MPI: the strip's)
     Field cut_fo_local_, cut_fo_zone_;
-    void cut_zone_values(const Field& U, Field& out);   // the zone's values of any cell field U into `out` (window cells), as cut_load_zone
+    void cut_zone_values(const Field& U, Field& out);   // the zone's values of any cell field U into `out` (indexed by window cells), as cut_load_zone
     Field cut_hsrc_;   // MUSCL-Hancock: the zone's source terms (window cells), for the band's predictor
     // 2-D: the fused residual with the wall's face states (FaceOverride): per face of the (strip) mesh its bits, and the faces set in them
     std::vector<unsigned char> cut_ovr_;
@@ -268,7 +283,10 @@ public:
     // move (a circle spinning about its centre) only changes the wall velocity. Throws if the body travelled more than half a cell since the
     // last geometry. U is indexed by global cells: the whole state (serial), or with io a view of the whole mesh into which io loads the
     // cells the move reads (collective, the same list on every rank) and from which it stores this rank's cells among them.
+    // The window of a moving body (cut_move_window) is kept while the body's own window lies in it, else taken at the new pose; the mask and
+    // the ghost table change only at the solid cells of the two poses (cut_solid_: the mesh cells the wall made solid, ascending).
     void cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io = nullptr);
+    std::vector<int> cut_solid_;
     CutWall2::Options cut_options() const;   // the wall's options at the body's current pose
     // A moving cut-cell wall: the wall power of every residual of the current step, and the work of the wall on the fluid since the run
     // started (each step: dt times the stage residuals' powers with the time scheme's stage weights), printed at the end of the run.

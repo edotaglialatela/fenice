@@ -48,15 +48,14 @@ std::array<double, 3> Simulation::volume_averages(const Field& Up, long long n_g
         const std::array<double, 3> s3 = cut3_inventory(Up, static_cast<long long>(Up.size()) == mesh.num_cells() ? nullptr : cut_monitor_strip_);
         for (int q = 0; q < 3; ++q) sums[q] = s3[static_cast<size_t>(q)];
     }
-    // the cut-cell wall: the fluid fractions of the whole mesh, or of an MPI strip
-    const std::vector<double>* alpha = !cut_ ? nullptr
-                                     : Up.size() == cut_->alpha.size() ? &cut_->alpha
-                                     : Up.size() == cut_local_alpha_.size() ? &cut_local_alpha_ : nullptr;
+    // the cut-cell wall: the fluid fractions of the whole mesh (from the wall's window, 1 outside it), or of an MPI strip
+    const bool whole = static_cast<long long>(Up.size()) == mesh.num_cells();
+    const bool weighted = cut_ && (whole || Up.size() == cut_local_alpha_.size());
     if (cut3_) {
-    } else if (alpha) {
+    } else if (weighted) {
         // the cut-cell wall: the inventory it conserves, each cell weighted by its fluid fraction (the body's cells count zero)
         for (size_t k = 0; k < Up.size(); ++k) {
-            const double a = (*alpha)[k];
+            const double a = whole ? cut_alpha(static_cast<int>(k)) : cut_local_alpha_[k];
             if (a == 0.0) continue;
             const State& c = Up[k];
             sums[0] += a * c[0];
@@ -507,7 +506,7 @@ void Simulation::solve() {
                 for (size_t s = 0; s < wgt.size(); ++s)
                     for (int q = 0; q < kNVar; ++q) a[q] += wgt[s] * cut_convs_[s][k][q];
                 for (int q = 0; q < kNVar; ++q) a[q] *= r.dt;
-                cut_added_.push_back({cc[k], a});
+                cut_added_.push_back({cut_ ? cut_mcell(cc[k]) : cc[k], a});   // (mesh cells)
             }
             cut_step_dt_ = r.dt;
         }
@@ -1322,7 +1321,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         scheme->set_lagged_speed(lagged);
     }
 
-    if (root && cut_ && start == 0) cut_wall_->link_states(U_global);
+    if (root && cut_ && start == 0) cut_link_states(U_global);
     if (root && cut3_ && start == 0) cut3_link_states(U_global);   // a linked sliver starts from its control volume's average (as serially)
     Field U_local = decomp.scatter(U_global);
     // Ghost-cell wall: the ghost table of the whole mesh (same on every rank); each rank fills its own ghost cells and fetches
@@ -1364,7 +1363,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     };
     if (ghost) list_forced();
     if (ghost && start == 0) fill_ghosts(Field(U_local), U_local, false);
-    // The cut-cell wall: every rank holds its tables of the whole mesh (setup) and runs its operations on the whole wall from the zone's
+    // The cut-cell wall: every rank holds its tables (setup; 2-D: of the window round the body) and runs its operations on the whole wall from the zone's
     // states, in the serial order, writing only its own cells and faces. Two fetches: the zone's states (each residual and each stage) and
     // the residuals of the link groups' members other strips own (each residual). They return their cells in ascending global order.
     CutStrip cut_strip;
@@ -1388,9 +1387,10 @@ void Simulation::run_mpi(MPI_Comm comm) {
     };
     // the fetch plans of the wall's zone and link groups, and the strip's fluid fractions (collective; again after a moving body's wall moved)
     const auto plan_cut_fetch = [&] {
-        cut_zone_fetch = decomp.plan_fetch(cut3_ ? cut3_zone() : cut_wall_->zone());
+        // (mesh cells: the 2-D wall's window cells mapped, in the same ascending order)
+        cut_zone_fetch = decomp.plan_fetch(cut3_ ? cut3_zone() : cut_zone_mesh_cells());
         std::vector<int> members;   // the groups this strip holds a member of
-        for (const std::vector<int>& grp : cut3_ ? cut3_groups() : cut_wall_->link_groups())
+        for (const std::vector<int>& grp : cut3_ ? cut3_groups() : cut_groups_mesh_cells())
             if (std::any_of(grp.begin(), grp.end(), [&](int c) { return local_of(c) >= 0; })) members.insert(members.end(), grp.begin(), grp.end());
         cut_link_fetch = decomp.plan_fetch(members);
         ascending(cut_zone_fetch.want, cut_zone_order, cut_strip.zone_remote);
@@ -1403,7 +1403,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         if (cut_) cut_local_alpha_.assign(static_cast<size_t>(lm.num_cells()), 0.0);
         for (int j = 0; j < (cut_ ? lm.ny : 0); ++j)
             for (int i = 0; i < lm.nx; ++i)
-                cut_local_alpha_[static_cast<size_t>(lm.cell(i, j))] = cut_->alpha[static_cast<size_t>(mesh.cell(decomp.i_start + i, decomp.j_start + j))];
+                cut_local_alpha_[static_cast<size_t>(lm.cell(i, j))] = cut_alpha(mesh.cell(decomp.i_start + i, decomp.j_start + j));
     };
     struct ShareOff {   // the 3-D wall's share gathers over this run's decomposition: the whole wall again when the run ends
         std::function<void()> off;
@@ -1685,7 +1685,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
                 for (size_t s = 0; s < wgt.size(); ++s)
                     for (int q = 0; q < kNVar; ++q) a[q] += wgt[s] * cut_convs_[s][k][q];
                 for (int q = 0; q < kNVar; ++q) a[q] *= sr.dt;
-                cut_added_.push_back({cc[k], a});
+                cut_added_.push_back({cut_ ? cut_mcell(cc[k]) : cc[k], a});   // (mesh cells)
             }
             cut_step_dt_ = sr.dt;
         }

@@ -44,17 +44,8 @@ CutWall2::Options CellFluxEngine::cut_wall_options() const {
 }
 
 Mesh CellFluxEngine::cut_move_window(const CellMesh& m, const Polygon2D& poly, int& i0, int& j0) const {
-    const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M);
-    const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, NX, NY, m.x0, m.y0);
-    int a0 = 0, b0 = 0;
-    Mesh w = cut_window(fine, poly, a0, b0);
-    // kCutMoveSlack cells more on every side (inside the mesh): the wall's geometry does not depend on its window, so the window is taken
-    // again only when the body has moved on that far
-    i0 = std::max(0, a0 - kCutMoveSlack);
-    j0 = std::max(0, b0 - kCutMoveSlack);
-    w.nx = std::min(NX - 1, a0 + w.nx - 1 + kCutMoveSlack) - i0 + 1;
-    w.ny = std::min(NY - 1, b0 + w.ny - 1 + kCutMoveSlack) - j0 + 1;
-    return w;
+    const int M = m.max_level;
+    return ::fv::cut_move_window(generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(M), m.ny_at(M), m.x0, m.y0), poly, i0, j0);
 }
 
 void CellFluxEngine::cut_classify(const CellMesh& m) {

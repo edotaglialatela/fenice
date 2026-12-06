@@ -240,7 +240,7 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
                                                        {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
         const Mesh& m = s.mesh;
-        const CutGeometry& g = *s.cut_;
+        const CutGeometry g = build_cut_geometry(m, s.ibm->boundary_polygon());   // (on the whole mesh: the wall's window's numbers)
         const auto& P = s.ibm->boundary_polygon().pts;
         const double ax = P[0][0], ay = P[0][1], ex = P[1][0] - ax, ey = P[1][1] - ay, len = std::hypot(ex, ey);
         tx = ex / len;
@@ -310,8 +310,11 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
                                                    {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
             false);
     const Mesh& m = s.mesh;
-    const CutGeometry& g = *s.cut_;
-    CHECK(s.cut_wall_->num_small() > 0);
+    // the wall on the whole mesh (the solver's runs on a window round the body: its post stage below)
+    const auto gsh = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon()));
+    const CutGeometry& g = *gsh;
+    CutWall2 wall(m, gsh, *s.ibm, s.fluid, s.riemann, s.cut_options());
+    CHECK(wall.num_small() > 0);
     const auto inventory = [&](const Field& U) {
         State t{};
         for (int c = 0; c < m.num_cells(); ++c)
@@ -327,14 +330,14 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
         for (int q = 0; q < 4; ++q) U[c][q] *= jit(rng);
     }
     const State before = inventory(U);
-    s.cut_wall_->redistribute(U);
+    wall.redistribute(U);
     const State after = inventory(U);
     double worst = 0.0;
     for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(after[q] - before[q]) / (std::abs(before[q]) + 1.0));
     // a uniform state
     Field V(static_cast<size_t>(m.num_cells()), s.fluid.prim_to_cons({1.3, 0.4, -0.2, 90.0, 0.0}));
     const Field V0 = V;
-    s.cut_wall_->redistribute(V);
+    wall.redistribute(V);
     double worst_u = 0.0;
     for (int c = 0; c < m.num_cells(); ++c)
         for (int q = 0; q < kNVar; ++q) worst_u = std::max(worst_u, std::abs(V[c][q] - V0[c][q]) / (std::abs(V0[c][q]) + 1.0));
@@ -346,33 +349,33 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
         for (int q = 0; q < kNVar; ++q) L[c][q] = 1.0 + 0.3 * x - 0.2 * y + q;
     }
     const Field L0 = L;
-    s.cut_wall_->redistribute(L);
+    wall.redistribute(L);
     int exact = 0, members = 0;
-    for (const int c : s.cut_wall_->touched()) {
+    for (const int c : wall.touched()) {
         ++members;
         double d = 0.0;
         for (int q = 0; q < kNVar; ++q) d = std::max(d, std::abs(L[c][q] - L0[c][q]));
         if (d < 1e-13) ++exact;
     }
     std::printf("    %zu small cells: inventory change %.2e, uniform state change %.2e, linear state exact at %d of %d members\n",
-                s.cut_wall_->num_small(), worst, worst_u, exact, members);
+                wall.num_small(), worst, worst_u, exact, members);
     CHECK(worst < 1e-14);
     CHECK(worst_u < 1e-15);
     CHECK(exact == members);
     // the slivers linked to their masters (this mesh has them at the poles, where the wall runs along grid lines): after a stage's
     // redistribution each sliver holds its master's state, and the inventory is kept (the master counts with its slivers' volume)
     int linked = 0;
-    linked = static_cast<int>(s.cut_wall_->num_linked());
+    linked = static_cast<int>(wall.num_linked());
     Field W = U;
-    s.cut_wall_->link_states(W);
+    wall.link_states(W);
     const State w0 = inventory(W);
     s.scheme->post_stage(W);
     const State w1 = inventory(W);
     double worst_l = 0.0, worst_s = 0.0;
     for (int q = 0; q < kNVar; ++q) worst_l = std::max(worst_l, std::abs(w1[q] - w0[q]) / (std::abs(w0[q]) + 1.0));
     for (int c = 0; c < m.num_cells(); ++c)
-        if (s.cut_wall_->link_of(c) >= 0)
-            for (int q = 0; q < kNVar; ++q) worst_s = std::max(worst_s, std::abs(W[c][q] - W[s.cut_wall_->link_of(c)][q]));
+        if (wall.link_of(c) >= 0)
+            for (int q = 0; q < kNVar; ++q) worst_s = std::max(worst_s, std::abs(W[c][q] - W[wall.link_of(c)][q]));
     std::printf("    %d linked slivers: inventory change after a stage's redistribution %.2e, sliver vs master %.1e\n", linked, worst_l, worst_s);
     CHECK(linked > 0);
     CHECK(worst_l < 1e-14);
@@ -382,18 +385,21 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
 TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     // The wall on a window of the mesh round the body (the adaptive mesh's finest level uses one) against the wall on the whole mesh: the
     // same cut cells, fractions, walls, centroids and merge roots bit for bit (the window's positions are the mesh's), the same band, small
-    // cells and slivers, and the same redistributed states (cylinder; airfoil with its trailing-edge slivers)
+    // cells and slivers, and the same redistributed states (cylinder; airfoil with its trailing-edge slivers). The uniform solver's static
+    // wall is on that window.
     for (const char* name : {"IBM Flow over Cylinder", "IBM Airfoil"}) {
         const bool airfoil = std::string(name) == "IBM Airfoil";
         Simulation s;
         s.setup(params_for(name, {{"ibm_wall", "cut"}, {"nx", airfoil ? "192" : "160"}, {"ny", airfoil ? "96" : "80"}, {"use_mpi", "false"}}),
                 false);
         const Mesh& m = s.mesh;
-        const CutGeometry& g = *s.cut_;
         const Polygon2D poly = s.ibm->boundary_polygon();
+        const auto gh = std::make_shared<const CutGeometry>(build_cut_geometry(m, poly));   // the whole mesh
+        const CutGeometry& g = *gh;
         int i0 = 0, j0 = 0;
         const Mesh w = cut_window(m, poly, i0, j0);
         CHECK(w.nx < m.nx && w.ny < m.ny);
+        CHECK(s.cut_->i0 == i0 && s.cut_->j0 == j0 && s.cut_wall_->mesh().nx == w.nx && s.cut_wall_->mesh().ny == w.ny);
         const auto gw = std::make_shared<const CutGeometry>(build_cut_geometry(w, poly, i0, j0));
         const auto global = [&](int c) { return m.cell(i0 + c % w.nx, j0 + c / w.nx); };
         bool same_cells = gw->cut.size() == g.cut.size();
@@ -409,7 +415,7 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
         opt.viscous = s.p.use_viscous;
         opt.shock_blend = s.p.shock_blend;
         CutWall2 ww(w, gw, *s.ibm, s.fluid, s.riemann, opt);
-        const CutWall2& wh = *s.cut_wall_;
+        CutWall2 wh(m, gh, *s.ibm, s.fluid, s.riemann, opt);
         const bool same_counts = ww.num_cut() == wh.num_cut() && ww.num_band() == wh.num_band() && ww.num_small() == wh.num_small() &&
                                  ww.num_linked() == wh.num_linked() && ww.num_fallback() == wh.num_fallback();
         // a jittered state redistributed on both
@@ -421,7 +427,7 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
             for (int q = 0; q < 4; ++q) U[c][q] *= jit(rng);
         }
         for (int c = 0; c < w.num_cells(); ++c) Uw[c] = U[global(c)];
-        s.cut_wall_->redistribute(U);
+        wh.redistribute(U);
         ww.redistribute(Uw);
         double worst_u = 0.0;
         for (int c = 0; c < w.num_cells(); ++c)
@@ -630,7 +636,7 @@ TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
         double big = 0.0, diff = 0.0;
         for (int l = 0; l < cm.num_leaves(); ++l) {
             const int c = m.cell(cm.ci[l], cm.cj[l]);
-            if (u.cut_->alpha[c] == 0.0) continue;   // the body's cells (reset, no balance)
+            if (u.cut_alpha(c) == 0.0) continue;   // the body's cells (reset, no balance)
             for (int q = 0; q < 4; ++q) {
                 big = std::max(big, std::abs(Ru[c][q]));
                 diff = std::max(diff, std::abs(Ru[c][q] - Ra[l][q]));
@@ -704,7 +710,7 @@ TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
             for (size_t k = 0; k < u.cut_->cut.size(); ++k) {
                 State t{};
                 for (int q = 0; q < kNVar; ++q) t[q] = (1.0 * u.cut_convs_[0][k][q]) * dt;
-                u.cut_added_.push_back({u.cut_->cut[k], t});
+                u.cut_added_.push_back({u.cut_mcell(u.cut_->cut[k]), t});
             }
             u.cut_step_dt_ = dt;
             u.cut_move(pose, &U);
@@ -713,8 +719,8 @@ TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
             double worst = 0.0;
             for (int l = 0; l < cm.num_leaves(); ++l) {
                 const int c = m.cell(cm.ci[l], cm.cj[l]);
-                same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == u.cut_->alpha[c];
-                if (u.cut_->alpha[c] == 0.0) continue;
+                same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == u.cut_alpha(c);
+                if (u.cut_alpha(c) == 0.0) continue;
                 for (int q = 0; q < 4; ++q) worst = std::max(worst, std::abs(U[c][q] - cm.U[l][q]) / (std::abs(U[c][q]) + 1.0));
             }
             const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.ibm->ghost_cell_list();
@@ -1049,6 +1055,58 @@ TEST(cellcut_closed_box_residual_conserves_mass_and_energy) {
     }
 }
 
+TEST(cutcell_moving_wall_window_and_mask_follow_the_body) {
+    // A moving body's wall on the uniform mesh lives on a window with slack round the body (cut_move_window), taken again when the body's own
+    // window leaves it; the mask and the ghost table change only at the solid cells of the two poses. Over moves that cross several windows the
+    // window holds the body's, its fluid fractions are the whole mesh's geometry's, and the mask and the ghost table equal those built again on
+    // the whole mesh (rebuild_with_mask) bit for bit. Cylinder and turning airfoil.
+    for (const bool airfoil : {false, true}) {
+        Simulation s;
+        s.setup(moving_cut_params(airfoil, false, "wall", airfoil ? "192" : "160", airfoil ? "96" : "80"), false);
+        const Mesh& m = s.mesh;
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+        ImmersedBoundary::BodyPose pose = s.ibm->built_pose();
+        int windows = 1, prev_i0 = s.cut_->i0, prev_j0 = s.cut_->j0;
+        bool holds = true, same_alpha = true, same_mask = true, same_ghosts = true;
+        for (int step = 0; step < 14; ++step) {
+            pose.x += 0.45 * m.dx;
+            pose.y -= 0.2 * m.dy;
+            if (airfoil) pose.angle += 0.03 * std::min(m.dx, m.dy) / s.ibm->rotation_reach();
+            s.cut_move(pose, &U);
+            if (s.cut_->i0 != prev_i0 || s.cut_->j0 != prev_j0) {
+                ++windows;
+                prev_i0 = s.cut_->i0;
+                prev_j0 = s.cut_->j0;
+            }
+            const Polygon2D poly = s.ibm->boundary_polygon();
+            int a0 = 0, b0 = 0;
+            const Mesh need = cut_window(m, poly, a0, b0);
+            const Mesh& w = s.cut_wall_->mesh();
+            holds = holds && a0 >= s.cut_->i0 && b0 >= s.cut_->j0 && a0 + need.nx <= s.cut_->i0 + w.nx && b0 + need.ny <= s.cut_->j0 + w.ny;
+            const CutGeometry whole = build_cut_geometry(m, poly);
+            std::vector<char> mask(static_cast<size_t>(m.num_cells()), 0);
+            for (int c = 0; c < m.num_cells(); ++c) {
+                mask[c] = whole.alpha[c] == 0.0 ? 1 : 0;
+                same_alpha = same_alpha && whole.alpha[c] == s.cut_alpha(c);
+            }
+            same_mask = same_mask && mask == s.ibm->mask();
+            ImmersedBoundary ref = *s.ibm;
+            ref.rebuild_with_mask(m, mask);
+            same_ghosts = same_ghosts && ref.ghost_cell_list() == s.ibm->ghost_cell_list() && ref.ghost_ratios() == s.ibm->ghost_ratios() &&
+                          ref.ghost_reads() == s.ibm->ghost_reads() && ref.ghost_fallback_count() == s.ibm->ghost_fallback_count();
+        }
+        std::printf("    %s: %d windows over 14 moves, window holds the body %s, fluid fractions %s, mask %s, ghost table %s\n",
+                    airfoil ? "airfoil" : "cylinder", windows, holds ? "yes" : "NO", same_alpha ? "same" : "DIFFERENT", same_mask ? "same" : "DIFFERENT",
+                    same_ghosts ? "same" : "DIFFERENT");
+        CHECK(windows >= 2);
+        CHECK(holds);
+        CHECK(same_alpha);
+        CHECK(same_mask);
+        CHECK(same_ghosts);
+    }
+}
+
 TEST(cutcell_viscous_wall_conserves_mass_and_energy) {
     // ibm_wall = cut, use_viscous, in a closed no-slip box: whatever the state, the residuals of mass and energy weighted by the fluid
     // volumes sum to zero (each face flux enters two cells with opposite signs; the static adiabatic wall carries neither), also where
@@ -1065,7 +1123,7 @@ TEST(cutcell_viscous_wall_conserves_mass_and_energy) {
         s.residual(U, R);
         double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
         for (int c = 0; c < m.num_cells(); ++c) {
-            const double a = s.cut_->alpha[c];
+            const double a = s.cut_alpha(c);
             sm += a * R[c][0];
             se += a * R[c][3];
             am += a * std::abs(R[c][0]);
@@ -1161,7 +1219,7 @@ TEST(cutcell_moving_wall_keeps_the_mass_and_does_its_work_on_the_energy) {
             s.residual(U, R);
             double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
             for (int c = 0; c < m.num_cells(); ++c) {
-                const double a = s.cut_->alpha[c] * m.cell_area();
+                const double a = s.cut_alpha(c) * m.cell_area();
                 sm += a * R[c][0];
                 se += a * R[c][3];
                 am += a * std::abs(R[c][0]);
@@ -1212,9 +1270,9 @@ TEST(cutcell_moving_wall_keeps_a_uniform_state_moving_with_the_body) {
             s.residual(U, R);
             double worst = 0.0;
             for (int c = 0; c < m.num_cells(); ++c)
-                if (s.cut_->alpha[c] > 0.0)
+                if (s.cut_alpha(c) > 0.0)
                     for (int q = 0; q < 4; ++q)   // the rate of the cell's amount per unit area and per cell (alpha R h), against the state
-                        worst = std::max(worst, s.cut_->alpha[c] * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
+                        worst = std::max(worst, s.cut_alpha(c) * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
             std::printf("    %s, %s: largest residual of the uniform state %.2e\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip",
                         worst);
             CHECK(worst < 1e-11);
@@ -1315,8 +1373,8 @@ TEST(cutcell_hancock_keeps_a_gas_at_rest_and_a_state_moving_with_the_body) {
     s.scheme->predictor_half_dt = 0.0;
     double worst = 0.0;
     for (int c = 0; c < m.num_cells(); ++c)
-        if (s.cut_->alpha[c] > 0.0)
-            for (int q = 0; q < 4; ++q) worst = std::max(worst, s.cut_->alpha[c] * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
+        if (s.cut_alpha(c) > 0.0)
+            for (int q = 0; q < 4; ++q) worst = std::max(worst, s.cut_alpha(c) * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
     std::printf("    cylinder moving with the gas, MUSCL-Hancock: largest residual %.2e\n", worst);
     CHECK(worst < 1e-11);
 }

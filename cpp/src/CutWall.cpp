@@ -69,6 +69,18 @@ Mesh cut_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0) {
     return w;
 }
 
+Mesh cut_move_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0) {
+    int a0 = 0, b0 = 0;
+    Mesh w = cut_window(m, body, a0, b0);
+    // kCutMoveSlack cells more on every side (inside the mesh): the wall's geometry does not depend on its window, so the window is taken
+    // again only when the body has moved on that far
+    i0 = std::max(0, a0 - kCutMoveSlack);
+    j0 = std::max(0, b0 - kCutMoveSlack);
+    w.nx = std::min(m.nx - 1, a0 + w.nx - 1 + kCutMoveSlack) - i0 + 1;
+    w.ny = std::min(m.ny - 1, b0 + w.ny - 1 + kCutMoveSlack) - j0 + 1;
+    return w;
+}
+
 
 // The wall-constrained fit of the cut band (fixed constants, not parameters): the zero-normal-velocity row of a wall counts with weight
 // 1 / d^2, d the distance from the centroid to the wall midpoint but at least kCutWallMinDistance cells (a wall through the centroid

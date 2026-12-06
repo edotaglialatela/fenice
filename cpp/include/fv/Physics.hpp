@@ -285,8 +285,9 @@ public:
     const BodyPose& built_pose() const { return built_; }
     void restore_geometry(const Mesh& mesh, const BodyPose& built);
     // Place the body (the mask only, no ghost table, no fresh cells) at the pose: for a body made by a factory at the pose of the moment, before
-    // its ghost wall is built (the adaptive mesh); the ghost cells then carry the wall velocity of the pose.
-    void set_pose(const Mesh& mesh, const BodyPose& pose);
+    // its ghost wall is built (the adaptive mesh); the ghost cells then carry the wall velocity of the pose. Without `mask` only the geometry
+    // moves (the mask is the caller's: rebuild_with_solid_cells).
+    void set_pose(const Mesh& mesh, const BodyPose& pose, bool mask = true);
     // After a rebuilding move_to: the fresh cells take the state of the wall layer from an image point in the settled fluid (density and
     // pressure with zero normal gradient, the velocity linear from the wall velocity at the wall to the image velocity). Call before any
     // ghost fill; reads fluid cells only.
@@ -309,6 +310,9 @@ public:
     // A dense ghost-cell wall: replace the mask (a body whose solid cells are not the centre test's: the cut-cell wall of a moving body) and
     // build the ghost table on it again, with the slip and curvature rule it was enabled with.
     void rebuild_with_mask(const Mesh& mesh, const std::vector<char>& mask);
+    // The same without a pass over the mesh: the mask cleared at `clear` (the previous solid cells) and set at `solid` (every solid cell now,
+    // ascending), the ghost table built visiting only `solid`: the table of rebuild_with_mask with that mask, bit for bit.
+    void rebuild_with_solid_cells(const Mesh& mesh, const std::vector<int>& clear, const std::vector<int>& solid);
     // The rigid velocity of the pose at a point (the velocities of the pose about the pivot where the geometry was built); zero for a body
     // that does not move.
     void rigid_velocity(double x, double y, double z, double& u, double& v, double& w) const { body_velocity(x, y, z, u, v, w); }
@@ -365,8 +369,8 @@ private:
     int fresh_fallback_ = 0;
     BodyPose built_;                 // the pose of the last geometry build
     double reach_ = 0.0;             // largest distance of the body from the pivot (rotation moves the polygon by angle * reach_)
-    void refresh_wall_velocity();
-    void place_geometry(const Mesh& m, const BodyPose& pose);   // the shape and the mask at the pose    // the ghost wall velocities from the current pose on the built geometry
+    void refresh_wall_velocity();   // the ghost wall velocities from the current pose on the built geometry
+    void place_geometry(const Mesh& m, const BodyPose& pose, bool mask = true);   // the shape and (with mask) the mask at the pose
     struct SurfacePoint {
         double x = 0.0, y = 0.0, nx = 0.0, ny = 0.0, ds = 0.0, d = 0.0;   // probes at d and 2 d along the normal
         Probe probe, probe2;

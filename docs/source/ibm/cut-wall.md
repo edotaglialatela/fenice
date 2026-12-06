@@ -82,7 +82,11 @@ serial, OpenMP or MPI, Euler, SSP Runge-Kutta or MUSCL-Hancock (a static or pres
 cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with a static or prescribed body. Not available (the run stops with a message): a moving body extruded along z, MUSCL-Hancock with a body driven by the flow, `ibm_curvature`
 itself (the curved-wall ghost values are always on), and an octree whose finest level would have more than $2^{31}$ cells.
 
-Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
+On a 2-D mesh the wall's geometry and tables cover a window of the mesh round the body: the body's box of cells and eight cells more on every
+side (the wall reads at most three cells beyond a cut cell). Every position in it is formed from the mesh's origin, so the window gives the
+numbers of the whole mesh bit for bit, and the cells outside it are whole fluid cells.
+
+Under MPI every rank holds the wall's tables and fetches the states of the cells within three cells of a cut cell (each residual
 and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
 redistribution and links of the whole wall in the serial order, and writes only its own cells and faces. On a 3-D mesh the ranks share the
 wall out instead: each fits only the band cells its own cells and faces read and balances only its own cut cells, and the wall pressure,
@@ -138,7 +142,9 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 * the linked slivers' control volumes take one state and the small cells are redistributed.
 
 Each of these moves amounts between cells, so mass and momentum are kept to roundoff and the energy changes by exactly the work of the wall. A body
-driven by the flow takes the wall's force and moment of the first stage of the step. Under MPI every rank moves the whole wall on a view of the mesh
+driven by the flow takes the wall's force and moment of the first stage of the step. In 2-D the move works on the body's window, four cells
+wider than a static body's and kept until the body's own window leaves it (a new window gives the same numbers); the solid cells and the ghost
+cells change only where the body was or is. Under MPI every rank moves the whole wall on a view of the mesh
 into which the cells the move reads are fetched from their owners, and stores its own cells: the states are those of the serial run bit for bit
 for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks.
 

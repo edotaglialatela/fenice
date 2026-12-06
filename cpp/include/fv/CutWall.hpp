@@ -1,6 +1,6 @@
 // The 2-D cut-cell wall (ibm_wall = "cut"): the operations on the cells the wall crosses and their neighbourhood, shared by the uniform
-// solver (Simulation) and the adaptive mesh (CellFluxEngine, the finest level). It works on a WINDOW of a uniform mesh: the uniform mesh
-// itself, or a box of the finest level of an adaptive mesh round the body (cut_window); its cells and faces are numbered like a Mesh of
+// solver (Simulation) and the adaptive mesh (CellFluxEngine, the finest level). It works on a WINDOW of a uniform mesh: a box of the uniform
+// mesh, or of the finest level of an adaptive mesh, round the body (cut_window, cut_move_window); its cells and faces are numbered like a Mesh of
 // the window's size, its coordinates are the whole mesh's (the geometry's window offset added to every index). The host owns the states and the face data: it loads the states of the zone
 // (every cell the operations read) into states(), and the operations hand their results back through the callbacks, so a host that
 // holds only part of the mesh (an MPI strip, a rank's share) writes only its own cells and faces while every rank runs the whole wall
@@ -25,13 +25,15 @@ class ImmersedBoundary;
 // Cells a window keeps beyond the body's box of cells on every side (inside the domain): the wall's operations read at most a few cells
 // beyond the cells the body crosses (the zone, three cells), so none of them reaches a side of the window that is not a side of the domain.
 constexpr int kCutWindowMargin = 8;
-// A moving body on the adaptive mesh: the finest cells its window and its body band keep beyond those of its pose, so the wall can follow the
-// body for several finest cells before the band is remeshed (fixed constant).
+// A moving body: the cells its window (and on the adaptive mesh its body band) keeps beyond those of its pose, so the wall can follow the body
+// for several cells before the window is taken again (and the band remeshed) (fixed constant).
 constexpr int kCutMoveSlack = 4;
 
 // The window of the uniform mesh `m` round the polygon `body`: `m` with the window's cell counts (origin, spacing and extent kept), and its
 // first column and row in `m` (build_cut_geometry takes them); the whole mesh when the window covers it.
 Mesh cut_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0);
+// The window of a moving body: cut_window with kCutMoveSlack cells more on every side (inside the mesh).
+Mesh cut_move_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0);
 
 // MUSCL-Hancock on the cut wall: the time derivative of the primitive state W = [rho, u, v, p, w] of the Euler equations from its gradients
 // (gz null: 2-D), -(u.grad) W - (rho div u, grad p / rho, rho c^2 div u) at W.
@@ -115,7 +117,7 @@ public:
     // After every stage, on states(): the small cells' states redistributed, a sliver's state its master's; the host writes back touched()
     // and every sliver (the link groups' members after the first).
     void post_stage();
-    // U indexed by window cells (the whole mesh's state for the uniform solver): a linked sliver's control volume one state (the volume
+    // U indexed by window cells (the hosts copy the window's states in and out): a linked sliver's control volume one state (the volume
     // average), or with from_master the master's state.
     void link_states(Field& U, bool from_master = false) const;
     // The redistribution of the small cells alone, on U indexed by window cells (post_stage's first half; a test hook).
