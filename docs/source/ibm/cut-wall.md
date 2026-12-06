@@ -78,8 +78,8 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving body (a cylinder or polygon in 2-D, a sphere in 3-D;
 prescribed or driven by the flow, as on [Moving bodies](moving-bodies.html)), on a uniform mesh or on the adaptive mesh (quadtree or octree);
-serial, OpenMP or MPI, Euler, SSP Runge-Kutta or MUSCL-Hancock (a static or prescribed body), any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
-cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with a static or prescribed body. Not available (the run stops with a message): a moving body extruded along z, MUSCL-Hancock with a body driven by the flow, `ibm_curvature`
+serial, OpenMP or MPI, Euler, SSP Runge-Kutta or MUSCL-Hancock, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
+cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with a static or prescribed body. Not available (the run stops with a message): a moving body extruded along z, `ibm_curvature`
 itself (the curved-wall ghost values are always on), and an octree whose finest level would have more than $2^{31}$ cells.
 
 On a 2-D mesh the wall's geometry and tables cover a window of the mesh round the body: the body's box of cells and eight cells more on every
@@ -142,7 +142,7 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 * the linked slivers' control volumes take one state and the small cells are redistributed.
 
 Each of these moves amounts between cells, so mass and momentum are kept to roundoff and the energy changes by exactly the work of the wall. A body
-driven by the flow takes the wall's force and moment of the first stage of the step. In 2-D the move works on the body's window, four cells
+driven by the flow takes the wall's force and moment of the first stage of the step (with MUSCL-Hancock those of its one residual, of the states predicted to the middle of the step, which the body law takes as such: see [Moving bodies](moving-bodies.html)). In 2-D the move works on the body's window, four cells
 wider than a static body's and kept until the body's own window leaves it (a new window gives the same numbers); the solid cells and the ghost
 cells change only where the body was or is. Under MPI every rank moves the whole wall on a view of the mesh
 into which the cells the move reads are fetched from their owners, and stores its own cells: the states are those of the serial run bit for bit
@@ -189,7 +189,7 @@ new window gives the same numbers). The body band is four finest cells wider tha
 of a coarse step when the cells the wall and its ghost values read, widened by one finest cell, are not all finest leaves. That test depends
 only on the pose and the leaves, so a resumed run remeshes at the same steps. The solid leaves and the ghost values are those of the
 window's cells with no fluid. A body driven by the flow advances its law after every finest substep, over that substep, from the wall's loads of
-the substep's first stage (the coupling of the uniform mesh at the finest step), and the wall moves to the law's pose. Under MPI every rank moves
+the substep's first stage (with MUSCL-Hancock, of its one residual) (the coupling of the uniform mesh at the finest step), and the wall moves to the law's pose. Under MPI every rank moves
 the whole wall from the states the move reads, gathered from their owners, and writes the copies it holds. The states are the serial run's
 bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks. At level 0 a move gives the uniform
 mesh's states to roundoff.
@@ -206,7 +206,7 @@ mesh's states to roundoff.
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ | Mach 10 with WENO5-Z diverges |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_ghost.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908 | 1.896, 1.884 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D cut wall 1.938) | — |
-| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter | 3.567, 3.620 (a control-volume balance of the field 3.60-3.63) | 3.461, 3.514 (3.51-3.53) |
+| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20, 40 cells per diameter ($t = 30$, the last whole step) | 3.566, 3.610, 3.589 (a control-volume balance of the field 3.60-3.63 at 10 and 20) | 3.460, 3.514, 3.541 (3.51-3.53); first order, extrapolated 3.568 |
 | adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body | — |
 | adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) | — |
 | adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.946, 1.921 (+0.5 %, +0.7 % against the uniform mesh) | 1.910, 1.896 (+0.8 %, +0.7 %) |
@@ -218,7 +218,7 @@ mesh's states to roundoff.
 | moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) | — |
 | moving: the same with a sphere (one diameter, $32^3$ and $64^3$) | slip $3.0\times10^{-6}$, $3.4\times10^{-6}$; no-slip $4.3\times10^{-7}$, $1.9\times10^{-7}$ | — |
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ | — |
-| moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.834 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.47 %); the step-to-step noise of $C_d$ about half the ghost wall's | moving: 1.847 and 2.786 |
+| moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.833 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.46 %); the step-to-step noise of $C_d$ about half the ghost wall's | moving: 1.847 and 2.786 |
 | moving: Mach 2 cylinder and sphere started through a gas at rest | every run finishes with $\rho, p > 0$ | — |
 | driven: a cylinder on a spring (`features/ibm_spring.py`) against the exact linear response of its impulsive start, frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.04, +0.20, +0.32 % (+0.02, +0.11, +0.17 % at 40 per diameter); rms error of the trajectory 0.2, 1.1, 1.5 % of the amplitude (0.1, 0.8, 1.1 %) | −0.18, −0.81, −1.08 % (−0.06, −0.32, −0.50 %); 0.9, 5.1, 7.6 % (0.7, 1.2, 2.6 %) |
 | driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), displacement of the sinking and the rising body at $t$ = 0.6, 0.9, 1.2 against the exact linear response | within 0.33 %, 0.56 % | within 0.63 %, 3.1 % |
@@ -226,18 +226,19 @@ mesh's states to roundoff.
 | driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.024 from $t = 0.01$ | — |
 | adaptive mesh, moving: a cylinder or sphere moving in a closed box (2 levels) | 2-D: mass at the roundoff of the box without a body, energy = work of the wall to $2\times10^{-13}$; octree: mass $3\times10^{-14}$, energy = work to $10^{-12}$ | — |
 | adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $5\times10^{-12}$, $1.3\times10^{-11}$; slip $2\times10^{-9}$, $1.2\times10^{-11}$ (roundoff) | — |
-| adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8333 (the uniform mesh 1.8335) | — |
+| adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8334 (the uniform mesh 1.8331) | — |
 | adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ | — |
 | adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | against the exact linear responses: frequency +0.04, +0.22, +0.34 %, amplitude +0.05, −0.06, +0.06 %, within 0.10, 0.53, 0.86 % of the amplitude of the uniform mesh's trajectory; displacement of the sinking and the rising body within 0.38 %, 0.45 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) | — |
 
 On the Re = 40 cylinder the cut-cell drag converges at first order in $h$, as conservative cut-cell walls do on this flow; extrapolated, the two walls agree to
 0.5 % (1.881 and 1.872). The steady state of the redistribution depends slightly on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %.
-On the sphere the cut-cell drag is 3 % above the ghost wall's at 20 cells per diameter, the gap of the cylinder at that resolution; both walls'
-drag still rises from 10 to 20 cells per diameter, so which is closer is not settled at these meshes.
+On the sphere the cut-cell drag is 3.1, 2.7 and 1.4 % above the ghost wall's at 10, 20 and 40 cells per diameter. The ghost wall's drag converges at
+first order to 3.568; the cut wall's rises from 10 to 20 and falls from 20 to 40 cells per diameter (not yet in the range of a steady order), and at 40 it is
+0.6 % above the ghost wall's extrapolated value.
 On the adaptive mesh the drag of both walls moves by the same 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field,
 not the wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
 On the Mach 2 wedge the cut wall makes an entropy spike in the first eight or so cells from the sharp nose, where the attached shock forms
-(about 1 % in $\ln(p/ho^\gamma)$ next to the wall, the same strength on every mesh). The flow along the inclined face crosses grid lines and spreads
+(about 1 % in $\ln(p/\rho^\gamma)$ next to the wall, the same strength on every mesh). The flow along the inclined face crosses grid lines and spreads
 it over more cells as the mesh is refined, so the error a fixed number of cells above the face falls only at order 1 or so; at a fixed distance
 (0.05 to 0.10 from the face) it converges at second order (5.6e-6 at 400 cells per unit). With the face on a grid line the spike stays in the
 first row and the error converges at order 2.5. The ghost wall makes no such spike on the inclined face. The shock blend of the wall pressure at

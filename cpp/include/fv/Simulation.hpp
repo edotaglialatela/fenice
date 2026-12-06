@@ -123,7 +123,12 @@ public:
     std::array<double, 2> body_cm0_{0.0, 0.0};   // the centre of mass from the pivot at the placement (mesh axes; zero: at the pivot)
     // The accelerations of the pivot {x, y} and of the angle for a body whose centre of mass is off its pivot: Newton and Euler about the centre of
     // mass, from the loads in body_ and the state at the start of the step.
-    std::array<double, 3> coupled_accelerations() const;
+    std::array<double, 3> coupled_accelerations() const { return coupled_accelerations(body_); }
+    // The same for the body state `b` (its loads, pose and velocities).
+    std::array<double, 3> coupled_accelerations(const BodyDynamics& b) const;
+    // The accelerations of the body state `b` from the loads it holds: {x, y, z, omega (about z), omega_x, omega_y}, the expressions of
+    // advance_body (springs and dampers on the state of `b`, the weight with a body force, Newton-Euler about the centre of mass when it is off the pivot).
+    std::array<double, 6> body_accelerations(const BodyDynamics& b) const;
     // The moving body in a checkpoint ("body_pose": the pose the geometry was built at, and for a body driven by the flow its state): written with
     // every checkpoint, read at setup of a resumed run on every rank, before anything is built from the body.
     std::vector<double> body_checkpoint() const;
@@ -134,7 +139,12 @@ public:
     std::array<double, 3> body_velocity() const;
     // Advance body_ by dt from the loads it holds (explicit, second order: Adams-Bashforth for the velocity, trapezoid for the position;
     // a first step is Euler). Springs and dampers act on the state at the start of the step; the weight m g acts with a body force.
-    void advance_body(double dt);
+    // `mid_step`: the loads are those of the middle of the step (MUSCL-Hancock's one residual, of the predicted states): the explicit midpoint
+    // rule with the loads held (the accelerations at the state of the middle of the step, reached by a half Euler step from the loads), the
+    // trapezoid for the position and the angle; no previous step is used.
+    void advance_body(double dt, bool mid_step = false);
+    // Whether this run's body loads come from the middle of the step (MUSCL-Hancock).
+    bool body_loads_mid_step() const;
     // The contribution of each solid cell of the part `m` of the whole mesh `g` (a strip placed at cell (i0, j0) of it; the whole mesh: m = g, 0, 0) to
     // the loads: its global index and {Fx, Fy, Mz} about the pivot, from global coordinates so a strip gives the serial bits. The sum is taken in
     // ascending global index (sum_load_terms), so it does not depend on how the mesh is cut.

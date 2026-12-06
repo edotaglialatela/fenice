@@ -254,8 +254,7 @@ std::array<double, 3> Simulation::body_velocity() const {
     return p.ibm_dynamic() ? std::array<double, 3>{body_.u, body_.v, body_.w} : std::array<double, 3>{p.ibm_vx, p.ibm_vy, p.ibm_vz};
 }
 
-std::array<double, 3> Simulation::coupled_accelerations() const {
-    const BodyDynamics& b = body_;
+std::array<double, 3> Simulation::coupled_accelerations(const BodyDynamics& b) const {
     const double c = std::cos(b.th), s = std::sin(b.th);
     const double rx = body_cm0_[0] * c - body_cm0_[1] * s, ry = body_cm0_[0] * s + body_cm0_[1] * c;   // pivot to centre of mass, now
     // forces on the body but its weight: the flow, and the springs and dampers at the pivot
@@ -268,8 +267,85 @@ std::array<double, 3> Simulation::coupled_accelerations() const {
     return {fx / p.ibm_mass + gx + alpha * ry + b.om * b.om * rx, fy / p.ibm_mass + gy - alpha * rx + b.om * b.om * ry, alpha};
 }
 
-void Simulation::advance_body(double dt) {
+bool Simulation::body_loads_mid_step() const { return dynamic_cast<const MusclHancock*>(scheme.get()) != nullptr; }
+
+std::array<double, 6> Simulation::body_accelerations(const BodyDynamics& b) const {
+    std::array<double, 6> a{};
+    const bool coupled = p.ibm_cm_offset();
+    const std::array<double, 3> acc = coupled ? coupled_accelerations(b) : std::array<double, 3>{0.0, 0.0, 0.0};
+    if (p.ibm_drives_rotation()) {
+        a[3] = coupled ? acc[2] : (b.mz - p.ibm_stiff_theta * b.th - p.ibm_damp_theta * b.om) / p.ibm_inertia;
+        if (p.nz > 1) {
+            a[4] = (b.mx - p.ibm_damp_theta * b.omx) / p.ibm_inertia;
+            a[5] = (b.my - p.ibm_damp_theta * b.omy) / p.ibm_inertia;
+        }
+    }
+    if (p.ibm_drives_translation()) {
+        const double gx = body_force ? body_force->gx : 0.0, gy = body_force ? body_force->gy : 0.0;
+        a[0] = coupled ? acc[0] : (b.fx - p.ibm_stiff_x * b.x - p.ibm_damp_x * b.u) / p.ibm_mass + gx;
+        a[1] = coupled ? acc[1] : (b.fy - p.ibm_stiff_y * b.y - p.ibm_damp_y * b.v) / p.ibm_mass + gy;
+        if (p.nz > 1) a[2] = (b.fz - p.ibm_stiff_z * b.z - p.ibm_damp_z * b.w) / p.ibm_mass + (body_force ? body_force->gz : 0.0);
+    }
+    return a;
+}
+
+void Simulation::advance_body(double dt, bool mid_step) {
     BodyDynamics& b = body_;
+    if (mid_step) {   // the loads of the middle of the step, held: the explicit midpoint rule
+        const bool d3 = p.nz > 1, rot = p.ibm_drives_rotation(), tr = p.ibm_drives_translation();
+        const std::array<double, 6> a0 = body_accelerations(b);
+        BodyDynamics h = b;   // the state at the middle of the step: half an Euler step
+        if (rot) {
+            if (!d3) h.th += 0.5 * dt * b.om;
+            h.om += 0.5 * dt * a0[3];
+            if (d3) {
+                h.omx += 0.5 * dt * a0[4];
+                h.omy += 0.5 * dt * a0[5];
+            }
+        }
+        if (tr) {
+            h.x += 0.5 * dt * b.u;
+            h.y += 0.5 * dt * b.v;
+            h.u += 0.5 * dt * a0[0];
+            h.v += 0.5 * dt * a0[1];
+            if (d3) {
+                h.z += 0.5 * dt * b.w;
+                h.w += 0.5 * dt * a0[2];
+            }
+        }
+        const std::array<double, 6> a = body_accelerations(h);
+        if (rot) {
+            const double om1 = b.om + dt * a[3];
+            if (d3) {
+                b.omx += dt * a[4];
+                b.omy += dt * a[5];
+                b.aomx = a[4];
+                b.aomy = a[5];
+            } else {
+                b.th += 0.5 * dt * (b.om + om1);
+            }
+            b.om = om1;
+            b.aom = a[3];
+        }
+        if (tr) {
+            const double u1 = b.u + dt * a[0], v1 = b.v + dt * a[1];
+            b.x += 0.5 * dt * (b.u + u1);
+            b.y += 0.5 * dt * (b.v + v1);
+            b.u = u1;
+            b.v = v1;
+            b.ax = a[0];
+            b.ay = a[1];
+            if (d3) {
+                const double w1 = b.w + dt * a[2];
+                b.z += 0.5 * dt * (b.w + w1);
+                b.w = w1;
+                b.az = a[2];
+            }
+        }
+        b.dt = dt;
+        b.captured = false;
+        return;
+    }
     const bool coupled = p.ibm_cm_offset();   // (taken here: the rotation below moves th and om on)
     const std::array<double, 3> acc = coupled ? coupled_accelerations() : std::array<double, 3>{0.0, 0.0, 0.0};
     if (p.ibm_drives_rotation()) {   // the same second-order law: Adams-Bashforth for the angular velocity, trapezoid for the angle
@@ -415,8 +491,12 @@ void Simulation::solve() {
     const bool dynamic = moving && p.ibm_dynamic();
     bool stage1_done = false;
     std::vector<LoadTerm> load_terms;
+    // MUSCL-Hancock (the cut-cell wall): the loads of its one residual, of the states predicted to the middle of the step (advance_body's midpoint
+    // rule); the plain residual a run starts with (its wave speed) is not a step's
+    const bool mid_loads = dynamic && body_loads_mid_step();
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = residual(Uin, R);
+        if (mid_loads && !(scheme->predictor_half_dt > 0.0)) return s;
         if (!stage1_done && cut_on()) {   // the cut-cell wall: its own loads (pressure and shear on the true surface, moment about the pivot now)
             stage1_done = true;
             if (cut3_) {   // a sphere: the whole force and moment about its centre
@@ -523,7 +603,7 @@ void Simulation::solve() {
         if (p.use_ibm) ibm->apply_solid_reset(U, fluid);
         if (dynamic) {
             if (!body_.captured) throw std::logic_error("the loads of the body were not taken from the first stage of the step");
-            advance_body(r.dt);
+            advance_body(r.dt, mid_loads);
         }
         t += r.dt;
         scheme->stage_time = t;
@@ -812,7 +892,7 @@ void Simulation::solve_amr() {
                     body_.mz = l[2];
                 }
                 body_.captured = true;
-                advance_body(dt_sub);
+                advance_body(dt_sub, body_loads_mid_step());   // (MUSCL-Hancock: the loads of the predicted states)
                 ++cut_sub;
             }
             amr_body_->geo = body_pose(t_end);
@@ -1611,8 +1691,10 @@ void Simulation::run_mpi(MPI_Comm comm) {
     const bool dynamic = moving && p.ibm_dynamic();
     bool stage1_done = false;
     std::vector<LoadTerm> load_terms;
+    const bool mid_loads = dynamic && body_loads_mid_step();   // MUSCL-Hancock: as in the serial loop
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = res(Uin, R);
+        if (mid_loads && !(scheme->predictor_half_dt > 0.0)) return s;
         if (!stage1_done && cut_on()) {   // the cut-cell wall: its own loads, the same on every rank (each holds the whole wall)
             stage1_done = true;
             if (cut3_) {   // a sphere: the whole force and moment about its centre
@@ -1702,7 +1784,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         if (p.use_ibm) solid_reset(U_local);
         if (dynamic) {
             if (!body_.captured) throw std::logic_error("the loads of the body were not taken from the first stage of the step");
-            advance_body(sr.dt);
+            advance_body(sr.dt, mid_loads);
         }
         t += sr.dt;
         scheme->stage_time = t;

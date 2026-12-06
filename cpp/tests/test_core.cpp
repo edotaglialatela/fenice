@@ -386,9 +386,10 @@ TEST(body_rotation_update_is_second_order_on_a_torsional_spring) {
 TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
     // No fluid loads. (a) Free fall with the centre of mass off the pivot: it falls with g (x_cm = x0 + u t, y_cm = y0 + v t - g t^2 / 2) and the body
     // turns at the constant rate, so the pivot is the centre of mass minus the turned offset. (b) The two linear degrees of freedom of a sprung
-    // section (plunge y and angle, the centre of mass behind the pivot at S = m r_x): second order against the normal-mode solution.
+    // section (plunge y and angle, the centre of mass behind the pivot at S = m r_x): second order against the normal-mode solution. Both laws: the
+    // Adams-Bashforth one and the midpoint one of MUSCL-Hancock's loads.
     const double m = 2.0, rx = 0.3, ip = 0.5;
-    {
+    for (const bool mid : {false, true}) {
         const auto run = [&](int steps) {
             Simulation sim;
             sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_mass", "2.0"}, {"ibm_inertia", "0.5"}, {"ibm_cm_x", "0.3"}, {"ibm_cm_y", "0.0"},
@@ -398,7 +399,7 @@ TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
             const double dt = 1.0 / steps;
             for (int k = 0; k < steps; ++k) {
                 sim.body_.captured = true;
-                sim.advance_body(dt);
+                sim.advance_body(dt, mid);
             }
             CHECK_NEAR(sim.body_.om, 2.0, 1e-12);
             CHECK_NEAR(sim.body_.th, 2.0, 1e-12);
@@ -408,11 +409,11 @@ TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
             return std::hypot(sim.body_.x - xp, sim.body_.y - yp);
         };
         const double e1 = run(400), e2 = run(800);
-        std::printf("    free fall, offset centre of mass: pivot error %.3e at 400 steps, %.3e at 800 (ratio %.2f)\n", e1, e2, e1 / e2);
+        std::printf("    free fall, offset centre of mass: pivot error %.3e at 400 steps, %.3e at 800 (ratio %.2f)%s\n", e1, e2, e1 / e2, mid ? ", midpoint" : "");
         CHECK(e1 < 2e-3);
         CHECK(e1 / e2 > 3.2);
     }
-    {
+    for (const bool mid : {false, true}) {
         // M q'' + K q = 0, q = (y, theta), M = [[m, S], [S, I_P]], S = m r_x, K = diag(ky, kt): released from y = a, theta = 0 at rest (small a).
         const double ky = 3.0, kt = 1.0, S = m * rx, a = 1e-9, T = 3.0;
         const double A = m * ip - S * S, B = -(m * kt + ip * ky), C = ky * kt;
@@ -430,17 +431,68 @@ TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
             double worst = 0.0;   // over the whole record: at one instant the errors of the two modes can cancel
             for (int k = 1; k <= steps; ++k) {
                 sim.body_.captured = true;
-                sim.advance_body(dt);
+                sim.advance_body(dt, mid);
                 const double y = c1 * std::cos(w1 * k * dt) + c2 * std::cos(w2 * k * dt), th = c1 * r1 * std::cos(w1 * k * dt) + c2 * r2 * std::cos(w2 * k * dt);
                 worst = std::max(worst, (std::abs(sim.body_.y - y) + std::abs(sim.body_.th - th)) / a);
             }
             return worst;
         };
         const double e1 = run(600), e2 = run(1200);
-        std::printf("    two degrees of freedom (w = %.3f, %.3f): relative error %.3e at 600 steps, %.3e at 1200 (ratio %.2f)\n", w1, w2, e1, e2, e1 / e2);
+        std::printf("    two degrees of freedom (w = %.3f, %.3f): relative error %.3e at 600 steps, %.3e at 1200 (ratio %.2f)%s\n", w1, w2, e1, e2, e1 / e2,
+                    mid ? ", midpoint" : "");
         CHECK(e1 < 5e-3);
         CHECK(e1 / e2 > 3.2);
     }
+}
+
+TEST(body_update_with_loads_of_the_middle_of_the_step_is_second_order) {
+    // MUSCL-Hancock's loads are those of the middle of the step. A forced spring, m = 1, k = 4, x'' + 4 x = sin t, x(0) = 0, x'(0) = 1:
+    // x = sin(t) / 3 + sin(2 t) / 3, the load handed over at t + dt / 2 of each step; the same for the angle (I = 1, k_theta = 4, the torque sin t).
+    // The midpoint rule is second order (error ratio at least 3.2 when the step is halved, below 2e-3 at 300 steps); the Adams-Bashforth law given
+    // the same loads is not (it reads them as those of the start of the step: ratio below 2.5).
+    const auto run = [](int steps, bool rotation, bool mid) {
+        Simulation sim;
+        if (rotation)
+            sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_inertia", "1.0"}, {"ibm_stiff_theta", "4.0"}, {"ibm_omega", "1.0"},
+                                                            {"use_mpi", "false"}}),
+                      false);
+        else
+            sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_mass", "1.0"}, {"ibm_stiff_x", "4.0"}, {"ibm_vx", "1.0"},
+                                                            {"use_mpi", "false"}}),
+                      false);
+        const double dt = 3.0 / steps;
+        for (int k = 0; k < steps; ++k) {
+            const double f = std::sin((k + 0.5) * dt);
+            (rotation ? sim.body_.mz : sim.body_.fx) = f;
+            sim.body_.captured = true;
+            sim.advance_body(dt, mid);
+        }
+        const double exact = (std::sin(3.0) + std::sin(6.0)) / 3.0;
+        return std::abs((rotation ? sim.body_.th : sim.body_.x) - exact);
+    };
+    for (const bool rotation : {false, true}) {
+        const double e1 = run(300, rotation, true), e2 = run(600, rotation, true);
+        const double a1 = run(300, rotation, false), a2 = run(600, rotation, false);
+        std::printf("    forced %s spring, loads of the middle of the step: midpoint error %.3e / %.3e (ratio %.2f), Adams-Bashforth %.3e / %.3e (ratio %.2f)\n",
+                    rotation ? "torsional" : "linear", e1, e2, e1 / e2, a1, a2, a1 / a2);
+        CHECK(e1 < 2e-3);
+        CHECK(e1 / e2 > 3.2);
+        CHECK(a1 / a2 < 2.5);
+    }
+}
+
+TEST(muscl_hancock_with_a_driven_body_needs_the_cut_wall) {
+    // MUSCL-Hancock has one residual per step, of the predicted states: the cut-cell wall takes the body's loads from it, the ghost wall does not.
+    const auto make = [](const char* wall) {
+        return params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_mass", "1.0"}, {"ibm_wall", wall}, {"reconstruction", "muscl"},
+                                                     {"time_scheme", "MUSCL-Hancock"}, {"use_mpi", "false"}});
+    };
+    bool threw = false;
+    try {
+        (void)make("ghost");
+    } catch (const std::invalid_argument& e) { threw = std::string(e.what()).find("ibm_wall = cut") != std::string::npos; }
+    CHECK(threw);
+    CHECK(make("cut").ibm_cut());
 }
 
 TEST(centre_of_mass_offset_is_in_the_body_frame) {

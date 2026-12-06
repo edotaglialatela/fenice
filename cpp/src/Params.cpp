@@ -550,8 +550,9 @@ SimParams SimParams::from(const Params& p) {
             if (s.ibm_drives_translation() && shape != "cylinder" && shape != "sphere" && !s.ibm_cm_given)
                 throw std::invalid_argument("a body that translates and turns about its pivot needs the centre of mass: set ibm_cm_x and ibm_cm_y, its offset from the pivot (0 0: at the pivot)");
         }
-        if (const std::string ts = lower(s.time_scheme); ts == "muscl-hancock" || ts == "hancock")
-            throw std::invalid_argument("a body driven by the flow needs a Runge-Kutta or Euler time scheme (its loads come from the first stage)");
+        if (const std::string ts = lower(s.time_scheme); (ts == "muscl-hancock" || ts == "hancock") && !s.ibm_cut())
+            throw std::invalid_argument("a body driven by the flow with time_scheme = MUSCL-Hancock needs ibm_wall = cut (the ghost wall takes "
+                                        "its loads from a first stage)");
         if (s.positivity_fallback) throw std::invalid_argument("a body driven by the flow cannot use positivity_fallback");
     }
     if (s.reynolds < 0.0) throw std::invalid_argument("reynolds must be >= 0 (0: use mu)");
