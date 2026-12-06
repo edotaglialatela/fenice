@@ -1723,9 +1723,11 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     }
     double S;
     const bool fourth = mu && p.fourth_flux();
-    // the cut-cell wall reads the stored face fluxes: the two-pass path
+    // the cut-cell wall: the fused pass takes its face states and keeps the fluxes it reads (cut3_face_override); MUSCL-Hancock keeps the
+    // two passes (the same bits)
     const bool fused_hancock = mu && predictor_dt > 0.0 && fused_recon(*mu, fourth, fb_active_) && !cut3_;
-    const bool fused_balance = fused_hancock || (mu && predictor_dt == 0.0 && fused_recon(*mu, fourth, fb_active_) && !cut3_);
+    const bool fused_balance =
+        fused_hancock || (mu && predictor_dt == 0.0 && fused_recon(*mu, fourth, fb_active_) && (!cut3_ || cut_fused_));
     bool fused_balance_4 = false;
     if (fused_hancock) {
         // MUSCL-Hancock in one pass over planes: states, predictor, Riemann solves and flux balance (the two-pass path below gives the same bits)
@@ -1734,8 +1736,10 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         S = mu->hancock_residual_3d(riemann, UL_, UR_, Uv, m, mh, predictor_dt, wrap, R, &stayed, hsrc);
         hancock_reverted_ += stayed;
     } else if (fused_balance) {
+        FaceOverride ov;
+        if (cut3_) ov = cut3_face_override(m, bm);
         ProfileScope ps(Section::Flux);   // reconstruction, Riemann solver and flux balance in one pass over planes
-        S = mu->muscl_residual_3d(riemann, UL_, UR_, Uv, m, mh, R);
+        S = mu->muscl_residual_3d(riemann, UL_, UR_, Uv, m, mh, R, cut3_ ? &ov : nullptr);
     } else if (fourth && fused_enabled()) {
         ProfileScope ps(Section::Flux);   // flux_quadrature = fourth: the whole step in one pass over tiles
         S = mu->fourth_order_residual_3d(riemann, UL_, UR_, Uv, m, mh, per, R);
@@ -1785,8 +1789,8 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
                     (((0.0 - (fr[q] * Ax - fl[q] * Ax)) - (ft[q] * Ay - fb[q] * Ay)) - (fk[q] * Az - ff[q] * Az)) * inv_vol;
         }
     }
-    if (cut3_) cut3_fluxes(mu, R, S);   // the cells the wall crosses: their wetted faces and the wall
     }
+    if (cut3_) cut3_fluxes(mu, R, S);   // the cells the wall crosses: their wetted faces and the wall
 
     divergence_scope.stop();
     if (ns) {

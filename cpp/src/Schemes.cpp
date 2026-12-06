@@ -1187,7 +1187,8 @@ double fused_residual_3d(const FusedGrid& g, const Mesh& m, Field& R) {
             zlow.resize(static_cast<size_t>(nx) * ny);
             zhigh.resize(zlow.size());
             std::vector<State> fx(nx + 1), below(nx), above(nx);
-            for (int j = 0; j < ny; ++j) fused_line(g, 2, j, k0, &zlow[static_cast<size_t>(j) * nx], local, scratch);
+            for (int j = 0; j < ny; ++j)   // (a seam: the thread below keeps its fluxes)
+                fused_line(g, 2, j, k0, &zlow[static_cast<size_t>(j) * nx], local, scratch, k0 == 0);
             for (int k = k0; k < k1; ++k) {
                 for (int j = 0; j < ny; ++j) fused_line(g, 2, j, k + 1, &zhigh[static_cast<size_t>(j) * nx], local, scratch);
                 fused_line(g, 1, 0, k, below.data(), local, scratch);
@@ -1215,14 +1216,16 @@ double fused_residual_3d(const FusedGrid& g, const Mesh& m, Field& R) {
 }   // namespace
 
 double MusclReconstruction::muscl_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U,
-                                              const Mesh& m, const Halos& h, Field& R) const {
+                                              const Mesh& m, const Halos& h, Field& R, const FaceOverride* ov) const {
     thread_local std::vector<double> W_pad;
     thread_local std::vector<char> S_pad;
     int PX, PY, zp;
     const int pad = scheme_ == Reconstruction::Weno5 ? 3 : kHaloDepth;
     pad_primitives(eos_, U, m, h, W_pad, PX, PY, zp, pad);
     R.resize(U.size());
-    return fused_residual_3d(make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad), m, R);
+    FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad);
+    set_override(g, ov, m);
+    return fused_residual_3d(g, m, R);
 }
 
 double RiemannSolver::first_order_residual_2d(const Field& UL, const Field& UR, const Field& U, const Mesh& m, Field& R,

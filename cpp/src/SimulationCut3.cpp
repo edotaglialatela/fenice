@@ -240,6 +240,46 @@ void Simulation::cut3_reconstruct(const BoundaryManager& bm, double half_dt, con
     cut_first_order_ += cut3_->num_first_order() - f0;
 }
 
+FaceOverride Simulation::cut3_face_override(const Mesh& m, const BoundaryManager& bm) {
+    ProfileScope profile(Section::CutResidual);
+    const size_t nf = static_cast<size_t>(m.num_faces());
+    if (cut_ovr_.size() != nf) {
+        cut_ovr_.assign(nf, 0);
+        cut_ovr_set_.clear();
+    }
+    for (const int f : cut_ovr_set_) cut_ovr_[static_cast<size_t>(f)] = 0;
+    cut_ovr_set_.clear();
+    const auto mark = [this](int f, unsigned char bit) {
+        if (!cut_ovr_[static_cast<size_t>(f)]) cut_ovr_set_.push_back(f);
+        cut_ovr_[static_cast<size_t>(f)] |= bit;
+    };
+    // the fluxes the wall reads: the faces of its band cells this strip holds
+    for (const int c : cut3_->band_cells()) {
+        const int l = cut_lcell(c);
+        if (l < 0) continue;
+        const int i = l % m.nx, j = (l / m.nx) % m.ny, k = l / (m.nx * m.ny);
+        for (const int f : {m.xface(i, j, k), m.xface(i + 1, j, k), m.yface(i, j, k), m.yface(i, j + 1, k), m.zface(i, j, k), m.zface(i, j, k + 1)})
+            mark(f, 4);
+    }
+    // the band's face states (as the two passes write them after the reconstruction); a fused pass has no predictor
+    const long long r0 = cut3_->num_reverted(), f0 = cut3_->num_first_order();
+    cut3_->reconstruct(
+        [this, &mark](int f, bool right, const State& V) {
+            const int lf = cut_lface(f);
+            if (lf < 0) return;
+            (right ? UR_ : UL_)[static_cast<size_t>(lf)] = V;
+#pragma omp critical(fv_cut3_override_mark)
+            mark(lf, right ? 2 : 1);   // (the wall writes its face states from several threads)
+        },
+        [&bm](int side, const State& V) { return bm.ghost_state(static_cast<Face>(side), V, 0.0); }, nullptr, fb_active_ ? &cut_fo_ : nullptr);
+    hancock_reverted_ += cut3_->num_reverted() - r0;
+    cut_first_order_ += cut3_->num_first_order() - f0;
+    FaceOverride ov;
+    ov.bits = &cut_ovr_;
+    ov.F = &F_;
+    return ov;
+}
+
 void Simulation::cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S) {
     ProfileScope profile(Section::CutResidual);
     const long long r0 = cut3_->num_reverted();

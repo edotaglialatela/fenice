@@ -217,6 +217,8 @@ public:
     // the band fit and the face states of the band's faces (MUSCL-Hancock: half_dt > 0, predicted, with the sources hsrc or none)
     void cut3_reconstruct(const BoundaryManager& bm, double half_dt = 0.0, const Field* hsrc = nullptr);
     void cut3_fit();
+    // the fused 3-D residual with the wall's face states (as cut_face_override): the band's face states into UL_ / UR_, the bits (cut_ovr_)
+    FaceOverride cut3_face_override(const Mesh& m, const BoundaryManager& bm);
     void cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S);   // the cut cells' balances, the wall pressures, the loads
     void cut3_keep_residuals(const Field& R);          // use_viscous: the band's residual before the viscous term
     // use_viscous: the faces the viscous sweep leaves out (per axis and row of faces of the strip / mesh: the faces between two band cells,

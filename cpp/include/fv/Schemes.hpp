@@ -214,9 +214,9 @@ public:
                              const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
 
     // The same for a 3-D mesh (nz > 1): the balance ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume) in the
-    // same pass, a plane of cells at a time (the face fluxes of a plane are kept, not the whole face array).
+    // same pass, a plane of cells at a time (the face fluxes of a plane are kept, not the whole face array). `ov`: as in 2-D.
     double muscl_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
-                             const Halos& h, Field& R) const;
+                             const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
 
     // MUSCL-Hancock predictor of a 2-D mesh (nz = 1) on the face states that `reconstruct` left in UL / UR: the four states of every cell
     // (its side of the two x faces and the two y faces) are advanced by `half_dt` with the cell's own flux difference,

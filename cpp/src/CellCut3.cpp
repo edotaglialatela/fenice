@@ -6,6 +6,7 @@
 // cells it owns; the per-cut-cell wall pressure, transpiration, traction and speeds are gathered and summed in the cut cells' order, so the
 // loads and the wave speed are still the serial ones on every rank. The redistribution and the move run on the whole zone on every rank.
 #include "fv/CellFlux.hpp"
+#include "fv/Profile.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -410,6 +411,7 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
 }
 
 void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e, Field* into) {
+    ProfileScope profile(Section::CutGather);
     CutWall3& wl = *cut_wall3_;
     const std::vector<int>& zone = wl.zone();
     if (into && into->size() != zone.size()) into->assign(zone.size(), State{});

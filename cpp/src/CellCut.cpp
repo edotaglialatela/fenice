@@ -511,6 +511,7 @@ void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
 }
 
 void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into) {
+    ProfileScope profile(Section::CutGather);
     CutWall2& w = *cut_wall_;
     if (into && into->size() != w.states().size()) into->assign(w.states().size(), State{});
     Field& Ug = into ? *into : w.states();

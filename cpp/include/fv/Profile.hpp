@@ -62,6 +62,7 @@ enum class Section {
                         // face states, the cut cells' balances, the wall's viscous pass, the links; AMR: the finest level's cut pass)
     CutStage,           // the cut-cell wall after each stage: the small cells' redistribution and the links
     CutMove,            // a moving cut-cell wall: the geometry, the wall and its band built again at the new pose, the swept cells
+    CutGather,          // adaptive mesh: the cut-cell wall's zone states gathered from their owners (nested in the sections above)
     kCount
 };
 

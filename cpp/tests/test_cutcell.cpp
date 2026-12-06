@@ -1375,6 +1375,72 @@ TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
     }
 }
 
+TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
+    // ibm_wall = cut in 3-D: as in 2-D, the fused residual with the wall's face states gives the two-pass residual and wave speed bit for
+    // bit (a sphere with the viscous wall and MUSCL, an extruded cylinder on a periodic z axis with WENO3-Z, a sphere with WENO5-Z; 1, 3, 7
+    // threads, so the planes of a seam are solved by two threads)
+    struct Run {
+        const char* name;
+        std::vector<std::pair<std::string, std::string>> sets;
+    };
+    const std::vector<std::pair<std::string, std::string>> sphere = {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "48"},
+                                                                     {"ny", "24"},          {"nz", "16"},     {"Lz", "1.0"},        {"bc_zmin", "wall"},
+                                                                     {"bc_zmax", "wall"}};
+    std::vector<Run> runs = {{"sphere, MUSCL (viscous)", sphere}, {"sphere, WENO5-Z", sphere},
+                             {"extruded, periodic z, WENO3-Z",
+                              {{"nx", "60"}, {"ny", "30"}, {"nz", "7"}, {"Lz", "0.1"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"use_viscous", "false"},
+                               {"reconstruction", "weno3"}, {"time_scheme", "SSP Runge-Kutta 3"}}}};
+    runs[0].sets.push_back({"reconstruction", "muscl"});
+    runs[1].sets.insert(runs[1].sets.end(), {{"use_viscous", "false"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}});
+    for (Run& run : runs) {
+        run.sets.insert(run.sets.end(), {{"ibm_wall", "cut"}, {"use_mpi", "false"}});
+        Params pr = baseline_defaults();   // (params_for with a list built at run time)
+        pr.merge(get_test_case("IBM Flow over Cylinder").defaults);
+        pr.set("test_case", "IBM Flow over Cylinder");
+        pr.set("output_root", tmp_dir().string());
+        for (const auto& e : run.sets) pr.set(e.first, e.second);
+        Simulation s;
+        s.setup(SimParams::from(pr), false);
+        const Mesh& m = s.mesh;
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) {   // a smooth flow with gradients everywhere
+            const double x = m.xc(c % m.nx), y = m.yc((c / m.nx) % m.ny), z = m.zc(c / (m.nx * m.ny));
+            U[static_cast<size_t>(c)] = s.fluid.prim_to_cons({1.0 + 0.2 * std::sin(3.0 * x + y + z), 0.4 + 0.2 * std::cos(2.0 * y), 0.3 * std::sin(x - y),
+                                                              10.0 + std::cos(x + 2.0 * y - z), 0.1 * std::sin(2.0 * z + x)});
+        }
+        Field Rref;
+        double Sref = 0.0;
+        bool same = true, given = false;
+        for (const int threads : {1, 3, 7}) {
+#ifdef _OPENMP
+            omp_set_num_threads(threads);
+#else
+            (void)threads;
+#endif
+            Field Rf, Rt;
+            s.cut_fused_ = true;
+            const double Sf = s.residual(U, Rf);
+            given = given || !s.cut_ovr_set_.empty();
+            s.cut_fused_ = false;
+            const double St = s.residual(U, Rt);
+            s.cut_fused_ = true;
+            if (Rref.empty()) {
+                Rref = Rt;
+                Sref = St;
+            }
+            same = same && Sf == St && St == Sref && Rf.size() == Rt.size() && Rt.size() == Rref.size();
+            for (size_t c = 0; same && c < Rf.size(); ++c)
+                for (int q = 0; q < kNVar; ++q) same = same && Rf[c][q] == Rt[c][q] && Rt[c][q] == Rref[c][q];
+        }
+#ifdef _OPENMP
+        omp_set_num_threads(omp_get_num_procs());
+#endif
+        std::printf("    %s: fused == two passes %s\n", run.name, same ? "yes" : "NO");
+        CHECK(same);
+        CHECK(given);
+    }
+}
+
 TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_scheme) {
     // positivity_fallback on the cut wall: with every cell flagged, WENO3-Z gives the residual of the first-order scheme bit for bit (the
     // regular faces and the band's sides of its faces take the cell values, the wall state is the cell's own), round a cylinder and a sphere
