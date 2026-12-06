@@ -243,6 +243,16 @@ double MPIDecomposition::allreduce_max(double v) const {
     return out;
 }
 
+void MPIDecomposition::allgather(const std::vector<double>& mine, std::vector<double>& all) const {
+    int n = static_cast<int>(mine.size()), size = 1;
+    MPI_Comm_size(comm, &size);
+    std::vector<int> counts(static_cast<size_t>(size)), displs(static_cast<size_t>(size), 0);
+    MPI_Allgather(&n, 1, MPI_INT, counts.data(), 1, MPI_INT, comm);
+    for (int r = 1; r < size; ++r) displs[static_cast<size_t>(r)] = displs[static_cast<size_t>(r - 1)] + counts[static_cast<size_t>(r - 1)];
+    all.resize(static_cast<size_t>(displs.back() + counts.back()));
+    MPI_Allgatherv(mine.data(), n, MPI_DOUBLE, all.data(), counts.data(), displs.data(), MPI_DOUBLE, comm);
+}
+
 }   // namespace fv
 
 #endif   // FV_USE_MPI

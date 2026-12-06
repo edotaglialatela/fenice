@@ -14,6 +14,7 @@
 
 #include "fv/Physics.hpp"
 #include "fv/Schemes.hpp"
+#include "fv/Switches.hpp"
 #include "fv/ViscousBound.hpp"
 
 namespace fv {
@@ -820,6 +821,7 @@ void CutWall3::position(int kb, double* x) const {
 
 void CutWall3::fit() {
     Cut3& C = *c_;
+    if (!active_.empty() && active_.size() != C.band.size()) throw std::logic_error("cut-cell wall: its share is not of this band");
     const auto neighbour = [&](const Band3& b, int e) { return this->neighbour(b, e); };
     const bool viscous = opt_.viscous;
     const double h = std::min({m_.dx, m_.dy, m_.dz});
@@ -838,6 +840,15 @@ void CutWall3::fit() {
     // (each band cell its own fit: the cells in parallel, the same bits)
 #pragma omp parallel for schedule(dynamic, 8)
     for (int kb = 0; kb < nb; ++kb) {
+        if (!on(kb)) {   // another rank's band cell (FENICE_CHECK_HALO: NaN, so a read of it shows)
+            if (poison_) {
+                const double nan = std::numeric_limits<double>::quiet_NaN();
+                C.W[static_cast<size_t>(kb)].fill(nan);
+                for (State& g : C.ug[static_cast<size_t>(kb)]) g.fill(nan);
+                C.H[static_cast<size_t>(kb)].fill(nan);
+            }
+            continue;
+        }
         const Band3& b = C.band[static_cast<size_t>(kb)];
         const State W = fluid_.cons_to_prim(C.Uz[static_cast<size_t>(b.slot)]);
         const bool rel = opt_.moving && b.walled;
@@ -948,7 +959,7 @@ void CutWall3::fit() {
     }
     for (int kb = 0; kb < nb; ++kb) {   // a linked sliver: its master's fit
         const int r = C.link[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
-        if (r < 0) continue;
+        if (r < 0 || !on(kb)) continue;
         const size_t km = static_cast<size_t>(C.band_of[static_cast<size_t>(r)]);
         C.W[static_cast<size_t>(kb)] = C.W[km];
         C.ug[static_cast<size_t>(kb)] = C.ug[km];
@@ -980,6 +991,11 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
     C.lg.resize(C.band.size());
 #pragma omp parallel for schedule(dynamic, 8)
     for (int kb = 0; kb < nb; ++kb) {
+        if (!on(kb)) {
+            if (poison_)
+                for (State& g : C.lg[static_cast<size_t>(kb)]) g.fill(std::numeric_limits<double>::quiet_NaN());
+            continue;
+        }
         const Band3& b = C.band[static_cast<size_t>(kb)];
         const State& W = C.W[static_cast<size_t>(kb)];
         std::array<State, 3> gr = C.ug[static_cast<size_t>(kb)];
@@ -1017,7 +1033,7 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
     }
     for (int kb = 0; kb < nb; ++kb) {   // a linked sliver: its master's limited gradient
         const int r = C.link[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
-        if (r < 0) continue;
+        if (r < 0 || !on(kb)) continue;
         C.lg[static_cast<size_t>(kb)] = C.lg[static_cast<size_t>(C.band_of[static_cast<size_t>(r)])];
     }
     // MUSCL-Hancock: each band cell's primitive rate from its limited gradients, and its source (a sliver: its master's)
@@ -1027,12 +1043,17 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
         Wt_.resize(C.band.size());
 #pragma omp parallel for schedule(static) if (nb >= kOmpMinWork)
         for (int kb = 0; kb < nb; ++kb) {
+            if (!on(kb)) {
+                if (poison_) Wt_[static_cast<size_t>(kb)].fill(std::numeric_limits<double>::quiet_NaN());
+                continue;
+            }
             const std::array<State, 3>& lg = C.lg[static_cast<size_t>(kb)];
             Wt_[static_cast<size_t>(kb)] = cut_primitive_rate(fluid_, C.W[static_cast<size_t>(kb)], lg[0], lg[1], &lg[2]);
         }
         if (pred->source) {
             Sp_.assign(C.band.size(), State{});
             for (int kb = 0; kb < nb; ++kb) {
+                if (!on(kb)) continue;
                 const Band3& b = C.band[static_cast<size_t>(kb)];
                 const int r = C.link[static_cast<size_t>(b.slot)];
                 if (const State* sp = pred->source(r >= 0 ? C.zone[static_cast<size_t>(r)] : b.cell)) Sp_[static_cast<size_t>(kb)] = *sp;
@@ -1054,6 +1075,7 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
     std::vector<std::exception_ptr> error(C.band.size());
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : rev)
     for (int kb = 0; kb < nb; ++kb) {
+        if (!on(kb)) continue;
         try {
         const Band3& b = C.band[static_cast<size_t>(kb)];
         for (int sd = 0; sd < 6; ++sd) {
@@ -1100,7 +1122,9 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         try {
         const size_t kc = static_cast<size_t>(ic);
         double sk = 0.0;
-        const int c = g.cut[kc], sc = C.s(c), kb = C.band_of[static_cast<size_t>(sc)];
+        const int c = g.cut[kc];
+        if (!active_.empty() && !held(c)) continue;   // a rank's share: another rank's cut cell (its results gathered below)
+        const int sc = C.s(c), kb = C.band_of[static_cast<size_t>(sc)];
         const Band3& b = C.band[static_cast<size_t>(kb)];
         const State Wc = fluid_.cons_to_prim(C.Uz[static_cast<size_t>(sc)]);
         State Ww = Wc;
@@ -1179,6 +1203,25 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
     for (const std::exception_ptr& e : error)
         if (e) std::rethrow_exception(e);
     reverted_ += rev;
+    if (!active_.empty()) {   // a rank's share: every cut cell's results from the rank that holds it, then the sums in the serial order
+        const size_t w = opt_.moving ? 4 + kNVar : 4;
+        std::vector<double> mine, all;
+        for (size_t kc = 0; kc < g.cut.size(); ++kc) {
+            if (!held(g.cut[kc])) continue;
+            mine.insert(mine.end(), {static_cast<double>(kc), pws[kc], qws[kc], sms[kc]});
+            if (opt_.moving) mine.insert(mine.end(), conv_[kc].begin(), conv_[kc].end());
+        }
+        gather_(mine, all);
+        if (all.size() != w * g.cut.size()) throw std::logic_error("cut-cell wall: the ranks do not hold every cut cell once");
+        for (size_t k = 0; k < all.size(); k += w) {
+            const size_t kc = static_cast<size_t>(all[k]);
+            pws[kc] = all[k + 1];
+            qws[kc] = all[k + 2];
+            sms[kc] = all[k + 3];
+            if (opt_.moving)
+                for (int q = 0; q < kNVar; ++q) conv_[kc][q] = all[k + 4 + static_cast<size_t>(q)];
+        }
+    }
     for (size_t kc = 0; kc < g.cut.size(); ++kc) {
         S = std::max(S, sms[kc]);
         const double pw = pws[kc], qw = qws[kc];
@@ -1464,6 +1507,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             if (kb < 0) continue;
             const Band3& bb = C.band[static_cast<size_t>(kb)];
             if (C.link[static_cast<size_t>(b.slot)] == bb.slot || C.link[static_cast<size_t>(bb.slot)] == b.slot) continue;
+            if (!active_.empty() && !held(b.cell) && !held(bb.cell)) continue;   // a rank's share: faces of its cells only (the order kept)
             vfaces.push_back({ka, kb, d, sd});
         }
     }
@@ -1489,10 +1533,18 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     const double L = step_length_3d(m.dx, m.dy, m.dz), inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
     const int ncut = static_cast<int>(g.cut.size());
     std::vector<std::array<double, 3>> trac(g.cut.size());
+    std::vector<double> vsp(g.cut.size(), 0.0);   // the cut cells' viscous speeds (0: none)
 #pragma omp parallel for schedule(static) if (ncut >= kOmpMinWork / 8)
     for (int ic = 0; ic < ncut; ++ic) {
         const size_t kc = static_cast<size_t>(ic);
-        const int kb = C.band_of[static_cast<size_t>(C.s(g.cut[kc]))];
+        if (!active_.empty() && !held(g.cut[kc])) continue;   // a rank's share: another rank's cut cell (gathered below)
+        const int sc = C.s(g.cut[kc]), kb = C.band_of[static_cast<size_t>(sc)];
+        if (C.srd_of[static_cast<size_t>(sc)] < 0 && C.link[static_cast<size_t>(sc)] < 0 && C.lalpha[static_cast<size_t>(sc)] < 1.0) {
+            const State& W = C.W[static_cast<size_t>(kb)];
+            const double sp = viscous_speed_bound(std::max({std::abs(W[1]), std::abs(W[2]), std::abs(W[4])}), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
+                                                  viscous_nu_eff(mu, k_cond, fluid_.gamma, W[0]));
+            vsp[kc] = sp / C.lalpha[static_cast<size_t>(sc)];
+        }
         double G[3][3];
         for (int q = 0; q < 3; ++q) gradient(kb, q, C.band[static_cast<size_t>(kb)].wdo, G[q]);
         const auto& wv = g.wall_vec[kc];
@@ -1503,6 +1555,18 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             for (int a = 0; a < 3; ++a) t[static_cast<size_t>(a)] += tau[a] * wv[static_cast<size_t>(d)];
         }
         trac[kc] = t;
+    }
+    if (!active_.empty()) {   // a rank's share: every cut cell's traction and speed from the rank that holds it
+        std::vector<double> mine, all;
+        for (size_t kc = 0; kc < g.cut.size(); ++kc)
+            if (held(g.cut[kc])) mine.insert(mine.end(), {static_cast<double>(kc), trac[kc][0], trac[kc][1], trac[kc][2], vsp[kc]});
+        gather_(mine, all);
+        if (all.size() != 5 * g.cut.size()) throw std::logic_error("cut-cell wall: the ranks do not hold every cut cell once");
+        for (size_t k = 0; k < all.size(); k += 5) {
+            const size_t kc = static_cast<size_t>(all[k]);
+            trac[kc] = {all[k + 1], all[k + 2], all[k + 3]};
+            vsp[kc] = all[k + 4];
+        }
     }
     for (size_t kc = 0; kc < g.cut.size(); ++kc) {
         const int sc = C.s(g.cut[kc]), kb = C.band_of[static_cast<size_t>(sc)];
@@ -1525,12 +1589,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             loads6_[4] -= r[2] * t[0] - r[0] * t[2];
             loads6_[5] -= r[0] * t[1] - r[1] * t[0];
         }
-        if (C.srd_of[static_cast<size_t>(sc)] < 0 && C.link[static_cast<size_t>(sc)] < 0 && C.lalpha[static_cast<size_t>(sc)] < 1.0) {
-            const State& W = C.W[static_cast<size_t>(kb)];
-            const double sp = viscous_speed_bound(std::max({std::abs(W[1]), std::abs(W[2]), std::abs(W[4])}), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
-                                                  viscous_nu_eff(mu, k_cond, fluid_.gamma, W[0]));
-            S = std::max(S, sp / C.lalpha[static_cast<size_t>(sc)]);
-        }
+        S = std::max(S, vsp[kc]);
     }
     // the band's viscous residual: the sweep's part (its faces kept, on the cell's own fluid volume), the fits' faces and the wall
 #pragma omp parallel for schedule(static) if (nb >= kOmpMinWork)
@@ -1603,6 +1662,54 @@ std::vector<int> CutWall3::band_cells() const {
     std::vector<int> out;
     for (const Band3& b : c_->band) out.push_back(b.cell);
     return out;
+}
+
+std::vector<char> CutWall3::share_of(const Held& held, const std::function<bool(int face)>& needed) const {
+    const Cut3& C = *c_;
+    const int nb = static_cast<int>(C.band.size());
+    std::vector<char> on(C.band.size(), 0);
+    for (int kb = 0; kb < nb; ++kb) {
+        const Band3& b = C.band[static_cast<size_t>(kb)];
+        if (held(b.cell)) on[static_cast<size_t>(kb)] = 1;
+        for (int sd = 0; sd < 6 && !on[static_cast<size_t>(kb)]; ++sd) {   // the faces reconstruct() writes from this cell
+            if (!(b.fb[sd] > 0.0) || (b.fn[sd] < 0 && sd < 4)) continue;
+            if (needed(b.fg[sd])) on[static_cast<size_t>(kb)] = 1;
+            else if (b.fn[sd] < 0 && C.zper) {
+                const int i = b.cell % m_.nx, j = (b.cell / m_.nx) % m_.ny;
+                if (needed(m_.zface(i, j, sd == 4 ? m_.nz : 0))) on[static_cast<size_t>(kb)] = 1;
+            }
+        }
+    }
+    // the viscous faces between two band cells (the pairs viscous() makes): a held cell's partner
+    for (int ka = 0; ka < nb; ++ka) {
+        const Band3& b = C.band[static_cast<size_t>(ka)];
+        for (int d = 0; d < 3; ++d) {
+            const int sd = 2 * d + 1;
+            if (!(b.fb[sd] > 0.0)) continue;
+            int kb = b.fk[sd];
+            if (b.fn[sd] < 0) {
+                if (!(d == 2 && C.zper)) continue;
+                const int i = b.cell % m_.nx, j = (b.cell / m_.nx) % m_.ny;
+                const int st = C.slot[static_cast<size_t>(m_.cell(i, j, 0))];
+                kb = st < 0 ? -1 : C.band_of[static_cast<size_t>(st)];
+            }
+            if (kb < 0) continue;
+            if (held(b.cell)) on[static_cast<size_t>(kb)] = 1;
+            if (held(C.band[static_cast<size_t>(kb)].cell)) on[static_cast<size_t>(ka)] = 1;
+        }
+    }
+    for (int kb = 0; kb < nb; ++kb) {   // a sliver takes its master's fit
+        const int r = C.link[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
+        if (on[static_cast<size_t>(kb)] && r >= 0) on[static_cast<size_t>(C.band_of[static_cast<size_t>(r)])] = 1;
+    }
+    return on;
+}
+
+void CutWall3::set_share(std::vector<char> active, CutGather gather) {
+    if (!active.empty() && active.size() != c_->band.size()) throw std::invalid_argument("CutWall3::set_share: one flag per band cell");
+    active_ = std::move(active);
+    gather_ = active_.empty() ? CutGather() : std::move(gather);
+    poison_ = !active_.empty() && switch_on("FENICE_CHECK_HALO");
 }
 
 CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& a, const CutGeometry3& b, Field& U, const std::vector<std::pair<int, State>>* extra) {

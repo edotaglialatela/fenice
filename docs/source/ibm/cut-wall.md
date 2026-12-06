@@ -84,8 +84,10 @@ itself (the curved-wall ghost values are always on), and an octree whose finest 
 
 Under MPI every rank holds the wall's tables for the whole mesh and fetches the states of the cells within three cells of a cut cell (each residual
 and each stage) and the residuals of the linked slivers' partners on other strips. It then runs the band fits, wall pressures and shear,
-redistribution and links of the whole wall in the serial order, and writes only its own cells and faces. The states and the loads are those of
-the serial run bit for bit, for any number of ranks (`features/ibm_ghost.py --check`).
+redistribution and links of the whole wall in the serial order, and writes only its own cells and faces. On a 3-D mesh the ranks share the
+wall out instead: each fits only the band cells its own cells and faces read and balances only its own cut cells, and the wall pressure,
+transpiration and traction of every cut cell are gathered and summed in the serial order. The states and the loads are those of the serial run
+bit for bit, for any number of ranks (`features/ibm_ghost.py --check`).
 
 In 3-D every layer of an extruded body repeats the 2-D cut cells (the z faces of a cut cell are wetted like its fluid fraction) and the
 operations are those of the 2-D wall with the $3\times3\times3$ block: the band fit over the 26 neighbours with the wall rows of the block's
@@ -168,8 +170,11 @@ images and the periodic seam are the level's). Its band is seven finest cells ro
 (diagonally $3\sqrt3$ cells) from a cut cell, whose centre is within $\sqrt3/2$ of a cell from the surface. The faces of the band on a z side
 of the domain take the fits' states too: across a periodic seam the twin face, on a z wall the boundary face with the side's ghost of the fit's
 state. At level 0 the octree gives the uniform 3-D wall's residual to roundoff, and in a flow that does not vary along z an extruded body keeps
-its layers equal and $w = 0$ bit for bit across the remeshes. Under MPI it gathers and writes as in 2-D: the states and the loads are those of
-the serial run bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks.
+its layers equal and $w = 0$ bit for bit across the remeshes. Under MPI the ranks gather the zone's states as in 2-D but share the wall out:
+each fits only the band cells its own leaves and faces read and balances only the cut cells it owns; the wall pressure, transpiration and
+traction of every cut cell are then gathered and summed in the serial order. The redistribution runs on the whole zone on every rank. The
+states and the loads are those of the serial run bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number
+of ranks.
 
 **A moving body on the adaptive mesh** (2-D bodies, and a sphere on the octree). The finest level takes $2^M$ substeps in a coarse step; the wall
 follows the body after every one of them, with the move of the uniform mesh above on the substep's length and stage weights. Its window is the

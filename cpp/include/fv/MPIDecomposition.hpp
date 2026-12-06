@@ -36,6 +36,9 @@ public:
     // Global maximum of v over all ranks.
     double allreduce_max(double v) const;
 
+    // Every rank's `mine` concatenated in rank order, on every rank.
+    void allgather(const std::vector<double>& mine, std::vector<double>& all) const;
+
     // Rank owning global cell c ((k ny + j) nx + i), and its index in that rank's strip (-1 on other ranks).
     int owner(int c) const;
     int local_index(int c) const;

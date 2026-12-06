@@ -304,6 +304,15 @@ public:
     // The outer state of a z side of the domain (side 4: below, 5: above) for an inner state (the side's ghost rule).
     using Ghost = std::function<State(int side, const State& inner)>;
 
+    // Several ranks: the band cells a rank needs (per band cell, band_cells() order): those `held` holds, those that write a face state
+    // into a window face `needed` asks for (their wetted faces and, on a z side, the seam twin or the ghost), the band cells across a
+    // viscous face from a held one, and the masters of the slivers among them.
+    std::vector<char> share_of(const Held& held, const std::function<bool(int face)>& needed) const;
+    // A rank's share of the wall (empty `active`: the whole wall). reconstruct() then fits and limits only the active band cells, and
+    // fluxes() / viscous() compute only the cut cells `held` holds; `gather` gives every rank the others' per-cut-cell results (wall
+    // pressure, transpiration, traction, speed bounds), which are then summed in the cut cells' order: the same loads on every rank.
+    // With FENICE_CHECK_HALO the fits of the inactive band cells are NaN.
+    void set_share(std::vector<char> active, CutGather gather);
     void fit();
     // fit(), the limited gradients and the states of each band cell's sides of its wetted faces (window faces); a face on a z side of the
     // domain takes the fit's value too, with periodic z also its twin across the seam, otherwise the side's ghost on the outer side.
@@ -358,6 +367,10 @@ private:
     std::vector<char> fo_;   // positivity_fallback (as CutWall2)
     long long first_order_ = 0;
     long long reverted_ = 0;
+    std::vector<char> active_;   // a rank's share: the band cells it fits (empty: all)
+    CutGather gather_;
+    bool poison_ = false;        // FENICE_CHECK_HALO: the inactive band cells' fits NaN
+    bool on(int kb) const { return active_.empty() || active_[static_cast<size_t>(kb)]; }
     State point_state(int kb, const State& W);
     State point_state(int kb, const State& W, long long& reverted) const;   // (the count of reverts into `reverted`)
     void setup();

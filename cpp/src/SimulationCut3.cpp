@@ -1,6 +1,8 @@
 // The cut-cell wall on a 3-D uniform mesh (ibm_wall = "cut"): the host side of CutWall3 (CutWall3.cpp holds the wall's operations). The wall
 // runs on the whole mesh as its window; this file loads the zone's states (serial: copied; MPI: this strip's and the others' fetched) and writes
-// only the cells and faces of this strip, so any rank count gives the serial bits.
+// only the cells and faces of this strip, so any rank count gives the serial bits. Under MPI the wall works on the strip's share
+// (CutWall3::set_share, set with the fetch plans in SimulationRun.cpp): the fits of the band cells the strip reads, the balances of its cut
+// cells, the per-cut-cell results gathered over the ranks.
 #include "fv/Profile.hpp"
 #include "fv/Simulation.hpp"
 

@@ -6,7 +6,7 @@
 // their owners (each rank sends those of the zone leaves it owns), and writes only what it owns: the residuals of its band leaves, and the
 // faces of the band it computes (a face shared by two ranks is computed by both, from the same fits). The sliver links gather the group
 // members' residuals, the redistribution the zone's stage states. So the wall's operations, its loads and its wave speed are the serial
-// ones on every rank, for any number of ranks.
+// ones on every rank, for any number of ranks. (The octree's wall shares the band out among the ranks: CellCut3.cpp.)
 #include "fv/Profile.hpp"
 #include "fv/CellFlux.hpp"
 
@@ -488,6 +488,7 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int
 
 void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
     cut_bface_.clear();
+    if (cut_wall3_) cut_wall3_->set_share({}, {});   // (the whole wall until this rank's faces are known)
     // (a build of a rank's share has no lists yet: set_partition makes them, and filters again)
     if (!cut_ready_ || lface_.size() <= static_cast<size_t>(m.max_level)) return;
     // the band faces this rank computes (every one without a partition)
@@ -496,6 +497,17 @@ void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
     std::sort(sorted.begin(), sorted.end());
     for (const int f : cut_bface_all_)
         if (std::binary_search(sorted.begin(), sorted.end(), f)) cut_bface_.push_back(f);
+    // the octree's wall on a rank's share: it fits only the band cells this rank's cells and faces read, and gathers the loads
+    if (cut_wall3_) {
+        std::vector<char> active;
+        if (cut_allgather && !owned_mask_.empty())
+            active = cut_wall3_->share_of([&](int c) { return cut_owns(c); },
+                                          [&](int wf) {
+                                              const auto it = cut_wface_.find(wf);
+                                              return it != cut_wface_.end() && std::binary_search(sorted.begin(), sorted.end(), it->second);
+                                          });
+        cut_wall3_->set_share(std::move(active), cut_allgather);
+    }
 }
 
 void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into) {

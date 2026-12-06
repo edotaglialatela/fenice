@@ -1,7 +1,10 @@
 // The cut-cell wall on the octree (CellPhysics::ibm_cut on a 3-D adaptive mesh): CutWall3 on a window of the finest level round the body, as
 // CellCut.cpp does in 2-D. The body band (seven finest cells round the surface) keeps every cell the wall reads at the finest level. The faces
 // of the band on a z side of the domain take the fits' states too (an extruded body reaches them): on a periodic z axis the face across the
-// seam, on a z wall the boundary face with the side's ghost of the fit's state. Several ranks: the gathers of CellCut.cpp.
+// seam, on a z wall the boundary face with the side's ghost of the fit's state. Several ranks: the zone's states gathered as in CellCut.cpp,
+// but each rank fits only the band cells its leaves and faces read (CutWall3::share_of, set in cut_filter_faces) and balances only the cut
+// cells it owns; the per-cut-cell wall pressure, transpiration, traction and speeds are gathered and summed in the cut cells' order, so the
+// loads and the wave speed are still the serial ones on every rank. The redistribution and the move run on the whole zone on every rank.
 #include "fv/CellFlux.hpp"
 
 #include <algorithm>

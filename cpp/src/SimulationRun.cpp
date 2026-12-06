@@ -1395,11 +1395,22 @@ void Simulation::run_mpi(MPI_Comm comm) {
         cut_link_fetch = decomp.plan_fetch(members);
         ascending(cut_zone_fetch.want, cut_zone_order, cut_strip.zone_remote);
         ascending(cut_link_fetch.want, cut_link_order, cut_strip.link_remote);
+        if (cut3_) {   // the 3-D wall on this strip's share: it fits only the band cells the strip's cells and faces read, gathers the loads
+            StripOn on(cut_strip_, &cut_strip);
+            cut3_->set_share(cut3_->share_of([this](int c) { return cut_lcell(c) >= 0; }, [this](int f) { return cut_lface(f) >= 0; }),
+                             [&decomp](const std::vector<double>& mine, std::vector<double>& all) { decomp.allgather(mine, all); });
+        }
         if (cut_) cut_local_alpha_.assign(static_cast<size_t>(lm.num_cells()), 0.0);
         for (int j = 0; j < (cut_ ? lm.ny : 0); ++j)
             for (int i = 0; i < lm.nx; ++i)
                 cut_local_alpha_[static_cast<size_t>(lm.cell(i, j))] = cut_->alpha[static_cast<size_t>(mesh.cell(decomp.i_start + i, decomp.j_start + j))];
     };
+    struct ShareOff {   // the 3-D wall's share gathers over this run's decomposition: the whole wall again when the run ends
+        std::function<void()> off;
+        ~ShareOff() { off(); }
+    } share_off{[this] {
+        if (cut3_) cut3_->set_share({}, {});
+    }};
     if (cut_on()) {
         cut_strip.i0 = decomp.i_start;
         cut_strip.j0 = decomp.j_start;
