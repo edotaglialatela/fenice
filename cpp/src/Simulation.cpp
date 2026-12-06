@@ -607,12 +607,16 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         fb_cells_.assign(static_cast<size_t>(mesh.num_cells()), 0);
         fb_active_ = false;
         fb_repairs_ = fb_flagged_ = 0;
+        fb_solid_ = [this]() -> const std::vector<char>* { return ibm ? &ibm->mask() : nullptr; };
         fb_guard_.mark = [this](const Field& U) {
             const int n = static_cast<int>(U.size());
             bool grew = false;
             const double p_inf = fluid.type == EOS::Type::StiffenedGas ? fluid.p_inf : 0.0;
+            // the cut-cell wall: the cells of the body are no part of the solution (their states are never read), so they are not checked
+            const std::vector<char>* solid = cut_on() && fb_solid_ ? fb_solid_() : nullptr;
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
             for (int c = 0; c < n; ++c) {
+                if (solid && (*solid)[static_cast<size_t>(c)]) continue;
                 const State& u = U[c];
                 const double rho = u[0];
                 bool bad = !(rho > 0.0);
@@ -921,6 +925,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     const int Dh = (mu && mu->scheme() == Reconstruction::Weno5) ? 3 : D;
     mh.depth = Dh;
     if (ib && Dh == 3) mh.narrow = &ib->mask();   // faces near the body: the four-cell stencil
+    if (fb_active_ && cut_on() && !halos) cut_zone_flags();   // (MPI: before the flags' halo exchange)
     if (fb_active_) mh.fallback = &fb_cells_;     // positivity_fallback: first-order faces around the flagged cells
     if (fb_active_ && halos) {                    // the flags of the cells of the MPI halos (the faces of the interface are computed by both ranks)
         if (halos->dir == 'y') {
@@ -1094,14 +1099,15 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
                     cut_zone_values(*hsrc, cut_hsrc_);
                     pred.source = [this](int c) { return &cut_hsrc_[static_cast<size_t>(c)]; };
                 }
-                const long long r0 = cut_wall_->num_reverted();
+                const long long r0 = cut_wall_->num_reverted(), f0 = cut_wall_->num_first_order();
                 cut_wall_->reconstruct(
                     [this](int f, bool right, const State& st) {
                         const int lf = cut_lface(f);
                         if (lf >= 0) (right ? UR_ : UL_)[static_cast<size_t>(lf)] = st;
                     },
-                    predictor_dt > 0.0 ? &pred : nullptr);
+                    predictor_dt > 0.0 ? &pred : nullptr, fb_active_ ? &cut_fo_ : nullptr);
                 hancock_reverted_ += cut_wall_->num_reverted() - r0;
+                cut_first_order_ += cut_wall_->num_first_order() - f0;
             }
         }
         {
@@ -1154,10 +1160,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     if (cut_) {
         cut_link_residuals(R);   // a sliver and its master move as one control volume
         cut_loads_ = cut_wall_->loads();
-        if (p.ibm_moving()) {
-            cut_powers_.push_back(cut_wall_->wall_power());
-            cut_convs_.push_back(cut_wall_->wall_convected());
-        }
+        if (p.ibm_moving()) cut_record_stage(cut_wall_->wall_power(), cut_wall_->wall_convected());
     }
     return S;
 }
@@ -1211,6 +1214,40 @@ void Simulation::drop_wave_speed_residual() {
     if (dynamic_cast<const MusclHancock*>(scheme.get()) == nullptr || cut_powers_.size() != scheme->stage_weights().size() + 1) return;
     cut_powers_.erase(cut_powers_.begin());
     if (!cut_convs_.empty()) cut_convs_.erase(cut_convs_.begin());
+}
+
+void Simulation::cut_record_stage(double power, const std::vector<State>& convected) {
+    if (fb_active_ && !cut_powers_.empty()) {   // positivity_fallback: a repeated stage replaces its records
+        cut_powers_.back() = power;
+        cut_convs_.back() = convected;
+        return;
+    }
+    cut_powers_.push_back(power);
+    cut_convs_.push_back(convected);
+}
+
+void Simulation::cut_zone_flags() {
+    const size_t n = fb_cells_.size();
+    cut_fo_local_.assign(n, State{});
+    for (size_t c = 0; c < n; ++c) cut_fo_local_[c][0] = fb_cells_[c] ? 1.0 : 0.0;
+    if (cut_) {   // 2-D: per cell of the mesh, set over the zone
+        cut_zone_values(cut_fo_local_, cut_fo_zone_);
+        cut_fo_.assign(cut_fo_zone_.size(), 0);
+        for (const int c : cut_wall_->zone()) cut_fo_[static_cast<size_t>(c)] = cut_fo_zone_[static_cast<size_t>(c)][0] != 0.0 ? 1 : 0;
+    } else {   // 3-D: per zone slot
+        cut3_zone_values(cut_fo_local_, cut_fo_zone_);
+        cut_fo_.assign(cut_fo_zone_.size(), 0);
+        for (size_t t = 0; t < cut_fo_zone_.size(); ++t) cut_fo_[t] = cut_fo_zone_[t][0] != 0.0 ? 1 : 0;
+    }
+    const auto at = [this](int c) -> char& { return cut_fo_[static_cast<size_t>(cut_ ? c : cut3_->slot(c))]; };
+    for (const std::vector<int>& grp : cut_ ? cut_wall_->link_groups() : cut3_->link_groups()) {
+        if (std::none_of(grp.begin(), grp.end(), [&](int c) { return at(c) != 0; })) continue;
+        for (const int c : grp) {   // a sliver and its master are one control volume: all of it first order
+            at(c) = 1;
+            const int l = cut_lcell(c);
+            if (l >= 0) fb_cells_[static_cast<size_t>(l)] = 1;
+        }
+    }
 }
 
 void Simulation::cut_load_zone(const Field& U) { cut_zone_values(U, cut_wall_->states()); }
@@ -1465,6 +1502,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     const int Dh = (mu && mu->scheme() == Reconstruction::Weno5) ? 3 : D;   // WENO5-Z reads three cells
     mh.depth = Dh;
     if (ib && Dh == 3) mh.narrow = &ib->mask();   // faces near the body: the four-cell stencil
+    if (fb_active_ && cut_on() && !halos) cut_zone_flags();   // (MPI: before the flags' halo exchange)
     if (fb_active_) mh.fallback = &fb_cells_;     // positivity_fallback: first-order faces around the flagged cells
     if (fb_active_ && halos) {                    // the flags of the cells of the MPI halos (the faces of the interface are computed by both ranks)
         if (halos->dir == 'y') {
@@ -1711,10 +1749,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         rhs_sources.apply_uniform(m, Uv, R, scheme ? scheme->stage_time : 0.0);
     if (cut3_) {
         cut3_link_residuals(R);   // a sliver and its master move as one control volume
-        if (p.ibm_moving()) {
-            cut_powers_.push_back(cut3_->wall_power());
-            cut_convs_.push_back(cut3_->wall_convected());
-        }
+        if (p.ibm_moving()) cut_record_stage(cut3_->wall_power(), cut3_->wall_convected());
     }
     return S;
 }

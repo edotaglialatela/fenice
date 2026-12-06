@@ -1318,6 +1318,50 @@ TEST(cutcell_hancock_keeps_a_gas_at_rest_and_a_state_moving_with_the_body) {
     CHECK(worst < 1e-11);
 }
 
+TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_scheme) {
+    // positivity_fallback on the cut wall: with every cell flagged, WENO3-Z gives the residual of the first-order scheme bit for bit (the
+    // regular faces and the band's sides of its faces take the cell values, the wall state is the cell's own), round a cylinder and a sphere
+    for (const bool sphere : {false, true}) {
+        const auto make = [&](const char* recon, bool fallback) {
+            SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"ibm_shape", sphere ? "Sphere" : "Cylinder"}, {"ibm_radius", "0.1013"},
+                                                              {"ibm_cz", "0.2037"}, {"nx", "120"}, {"ny", "60"}, {"nz", sphere ? "12" : "1"}, {"Lz", "0.4"},
+                                                              {"use_mpi", "false"}, {"use_viscous", "false"}, {"reconstruction", recon},
+                                                              {"time_scheme", "SSP Runge-Kutta 3"}});
+            sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = sp.bc_zmin = sp.bc_zmax = "periodic";
+            sp.positivity_fallback = fallback;
+            auto s = std::make_unique<Simulation>();
+            s->setup(sp, false);
+            return s;
+        };
+        auto hi = make("weno3", true), lo = make("none", false);
+        const Mesh& m = hi->mesh;
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) {   // a smooth state with gradients everywhere
+            const int r = c % (m.nx * m.ny);
+            const double x = m.xc(r % m.nx), y = m.yc(r / m.nx), z = m.zc(c / (m.nx * m.ny));
+            U[static_cast<size_t>(c)] = hi->fluid.prim_to_cons({1.0 + 0.2 * std::sin(3.0 * x + y), 0.4 * std::cos(2.0 * y), 0.3 * std::sin(x - z),
+                                                               10.0 + std::cos(x + 2.0 * z), sphere ? 0.2 * std::cos(x + y) : 0.0});
+        }
+        Field Rh, Rl, Rq;
+        hi->residual(U, Rq);
+        hi->set_positivity_flags(std::vector<char>(static_cast<size_t>(m.num_cells()), 1));
+        hi->residual(U, Rh);
+        hi->set_positivity_flags({});
+        lo->residual(U, Rl);
+        long long differ = 0, moved = 0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            if (hi->ibm->mask()[static_cast<size_t>(c)]) continue;
+            differ += Rh[static_cast<size_t>(c)] != Rl[static_cast<size_t>(c)] ? 1 : 0;
+            moved += Rq[static_cast<size_t>(c)] != Rl[static_cast<size_t>(c)] ? 1 : 0;
+        }
+        std::printf("    %s: %lld fluid cells differ from the first-order residual with every cell flagged (%lld without flags)\n",
+                    sphere ? "sphere" : "cylinder", differ, moved);
+        CHECK(differ == 0);
+        CHECK(moved > 0);   // (the flags made the difference)
+        CHECK(hi->cut_first_order() > 0);
+    }
+}
+
 TEST(cutcell3d_extruded_geometry_closes_and_repeats_the_layer) {
     // the 3-D geometry of a body extruded along z: every layer repeats the 2-D cut cells (fluid fraction, apertures, centroid), the z faces
     // of a cut cell are wetted like its fluid fraction, and each cut cell closes (sum of beta A n + wall vector = 0) to roundoff

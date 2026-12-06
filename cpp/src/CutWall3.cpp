@@ -969,7 +969,7 @@ State CutWall3::point_state(int kb, const State& W) {
     return cut_predicted_state(fluid_, W, Wt_[static_cast<size_t>(kb)], Sp_.empty() ? nullptr : &Sp_[static_cast<size_t>(kb)], half_dt_, reverted_);
 }
 
-void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, const CutWall2::Predictor* pred) {
+void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, const CutWall2::Predictor* pred, const std::vector<char>* first_order) {
     Cut3& C = *c_;
     fit();
     const int nb = static_cast<int>(C.band.size());
@@ -1037,11 +1037,19 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
     // a face on a z side takes the fit's value too (an extruded body reaches them), with periodic z also its twin across the seam, otherwise
     // the side's ghost of it on the outer side, so that every layer sees the same face states
     const bool zper = opt_.zper;
+    fo_.clear();
+    if (first_order) {
+        fo_.resize(C.band.size());
+        for (int kb = 0; kb < nb; ++kb) fo_[static_cast<size_t>(kb)] = (*first_order)[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
+        for (const char f : fo_) first_order_ += f ? 1 : 0;
+    }
     for (int kb = 0; kb < nb; ++kb) {
         const Band3& b = C.band[static_cast<size_t>(kb)];
         for (int sd = 0; sd < 6; ++sd) {
             if (!(b.fb[sd] > 0.0) || (b.fn[sd] < 0 && sd < 4)) continue;
-            const State V = point_state(kb, value(kb, b.fd[sd]));
+            // positivity_fallback: a face next to a flagged cell is first order (the cell value)
+            const bool fo = first_order && (fo_[static_cast<size_t>(kb)] || (b.fn[sd] >= 0 && (*first_order)[static_cast<size_t>(C.s(b.fn[sd]))]));
+            const State V = fo ? C.Uz[static_cast<size_t>(b.slot)] : point_state(kb, value(kb, b.fd[sd]));
             set_face_state(b.fg[sd], sd % 2 == 0, V);
             if (b.fn[sd] >= 0) continue;
             if (zper) {   // the same face seen from the other end of the mesh
@@ -1072,6 +1080,7 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         State Ww = Wc;
         if (reconstructed && C.grad) Ww = value(kb, b.wdo);
         if (reconstructed && C.grad && half_dt_ > 0.0) Ww = fluid_.cons_to_prim(point_state(kb, Ww));   // MUSCL-Hancock: the middle of the step
+        if (reconstructed && C.grad && !fo_.empty() && fo_[static_cast<size_t>(kb)]) Ww = Wc;   // positivity_fallback: a flagged cell's own state
         const auto& wv = g.wall_vec[kc];
         const double L = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
         double pw = Ww[3];

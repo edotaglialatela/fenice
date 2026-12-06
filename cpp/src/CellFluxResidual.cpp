@@ -1095,6 +1095,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
     prepare(m, U, -1);
     double u_target[6];
     mass_flow_targets(m, u_target);
+    if (cut_ready_ && fallback_on) cut_fallback_flags();
     double s = fluxes(m, all_faces_, u_target);
     if (phys_.ns) {
         std::vector<int> all(static_cast<size_t>(N));
@@ -1124,6 +1125,7 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
     ps_prep.stop();
     double u_target[6];
     mass_flow_targets(m, u_target);
+    if (cut_ready_ && fallback_on && l == m.max_level) cut_fallback_flags();   // (before the faces: a flagged link group's faces are first order)
     ProfileScope ps_conv(Section::AmrConvective);
     double s = predicted ? predicted_fluxes(m, lface_[static_cast<size_t>(l)]) : fluxes(m, lface_[static_cast<size_t>(l)], u_target);
     ps_conv.stop();

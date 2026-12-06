@@ -462,14 +462,16 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
             fluxes(m, cut_bface_, u_target);
             collect_ = false;
         }
-        const long long r0 = wl.num_reverted();
+        const long long r0 = wl.num_reverted(), f0 = wl.num_first_order();
         wl.reconstruct(
             [&](int wf, bool right, const State& st) {
                 const auto it = cut_wface_.find(wf);
                 if (it != cut_wface_.end()) (right ? PR_ : PL_)[static_cast<size_t>(it->second)] = st;
             },
-            [&](int side, const State& inner) { return bc_.ghost_state(static_cast<Face>(side), inner, 0.0); }, half_dt > 0.0 ? &pred : nullptr);
+            [&](int side, const State& inner) { return bc_.ghost_state(static_cast<Face>(side), inner, 0.0); }, half_dt > 0.0 ? &pred : nullptr,
+            fallback_on ? &cut_fo_ : nullptr);
         hancock_reverted_ += wl.num_reverted() - r0;
+        cut_first_order_ += wl.num_first_order() - f0;
         for (const int f : cut_bface_) {
             double sm = 0.0;
             F_[static_cast<size_t>(f)] = riemann_.face_flux(PL_[static_cast<size_t>(f)], PR_[static_cast<size_t>(f)], m.faces[static_cast<size_t>(f)].axis, sm);
@@ -516,11 +518,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     }
     cut_loads_ = wl.loads();
     cut_loads6_ = wl.loads6();
-    if (cut_rec_) {   // a moving wall: the stage's work and transpiration (cut3_move)
-        if (cut_powers_.empty()) cut_sub_loads_ = cut_loads6_;   // (the first stage)
-        cut_powers_.push_back(wl.wall_power());
-        cut_convs_.push_back(wl.wall_convected());
-    }
+    if (cut_rec_) cut_record(cut_loads6_, wl.wall_power(), wl.wall_convected());   // a moving wall: the stage's work and transpiration (cut3_move)
 }
 
 void CellFluxEngine::cut3_post_stage(Field& Ul, int b) {

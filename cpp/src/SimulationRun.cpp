@@ -561,8 +561,10 @@ void Simulation::solve() {
     const LoopResult loop = run_loop(engine);
     step = loop.step;
     const double loop_wall = loop.wall;
-    if (p.positivity_fallback)
+    if (p.positivity_fallback) {
         std::printf("[POSITIVITY] %lld repair passes, %lld cell flags over the run (0: no stage left the admissible set)\n", fb_repairs_, fb_flagged_);
+        if (cut_on()) std::printf("[POSITIVITY] %lld first-order band cells at the cut-cell wall\n", cut_first_order());
+    }
 
     if (mon) {
         if (step % p.monitor_interval != 0) row(step);
@@ -1136,8 +1138,8 @@ void Simulation::solve_amr() {
         std::printf("[AMR] remesh parts: gather %.2f s, indicator %.2f s, adapt %.2f s, engine build %.2f s, wave-speed bound %.2f s, partition %.2f s\n",
                     t_gather, cell_adaptor->t_indicator, cell_adaptor->t_adapt, cell_adaptor->t_build, t_speed, t_partition);
     if (root && p.positivity_fallback)
-        std::printf("[POSITIVITY] %lld repair passes (the same on every rank), %lld leaves flagged on rank 0\n", adv.positivity_repairs(),
-                    adv.positivity_flags());
+        std::printf("[POSITIVITY] %lld repair passes (the same on every rank), %lld leaves flagged on rank 0; %lld first-order band cells at the cut-cell wall\n",
+                    adv.positivity_repairs(), adv.positivity_flags(), eng.cut_first_order());
     double lo[4], hi[4];
     for (int q = 0; q < 4; ++q) {
         lo[q] = hi[q] = mem[static_cast<size_t>(q)];
@@ -1263,6 +1265,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         // every rank repeats a stage together: the "the set grew" decision is the OR over the ranks; the flags are those of the local strip
         fb_cells_.assign(static_cast<size_t>(lm.num_cells()), 0);
         fb_reduce_ = [&decomp](bool grew) { return decomp.allreduce_max(grew ? 1.0 : 0.0) > 0.0; };
+        fb_solid_ = [&local_ibm]() -> const std::vector<char>* { return local_ibm ? &local_ibm->mask() : nullptr; };
     }
     lb.set_boundary_types(l, r, b, tp);
     lb.set_type(Face::Front, parse_bc(p.bc_zmin));   // z sides are never split
@@ -1476,6 +1479,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
             };
         }
         if (fb_active_) {
+            if (cut_on()) cut_zone_flags();   // (the cut wall's link groups first: their members' flags cross the interface too)
             // positivity_fallback: the flags of the strip's border cells go to the neighbours the way the states do (slot 0 of a State)
             flag_field.assign(Uc->size(), State{});
             for (size_t c = 0; c < flag_field.size(); ++c) flag_field[c][0] = fb_cells_[c] ? 1.0 : 0.0;
@@ -1717,7 +1721,10 @@ void Simulation::run_mpi(MPI_Comm comm) {
     step = loop.step;
     const double loop_wall = loop.wall;
     const bool interrupted = loop.interrupted;
-    if (root && p.positivity_fallback) std::printf("[POSITIVITY] %lld repair passes (the same on every rank)\n", fb_repairs_);
+    if (root && p.positivity_fallback) {
+        std::printf("[POSITIVITY] %lld repair passes (the same on every rank)\n", fb_repairs_);
+        if (cut_on()) std::printf("[POSITIVITY] %lld first-order band cells at the cut-cell wall\n", cut_first_order());
+    }
 
     if (monitoring && step % p.monitor_interval != 0) row(step);
     if (mon) std::fclose(mon);

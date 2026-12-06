@@ -511,7 +511,6 @@ SimParams SimParams::from(const Params& p) {
             throw std::invalid_argument("ibm_wall = cut moves a sphere in 3-D (a body extruded along z stays static)");
         if (s.ibm_curvature) throw std::invalid_argument("ibm_wall = cut always uses the curved-wall ghost values: leave ibm_curvature out");
         if (s.fourth_flux()) throw std::invalid_argument("ibm_wall = cut needs flux_quadrature = midpoint (for now)");
-        if (s.positivity_fallback) throw std::invalid_argument("ibm_wall = cut is not available with positivity_fallback (for now)");
     }
     if (!(s.ibm_omega_from >= 0.0) || !(s.ibm_omega_until >= 0.0)) throw std::invalid_argument("ibm_omega_from and ibm_omega_until must be >= 0");
     if ((s.ibm_omega_until > 0.0 || s.ibm_omega_from > 0.0) && s.ibm_omega == 0.0 && s.ibm_omega_x == 0.0 && s.ibm_omega_y == 0.0)

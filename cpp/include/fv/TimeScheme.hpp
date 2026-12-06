@@ -72,8 +72,8 @@ public:
     double cfl;   // CFL number
 
     // Applied to every stage's forward-Euler part (U_stage + dt R) before the stage's combination with the step's start, in step() of
-    // Euler, SSP-RK2 and SSP-RK3 without a guard: the state redistribution of a cut-cell wall. Empty: nothing, and the schemes run the
-    // code they always had.
+    // Euler, SSP-RK2, SSP-RK3 and MUSCL-Hancock (with a guard too, before the guard looks at the stage): the state redistribution of a
+    // cut-cell wall. Empty: nothing, and the schemes run the code they always had.
     std::function<void(Field&)> post_stage;
 
     // The residual of the state the next step() starts from, evaluated by the caller (the monitor row) at the stage time now set, with the
@@ -106,6 +106,11 @@ protected:
     // candidate `cand` of the stage with the marked cells in force. The set is emptied at the end.
     void repair(const Field& cand, const std::function<void()>& again);
     static constexpr int kMaxRepairs = 8;
+    // A guarded forward-Euler stage, out = v + dt R, and a guarded combination stage, out = a u0 + b (v + dt R): `rerun` recomputes R (with
+    // the marked cells in force) for each repeat. With post_stage the forward-Euler part is redistributed before the combination and the
+    // guard reads the redistributed state (the bits of the unguarded stage when nothing is repaired); without it, the operations they had.
+    void guard_euler(Field& out, const Field& v, double dt, Field& R, const std::function<void()>& rerun);
+    void guard_combine(Field& out, const Field& u0, double a, const Field& v, double b, double dt, Field& R, const std::function<void()>& rerun);
     // R1_ = residual of U at stage_time, and its wave speed: the offered one (offer_first_residual) when there is one for this stage
     double first_stage(const Field& U, const ResidualFn& res);
 
@@ -114,6 +119,7 @@ protected:
     double offer_s_ = 0.0, offer_time_ = 0.0;
     bool offered_ = false;
     Field g_;                            // candidate of a guarded stage (the stage's inputs stay intact for the repeat)
+    Field h_;                            // a guarded combination stage with post_stage: its redistributed forward-Euler part
     const StageGuard* guard_ = nullptr;
 };
 

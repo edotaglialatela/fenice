@@ -24,9 +24,12 @@ void CellAdvance::enable_positivity_fallback(std::function<bool(const State&)> a
         if (static_cast<int>(fl.size()) != mesh_.num_leaves()) fl.assign(static_cast<size_t>(mesh_.num_leaves()), 0);
         const int n = static_cast<int>(cand.size());
         bool grew = false;
+        // the cut-cell wall: the solid leaves are no part of the solution, so they are not checked
+        const std::vector<char>* solid = engine_.cut_wall() && static_cast<int>(engine_.solid().size()) == mesh_.num_leaves() ? &engine_.solid() : nullptr;
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int c = 0; c < n; ++c) {
             const size_t leaf = static_cast<size_t>(cur_b_ + c);
+            if (solid && (*solid)[leaf]) continue;
             if (!fl[leaf] && !admissible_(cand[static_cast<size_t>(c)])) {
                 fl[leaf] = 1;
 #pragma omp critical(fenice_amr_fallback_grew)

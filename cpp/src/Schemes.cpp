@@ -556,7 +556,6 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
             const auto fold = [](int c, int n) { return c < 0 ? c + n : (c >= n ? c - n : c); };
             return fb[m.cell(fold(i, nx), fold(j, ny), fold(k, nz))] != 0;
         };
-        std::fprintf(stderr, "\n");
         for (int axis = 0; axis < (nz > 1 ? 3 : 2); ++axis) {
             const bool lo = axis == 0 ? h.l != nullptr : (axis == 1 ? h.b != nullptr : h.f != nullptr);
             const bool hi = axis == 0 ? h.r != nullptr : (axis == 1 ? h.t != nullptr : h.bk != nullptr);

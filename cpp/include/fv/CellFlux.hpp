@@ -521,6 +521,18 @@ private:
     // others kept as predict_cells left them
     void cut_pass(const CellMesh& m, const double* u_target, double& s, double half_dt = 0.0);
     double cut_half_dt_ = 0.0;   // MUSCL-Hancock: the half step predict_cells last used on the finest level
+    // positivity_fallback (before the finest level's fluxes, collective): the flags of the zone's leaves gathered into cut_fo_ (2-D per window
+    // cell, 3-D per zone slot), a link group flagged as a whole, its members' leaves flagged on every rank that holds them
+    void cut_fallback_flags();
+public:
+    // positivity_fallback: band cells the wall reconstructed first order so far (0 without a wall)
+    long long cut_first_order() const { return cut_first_order_; }
+private:
+    std::vector<char> cut_fo_;
+    Field cut_fo_leaf_, cut_fo_zone_;
+    long long cut_first_order_ = 0;
+    // a moving wall's records of the pass just made (a repeated stage of positivity_fallback replaces the stage's)
+    void cut_record(const std::array<double, 6>& sub_loads, double power, const std::vector<State>& convected);
     void cut_links(Field& R, int cb, int ce) const;
     template <class Wall> void cut_links_of(const Wall& wall, Field& R, int cb, int ce) const;
     void cut3_setup(const CellMesh& m);

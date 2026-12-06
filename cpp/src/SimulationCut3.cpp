@@ -220,14 +220,16 @@ void Simulation::cut3_reconstruct(const BoundaryManager& bm, double half_dt, con
         cut3_zone_values(*hsrc, cut_hsrc_);
         pred.source = [this](int c) { return &cut_hsrc_[static_cast<size_t>(cut3_->slot(c))]; };
     }
-    const long long r0 = cut3_->num_reverted();
+    const long long r0 = cut3_->num_reverted(), f0 = cut3_->num_first_order();
     cut3_->reconstruct(
         [this](int f, bool right, const State& V) {
             const int lf = cut_lface(f);
             if (lf >= 0) (right ? UR_ : UL_)[static_cast<size_t>(lf)] = V;
         },
-        [&bm](int side, const State& V) { return bm.ghost_state(static_cast<Face>(side), V, 0.0); }, half_dt > 0.0 ? &pred : nullptr);
+        [&bm](int side, const State& V) { return bm.ghost_state(static_cast<Face>(side), V, 0.0); }, half_dt > 0.0 ? &pred : nullptr,
+        fb_active_ ? &cut_fo_ : nullptr);
     hancock_reverted_ += cut3_->num_reverted() - r0;
+    cut_first_order_ += cut3_->num_first_order() - f0;
 }
 
 void Simulation::cut3_fluxes(const MusclReconstruction* mu, Field& R, double& S) {

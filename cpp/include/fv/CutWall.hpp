@@ -97,7 +97,9 @@ public:
     // on the domain's boundary). With `pred` every point state of a band cell (its faces' and, in fluxes(), its wall's) is advanced by half a
     // step with the cell's primitive rate from its limited gradients (cut_primitive_rate), plus half a step of its source; a state that would
     // leave the admissible set keeps its limited value (counted in num_reverted()).
-    void reconstruct(const FaceState& set_face_state, const Predictor* pred = nullptr);
+    // positivity_fallback: with `first_order` (one entry per cell of the mesh, set over the zone; a link group flagged as a whole) a band
+    // cell's side of a face next to a flagged cell is its cell value, and a flagged cut cell's wall state too (in fluxes()).
+    void reconstruct(const FaceState& set_face_state, const Predictor* pred = nullptr, const std::vector<char>* first_order = nullptr);
     // The cut cells' balances from their wetted faces (the host's convective fluxes per unit length) and the wall pressure: set_R gets
     // -(sum of the face fluxes x wetted length + wall) / fluid volume. The wall pressure's state is the band gradient's value at the wall
     // midpoint when `reconstructed` (after reconstruct), else the cell's. S takes the wall's and the small cells' wave speeds. Sets loads().
@@ -137,6 +139,8 @@ public:
     int num_linear() const { return linear_; }
     // MUSCL-Hancock: the band's point states that kept their limited values (inadmissible prediction), over the run.
     long long num_reverted() const { return reverted_; }
+    // positivity_fallback: band cells reconstructed first order so far (one per cell and reconstruct)
+    long long num_first_order() const { return first_order_; }
 
 private:
     // A cell of the band (the cut cells and their fluid neighbours): its position (fluid centroid or centre), its 3 x 3 neighbours, the
@@ -209,6 +213,8 @@ private:
     // MUSCL-Hancock (half_dt_ > 0 after a reconstruct with a predictor): per band cell the primitive rate and the source (Sp_ empty: none)
     double half_dt_ = 0.0;
     std::vector<State> Wt_, Sp_;
+    std::vector<char> fo_;   // positivity_fallback: per band cell, its states are its cell value (empty: none)
+    long long first_order_ = 0;
     long long reverted_ = 0;
     State point_state(int k, const State& W);   // the conservative state of band cell k at a point where its primitive value is W
     bool grad_ = false;
@@ -302,7 +308,9 @@ public:
     // fit(), the limited gradients and the states of each band cell's sides of its wetted faces (window faces); a face on a z side of the
     // domain takes the fit's value too, with periodic z also its twin across the seam, otherwise the side's ghost on the outer side.
     // MUSCL-Hancock (`pred`): the point states predicted as CutWall2::reconstruct does (cut_primitive_rate with the z gradient).
-    void reconstruct(const FaceState& set_face_state, const Ghost& ghost, const CutWall2::Predictor* pred = nullptr);
+    // positivity_fallback: `first_order` per zone slot (as CutWall2::reconstruct, which takes it per cell)
+    void reconstruct(const FaceState& set_face_state, const Ghost& ghost, const CutWall2::Predictor* pred = nullptr,
+                     const std::vector<char>* first_order = nullptr);
     void fluxes(bool reconstructed, const Held& held, const FaceFlux& face_flux, const CellWrite& set_R, double& S);
     void keep_residuals(const Held& held, const CellRead& R_of);
     // The window faces the host's viscous pass leaves out (the wall computes them): the faces between two band cells and the closed faces,
@@ -330,6 +338,7 @@ public:
     int num_fallback() const;
     int num_linear() const;
     long long num_reverted() const { return reverted_; }   // MUSCL-Hancock: as CutWall2::num_reverted
+    long long num_first_order() const { return first_order_; }   // positivity_fallback: as CutWall2::num_first_order
 
     struct Cut3;
 
@@ -346,6 +355,8 @@ private:
     std::vector<State> conv_;
     double half_dt_ = 0.0;   // MUSCL-Hancock (as CutWall2): per band cell the primitive rate and the source
     std::vector<State> Wt_, Sp_;
+    std::vector<char> fo_;   // positivity_fallback (as CutWall2)
+    long long first_order_ = 0;
     long long reverted_ = 0;
     State point_state(int kb, const State& W);
     void setup();

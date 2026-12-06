@@ -158,6 +158,7 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             for (int q = 0; q < kNVar; ++q) W[q] = W_[b][q] + gx_[b][q] * (xm - band_[b].x) + gy_[b][q] * (ym - band_[b].y);
             if (W[0] > 0.0 && W[3] > 0.0) Ww = W;   // the cell's own state where the extrapolation would leave the physical states
             if (half_dt_ > 0.0) Ww = fluid_.cons_to_prim(point_state(b, Ww));   // MUSCL-Hancock: the wall state at the middle of the step
+            if (!fo_.empty() && fo_[static_cast<size_t>(b)]) Ww = Wc;   // positivity_fallback: a flagged cell's own state
         }
         // the wall: the reflective Riemann problem along its normal (out of the fluid); its normal momentum flux is the wall pressure,
         // no mass crosses the wall; a static wall does no work (a moving one: the pressure times the wall velocity on the wall vector)
@@ -635,7 +636,7 @@ void CutWall2::fit() {
     }
 }
 
-void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pred) {
+void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pred, const std::vector<char>* first_order) {
     const CutGeometry& g = *g_;
     const Mesh& m = m_;
     const Field& U = Ug_;
@@ -723,14 +724,25 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pre
         if (!(W[0] > 0.0 && W[3] > 0.0)) W = W_[bi];
         return point_state(bi, W);
     };
+    fo_.clear();
+    if (first_order) {
+        fo_.resize(band_.size());
+        for (int k = 0; k < nb; ++k) fo_[static_cast<size_t>(k)] = (*first_order)[static_cast<size_t>(band_[k].cell)];
+        for (const char f : fo_) first_order_ += f ? 1 : 0;
+    }
     for (int k = 0; k < nb; ++k) {
         const int c = band_[k].cell, i = c % nx, j = c / nx;
         const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
+        const int across[4] = {c - 1, c + 1, c - nx, c + nx};
         const bool right_side[4] = {true, false, true, false};   // the cell is on the right (upper) side of its left (bottom) face
         for (int s = 0; s < 4; ++s) {
             const int f = fs[s];
             if (g.beta[f] <= 0.0) continue;
             if ((s == 0 && i == 0) || (s == 1 && i == nx - 1) || (s == 2 && j == 0) || (s == 3 && j == ny - 1)) continue;   // domain sides keep theirs
+            if (first_order && (fo_[static_cast<size_t>(k)] || (*first_order)[static_cast<size_t>(across[s])])) {
+                set_face_state(f, right_side[s], U[static_cast<size_t>(c)]);   // positivity_fallback: the face is first order
+                continue;
+            }
             double x, y;
             face_point(f, x, y);
             set_face_state(f, right_side[s], value_at(k, x, y));

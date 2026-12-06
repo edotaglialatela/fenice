@@ -97,6 +97,46 @@ void TimeScheme::repair(const Field& cand, const std::function<void()>& again) {
     guard_->clear();
 }
 
+void TimeScheme::guard_euler(Field& out, const Field& v, double dt, Field& R, const std::function<void()>& rerun) {
+    axpy(out, v, dt, R);
+    if (!post_stage) {
+        repair(out, [&] {
+            rerun();
+            axpy(out, v, dt, R);
+        });
+        return;
+    }
+    post_stage(out);
+    repair(out, [&] {
+        rerun();
+        axpy(out, v, dt, R);
+        post_stage(out);
+    });
+}
+
+void TimeScheme::guard_combine(Field& out, const Field& u0, double a, const Field& v, double b, double dt, Field& R,
+                               const std::function<void()>& rerun) {
+    if (!post_stage) {
+        stage_combine(out, u0, a, v, b, dt, R);
+        repair(out, [&] {
+            rerun();
+            stage_combine(out, u0, a, v, b, dt, R);
+        });
+        return;
+    }
+    const auto make = [&] {   // (the operations of the unguarded stage with post_stage)
+        axpy(h_, v, dt, R);
+        post_stage(h_);
+        out.resize(u0.size());
+        euler_combine(out, u0, a, h_, b);
+    };
+    make();
+    repair(out, [&] {
+        rerun();
+        make();
+    });
+}
+
 double TimeScheme::first_stage(const Field& U, const ResidualFn& res) {
     const bool use = offered_ && !guard_ && offer_time_ == stage_time && offer_R_.size() == U.size();
     offered_ = false;
@@ -123,11 +163,7 @@ StepResult ExplicitEuler::step(Field& U, const ResidualFn& res, double min_delta
     dt = std::min(dt, t_max - t);
     if (dt_max > 0.0) dt = std::min(dt, dt_max);
     if (guard_) {
-        axpy(g_, U, dt, R1_);
-        repair(g_, [&] {
-            res(U, R1_);
-            axpy(g_, U, dt, R1_);
-        });
+        guard_euler(g_, U, dt, R1_, [&] { res(U, R1_); });
         U.swap(g_);
         return {dt, s};
     }
@@ -139,11 +175,7 @@ StepResult ExplicitEuler::step(Field& U, const ResidualFn& res, double min_delta
 double ExplicitEuler::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
     const double s = res(U, R1_);
     if (guard_) {
-        axpy(g_, U, dt, R1_);
-        repair(g_, [&] {
-            res(U, R1_);
-            axpy(g_, U, dt, R1_);
-        });
+        guard_euler(g_, U, dt, R1_, [&] { res(U, R1_); });
         U.swap(g_);
         return s;
     }
@@ -173,20 +205,16 @@ StepResult SSPRK2::step(Field& U, const ResidualFn& res, double min_delta, doubl
     double dt = cfl * min_delta / (s1 + kDtEps);
     dt = std::min(dt, t_max - t);
     if (dt_max > 0.0) dt = std::min(dt, dt_max);
-    axpy(tmp_, U, dt, R1_);
-    if (guard_) repair(tmp_, [&] {
-        res(U, R1_);
+    if (guard_) {
+        guard_euler(tmp_, U, dt, R1_, [&] { res(U, R1_); });
+    } else {
         axpy(tmp_, U, dt, R1_);
-    });
-    if (post_stage) post_stage(tmp_);
+        if (post_stage) post_stage(tmp_);
+    }
     stage_time = t + dt;
     const double s2 = res(tmp_, R2_);
     if (guard_) {
-        stage_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_);
-        repair(g_, [&] {
-            res(tmp_, R2_);
-            stage_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_);
-        });
+        guard_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
         return {dt, std::max(s1, s2)};
     }
@@ -202,19 +230,15 @@ StepResult SSPRK2::step(Field& U, const ResidualFn& res, double min_delta, doubl
 
 double SSPRK2::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
     const double s = res(U, R1_);
-    axpy(tmp_, U, dt, R1_);
-    if (guard_) repair(tmp_, [&] {
-        res(U, R1_);
+    if (guard_) {
+        guard_euler(tmp_, U, dt, R1_, [&] { res(U, R1_); });
+    } else {
         axpy(tmp_, U, dt, R1_);
-    });
-    if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
+        if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
+    }
     res(tmp_, R2_);
     if (guard_) {
-        stage_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_);
-        repair(g_, [&] {
-            res(tmp_, R2_);
-            stage_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_);
-        });
+        guard_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
         return s;
     }
@@ -250,20 +274,16 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
     double dt = cfl * min_delta / (s1 + kDtEps);
     dt = std::min(dt, t_max - t);
     if (dt_max > 0.0) dt = std::min(dt, dt_max);
-    axpy(tmp_, U, dt, R1_);
-    if (guard_) repair(tmp_, [&] {
-        res(U, R1_);
+    if (guard_) {
+        guard_euler(tmp_, U, dt, R1_, [&] { res(U, R1_); });
+    } else {
         axpy(tmp_, U, dt, R1_);
-    });
-    if (post_stage) post_stage(tmp_);
+        if (post_stage) post_stage(tmp_);
+    }
     stage_time = t + dt;
     const double s2 = res(tmp_, R2_);
     if (guard_) {
-        stage_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_);
-        repair(g_, [&] {
-            res(tmp_, R2_);
-            stage_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_);
-        });
+        guard_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_, [&] { res(tmp_, R2_); });
         tmp_.swap(g_);
     } else if (post_stage) {
         axpy(g_, tmp_, dt, R2_);
@@ -275,11 +295,7 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
     stage_time = t + 0.5 * dt;
     const double s3 = res(tmp_, R3_);
     if (guard_) {
-        stage_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
-        repair(g_, [&] {
-            res(tmp_, R3_);
-            stage_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
-        });
+        guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_, [&] { res(tmp_, R3_); });
         U.swap(g_);
         return {dt, std::max(s1, std::max(s2, s3))};
     }
@@ -295,19 +311,15 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
 
 double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
     const double s = res(U, R1_);
-    axpy(tmp_, U, dt, R1_);
-    if (guard_) repair(tmp_, [&] {
-        res(U, R1_);
+    if (guard_) {
+        guard_euler(tmp_, U, dt, R1_, [&] { res(U, R1_); });
+    } else {
         axpy(tmp_, U, dt, R1_);
-    });
-    if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
+        if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
+    }
     res(tmp_, R2_);
     if (guard_) {
-        stage_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_);
-        repair(g_, [&] {
-            res(tmp_, R2_);
-            stage_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_);
-        });
+        guard_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_, [&] { res(tmp_, R2_); });
         tmp_.swap(g_);
     } else if (post_stage) {
         axpy(g_, tmp_, dt, R2_);
@@ -318,11 +330,7 @@ double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
     }
     res(tmp_, R3_);
     if (guard_) {
-        stage_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
-        repair(g_, [&] {
-            res(tmp_, R3_);
-            stage_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
-        });
+        guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_, [&] { res(tmp_, R3_); });
         U.swap(g_);
         return s;
     }

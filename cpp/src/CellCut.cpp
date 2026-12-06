@@ -559,14 +559,15 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
             fluxes(m, cut_bface_, u_target);
             collect_ = false;
         }
-        const long long r0 = w.num_reverted();
+        const long long r0 = w.num_reverted(), f0 = w.num_first_order();
         w.reconstruct(
             [&](int wf, bool right, const State& st) {
                 const auto it = cut_wface_.find(wf);
                 if (it != cut_wface_.end()) (right ? PR_ : PL_)[static_cast<size_t>(it->second)] = st;
             },
-            half_dt > 0.0 ? &pred : nullptr);
+            half_dt > 0.0 ? &pred : nullptr, fallback_on ? &cut_fo_ : nullptr);
         hancock_reverted_ += w.num_reverted() - r0;
+        cut_first_order_ += w.num_first_order() - f0;
         for (const int f : cut_bface_) {
             double sm = 0.0;
             F_[static_cast<size_t>(f)] = riemann_.face_flux(PL_[static_cast<size_t>(f)], PR_[static_cast<size_t>(f)], m.faces[static_cast<size_t>(f)].axis, sm);
@@ -604,10 +605,36 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
         s = std::max(s, w.viscous(*phys_.ns, ordinary, held, [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
     }
     cut_loads_ = w.loads();
-    if (cut_rec_) {   // a moving wall, a stage of a finest substep: its power and transpiration (cut_move gives them back)
-        if (cut_powers_.empty()) cut_sub_loads_ = {cut_loads_[0], cut_loads_[1], cut_loads_[2], 0.0, 0.0, 0.0};   // (the first stage)
-        cut_powers_.push_back(w.wall_power());
-        cut_convs_.push_back(w.wall_convected());
+    if (cut_rec_)   // a moving wall, a stage of a finest substep: its power and transpiration (cut_move gives them back)
+        cut_record({cut_loads_[0], cut_loads_[1], cut_loads_[2], 0.0, 0.0, 0.0}, w.wall_power(), w.wall_convected());
+}
+
+void CellFluxEngine::cut_record(const std::array<double, 6>& sub_loads, double power, const std::vector<State>& convected) {
+    if (fallback_on && !cut_powers_.empty()) {   // positivity_fallback: a repeated stage replaces its records
+        cut_powers_.pop_back();
+        cut_convs_.pop_back();
+    }
+    if (cut_powers_.empty()) cut_sub_loads_ = sub_loads;   // (the first stage)
+    cut_powers_.push_back(power);
+    cut_convs_.push_back(convected);
+}
+
+
+void CellFluxEngine::cut_fallback_flags() {
+    cut_fo_leaf_.assign(static_cast<size_t>(nleaf_), State{});
+    for (int c = 0; c < nleaf_; ++c) cut_fo_leaf_[static_cast<size_t>(c)][0] = fallback_flags[static_cast<size_t>(c)] ? 1.0 : 0.0;
+    if (cut_wall3_) cut3_gather_zone(cut_fo_leaf_, 0, nleaf_, &cut_fo_zone_);
+    else cut_gather_zone(cut_fo_leaf_, 0, nleaf_, &cut_fo_zone_);
+    cut_fo_.assign(cut_fo_zone_.size(), 0);
+    for (size_t t = 0; t < cut_fo_zone_.size(); ++t) cut_fo_[t] = cut_fo_zone_[t][0] != 0.0 ? 1 : 0;
+    const auto at = [this](int c) -> char& { return cut_fo_[static_cast<size_t>(cut_wall3_ ? cut_wall3_->slot(c) : c)]; };
+    for (const std::vector<int>& grp : cut_wall3_ ? cut_wall3_->link_groups() : cut_wall_->link_groups()) {
+        if (std::none_of(grp.begin(), grp.end(), [&](int c) { return at(c) != 0; })) continue;
+        for (const int c : grp) {   // a sliver and its master are one control volume: all of it first order
+            at(c) = 1;
+            const int leaf = cut_leaf_[static_cast<size_t>(c)];
+            if (leaf >= 0 && leaf < nleaf_) fallback_flags[static_cast<size_t>(leaf)] = 1;
+        }
     }
 }
 

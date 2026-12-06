@@ -59,6 +59,11 @@ public:
 
     // Full spatial residual R(U) on the serial domain; returns S_max.
     double residual(const Field& U, Field& R);
+    // positivity_fallback (tests): the flagged set the residual then reads, as a repair sets it (one entry per cell; empty: none)
+    void set_positivity_flags(const std::vector<char>& flags) {
+        fb_cells_ = flags;
+        fb_active_ = !flags.empty();
+    }
     // positivity_fallback: how many repair passes the stages needed so far (0: none, or the key is off).
     long long positivity_repairs() const { return fb_repairs_; }
     void solve();   // serial uniform mesh or AMR
@@ -236,6 +241,17 @@ public:
     // MUSCL-Hancock's first step evaluates a plain residual for the wave speed before its predicted one: a moving cut wall's records of
     // that one (the first of one more than the stages) are no stage of the update
     void drop_wave_speed_residual();
+    // A moving cut wall's records of the residual just evaluated (its power and convected parts); positivity_fallback: a repeated stage's
+    // replace the stage's first ones
+    void cut_record_stage(double power, const std::vector<State>& convected);
+    // positivity_fallback with the cut-cell wall: the flags over the wall's zone into cut_fo_ (2-D per cell, 3-D per zone slot), a link group
+    // flagged as a whole (its members also in fb_cells_, so the regular faces next to them are first order too). Collective under MPI.
+    void cut_zone_flags();
+    long long cut_first_order() const { return cut_first_order_; }   // band cells the cut wall reconstructed first order (over its rebuilds)
+    long long cut_first_order_ = 0;
+    std::vector<char> cut_fo_;
+    std::function<const std::vector<char>*()> fb_solid_;   // positivity_fallback: the solid cells of the field it checks (MPI: the strip's)
+    Field cut_fo_local_, cut_fo_zone_;
     void cut_zone_values(const Field& U, Field& out);   // the zone's values of any cell field U into `out` (window cells), as cut_load_zone
     Field cut_hsrc_;   // MUSCL-Hancock: the zone's source terms (window cells), for the band's predictor
     void cut_post_stage(Field& U);        // after every stage: the small cells' states redistributed, a sliver's its master's
