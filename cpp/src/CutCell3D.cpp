@@ -18,6 +18,9 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace fv {
 
@@ -336,9 +339,12 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
             const double g = std::floor((x - o3[d]) / h3[d]);
             return g < pmin ? pmin : (g > pmax ? pmax : static_cast<int>(g));
         };
-        for (size_t ti = 0; ti < body.t.size(); ++ti) {
+        const int ntri = static_cast<int>(body.t.size());
+        std::vector<std::array<int, 2>> run(body.t.size());   // (the triangles' runs in parallel, the lists filled in triangle order)
+#pragma omp parallel for schedule(static) if (ntri >= kOmpMinWork)
+        for (int ti = 0; ti < ntri; ++ti) {
             double a = 1e300, c = -1e300;
-            for (const int vi : body.t[ti]) {
+            for (const int vi : body.t[static_cast<size_t>(ti)]) {
                 a = std::min(a, body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)]);
                 c = std::max(c, body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)]);
             }
@@ -348,8 +354,11 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
             int p1 = guess(c);   // the last plane with X <= c
             while (p1 < pmax && X(p1 + 1) <= c) ++p1;
             while (p1 >= pmin && !(X(p1) <= c)) --p1;
-            for (int p = p0; p <= p1; ++p) at[d][static_cast<size_t>(p - pmin)].push_back(static_cast<int>(ti));
+            run[static_cast<size_t>(ti)] = {p0, p1};
         }
+        for (int ti = 0; ti < ntri; ++ti)
+            for (int p = run[static_cast<size_t>(ti)][0]; p <= run[static_cast<size_t>(ti)][1]; ++p)
+                at[d][static_cast<size_t>(p - pmin)].push_back(ti);
     }
     // the slices, one plane per task (a plane writes only its own faces); each loop is clipped to a column of faces once, then to the faces
     // of the column: the same polygons, in the same order per face, as clipping it to each face
@@ -418,7 +427,10 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
     std::vector<V3> unit_normal(body.t.size());
     std::vector<std::array<int, 6>> tbox(body.t.size());   // i0, j0, k0, i1, j1, k1; i0 > i1 for a triangle of no area
     std::vector<int> start(ncell + 1, 0);
-    for (size_t ti = 0; ti < body.t.size(); ++ti) {
+    const int ntri = static_cast<int>(body.t.size());
+#pragma omp parallel for schedule(static) if (ntri >= kOmpMinWork)
+    for (int tq = 0; tq < ntri; ++tq) {
+        const size_t ti = static_cast<size_t>(tq);
         const auto& t = body.t[ti];
         const V3 &a = body.v[static_cast<size_t>(t[0])], &b = body.v[static_cast<size_t>(t[1])], &c = body.v[static_cast<size_t>(t[2])];
         const double e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
@@ -435,19 +447,50 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
             bx[static_cast<size_t>(d)] = index(d, std::min({a[static_cast<size_t>(d)], b[static_cast<size_t>(d)], c[static_cast<size_t>(d)]}));
             bx[static_cast<size_t>(d + 3)] = index(d, std::max({a[static_cast<size_t>(d)], b[static_cast<size_t>(d)], c[static_cast<size_t>(d)]}));
         }
-        for (int k = bx[2]; k <= bx[5]; ++k)
-            for (int j = bx[1]; j <= bx[4]; ++j)
-                for (int i = bx[0]; i <= bx[3]; ++i) ++start[rc(i, j, k) + 1];
     }
-    for (size_t q = 0; q < ncell; ++q) start[q + 1] += start[q];
-    std::vector<int> cell_tris(static_cast<size_t>(start[ncell]));
-    {
-        std::vector<int> fill(start.begin(), start.end() - 1);
-        for (size_t ti = 0; ti < body.t.size(); ++ti) {
-            const std::array<int, 6>& bx = tbox[ti];
+    // consecutive chunks of triangles: each counts its triangles per cell, then fills its part of each cell's list (chunk after chunk:
+    // ascending, as one pass in triangle order)
+    int nchunk = 1;
+#ifdef _OPENMP
+    if (ntri >= kOmpMinWork) nchunk = std::max(1, std::min(omp_get_max_threads(), ntri / 1024));
+#endif
+    std::vector<std::vector<int>> cnt(static_cast<size_t>(nchunk), std::vector<int>(ncell, 0));
+    const auto chunk_of = [&](int ch, int& t0, int& t1) {
+        t0 = static_cast<int>(static_cast<long long>(ntri) * ch / nchunk);
+        t1 = static_cast<int>(static_cast<long long>(ntri) * (ch + 1) / nchunk);
+    };
+#pragma omp parallel for schedule(static, 1) if (nchunk > 1)
+    for (int ch = 0; ch < nchunk; ++ch) {
+        int t0, t1;
+        chunk_of(ch, t0, t1);
+        std::vector<int>& cc = cnt[static_cast<size_t>(ch)];
+        for (int ti = t0; ti < t1; ++ti) {
+            const std::array<int, 6>& bx = tbox[static_cast<size_t>(ti)];
             for (int k = bx[2]; k <= bx[5]; ++k)
                 for (int j = bx[1]; j <= bx[4]; ++j)
-                    for (int i = bx[0]; i <= bx[3]; ++i) cell_tris[static_cast<size_t>(fill[rc(i, j, k)]++)] = static_cast<int>(ti);
+                    for (int i = bx[0]; i <= bx[3]; ++i) ++cc[rc(i, j, k)];
+        }
+    }
+    for (size_t q = 0; q < ncell; ++q) {   // the lists' starts; cnt becomes each chunk's first position in each list
+        int at_q = start[q];
+        for (int ch = 0; ch < nchunk; ++ch) {
+            const int c = cnt[static_cast<size_t>(ch)][q];
+            cnt[static_cast<size_t>(ch)][q] = at_q;
+            at_q += c;
+        }
+        start[q + 1] = at_q;
+    }
+    std::vector<int> cell_tris(static_cast<size_t>(start[ncell]));
+#pragma omp parallel for schedule(static, 1) if (nchunk > 1)
+    for (int ch = 0; ch < nchunk; ++ch) {
+        int t0, t1;
+        chunk_of(ch, t0, t1);
+        std::vector<int>& fill = cnt[static_cast<size_t>(ch)];
+        for (int ti = t0; ti < t1; ++ti) {
+            const std::array<int, 6>& bx = tbox[static_cast<size_t>(ti)];
+            for (int k = bx[2]; k <= bx[5]; ++k)
+                for (int j = bx[1]; j <= bx[4]; ++j)
+                    for (int i = bx[0]; i <= bx[3]; ++i) cell_tris[static_cast<size_t>(fill[rc(i, j, k)]++)] = ti;
         }
     }
     std::vector<CellSum> cs(ncell);

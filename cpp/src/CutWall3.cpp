@@ -160,7 +160,7 @@ struct Srd3 {
 struct CutWall3::Cut3 {
     CutGeometry3 g;
     std::vector<int> zone;                        // global cells, ascending
-    std::unordered_map<int, int> slot;            // global cell -> zone slot
+    std::vector<int> slot;                        // per cell of the window: its zone slot (-1 outside the zone)
     Field Uz;                                     // the zone's states
     std::vector<double> alpha, lalpha;            // per slot: fluid fraction, and with the linked slivers' (their master's control volume)
     std::vector<int> cutk, band_of, link, srd_of, srd_count;
@@ -189,9 +189,9 @@ struct CutWall3::Cut3 {
     Field Rsweep;                                 // use_viscous: the viscous sweep's residual without the left-out faces
     std::vector<State> Rvx;                       // per band cell: the fits' face fluxes and the wall shear (not divided by the volume)
     int s(int c) const {
-        const auto it = slot.find(c);
-        if (it == slot.end()) throw std::logic_error("cut-cell wall (3-D): a cell its operations read lies outside its zone");
-        return it->second;
+        const int t = c >= 0 && static_cast<size_t>(c) < slot.size() ? slot[static_cast<size_t>(c)] : -1;
+        if (t < 0) throw std::logic_error("cut-cell wall (3-D): a cell its operations read lies outside its zone");
+        return t;
     }
 };
 
@@ -285,8 +285,8 @@ void CutWall3::setup() {
             if (in_zone[static_cast<size_t>(c)]) C.zone.push_back(c);
     }
     const size_t nzone = C.zone.size();
-    C.slot.reserve(nzone * 2);
-    for (size_t t = 0; t < nzone; ++t) C.slot[C.zone[t]] = static_cast<int>(t);
+    C.slot.assign(static_cast<size_t>(n), -1);
+    for (size_t t = 0; t < nzone; ++t) C.slot[static_cast<size_t>(C.zone[t])] = static_cast<int>(t);
     C.Uz.assign(nzone, State{});
     C.alpha.resize(nzone);
     C.cutk.resize(nzone);
@@ -1344,8 +1344,8 @@ std::vector<int> CutWall3::skipped_faces() const {
             if (b.fn[sd] >= 0) {
                 if (!(b.fb[sd] > 0.0) || b.fk[sd] >= 0) out.push_back(b.fg[sd]);
             } else if (sd >= 4 && C.zper) {
-                const auto it = C.slot.find(m_.cell(i, j, sd == 4 ? m_.nz - 1 : 0));
-                if (it == C.slot.end() || C.band_of[static_cast<size_t>(it->second)] < 0) continue;
+                const int st = C.slot[static_cast<size_t>(m_.cell(i, j, sd == 4 ? m_.nz - 1 : 0))];
+                if (st < 0 || C.band_of[static_cast<size_t>(st)] < 0) continue;
                 out.push_back(b.fg[sd]);
                 out.push_back(m_.zface(i, j, sd == 4 ? m_.nz : 0));
             }
@@ -1458,8 +1458,8 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             if (b.fn[sd] < 0) {
                 if (!(d == 2 && C.zper)) continue;   // the periodic seam: the twin at the bottom layer
                 const int i = b.cell % m_.nx, j = (b.cell / m_.nx) % m_.ny;
-                const auto it = C.slot.find(m_.cell(i, j, 0));
-                kb = it == C.slot.end() ? -1 : C.band_of[static_cast<size_t>(it->second)];
+                const int st = C.slot[static_cast<size_t>(m_.cell(i, j, 0))];
+                kb = st < 0 ? -1 : C.band_of[static_cast<size_t>(st)];
             }
             if (kb < 0) continue;
             const Band3& bb = C.band[static_cast<size_t>(kb)];
