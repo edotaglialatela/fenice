@@ -789,8 +789,6 @@ void Simulation::solve_amr() {
     // wall reads, dilated by one finest cell (the travel of a coarse step), are not all finest leaves (the leaves and the pose decide: a resume
     // decides the same).
     const bool cut_moving = moving && eng.cut_moving();
-    if (cut_moving && cell_par && p.reconstruction == "weno5")
-        throw std::runtime_error("ibm_wall = cut with a moving body and reconstruction = weno5 runs on the adaptive mesh on one rank only (for now)");
     int cut_band_remeshes = 0;
     // A body driven by the flow: its law is advanced after every finest substep over that substep, from the cut-cell wall's loads of the substep's
     // first stage (the wall lies wholly on the finest level; every rank holds the same loads), then the wall moves to the new pose: the uniform

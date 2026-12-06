@@ -394,7 +394,8 @@ private:
     std::vector<std::array<int, 2>> far_;
     std::vector<char> wide_;
     void far_cells(const CellMesh& m);
-    bool wide_candidate(const CellMesh& m, int f) const;   // interior, the four stencil cells fluid leaves of its level
+    // interior, the four stencil cells leaves of its level (fluid ones unless fluid = false: the halo's test, independent of the body)
+    bool wide_candidate(const CellMesh& m, int f, bool fluid = true) const;
     int far_code(int f, int axis, int end) const;          // the cell behind stencil_[f][0] (end 0) / beyond stencil_[f][3] (end 1)
     // Keys of the virtual cells in their order: the block (level, i, j, k) of a mean-type one, the fine leaf (level, i, j, k) and
     // its side of an interpolated one (numbered after the mean-type ones); k = 0 in 2-D
@@ -421,6 +422,9 @@ private:
     void eval_interp(const double* u_target);   // u_target: the mass-flow inlet velocity of each side (boundary_order = 2)
     void force_all(const CellMesh& m, const Field& U);   // every leaf (the full residual, whatever the partition)
     void size_work_arrays(const CellMesh& m);   // registers, viscous fluxes and cell quantities, sized for the mesh
+    // need_[l] from lface_[l] (the W entries its faces' stencils read); refresh_need: every level, after the wide faces changed
+    void level_need(const CellMesh& m, size_t sl, std::vector<char>& seen);
+    void refresh_need(const CellMesh& m);
     void rebuild_lists(const CellMesh& m, const Partition* part);
     void rebuild_lists_whole(const CellMesh& m);   // rebuild_lists without a partition (parallel)
     // the leaves read through a code / a tree of a mean-type virtual cell / the flux of a face: mark(leaf) for each

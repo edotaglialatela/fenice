@@ -524,14 +524,14 @@ void CellFluxEngine::face_stencil(const CellMesh& m, int f) {
 }
 
 // WENO5-Z: face f may take the six-cell stencil only if it is interior and its four stencil cells are fluid leaves of its level.
-bool CellFluxEngine::wide_candidate(const CellMesh& m, int f) const {
+bool CellFluxEngine::wide_candidate(const CellMesh& m, int f, bool fluid) const {
     const CellFace& face = m.faces[static_cast<size_t>(f)];
     if (face.kind != CellFaceKind::Interior) return false;
     const std::array<int, 4>& s = stencil_[static_cast<size_t>(f)];
     for (int k = 0; k < 4; ++k) {
         const int c = s[static_cast<size_t>(k)];
         if (c < 0 || c >= nleaf_ || m.level[static_cast<size_t>(c)] != face.level) return false;   // (kOutside, a virtual cell, an injected coarse leaf)
-        if (!solid_.empty() && solid_[static_cast<size_t>(c)]) return false;
+        if (fluid && !solid_.empty() && solid_[static_cast<size_t>(c)]) return false;
     }
     return true;
 }
@@ -622,6 +622,32 @@ void CellFluxEngine::make_hancock_lists(const CellMesh& m) {
     hlists_ok_ = true;
 }
 
+// The W entries read by the stencils of the faces of level l (lface_[l]), into need_[l].
+void CellFluxEngine::level_need(const CellMesh& m, size_t sl, std::vector<char>& seen) {
+    if (!muscl_) return;
+    std::vector<int>& v = need_[sl];
+    v.clear();
+    for (const int f : lface_[sl]) {
+        if (m.faces[f].kind == CellFaceKind::Boundary) continue;
+        v.insert(v.end(), stencil_[f].begin(), stencil_[f].end());
+        if (wide_face(f))
+            for (const int code : far_[static_cast<size_t>(f)])
+                if (code >= 0) v.push_back(code);
+        if (coarse_side_second_order && m.faces[f].kind == CellFaceKind::CoarseFine) {
+            const int C = m.level[m.faces[f].left] > m.level[m.faces[f].right] ? stencil_[f][3] : stencil_[f][0];
+            for (int s = 0; s < ns_; ++s)
+                if (nbr_raw_[static_cast<size_t>(ns_) * C + s] >= 0) v.push_back(nbr_raw_[static_cast<size_t>(ns_) * C + s]);
+        }
+    }
+    sort_unique(v, seen);
+}
+
+void CellFluxEngine::refresh_need(const CellMesh& m) {
+    hlists_ok_ = false;
+    std::vector<char> seen(static_cast<size_t>(nleaf_) + vroot_.size() + interp_.size() + 1, 0);
+    for (size_t l = 0; l < need_.size(); ++l) level_need(m, l, seen);
+}
+
 void CellFluxEngine::rebuild_lists(const CellMesh& m, const Partition* part) {
     hlists_ok_ = false;
     if (!part) {
@@ -654,23 +680,7 @@ void CellFluxEngine::rebuild_lists(const CellMesh& m, const Partition* part) {
         }
         for (int f = m.face_level_begin[l]; f < m.face_level_begin[l + 1]; ++f)
             if (!part || part->face_active[f]) lface_[sl].push_back(f);
-        // W entries read by the stencils of the faces of this level
-        if (muscl_) {
-            std::vector<int>& v = need_[sl];
-            for (const int f : lface_[sl]) {
-                if (m.faces[f].kind == CellFaceKind::Boundary) continue;
-                v.insert(v.end(), stencil_[f].begin(), stencil_[f].end());
-                if (wide_face(f))
-                    for (const int code : far_[static_cast<size_t>(f)])
-                        if (code >= 0) v.push_back(code);
-                if (coarse_side_second_order && m.faces[f].kind == CellFaceKind::CoarseFine) {
-                    const int C = m.level[m.faces[f].left] > m.level[m.faces[f].right] ? stencil_[f][3] : stencil_[f][0];
-                    for (int s = 0; s < ns_; ++s)
-                        if (nbr_raw_[static_cast<size_t>(ns_) * C + s] >= 0) v.push_back(nbr_raw_[static_cast<size_t>(ns_) * C + s]);
-                }
-            }
-            sort_unique(v, seen);
-        }
+        level_need(m, sl, seen);
         // cells whose viscous quantities the faces of this level read
         std::vector<int>& v = vcells_[sl];
         if (!part) {
@@ -1001,8 +1011,9 @@ void CellFluxEngine::mark_face(const CellMesh& m, int f, const Mark& mark) const
     }
     for (int k = 0; k < 4; ++k) mark_code(stencil_[static_cast<size_t>(f)][k], mark);
     // WENO5-Z: the two outer cells, wide or not (what lies there decides whether the face is wide, so whoever computes the face
-    // must hold it: a leaf, or the leaves of a virtual cell)
-    if (!wide_.empty() && wide_candidate(m, f))
+    // must hold it: a leaf, or the leaves of a virtual cell); whatever the solid leaves, since a moving body changes them between
+    // two builds of the halo
+    if (!wide_.empty() && wide_candidate(m, f, false))
         for (int end = 0; end < 2; ++end) mark_code(far_code(f, face.axis, end), mark);
     cell(face.left);
     cell(face.right);

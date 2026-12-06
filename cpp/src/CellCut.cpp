@@ -387,7 +387,10 @@ void CellFluxEngine::cut_after_move(const CellMesh& m) {
     map_cut_cells(m, nullptr, shared ? (cut_cells_fine(m, cut_zone_fine_cells(m)) ? 1 : 0) : -1);
     if (six_cell_stencil()) {
         far_cells(m);
-        rebuild_lists(m, nullptr);
+        // the wide faces changed with the solid leaves: the W entries each level reads (a rank's share: its own face lists; the halo
+        // already holds the outer cells of every face that may be wide, see mark_face)
+        if (owned_mask_.empty()) rebuild_lists(m, nullptr);
+        else refresh_need(m);
     }
     if (!ghost_ready_ || !cut_ready_)
         throw std::runtime_error("The cut-cell wall of the moving body is no longer on the finest level (the body band did not follow it)");
