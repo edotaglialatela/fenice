@@ -359,6 +359,7 @@ private:
     long long first_order_ = 0;
     long long reverted_ = 0;
     State point_state(int kb, const State& W);
+    State point_state(int kb, const State& W, long long& reverted) const;   // (the count of reverts into `reverted`)
     void setup();
     void rigid(const double* x, double* u) const;    // the body's rigid velocity at the point x
     void position(int kb, double* x) const;          // where band cell kb's average sits (absolute)

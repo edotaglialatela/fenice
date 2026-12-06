@@ -5,6 +5,7 @@
 #include "fv/CellFlux.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <stdexcept>
 
 namespace fv {
@@ -472,10 +473,19 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
             fallback_on ? &cut_fo_ : nullptr);
         hancock_reverted_ += wl.num_reverted() - r0;
         cut_first_order_ += wl.num_first_order() - f0;
-        for (const int f : cut_bface_) {
-            double sm = 0.0;
-            F_[static_cast<size_t>(f)] = riemann_.face_flux(PL_[static_cast<size_t>(f)], PR_[static_cast<size_t>(f)], m.faces[static_cast<size_t>(f)].axis, sm);
-            s = std::max(s, sm);
+        const int nbf = static_cast<int>(cut_bface_.size());
+#pragma omp parallel if (nbf >= kOmpMinWork)
+        {
+            double local = 0.0;
+#pragma omp for schedule(static)
+            for (int t = 0; t < nbf; ++t) {
+                const int f = cut_bface_[static_cast<size_t>(t)];
+                double sm = 0.0;
+                F_[static_cast<size_t>(f)] = riemann_.face_flux(PL_[static_cast<size_t>(f)], PR_[static_cast<size_t>(f)], m.faces[static_cast<size_t>(f)].axis, sm);
+                local = std::max(local, sm);
+            }
+#pragma omp critical(fv_cutwall_max)
+            if (local > s) s = local;
         }
     }
     wl.fluxes(muscl_ != nullptr, held, [&](int wf) { return &F_[static_cast<size_t>(face_of(wf))]; },
@@ -486,10 +496,25 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         const int wf[6] = {wm.xface(i, j, k), wm.xface(i + 1, j, k), wm.yface(i, j, k), wm.yface(i, j + 1, k), wm.zface(i, j, k), wm.zface(i, j, k + 1)};
         for (int q = 0; q < 6; ++q) f[q] = face_of(wf[q]);
     };
-    for (const int c : wl.band_cells()) {
+    // (each band cell its own residual: the cells in parallel)
+    const std::vector<int>& bcells = wl.band_cells();
+    const int nbc = static_cast<int>(bcells.size());
+    std::vector<std::exception_ptr> error(bcells.size());
+    const auto rethrow = [&error] {
+        for (std::exception_ptr& e : error)
+            if (e) std::rethrow_exception(e);
+    };
+#pragma omp parallel for schedule(static) if (nbc >= kOmpMinWork / 4)
+    for (int t = 0; t < nbc; ++t) {
+        const int c = bcells[static_cast<size_t>(t)];
         if (wl.is_cut(c) || !held(c)) continue;
         int f[6];
-        faces_of(c, f);
+        try {
+            faces_of(c, f);
+        } catch (...) {
+            error[static_cast<size_t>(t)] = std::current_exception();
+            continue;
+        }
         State G[6];
         for (int q = 0; q < 6; ++q) {
             const double len = m.faces[static_cast<size_t>(f[q])].length;
@@ -499,20 +524,29 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         State& r = cut_R_[static_cast<size_t>(c)];
         for (int v = 0; v < kNVar; ++v) r[v] = (((0.0 - (G[1][v] - G[0][v])) - (G[3][v] - G[2][v])) - (G[5][v] - G[4][v])) * inv_vol;
     }
+    rethrow();
     if (phys_.ns) {
         // the band's viscous part: the engine's viscous fluxes over the faces the wall leaves to it (per unit volume of the whole cell, the
         // expression of gather), the fits' faces and the wall shear from the wall
         wl.keep_residuals(held, [&](int c) -> const State& { return cut_R_[static_cast<size_t>(c)]; });
-        for (const int c : wl.band_cells()) {
+#pragma omp parallel for schedule(static) if (nbc >= kOmpMinWork / 4)
+        for (int t = 0; t < nbc; ++t) {
+            const int c = bcells[static_cast<size_t>(t)];
             if (!held(c)) continue;
             int f[6];
-            faces_of(c, f);
+            try {
+                faces_of(c, f);
+            } catch (...) {
+                error[static_cast<size_t>(t)] = std::current_exception();
+                continue;
+            }
             State H[6];
             for (int q = 0; q < 6; ++q) H[q] = cut_skip_.count(f[q]) ? State{} : Fv_[static_cast<size_t>(f[q])];
             const double inv_vol = 1.0 / m.volume(cut_leaf_[static_cast<size_t>(c)]);
             State& r = cut_sweep_[static_cast<size_t>(c)];
             for (int v = 0; v < kNVar; ++v) r[v] = (((0.0 + (H[1][v] - H[0][v])) + (H[3][v] - H[2][v])) + (H[5][v] - H[4][v])) * inv_vol;
         }
+        rethrow();
         s = std::max(s, wl.viscous(*phys_.ns, [&](int c) -> const State& { return cut_sweep_[static_cast<size_t>(c)]; }, held,
                                    [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
     }
