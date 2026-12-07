@@ -195,7 +195,7 @@ public:
     // enable_ghost_cells(fine) with that mask, bit for bit.
     void enable_ghost_cells_sparse_box(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates, int i0, int j0, int w,
                                        int h, const std::vector<char>& solid);
-    // The same for a sphere on a 3-D mesh: the box {i0, j0, k0, w, h, d} (`solid` layer by layer, row by row).
+    // The same on a 3-D mesh (a sphere, or a section extruded along z): the box {i0, j0, k0, w, h, d} (`solid` layer by layer, row by row).
     void enable_ghost_cells_sparse_box3(const Mesh& fine, bool slip, const std::vector<int>& candidates, const std::array<int, 6>& box,
                                         const std::vector<char>& solid);
     // True after enable_ghost_cells.

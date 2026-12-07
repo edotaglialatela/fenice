@@ -2101,6 +2101,131 @@ TEST(cellcut3d_moving_wall_level0_move_equals_the_uniform_move) {
     }
 }
 
+namespace {
+// A body extruded along periodic z (two layers of cubic cells) on a prescribed path, the 2-D parameters of moving_cut_params.
+SimParams moving_extruded_params(bool airfoil, bool viscous, const char* sides) {
+    SimParams sp = moving_cut_params(airfoil, viscous, sides, airfoil ? "192" : "160", airfoil ? "96" : "80");
+    sp.nz = 2;
+    sp.Lz = 2.0 * sp.Lx / sp.nx;
+    sp.bc_zmin = sp.bc_zmax = "periodic";
+    return sp;
+}
+}  // namespace
+
+TEST(cutcell3d_moving_extruded_body_is_the_2d_wall_in_every_layer_and_keeps_the_mass) {
+    // ibm_wall = cut, a cylinder and an airfoil extruded along z, translating and turning about z: after a move every layer has the fluid
+    // fractions of the 2-D wall at the same pose bit for bit, and in a closed box the residuals of any state weighted by the fluid volumes sum to
+    // minus the transpiration's convected part for the mass and to the wall's power minus it for the energy (slip and no-slip)
+    for (const bool viscous : {false, true})
+        for (const bool airfoil : {false, true}) {
+            Simulation s, s2;
+            s.setup(moving_extruded_params(airfoil, viscous, viscous ? "no_slip" : "wall"), false);
+            s2.setup(moving_cut_params(airfoil, viscous, viscous ? "no_slip" : "wall", airfoil ? "192" : "160", airfoil ? "96" : "80"), false);
+            const Mesh& m = s.mesh;
+            const int nxy = m.nx * m.ny;
+            ImmersedBoundary::BodyPose pose;
+            pose.x = 0.3 * m.dx;
+            pose.y = -0.2 * m.dy;
+            pose.angle = airfoil ? 0.1 * m.dx / s.ibm->rotation_reach() : 0.0;
+            pose.u = 0.3;
+            pose.v = -0.2;
+            pose.omega = 0.7;
+            s.cut3_move(pose, nullptr);
+            s2.cut_move(pose, nullptr);
+            const CutGeometry3& g = s.cut3_->geometry();
+            bool same_alpha = true;
+            for (int c = 0; c < m.num_cells(); ++c) same_alpha = same_alpha && g.alpha_of(c) == s2.cut_alpha(c % nxy);
+            Field U(static_cast<size_t>(m.num_cells())), R;
+            for (int c = 0; c < m.num_cells(); ++c)
+                U[c] = test_state3(s.fluid, m.xc(c % m.nx), m.yc((c / m.nx) % m.ny), m.zc(c / nxy));
+            s.residual(U, R);
+            double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+            for (int c = 0; c < m.num_cells(); ++c) {
+                const double a = g.alpha_of(c) * m.cell_volume();
+                sm += a * R[c][0];
+                se += a * R[c][3];
+                am += a * std::abs(R[c][0]);
+                ae += a * std::abs(R[c][3]);
+            }
+            double cm = 0.0, ce = 0.0;
+            for (const State& t : s.cut3_->wall_convected()) {
+                cm += t[0];
+                ce += t[3];
+            }
+            const double P = s.cut3_->wall_power();
+            std::printf("    %s, %s: layers' fluid fractions %s the 2-D wall's; mass residuals plus the convected part %.2e of their magnitudes, "
+                        "energy minus the wall's power %.2e (power %.3e)\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip",
+                        same_alpha ? "equal" : "DIFFER FROM", std::abs(sm + cm) / am, std::abs(se + ce - P) / ae, P);
+            CHECK(same_alpha);
+            CHECK(std::abs(sm + cm) < 1e-13 * am);
+            CHECK(std::abs(se + ce - P) < 1e-13 * ae);
+            CHECK(P != 0.0);
+        }
+}
+
+TEST(cellcut3d_moving_extruded_wall_level0_move_equals_the_uniform_move) {
+    // A turning airfoil extruded along z on the octree at level 0 (the uniform 3-D mesh): one move after a residual gives the uniform solver's
+    // fluid fractions, ghost table and states (to the roundoff of the adaptive engine's forcing), and the loads of the next residual. Slip and no-slip.
+    for (const bool viscous : {false, true}) {
+        const SimParams sp = moving_extruded_params(true, viscous, "wall");
+        SimParams sa = sp;
+        sa.use_amr = true;
+        sa.amr_max_level = 0;
+        Simulation u, a;
+        u.setup(sp, false);
+        a.setup(sa, false);
+        a.initialize_field();
+        CHECK(a.cell_engine->cut_ready());
+        const Mesh& m = u.mesh;
+        CellMesh& cm = *a.cells;
+        Field U(static_cast<size_t>(m.num_cells())), R;
+        for (int c = 0; c < m.num_cells(); ++c)
+            U[c] = test_state3(u.fluid, m.xc(c % m.nx), m.yc((c / m.nx) % m.ny), m.zc(c / (m.nx * m.ny)));
+        for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))];
+        const double dt = 0.4 * m.dx;
+        const ImmersedBoundary::BodyPose pose = u.prescribed_pose(dt);
+        u.cut_powers_.clear();
+        u.cut_convs_.clear();
+        u.residual(U, R);
+        u.cut_added_.clear();
+        const std::vector<int>& cc = u.cut3_->geometry().cut;
+        for (size_t k = 0; k < cc.size(); ++k) {
+            State t{};
+            for (int q = 0; q < kNVar; ++q) t[q] = (1.0 * u.cut_convs_[0][k][q]) * dt;
+            u.cut_added_.push_back({cc[k], t});
+        }
+        u.cut_step_dt_ = dt;
+        u.cut3_move(pose, &U);
+        amr_cut_move(a, pose, dt);
+        bool same_alpha = true;
+        double worst = 0.0;
+        for (int l = 0; l < cm.num_leaves(); ++l) {
+            const int c = m.cell(cm.ci[l], cm.cj[l], cm.ck[l]);
+            const double al = u.cut3_->geometry().alpha_of(c);
+            same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == al;
+            if (al == 0.0) continue;
+            for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(U[c][q] - cm.U[l][q]) / (std::abs(U[c][q]) + 1.0));
+        }
+        const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.ibm->ghost_cell_list();
+        Field Ra;
+        u.residual(U, R);
+        a.cell_engine->residual(cm, cm.U, Ra);
+        const std::array<double, 6>& lu = u.cut3_->loads6();
+        const std::array<double, 6>& la = a.cell_engine->cut_loads6();
+        double dl = 0.0, big = 1e-300;
+        for (int q = 0; q < 6; ++q) {
+            dl = std::max(dl, std::abs(lu[q] - la[q]));
+            big = std::max(big, std::abs(lu[q]));
+        }
+        std::printf("    extruded airfoil, %s: fluid fractions %s, ghost table %s, states after the move %.2e, loads %.2e relative\n",
+                    viscous ? "no-slip" : "slip", same_alpha ? "same" : "DIFFERENT", same_ghosts ? "same" : "DIFFERENT", worst, dl / big);
+        CHECK(same_alpha);
+        CHECK(same_ghosts);
+        CHECK(worst < 1e-12);
+        CHECK(dl < 1e-10 * big);
+    }
+}
+
 TEST(cutcell3d_sphere_geometry_does_not_depend_on_its_window) {
     // A sphere's cut-cell geometry built on two different windows of the mesh (the octree takes a new window when the sphere has moved on):
     // per global cell the same solid flags and, per cut cell, the same fluid fraction, apertures, face centroids, wall vector, area and centroid,

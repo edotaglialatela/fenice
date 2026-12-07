@@ -488,6 +488,7 @@ private:
     std::shared_ptr<const CutGeometry> cut_geo_;
     std::shared_ptr<CutWall2> cut_wall_;
     std::shared_ptr<CutWall3> cut_wall3_;        // the octree's wall (CellCut3.cpp)
+    std::shared_ptr<const CutGeometry> cut3_layer_;   // a moving body extruded along z: the 2-D geometry of a layer of the wall's window
     std::unordered_set<int> cut_skip_;            // 3-D: the faces the viscous sum of a band leaf leaves out
     Field cut_sweep_;                             // 3-D: per window cell, a band leaf's viscous sum over the faces kept   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
     std::vector<int> cut_leaf_, leaf_cut_, cut_bface_all_, cut_bface_;   // (the band's faces between two leaves; those this rank computes)

@@ -885,12 +885,17 @@ void CutWall3::fit() {
                 const double* nf = b.wn[e];
                 double un = W[1] * nf[0] + W[2] * nf[1] + W[4] * nf[2];
                 double t[3] = {W[1] - un * nf[0], W[2] - un * nf[1], W[4] - un * nf[2]};
-                if (rel) {   // the row: u~ . n = -(spin's velocity) . n at the wall point; the curvature balance relative to the translation
-                    double xw[3], uw[3];
-                    for (int a = 0; a < 3; ++a) xw[a] = xb[a] + b.wd[e][a];
-                    rigid(xw, uw);
+                if (rel) {   // the row: u~ . n = -(spin's velocity) . n at the wall point (round; else u~ . n = 0: the wall moves with the
+                             // rigid velocity there); the curvature balance relative to the translation
                     un = 0.0;
-                    for (int a = 0; a < 3; ++a) un += (Wr[a] + uw[a] - ub[a]) * nf[a];
+                    if (opt_.round) {
+                        double xw[3], uw[3];
+                        for (int a = 0; a < 3; ++a) xw[a] = xb[a] + b.wd[e][a];
+                        rigid(xw, uw);
+                        for (int a = 0; a < 3; ++a) un += (Wr[a] + uw[a] - ub[a]) * nf[a];
+                    } else {
+                        for (int a = 0; a < 3; ++a) un += Wr[a] * nf[a];
+                    }
                     double vn = 0.0;
                     for (int a = 0; a < 3; ++a) vn += (W[kVel[a]] - ub[a]) * nf[a];
                     for (int a = 0; a < 3; ++a) t[a] = W[kVel[a]] - ub[a] - vn * nf[a];
@@ -1109,8 +1114,9 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
     const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
     double fx = 0.0, fy = 0.0, mz = 0.0, power = 0.0;
     std::array<double, 6> l6{};
-    // a moving sphere: the wall moves along its normal with the translation (its spin moves it along itself)
-    const double ub[3] = {body_.pose().u, body_.pose().v, body_.pose().w};
+    // a moving body: the wall moves along its normal with the translation (round: its spin moves it along itself), else with the rigid velocity
+    // at the wall point
+    const double ub0[3] = {body_.pose().u, body_.pose().v, body_.pose().w};
     if (opt_.moving) conv_.assign(g.cut.size(), State{});
     // (each cut cell's wall in parallel; the loads, the power and the speed bound summed after it in the cells' order: the same bits)
     const int ncut = static_cast<int>(g.cut.size());
@@ -1133,6 +1139,8 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         if (reconstructed && C.grad && !fo_.empty() && fo_[static_cast<size_t>(kb)]) Ww = Wc;   // positivity_fallback: a flagged cell's own state
         const auto& wv = g.wall_vec[kc];
         const double L = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
+        double ub[3] = {ub0[0], ub0[1], ub0[2]};
+        if (opt_.moving && !opt_.round) rigid(g.wall_mid[kc].data(), ub);
         double pw = Ww[3];
         if (L > 0.0) {
             const double nf[3] = {wv[0] / L, wv[1] / L, wv[2] / L};

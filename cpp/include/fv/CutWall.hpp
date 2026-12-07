@@ -274,9 +274,12 @@ public:
         int domain[3] = {0, 0, 0};   // the cell counts of the mesh the window is cut from (its sides are the domain's)
         bool zper = false;           // periodic along z
         bool wall_lo = false, wall_hi = false;   // the z sides are walls (a mirror image's z velocity reversed)
-        // a moving sphere (as CutWall2::Options::moving, round): the wall's velocity is the rigid velocity of the body's pose; its spin moves
-        // the wall along itself, only the translation along its normal. cz: the z of the point the moments are taken about
+        // a moving body (as CutWall2::Options::moving, round): the wall's velocity is the rigid velocity of the body's pose. `round` (a sphere,
+        // or a circle extruded along z): its spin moves the wall along itself, only the translation along its normal; otherwise (a section
+        // extruded along z that turns about z) the wall moves with the rigid velocity at the wall point. cz: the z of the point the moments
+        // are taken about
         bool moving = false;
+        bool round = true;
         double cz = 0.0;
     };
     // `body` gives the closest wall point and the curvature of an extruded section; the referenced objects must outlive the wall.

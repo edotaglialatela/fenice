@@ -196,6 +196,27 @@ CHECK_CASES = {   # name: (case, overrides)
                                                        "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=30", "ibm_mass=0.1", "ibm_stiff_x=5",
                                                        "ibm_vx=0.5", "ibm_vz=0.1", "ibm_inertia=0.01", "ibm_omega=3", "ibm_omega_x=-2", "ibm_omega_y=1.5",
                                                        "ibm_damp_theta=0.001"]),
+    # ... and of a body extruded along z (uniform 3-D mesh and octree): every layer the 2-D wall, moved in x and y and turned about z; prescribed
+    # (a translating cylinder, a turning airfoil) and driven by the flow (spring; pitch and plunge with the centre of mass off the pivot)
+    "cut3_moving_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=50", "nz=4", "Lz=1.0", "max_steps=20", "ibm_vx=2.0",
+                                                        "ibm_vy=0.7"]),
+    "cut3_moving_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "nz=4", "Lz=0.5", "max_steps=15", "ibm_vx=1.0", "ibm_vy=0.3",
+                                            "ibm_omega=2.0"]),
+    "cut3_dynamic_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=50", "nz=4", "Lz=0.16", "bc_zmin=periodic",
+                                                         "bc_zmax=periodic", "max_steps=40", "ibm_mass=0.0032", "ibm_stiff_x=0.8", "ibm_stiff_y=0.8",
+                                                         "ibm_damp_x=0.008", "ibm_vx=0.5"]),
+    "cut3_dynamic_plunge_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "nz=2", "Lz=0.125", "bc_zmin=periodic", "bc_zmax=periodic",
+                                                    "max_steps=40", "ibm_inertia=0.0625", "ibm_omega=1", "ibm_stiff_theta=0.25",
+                                                    "ibm_damp_theta=0.00125", "ibm_mass=0.25", "ibm_stiff_y=0.625", "ibm_stiff_x=6.25", "ibm_vy=0.5",
+                                                    "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
+    "cut3_amr_moving_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
+                                                            "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "max_steps=24", "ibm_vx=0.5",
+                                                            "ibm_vy=0.2"]),
+    "cut3_amr_moving_airfoil": ("IBM Airfoil AMR", ["ibm_wall=cut", "nx=96", "ny=48", "nz=2", "Lz=0.25", "bc_zmin=periodic", "bc_zmax=periodic",
+                                                    "max_steps=12", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_omega=2.0"]),
+    "cut3_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
+                                                             "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "max_steps=24", "ibm_mass=0.0032",
+                                                             "ibm_stiff_x=0.8", "ibm_stiff_y=0.8", "ibm_damp_x=0.008", "ibm_vx=0.5"]),
     # the cut-cell wall with MUSCL-Hancock: the band's face and wall states predicted from its fits, after the strips swapped their edge states;
     # the sources of the zone fetched like its states (a body force here), so every rank predicts the whole wall alike
     "cut_hancock_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=200", "ny=100", "max_steps=30", "use_bodyforce=true",
@@ -233,6 +254,10 @@ CHECK_CASES = {   # name: (case, overrides)
     "cut_amr_dynamic_cylinder_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "use_amr=true", "amr_max_level=2", "nx=50",
                                                                     "ny=25", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5",
                                                                     "ibm_damp_x=0.05", "ibm_vx=0.5", "time_scheme=MUSCL-Hancock"]),
+    "cut3_dynamic_plunge_airfoil_hancock": ("IBM Airfoil", ["ibm_wall=cut", "use_viscous=false", "nx=192", "ny=96", "nz=2", "Lz=0.125",
+                                                            "bc_zmin=periodic", "bc_zmax=periodic", "max_steps=40", "ibm_inertia=0.0625", "ibm_omega=1",
+                                                            "ibm_stiff_theta=0.25", "ibm_damp_theta=0.00125", "ibm_mass=0.25", "ibm_stiff_y=0.625",
+                                                            "ibm_stiff_x=6.25", "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02", "time_scheme=MUSCL-Hancock"]),
     "cut3_amr_dynamic_sphere_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5",
                                                                    "ibm_radius=0.3", "nx=32", "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall",
                                                                    "use_amr=true", "amr_max_level=2", "max_steps=12", "ibm_mass=0.1", "ibm_stiff_x=5",
@@ -431,7 +456,7 @@ def amr3d_motion_check():
     return worst < 0.05
 
 
-RESUME_CASES = ("moving_cylinder", "moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "dynamic_pitch_airfoil", "dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_moving_cylinder", "cut_dynamic_cylinder", "cut_dynamic_plunge_airfoil", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut_moving_cylinder_slip_hancock", "cut_amr_moving_cylinder_hancock", "cut_dynamic_cylinder_hancock", "cut_amr_dynamic_cylinder_hancock")
+RESUME_CASES = ("cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "moving_cylinder", "moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "dynamic_pitch_airfoil", "dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_moving_cylinder", "cut_dynamic_cylinder", "cut_dynamic_plunge_airfoil", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut_moving_cylinder_slip_hancock", "cut_amr_moving_cylinder_hancock", "cut_dynamic_cylinder_hancock", "cut_amr_dynamic_cylinder_hancock")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
 
 

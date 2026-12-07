@@ -25,7 +25,8 @@ void Simulation::cut3_setup(bool verbose) {
         g = build_cut_geometry3(m, sphere_tri_mesh(p.ibm_cx, p.ibm_cy, p.ibm_cz, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz})));
     } else {
         const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
-        g = extrude_cut_geometry(m, build_cut_geometry(layer, ibm->boundary_polygon()));
+        cut3_layer_ = std::make_shared<const CutGeometry>(build_cut_geometry(layer, ibm->boundary_polygon()));
+        g = extrude_cut_geometry(m, *cut3_layer_);
     }
     cut3_ = std::make_shared<CutWall3>(m, std::move(g), *ibm, fluid, riemann, cut3_options());
     ibm->set_mask(std::vector<char>(cut3_->geometry().solid));   // the cells of the body: those with no fluid
@@ -45,6 +46,7 @@ CutWall3::Options Simulation::cut3_options() const {
     o.cx = p.ibm_cx;
     o.cy = p.ibm_cy;
     o.sphere = lower(p.ibm_shape) == "sphere";
+    o.round = o.sphere || lower(p.ibm_shape) == "cylinder";   // (a spin moves no geometry)
     o.radius = p.ibm_radius;
     o.domain[0] = m.nx;
     o.domain[1] = m.ny;
@@ -67,8 +69,12 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
     ProfileScope profile(Section::CutMove);
     const Mesh& m = mesh;
     const ImmersedBoundary::BodyPose& old = ibm->built_pose();
-    // a sphere: its spin does not move its geometry
-    const double travel = std::max({std::abs(pose.x - old.x) / m.dx, std::abs(pose.y - old.y) / m.dy, std::abs(pose.z - old.z) / m.dz});
+    // a sphere: its spin does not move its geometry; a section extruded along z moves in x and y and turns about z (a circle's turn moves nothing)
+    const bool sphere = lower(p.ibm_shape) == "sphere", round = sphere || lower(p.ibm_shape) == "cylinder";
+    const double travel =
+        sphere ? std::max({std::abs(pose.x - old.x) / m.dx, std::abs(pose.y - old.y) / m.dy, std::abs(pose.z - old.z) / m.dz})
+               : std::max(std::abs(pose.x - old.x) / m.dx, std::abs(pose.y - old.y) / m.dy) +
+                     (round ? 0.0 : std::abs(pose.angle - old.angle) * ibm->rotation_reach() / std::min(m.dx, m.dy));
     std::vector<std::pair<int, State>> extra;   // the step's transpiration, given back (cut_added_), then the face exchanges
     extra.swap(cut_added_);
     const double dt = cut_step_dt_;
@@ -91,9 +97,23 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
     const double ub[3] = {ibm->pose().u, ibm->pose().v, ibm->pose().w};   // the translation during the step that ends here
     const CutGeometry3& a = from->geometry();
     const std::array<double, 3> back = {old.x - pose.x, old.y - pose.y, old.z - pose.z};   // (before `old`, the built pose, moves on)
+    // an extruded section: its motion over the step, as in 2-D (the rigid velocity of the pose it was built at; a circle's turn is along its wall)
+    const double om = round ? 0.0 : ibm->pose().omega, px = p.ibm_cx + old.x, py = p.ibm_cy + old.y;
+    const double move_x = pose.x - old.x, move_y = pose.y - old.y, turn = round ? 0.0 : pose.angle - old.angle;
+    const Polygon2D old_poly = sphere ? Polygon2D{} : ibm->boundary_polygon();
     ibm->set_pose(m, pose);
-    const TriMesh body = sphere_tri_mesh(p.ibm_cx + pose.x, p.ibm_cy + pose.y, p.ibm_cz + pose.z, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz}));
-    auto wall = std::make_shared<CutWall3>(m, build_cut_geometry3(m, body), *ibm, fluid, riemann, cut3_options());
+    const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
+    TriMesh body;
+    std::shared_ptr<const CutGeometry> layer_now;   // an extruded section: the 2-D geometry of a layer at the new pose
+    CutGeometry3 gnew;
+    if (sphere) {
+        body = sphere_tri_mesh(p.ibm_cx + pose.x, p.ibm_cy + pose.y, p.ibm_cz + pose.z, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz}));
+        gnew = build_cut_geometry3(m, body);
+    } else {
+        layer_now = std::make_shared<const CutGeometry>(build_cut_geometry(layer, ibm->boundary_polygon()));
+        gnew = extrude_cut_geometry(m, *layer_now);
+    }
+    auto wall = std::make_shared<CutWall3>(m, std::move(gnew), *ibm, fluid, riemann, cut3_options());
     const CutGeometry3& b = wall->geometry();
     ibm->rebuild_with_mask(m, std::vector<char>(b.solid));
     // the cut cells' rebuilt wall leaves the viscous sweep's left-out faces stale
@@ -115,9 +135,11 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
         std::sort(faces.begin(), faces.end());
         faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
     }
-    // their apertures averaged over the step (swept_apertures3, from the new pose back to the old one: the same samples)
+    // their apertures averaged over the step (a sphere: swept_apertures3, from the new pose back to the old one, the same samples; an extruded
+    // section: the 2-D swept_apertures of a layer for every layer's x and y faces, and its z faces exchange nothing, the body having no z velocity)
     std::vector<double> bbar;
-    if (U) {
+    std::vector<int> face2;   // an extruded section: per face its face in the layer (-1: a z face)
+    if (U && sphere) {
         std::vector<SweptFace> sf;
         for (const long long f : faces) {
             const int lo = static_cast<int>(f / 3), d = static_cast<int>(f % 3);
@@ -126,6 +148,29 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
                           b.face_beta(m, lo, 2 * d + 1)});
         }
         bbar = swept_apertures3(m, body, back, sf);
+    } else if (U) {
+        const CutGeometry &a2 = *cut3_layer_, &b2 = *layer_now;
+        std::vector<int> slot(static_cast<size_t>(layer.num_faces()), -1), list;
+        std::vector<SweptFace> sf;
+        bbar.resize(faces.size());
+        face2.resize(faces.size());
+        for (size_t fi = 0; fi < faces.size(); ++fi) {
+            const int lo = static_cast<int>(faces[fi] / 3), d = static_cast<int>(faces[fi] % 3), i = lo % nx, j = (lo / nx) % ny;
+            if (d == 2) {
+                face2[fi] = -1;
+                bbar[fi] = a.face_beta(m, lo, 5);
+                continue;
+            }
+            const int f2 = d == 0 ? layer.xface(i + 1, j) : layer.yface(i, j + 1);
+            face2[fi] = f2;
+            if (slot[static_cast<size_t>(f2)] >= 0) continue;
+            slot[static_cast<size_t>(f2)] = static_cast<int>(list.size());
+            list.push_back(f2);
+            sf.push_back({d, i + (d == 0 ? 1 : 0), j + (d == 1 ? 1 : 0), 0, a2.beta[static_cast<size_t>(f2)], b2.beta[static_cast<size_t>(f2)]});
+        }
+        const std::vector<double> avg = swept_apertures(layer, old_poly, move_x, move_y, turn, px, py, sf);
+        for (size_t fi = 0; fi < faces.size(); ++fi)
+            if (face2[fi] >= 0) bbar[fi] = avg[static_cast<size_t>(slot[static_cast<size_t>(face2[fi])])];
     }
     // the cells the move reads (fetched into the view with io): the cells whose fluid changed, the old cut cells and the cells of the faces
     // whose aperture changed, each with its 3 x 3 x 3 block, and the new wall's zone and link groups
@@ -161,7 +206,18 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
             const int lo = static_cast<int>(faces[fi] / 3), d = static_cast<int>(faces[fi] % 3), hi = lo + stride[d];
             const double db = bbar[fi] - a.face_beta(m, lo, 2 * d + 1);
             if (db == 0.0) continue;
-            const double phi = -dt * db * A[d] * ub[d];   // the volume the lower cell gains (the upper one loses)
+            double un = 0.0;   // the wall's velocity normal to the face
+            if (sphere) {
+                un = ub[d];
+            } else {   // the rigid velocity at the face's wetted midpoint averaged over the two poses (as in 2-D); a z face: none
+                if (d == 2) continue;
+                const size_t f2 = static_cast<size_t>(face2[fi]);
+                const double mid = 0.5 * (cut3_layer_->face_mid[f2] + layer_now->face_mid[f2]);
+                const int i = lo % nx, j = (lo / nx) % ny;
+                if (d == 0) un = ub[0] - om * (m.y0 + (j + mid) * m.dy - py);
+                else un = ub[1] + om * (m.x0 + (i + mid) * m.dx - px);
+            }
+            const double phi = -dt * db * A[d] * un;   // the volume the lower cell gains (the upper one loses)
             if (phi == 0.0) continue;
             const int gain = phi > 0.0 ? lo : hi, give = phi > 0.0 ? hi : lo;
             const int src = a.alpha_of(give) > 0.0 ? give : a.alpha_of(gain) > 0.0 ? gain : -1;
@@ -177,6 +233,7 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
         cut_remap3(m, a, b, *U, &extra);
     }
     cut3_ = wall;
+    if (!sphere) cut3_layer_ = layer_now;
     if (U) {   // the remapped states: a sliver's control volume one state, the small cells redistributed
         const std::vector<int>& zone = cut3_->zone();
         Field& Uz = cut3_->states();

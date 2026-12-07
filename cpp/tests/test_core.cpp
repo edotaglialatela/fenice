@@ -495,6 +495,25 @@ TEST(muscl_hancock_with_a_driven_body_needs_the_cut_wall) {
     CHECK(make("cut").ibm_cut());
 }
 
+TEST(a_moving_body_extruded_along_z_needs_the_cut_wall_and_stays_in_the_plane) {
+    // In 3-D a moving body is a sphere, or (ibm_wall = cut) a section extruded along z that moves in x and y and turns about z.
+    const auto make = [](const char* wall, const char* key, const char* value) {
+        return params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"nz", "2"}, {"Lz", "0.2"}, {"bc_zmin", "periodic"},
+                                                     {"bc_zmax", "periodic"}, {"ibm_vx", "0.5"}, {"ibm_wall", wall}, {key, value}, {"use_mpi", "false"}});
+    };
+    const auto refused = [&](const char* wall, const char* key, const char* value) {
+        try {
+            (void)make(wall, key, value);
+        } catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    CHECK(make("cut", "ibm_omega", "0.5").ibm_cut());
+    CHECK(refused("ghost", "ibm_omega", "0.5"));
+    CHECK(refused("cut", "ibm_vz", "0.1"));
+    CHECK(refused("cut", "ibm_omega_x", "0.1"));
+    CHECK(refused("cut", "ibm_omega_y", "0.1"));
+}
+
 TEST(centre_of_mass_offset_is_in_the_body_frame) {
     // An airfoil is placed turned by ibm_aoa, nose up: an offset along x of the body frame must point from the pivot (the quarter chord) to the trailing
     // edge of the placed polygon.

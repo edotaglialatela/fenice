@@ -507,8 +507,9 @@ SimParams SimParams::from(const Params& p) {
     if (s.use_ibm && s.nz > 1 && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is 2-D only (for now)");
     if (s.ibm_wall != "ghost" && s.ibm_wall != "cut") throw std::invalid_argument("ibm_wall must be ghost or cut, not '" + s.ibm_wall + "'");
     if (s.ibm_cut()) {   // the conservative wall: a static 2-D body on the uniform mesh (slip, or no-slip adiabatic with use_viscous)
-        if (s.ibm_moving() && s.nz > 1 && shape != "sphere")
-            throw std::invalid_argument("ibm_wall = cut moves a sphere in 3-D (a body extruded along z stays static)");
+        if (s.ibm_moving() && s.nz > 1 && shape != "sphere" && (s.ibm_vz != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
+            throw std::invalid_argument("ibm_wall = cut moves a body extruded along z in x and y and turns it about z: ibm_vz, ibm_omega_x and "
+                                        "ibm_omega_y must be 0");
         if (s.ibm_curvature) throw std::invalid_argument("ibm_wall = cut always uses the curved-wall ghost values: leave ibm_curvature out");
         if (s.fourth_flux()) throw std::invalid_argument("ibm_wall = cut needs flux_quadrature = midpoint (for now)");
     }
@@ -517,8 +518,8 @@ SimParams SimParams::from(const Params& p) {
         throw std::invalid_argument("ibm_omega_from / ibm_omega_until need a rotation (ibm_omega)");
     if (s.ibm_omega_until > 0.0 && s.ibm_omega_until <= s.ibm_omega_from) throw std::invalid_argument("ibm_omega_until must be later than ibm_omega_from");
     if (s.use_ibm && s.ibm_moving() && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is not available for a moving body");
-    if (s.use_ibm && s.ibm_moving() && s.nz > 1) {   // in 3-D: a sphere that translates and spins
-        if (shape != "sphere") throw std::invalid_argument("a moving body in 3-D is a sphere (for now)");
+    if (s.use_ibm && s.ibm_moving() && s.nz > 1) {   // in 3-D: a sphere that translates and spins, or (the cut-cell wall) a body extruded along z
+        if (shape != "sphere" && !s.ibm_cut()) throw std::invalid_argument("a moving body in 3-D is a sphere, or a body extruded along z with ibm_wall = cut");
     }
     if (s.use_ibm && s.nz == 1 && (s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0)) throw std::invalid_argument("ibm_omega_x and ibm_omega_y need a 3-D mesh (nz > 1)");
     if (s.use_ibm && s.ibm_moving() && s.nz == 1 && s.ibm_vz != 0.0) throw std::invalid_argument("ibm_vz needs a 3-D mesh (nz > 1)");
@@ -533,7 +534,7 @@ SimParams SimParams::from(const Params& p) {
     if (s.use_ibm && !s.ibm_drives_rotation() && (s.ibm_stiff_theta != 0.0 || s.ibm_damp_theta != 0.0))
         throw std::invalid_argument("ibm_stiff_theta and ibm_damp_theta act on a body whose rotation is driven by the flow: set ibm_inertia > 0");
     if (s.use_ibm && s.ibm_cm_given) {
-        if (s.nz > 1) throw std::invalid_argument("ibm_cm_x / ibm_cm_y are 2-D (a sphere turns about its centre)");
+        if (s.nz > 1 && shape == "sphere") throw std::invalid_argument("ibm_cm_x / ibm_cm_y are for a 2-D or extruded body (a sphere turns about its centre)");
         if (!s.ibm_drives_translation() || !s.ibm_drives_rotation())
             throw std::invalid_argument("ibm_cm_x / ibm_cm_y act on a body whose translation and rotation are both driven: set ibm_mass > 0 and ibm_inertia > 0");
         if (!(s.ibm_inertia > s.ibm_mass * (s.ibm_cm_x * s.ibm_cm_x + s.ibm_cm_y * s.ibm_cm_y)))
@@ -543,7 +544,7 @@ SimParams SimParams::from(const Params& p) {
         if (!s.ibm_drives_rotation() && (s.ibm_omega != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
             throw std::invalid_argument("a body driven by the flow translates only unless its rotation is driven too (ibm_omega must be 0, or set ibm_inertia > 0: then it is the initial angular velocity)");
         if (s.ibm_drives_rotation()) {
-            if (s.nz > 1 && s.ibm_stiff_theta != 0.0) throw std::invalid_argument("ibm_stiff_theta: a sphere has no angle to pull back (use ibm_damp_theta)");
+            if (s.nz > 1 && shape == "sphere" && s.ibm_stiff_theta != 0.0) throw std::invalid_argument("ibm_stiff_theta: a sphere has no angle to pull back (use ibm_damp_theta)");
             if (s.ibm_omega_from > 0.0 || s.ibm_omega_until > 0.0) throw std::invalid_argument("ibm_omega_from / ibm_omega_until act on a prescribed rotation, not on a driven one");
             if (!s.ibm_drives_translation() && (s.ibm_vx != 0.0 || s.ibm_vy != 0.0 || s.ibm_vz != 0.0))
                 throw std::invalid_argument("a driven rotation with a prescribed translation is not available: the body is pinned at its placement (ibm_vx = ibm_vy = 0), or ibm_mass > 0 frees its translation too");

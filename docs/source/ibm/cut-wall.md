@@ -9,7 +9,8 @@ order: 15
 > a fluid fraction, the wetted fraction of each face and the wall segment inside them, all from one clip of the cell by the body. The wall carries the
 > pressure and, with `use_viscous`, the shear of a no-slip adiabatic wall, and nothing else, so mass and energy are conserved to roundoff (a moving
 > wall changes the energy by exactly the work it does). A static body in 2-D, or in 3-D a body extruded along z or a sphere, on a uniform or an
-> adaptive mesh; a body on a prescribed path or driven by the flow (2-D, or a sphere in 3-D) on a uniform mesh; serial, OpenMP or MPI. The
+> adaptive mesh; a body on a prescribed path or driven by the flow (2-D, or in 3-D a sphere or a body extruded along z) on a uniform or an
+> adaptive mesh; serial, OpenMP or MPI. The
 > ghost-cell wall stays the default.
 
 ## Geometry
@@ -76,10 +77,11 @@ loads; on the Re = 40 cylinder they agree with a control-volume momentum balance
 
 ## What is supported
 
-A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving body (a cylinder or polygon in 2-D, a sphere in 3-D;
+A static body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving body (a cylinder or polygon in 2-D or extruded along z,
+moving in x and y and turning about z; a sphere in 3-D;
 prescribed or driven by the flow, as on [Moving bodies](moving-bodies.html)), on a uniform mesh or on the adaptive mesh (quadtree or octree);
 serial, OpenMP or MPI, Euler, SSP Runge-Kutta or MUSCL-Hancock, any reconstruction, `flux_quadrature = midpoint`; with `use_viscous` the body must stay three
-cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with a static or prescribed body. Not available (the run stops with a message): a moving body extruded along z, `ibm_curvature`
+cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with a static or prescribed body. Not available (the run stops with a message): `ibm_curvature`
 itself (the curved-wall ghost values are always on), and an octree whose finest level would have more than $2^{31}$ cells.
 
 On a 2-D mesh the wall's geometry and tables cover a window of the mesh round the body: the body's box of cells and eight cells more on every
@@ -147,6 +149,11 @@ wider than a static body's and kept until the body's own window leaves it (a new
 cells change only where the body was or is. Under MPI every rank moves the whole wall on a view of the mesh
 into which the cells the move reads are fetched from their owners, and stores its own cells: the states are those of the serial run bit for bit
 for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks.
+
+A body extruded along z moves every layer as the 2-D wall moves its section: the x and y faces take the 2-D averaged apertures of the layer
+and the rigid velocity at the face's wetted midpoint, and the z faces exchange nothing (the body has no z velocity). Every layer has the 2-D
+wall's fluid fractions bit for bit, and the body law is the 2-D one (x, y and the angle about z). Its loads are totals over the depth $L_z$,
+so its mass, inertia, springs and dampers are those of the whole depth: the 2-D values per unit depth times $L_z$.
 
 ## On the adaptive mesh
 
@@ -220,6 +227,7 @@ mesh's states to roundoff.
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ | — |
 | moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.833 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.46 %); the step-to-step noise of $C_d$ about half the ghost wall's | moving: 1.847 and 2.786 |
 | moving: Mach 2 cylinder and sphere started through a gas at rest | every run finishes with $\rho, p > 0$ | — |
+| moving, extruded along z (two layers of cubic cells, periodic z) against the 2-D run: spring cylinder (10 per diameter), translating and turning airfoil, pitch and plunge airfoil; uniform and octree | every layer the 2-D fluid fractions bit for bit, no z momentum; body histories within 0.9 % of the largest displacement (octree 0.8 %), airfoil $C_d$, $C_l$ within 2.4 %; octree closed box: energy = work of the wall to $3\times10^{-14}$ | — |
 | driven: a cylinder on a spring (`features/ibm_spring.py`) against the exact linear response of its impulsive start, frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.04, +0.20, +0.32 % (+0.02, +0.11, +0.17 % at 40 per diameter); rms error of the trajectory 0.2, 1.1, 1.5 % of the amplitude (0.1, 0.8, 1.1 %) | −0.18, −0.81, −1.08 % (−0.06, −0.32, −0.50 %); 0.9, 5.1, 7.6 % (0.7, 1.2, 2.6 %) |
 | driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), displacement of the sinking and the rising body at $t$ = 0.6, 0.9, 1.2 against the exact linear response | within 0.33 %, 0.56 % | within 0.63 %, 3.1 % |
 | driven: a heavy cylinder (mass ratio 1000) in harmonic motion on a spring, the added mass from the in-phase wall force against the exact 1.0535 $\rho\pi R^2$ at 10, 20, 40, 80 per diameter | −1.39, −0.89, −0.47, −0.21 % (first order) | +1.22, +1.51, +0.51 % (10 to 40 per diameter) |

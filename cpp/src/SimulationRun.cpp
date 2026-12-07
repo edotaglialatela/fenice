@@ -100,7 +100,7 @@ std::FILE* Simulation::open_monitor() const {
     if (f && start_step == 0)
         std::fprintf(f, "step,t,mass,kinetic_energy,total_energy%s%s%s,res_rho,res_mom,res_E\n", p.use_ibm ? ",Fx,Fy,Cd,Cl,Cm" : "",
                      p.ibm_dynamic() ? (p.nz > 1 ? ",body_x,body_y,body_u,body_v,body_z,body_w" : ",body_x,body_y,body_u,body_v") : "",
-                     p.ibm_drives_rotation() ? (p.nz > 1 ? ",body_omega_x,body_omega_y,body_omega_z" : ",body_angle,body_omega") : "");
+                     p.ibm_drives_rotation() ? (body_3d() ? ",body_omega_x,body_omega_y,body_omega_z" : ",body_angle,body_omega") : "");
     return f;
 }
 
@@ -126,7 +126,7 @@ void Simulation::monitor_row(std::FILE* f, int step, const std::array<double, 3>
         std::fprintf(f, ",%.15e,%.15e,%.15e,%.15e", body_.x, body_.y, body_.u, body_.v);
         if (p.nz > 1) std::fprintf(f, ",%.15e,%.15e", body_.z, body_.w);
         if (p.ibm_drives_rotation()) {
-            if (p.nz > 1) std::fprintf(f, ",%.15e,%.15e,%.15e", body_.omx, body_.omy, body_.om);
+            if (body_3d()) std::fprintf(f, ",%.15e,%.15e,%.15e", body_.omx, body_.omy, body_.om);
             else std::fprintf(f, ",%.15e,%.15e", body_.th, body_.om);
         }
     }
@@ -267,6 +267,8 @@ std::array<double, 3> Simulation::coupled_accelerations(const BodyDynamics& b) c
     return {fx / p.ibm_mass + gx + alpha * ry + b.om * b.om * rx, fy / p.ibm_mass + gy - alpha * rx + b.om * b.om * ry, alpha};
 }
 
+bool Simulation::body_3d() const { return p.nz > 1 && lower(p.ibm_shape) == "sphere"; }
+
 bool Simulation::body_loads_mid_step() const { return dynamic_cast<const MusclHancock*>(scheme.get()) != nullptr; }
 
 std::array<double, 6> Simulation::body_accelerations(const BodyDynamics& b) const {
@@ -275,7 +277,7 @@ std::array<double, 6> Simulation::body_accelerations(const BodyDynamics& b) cons
     const std::array<double, 3> acc = coupled ? coupled_accelerations(b) : std::array<double, 3>{0.0, 0.0, 0.0};
     if (p.ibm_drives_rotation()) {
         a[3] = coupled ? acc[2] : (b.mz - p.ibm_stiff_theta * b.th - p.ibm_damp_theta * b.om) / p.ibm_inertia;
-        if (p.nz > 1) {
+        if (body_3d()) {
             a[4] = (b.mx - p.ibm_damp_theta * b.omx) / p.ibm_inertia;
             a[5] = (b.my - p.ibm_damp_theta * b.omy) / p.ibm_inertia;
         }
@@ -284,7 +286,7 @@ std::array<double, 6> Simulation::body_accelerations(const BodyDynamics& b) cons
         const double gx = body_force ? body_force->gx : 0.0, gy = body_force ? body_force->gy : 0.0;
         a[0] = coupled ? acc[0] : (b.fx - p.ibm_stiff_x * b.x - p.ibm_damp_x * b.u) / p.ibm_mass + gx;
         a[1] = coupled ? acc[1] : (b.fy - p.ibm_stiff_y * b.y - p.ibm_damp_y * b.v) / p.ibm_mass + gy;
-        if (p.nz > 1) a[2] = (b.fz - p.ibm_stiff_z * b.z - p.ibm_damp_z * b.w) / p.ibm_mass + (body_force ? body_force->gz : 0.0);
+        if (body_3d()) a[2] = (b.fz - p.ibm_stiff_z * b.z - p.ibm_damp_z * b.w) / p.ibm_mass + (body_force ? body_force->gz : 0.0);
     }
     return a;
 }
@@ -292,7 +294,7 @@ std::array<double, 6> Simulation::body_accelerations(const BodyDynamics& b) cons
 void Simulation::advance_body(double dt, bool mid_step) {
     BodyDynamics& b = body_;
     if (mid_step) {   // the loads of the middle of the step, held: the explicit midpoint rule
-        const bool d3 = p.nz > 1, rot = p.ibm_drives_rotation(), tr = p.ibm_drives_translation();
+        const bool d3 = body_3d(), rot = p.ibm_drives_rotation(), tr = p.ibm_drives_translation();
         const std::array<double, 6> a0 = body_accelerations(b);
         BodyDynamics h = b;   // the state at the middle of the step: half an Euler step
         if (rot) {
@@ -354,7 +356,7 @@ void Simulation::advance_body(double dt, bool mid_step) {
         const auto advance = [&](double om, double prev, double a) { return ab ? om + dt * ((1.0 + 0.5 * r) * a - 0.5 * r * prev) : om + dt * a; };
         const double a = coupled ? acc[2] : (b.mz - p.ibm_stiff_theta * b.th - p.ibm_damp_theta * b.om) / p.ibm_inertia;
         const double om1 = advance(b.om, b.aom, a);
-        if (p.nz > 1) {   // a sphere (isotropic: no gyroscopic term): the three components, and no angle
+        if (body_3d()) {   // a sphere (isotropic: no gyroscopic term): the three components, and no angle
             const double ax = (b.mx - p.ibm_damp_theta * b.omx) / p.ibm_inertia, ay = (b.my - p.ibm_damp_theta * b.omy) / p.ibm_inertia;
             const double omx1 = advance(b.omx, b.aomx, ax), omy1 = advance(b.omy, b.aomy, ay);
             b.omx = omx1;
@@ -375,7 +377,7 @@ void Simulation::advance_body(double dt, bool mid_step) {
     const double gx = body_force ? body_force->gx : 0.0, gy = body_force ? body_force->gy : 0.0;
     const double ax = coupled ? acc[0] : (b.fx - p.ibm_stiff_x * b.x - p.ibm_damp_x * b.u) / p.ibm_mass + gx;
     const double ay = coupled ? acc[1] : (b.fy - p.ibm_stiff_y * b.y - p.ibm_damp_y * b.v) / p.ibm_mass + gy;
-    const bool d3 = p.nz > 1;   // the 2-D expressions are not touched
+    const bool d3 = body_3d();   // the 2-D expressions are not touched (a body extruded along z takes them: x, y and the angle about z)
     const double gz = body_force && d3 ? body_force->gz : 0.0;
     const double az = d3 ? (b.fz - p.ibm_stiff_z * b.z - p.ibm_damp_z * b.w) / p.ibm_mass + gz : 0.0;
     double u1, v1, w1 = 0.0;
@@ -1075,7 +1077,7 @@ void Simulation::solve_amr() {
         if (moving) {
             const std::array<double, 3> w = body_velocity();
             double travel = dt * std::max(std::max(std::abs(w[0]), std::abs(w[1])), octree ? std::abs(w[2]) : 0.0);
-            if (cut_moving && !octree) travel += dt * std::abs(amr_body_->geo.omega) * ibm->rotation_reach();   // (its band allows one finest cell of either)
+            if (cut_moving && !body_3d()) travel += dt * std::abs(amr_body_->geo.omega) * ibm->rotation_reach();   // (its band allows one finest cell of either; a sphere's spin moves no geometry)
             if (travel > h_fine) throw std::runtime_error("the moving body travelled more than one finest cell in a step (lower the CFL number)");
         }
         if (p.use_ibm) {

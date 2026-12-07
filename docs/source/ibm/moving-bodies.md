@@ -71,7 +71,7 @@ $I\,\dot{\boldsymbol\Omega}=\mathbf M_f-c_\theta\boldsymbol\Omega$ (no gyroscopi
 
 | Symbol | Key | Meaning |
 |---|---|---|
-| $m$ | `ibm_mass` | mass [kg per unit depth in 2-D, kg in 3-D]; $>0$ switches the mode on |
+| $m$ | `ibm_mass` | mass [kg per unit depth in 2-D, kg in 3-D: a body extruded along z has the mass of the depth $L_z$, as its loads are totals over $L_z$]; $>0$ switches the mode on |
 | $\mathbf U_b(0)$ | `ibm_vx`, `ibm_vy`, `ibm_vz` | initial velocity (the prescribed velocity when $m=0$) |
 | $\mathsf K$ | `ibm_stiff_x`, `ibm_stiff_y`, `ibm_stiff_z` | spring stiffness, force $-k\,(x_b-x_b(0))$ toward the placement |
 | $\mathsf C$ | `ibm_damp_x`, `ibm_damp_y`, `ibm_damp_z` | damping, force $-c\,U_b$ |
@@ -131,8 +131,9 @@ diverges at CFL 0.4), so a lighter body needs a smaller time step or an implicit
 | cylinder, airfoil | adaptive, 2-D (serial, MPI) | translation, rotation (polygon) | translation; rotation (pinned, or with free translation about a pivot on or off the centre of mass) |
 | sphere | uniform, 3-D (serial, MPI) | translation, spin about any axis | translation; spin about any axis |
 | sphere | adaptive, 3-D octree (serial, MPI) | translation, spin about any axis | translation; spin about any axis |
+| cylinder, airfoil extruded along z (`ibm_wall = cut`) | uniform, 3-D, and octree (serial, MPI) | translation in x and y, rotation about z (polygon) | translation in x and y; rotation about z (pinned, or with free translation about a pivot on or off the centre of mass) |
 
-Not available: a centre of mass away from the pivot in 3-D, a rotation driven in 3-D for a body other than a sphere, `ibm_curvature`, the Hancock scheme with the ghost-cell wall, `positivity_fallback`.
+Not available: a centre of mass away from the pivot for a sphere, a body extruded along z with the ghost-cell wall or moving along z, `ibm_curvature`, the Hancock scheme with the ghost-cell wall, `positivity_fallback`.
 The conservative [cut-cell wall](cut-wall.html#moving-and-flow-driven-bodies) (`ibm_wall = cut`) moves the bodies of every row (serial, MPI); on the adaptive mesh it follows the body after every substep of the finest level, and a body driven by the flow advances its law after every one of those substeps.
 
 **Checkpoints.** The checkpoint keeps the pose the geometry was last built at and, for a driven body, its position, velocity and last acceleration, and for a driven rotation its angle, angular velocity and last angular acceleration (the key `body_pose`). A resumed run continues bit

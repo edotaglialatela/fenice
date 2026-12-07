@@ -491,6 +491,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 o3.cx = p.ibm_cx;
                 o3.cy = p.ibm_cy;
                 o3.sphere = lower(p.ibm_shape) == "sphere";
+                o3.round = cell_physics.cut_round;
                 o3.radius = p.ibm_radius;
                 o3.zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;
                 o3.wall_lo = is_wall(parse_bc(p.bc_zmin));

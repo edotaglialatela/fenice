@@ -143,6 +143,9 @@ public:
     // rule with the loads held (the accelerations at the state of the middle of the step, reached by a half Euler step from the loads), the
     // trapezoid for the position and the angle; no previous step is used.
     void advance_body(double dt, bool mid_step = false);
+    // A body with six degrees of freedom (a sphere in 3-D: z and three rotation components); a 2-D body or one extruded along z moves in x, y
+    // and turns about z (the 2-D law, z and the other components stay 0).
+    bool body_3d() const;
     // Whether this run's body loads come from the middle of the step (MUSCL-Hancock).
     bool body_loads_mid_step() const;
     // The contribution of each solid cell of the part `m` of the whole mesh `g` (a strip placed at cell (i0, j0) of it; the whole mesh: m = g, 0, 0) to
@@ -221,6 +224,7 @@ public:
     // ibm_wall = "cut" on a 3-D mesh (SimulationCut3.cpp, the host of CutWall3 on the whole mesh): the geometry, the zone and every table of
     // the wall, stored per zone cell (no whole-mesh arrays besides the body's one byte per cell).
     std::shared_ptr<CutWall3> cut3_;
+    std::shared_ptr<const CutGeometry> cut3_layer_;            // a body extruded along z: the 2-D geometry of a layer at the wall's pose
     Field cut3_Rsweep_;                                       // use_viscous: the viscous sweep's residual without the left-out faces
     std::array<std::vector<std::vector<int>>, 3> cut3_skip_;  // the sweep's left-out faces, for the mesh (or strip) they were made for
     int cut3_skip_key_[4] = {-1, -1, -1, -1};

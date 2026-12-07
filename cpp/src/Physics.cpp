@@ -1454,7 +1454,8 @@ void ImmersedBoundary::enable_ghost_cells_sparse_box(const Mesh& fine, bool slip
 
 void ImmersedBoundary::enable_ghost_cells_sparse_box3(const Mesh& fine, bool slip, const std::vector<int>& candidates, const std::array<int, 6>& box,
                                                       const std::vector<char>& solid) {
-    if (shape_ != Shape::Ball || !fine.is3d()) throw std::invalid_argument("ImmersedBoundary: a 3-D solidity box needs a sphere on a 3-D mesh");
+    if (shape_ == Shape::None || !fine.is3d())
+        throw std::invalid_argument("ImmersedBoundary: a 3-D solidity box needs a body built from its geometry (a sphere, or a section extruded along z) on a 3-D mesh");
     if (static_cast<long long>(fine.nx) * fine.ny * fine.nz > 2147483647LL)
         throw std::invalid_argument("ibm_method = ghost: the finest level of the adaptive mesh has more than 2^31 cells");
     if (solid.size() != static_cast<size_t>(box[3]) * static_cast<size_t>(box[4]) * static_cast<size_t>(box[5]))
