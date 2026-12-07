@@ -150,7 +150,7 @@ def main():
     fig, axs = plt.subplots(1, 4, figsize=(study.FULL, 1.95), sharey=True)
     for ax, k, letter in zip(axs, CONFIGS, "abcd"):
         n = grids[-1]
-        ax.contour(np.linspace(0, 1, n), np.linspace(0, 1, n), fld[k, n], levels=30, colors="k", linewidths=0.4)
+        ax.contour(np.linspace(0, 1, n), np.linspace(0, 1, n), fld[k, n], levels=30, colors="k", linewidths=0.4).set_rasterized(True)   # dense: an image in the vector files
         ax.set_title(f"({letter}) configuration {k}", loc="left")
         ax.set_aspect("equal")
         ax.grid(False)

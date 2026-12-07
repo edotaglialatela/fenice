@@ -71,14 +71,20 @@ def fit_width(fig, width=FULL):
 
 
 def save(fig, name):
-    path = os.path.join(IMG, name)
+    """docs/img/<stem>.svg for the pages; the .png and .pdf (for the paper) go to results/schematics/."""
     fit_width(fig)
-    fig.savefig(path, dpi=DPI, facecolor="white", bbox_inches="tight", pad_inches=0.04)
+    out = os.path.join(os.path.dirname(IMG), "..", "results", "schematics")
+    os.makedirs(out, exist_ok=True)
+    png = os.path.join(out, name)
+    fig.savefig(png, dpi=DPI, facecolor="white", bbox_inches="tight", pad_inches=0.04)
+    study.save_vector(fig, png)
+    svg = os.path.join(IMG, os.path.splitext(name)[0] + ".svg")
+    os.replace(os.path.splitext(png)[0] + ".svg", svg)
     from PIL import Image
-    saved = Image.open(path).size[0] / DPI
+    saved = Image.open(png).size[0] / DPI
     plt.close(fig)
     warn = f"  [WARN saved {saved:.2f} in wide, not {FULL}]" if abs(saved / FULL - 1) > 0.02 else ""
-    print("wrote", os.path.relpath(path) + warn)
+    print("wrote", os.path.relpath(svg) + warn)
 
 
 def arrow(ax, p, q, color="k", lw=1.4, style="-|>", ms=10, z=5, **kw):

@@ -48,7 +48,7 @@ The static airfoil at five angles (three levels, run to $t = 40$; 3°, 6° and 1
 At 0° the lift is zero to round-off ($|\overline{C_l}| = 6\cdot10^{-16}$): the symmetric airfoil in a symmetric box gives a symmetric flow.
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_polar.png" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_polar.svg" style="width:100%">
 <figcaption>Static polar of the NACA 0012 at Re = 1000. Markers: means over the last 10 time units of each run; bars: oscillation amplitude in that window. The red triangle is the slow pitch-up
 to 6° after the hold (below). The dotted line marks 8°, near which published two-dimensional studies of this flow report the onset of unsteadiness (free air, incompressible: the comparison is qualitative here, with
 slip walls at ±3 chords and Ma = 0.2).</figcaption>
@@ -57,7 +57,7 @@ slip walls at ±3 chords and Ma = 0.2).</figcaption>
 **Steady below, shedding above.** At 3°, 6° and 10° the lift oscillation that follows the impulsive start decays; at 15° it settles into a vortex street.
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_decay.png" style="width:70%">
+<img src="{{root}}img/airfoil_pitch_decay.svg" style="width:70%">
 <figcaption>Amplitude of the lift oscillation (half the peak-to-peak) in windows of 10 time units, after the impulsive start of the static runs. 3°, 6° and 10° decay; 15° is a sustained cycle
 (amplitude 0.25 and $f\,c/u_{\rm in} = 0.70$).</figcaption>
 </figure>
@@ -166,7 +166,7 @@ build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=0.05 --set i
 ```
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_flutter.png" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_flutter.svg" style="width:100%">
 <figcaption>Plunge and pitch of the sprung section at four reduced velocities; base mesh $360\times180$ with one refinement level (colour) and, for $U^*=1.5$ and 2, two (dashed).</figcaption>
 </figure>
 

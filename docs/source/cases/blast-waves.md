@@ -31,7 +31,7 @@ side), $\rho, p > 0$, the L1 density difference to the reference decreasing with
 maximum is reported but is not a band (see below).
 
 <figure>
-<img src="{{root}}img/blast_waves.png" style="width:100%">
+<img src="{{root}}img/blast_waves.svg" style="width:100%">
 <figcaption>Density and pressure at t = 0.038 on 400, 800 and 1600 cells and the 3200-cell reference. Conservation errors
 are 2-6e-16; the L1 density differences to the reference are 0.117, 0.049 and 0.020 (observed rates 1.3 and 1.3; the 1600-cell value is one of the two the runs settle on, see below).</figcaption>
 </figure>
@@ -78,7 +78,7 @@ The observed rates are 1.09 and 1.44 and the study passes. For reference, the MU
 reference, and the two 3200-cell references (WENO3-Z and MUSCL) differ by 0.013.
 
 <figure>
-<img src="{{root}}img/blast_waves_weno.png" alt="Blast waves: WENO3-Z on three meshes and the MUSCL 800-cell run">
+<img src="{{root}}img/blast_waves_weno.svg" alt="Blast waves: WENO3-Z on three meshes and the MUSCL 800-cell run">
 <figcaption>(a) Density at t = 0.038 where the flow has structure, for WENO3-Z on 400, 800 and 1600 cells, MUSCL on 800 cells and the 3200-cell reference of each scheme. (b) L1 density difference of each scheme to its own reference against the number of cells, with a first-order guide.</figcaption>
 </figure>
 

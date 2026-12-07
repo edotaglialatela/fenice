@@ -160,10 +160,30 @@ def _escape_tex_specials():
     tm._fenice_escaped = True
 
 
+def save_vector(fig, path):
+    """Write `path` (a .png name) as .svg and .pdf next to it, without dates and with fixed ids, so that an unchanged figure
+    gives the same bytes. The documentation shows the .svg, the paper includes the .pdf."""
+    path = Path(path)
+    import matplotlib
+    with matplotlib.rc_context({"svg.hashsalt": "fenice"}):
+        # dpi only applies to artists marked rasterized (dense fields): text, axes and lines stay vector
+        fig.savefig(path.with_suffix(".svg"), dpi=250, bbox_inches="tight", metadata={"Date": None})
+        fig.savefig(path.with_suffix(".pdf"), dpi=250, bbox_inches="tight", metadata={"CreationDate": None, "ModDate": None})
+
+
+def used_as_thumbnail(name):
+    """True when a page of the documentation uses docs/img/<name> as its gallery thumbnail (those stay raster: the gallery
+    builds its thumbnails from them)."""
+    return any(f"thumb: img/{name}" in p.read_text(encoding="utf-8", errors="ignore")
+               for p in (DOCS_IMG.parent / "source").rglob("*.md"))
+
+
 def save(fig, study, name, docs=False, dpi=250):
-    """Save `fig` as results/validation/<study>/<name>; with docs, also docs/img/<name>."""
+    """Save `fig` as results/validation/<study>/<name> (a .png) with its .svg and .pdf; with docs, also docs/img/<stem>.svg (and the
+    .png when a page uses it as its gallery thumbnail)."""
     out = study_dir(study) / name
     fig.savefig(out, dpi=dpi, bbox_inches="tight")
+    save_vector(fig, out)
     try:   # a figure is drawn at its print width: say so when the tight box made it wider or narrower (text then prints off size)
         from PIL import Image
         built, saved = fig.get_figwidth(), Image.open(out).size[0] / dpi
@@ -173,8 +193,12 @@ def save(fig, study, name, docs=False, dpi=250):
         pass
     print(f"[PLOT] {out}")
     if docs:
-        shutil.copyfile(out, DOCS_IMG / name)
-        print(f"[DOCS] docs/img/{name}")
+        svg = Path(name).with_suffix(".svg").name
+        shutil.copyfile(out.with_suffix(".svg"), DOCS_IMG / svg)
+        print(f"[DOCS] docs/img/{svg}")
+        if used_as_thumbnail(name):
+            shutil.copyfile(out, DOCS_IMG / name)
+            print(f"[DOCS] docs/img/{name} (gallery thumbnail)")
     return out
 
 

@@ -11,7 +11,7 @@ order: 10
 > gas loses. Cells too small for the time step share their update with their neighbours. The same wall runs in 2-D and 3-D, on uniform and
 > adaptive meshes, for fixed bodies and for bodies that move ([Moving bodies](moving-bodies.html)), serial, OpenMP or MPI.
 
-<img src="{{root}}img/ibm_cut_overview.png" style="width:100%">
+<img src="{{root}}img/ibm_cut_overview.svg" style="width:100%">
 
 *A cylinder on the mesh. White cells are untouched: the regular scheme runs there. The cells the wall crosses keep their own fluid volume
 (teal), or, when less than half of the cell is fluid, share their update with their neighbours (orange). A thin film of fluid under the wall
@@ -65,7 +65,7 @@ on the whole mesh unchanged.
 
 ## A cut cell
 
-<img src="{{root}}img/ibm_cut_cell.png" style="width:100%">
+<img src="{{root}}img/ibm_cut_cell.svg" style="width:100%">
 
 *One cut cell. Its fluid part has the volume $\alpha_c V$; each face is open over the fraction $\beta_f$ of its area (thick); the wall inside it has the
 length and outward normal of $\mathbf L_c$. Nothing but pressure and shear crosses the wall.*
@@ -130,7 +130,7 @@ the run, 18 band cells of the wall taking first-order states.
 
 ## Small cells
 
-<img src="{{root}}img/ibm_cut_redistribution.png" style="width:100%">
+<img src="{{root}}img/ibm_cut_redistribution.svg" style="width:100%">
 
 *A small cell borrows the volume it lacks from its neighbours toward the fluid. Its update is averaged over that neighbourhood and given back with a limited slope,
 so the gas it holds is kept exactly and the time step stays that of a whole cell.*
@@ -148,7 +148,7 @@ with $1/\alpha$.
 
 ## Loads on the body
 
-<img src="{{root}}img/ibm_cut_loads.png" style="width:85%; display:block; margin:0 auto;">
+<img src="{{root}}img/ibm_cut_loads.svg" style="width:85%; display:block; margin:0 auto;">
 
 *The force on the body is the sum of the wall terms of the cut cells: what the wall takes from the gas in the residual, cell by cell.*
 
@@ -164,7 +164,7 @@ diameter and $A = L$ per unit depth in 2-D ($L L_z$ in 3-D, $\pi r^2$ for a sphe
 
 ## Ghost values inside the body
 
-<img src="{{root}}img/ibm_ghost_geometry.png" style="width:100%">
+<img src="{{root}}img/ibm_ghost_geometry.svg" style="width:100%">
 
 *The state a stencil reads inside the body: the image point mirrors the solid cell across the true wall, and the line from the ghost value to the image passes through
 the wall velocity on the surface.*
@@ -193,7 +193,7 @@ the reference state (`rho_in`, `p_out`) moving with the body. The ghost values a
 
 ## Moving bodies
 
-<img src="{{root}}img/ibm_cut_motion.png" style="width:100%">
+<img src="{{root}}img/ibm_cut_motion.svg" style="width:100%">
 
 *Between two steps the wall moves by at most half a cell. Every face hands on the volume its open part sweeps, with the gas of the cell that gives it; a cell the
 body covers passes its gas to a neighbour, a cell it uncovers takes a share of one. Mass and momentum are kept to roundoff and the energy changes by exactly the
@@ -235,7 +235,7 @@ to the middle of the step). In 2-D the move works on the body's window, four cel
 
 ## In 3-D
 
-<img src="{{root}}img/ibm_cut_sphere.png" style="width:90%; display:block; margin:0 auto;">
+<img src="{{root}}img/ibm_cut_sphere.svg" style="width:90%; display:block; margin:0 auto;">
 
 *A sphere is a closed triangulated surface, clipped exactly to the cells; each grid plane slices it into the chain that bounds the open part of the faces lying in that plane.*
 

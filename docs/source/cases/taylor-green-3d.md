@@ -60,7 +60,7 @@ is all a kinetic-energy history needs.
 ## Results
 
 <figure>
-<img src="{{root}}img/taylor_green_3d_validation.png" style="width:100%">
+<img src="{{root}}img/taylor_green_3d_validation.svg" style="width:100%">
 <figcaption>Left: kinetic energy. Right: total dissipation rate −dE<sub>k</sub>/dt from the monitor,
 the resolved physical part 2νζ (enstrophy) from the 32³ and 128³ snapshots, and the DNS peak.
 Peak dissipation: 0.0110 at t = 6.4 (32³), 0.0113 at t = 8.5 (64³) and 0.0125 at t = 8.3 (96³),

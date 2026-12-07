@@ -105,7 +105,7 @@ the **nose** of the front, its most upstream point, stays at $x \approx 1.40$, 0
 The front is sampled on a grid of 0.01 (twice the finest cell) every 0.05 time units; the lag is a least-squares fit over $t > 7$. The mesh ends the run with 171 483 leaves.
 
 <figure>
-<img src="{{root}}img/supersonic_cylinder_heave_path.png" style="width:70%">
+<img src="{{root}}img/supersonic_cylinder_heave_path.svg" style="width:70%">
 <figcaption>Top: the height of the cylinder (black) and of the nose of the bow shock (red) above the placement; the nose follows with a lag of 0.40. Bottom: the stand-off distance at the height of the cylinder.</figcaption>
 </figure>
 

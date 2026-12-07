@@ -49,7 +49,7 @@ python cases\validation\verification\taylor_green.py
 ## Validation results
 
 <figure>
-<img src="{{root}}img/taylor_green_validation.png" style="width:100%">
+<img src="{{root}}img/taylor_green_validation.svg" style="width:100%">
 <figcaption>Left: kinetic-energy decay at 64², Navier-Stokes vs Euler. The fitted total rate is
 ν = 0.0201 and the numerical part 0.0002, so the physical viscosity recovered is 0.0199 against
 0.02 (0.3 %). Right: velocity L2 error at t = 1; the observed orders are 1.8, 2.9 and 2.4.</figcaption>

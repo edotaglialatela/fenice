@@ -115,7 +115,7 @@ figure and the table of this page come from it.
    (MUSCL with Van Leer's limiter, SSP-RK2; or Godunov with SSP-RK2).
 
 <figure>
-<img src="{{root}}img/mms.png" style="width:100%">
+<img src="{{root}}img/mms.svg" style="width:100%">
 <figcaption>(a) Truncation error from the exact state, the rms of $(U_1 - U_0)/\Delta t$. (b), (c) $L_2$ and $L_\infty$ error at $t = 0.5$ of the worst variable. One legend serves the three panels: the colour is the solution (NS: Navier-Stokes), the line and marker the scheme; the
 observed orders of the finest pair of grids are in the table below.</figcaption>
 </figure>
@@ -486,7 +486,7 @@ Only an order below the lower bound, or a truncation error from the exact state 
 * Table: `results/validation/mms_weno/mms_weno_table.md`; figure below.
 
 <figure>
-<img src="{{root}}img/mms_weno.png" style="width:100%" alt="Manufactured solutions with WENO3-Z and WENO5-Z">
+<img src="{{root}}img/mms_weno.svg" style="width:100%" alt="Manufactured solutions with WENO3-Z and WENO5-Z">
 <figcaption>Truncation error from the exact state, and $L_2$ and $L_\infty$ errors at $t = 0.5$ (worst variable) for WENO3-Z and
 WENO5-Z on the periodic solutions.</figcaption>
 </figure>
@@ -518,7 +518,7 @@ a self-convergence in time alone would converge to the wrong solution. The expec
 first run.
 
 <figure>
-<img src="{{root}}img/mms_time.png" style="width:100%">
+<img src="{{root}}img/mms_time.svg" style="width:100%">
 <figcaption>Difference to the small-step reference against the time step (CFL 0.4 to 0.05); the observed orders of the finest pair are in the table below.</figcaption>
 </figure>
 
@@ -596,7 +596,7 @@ failure).
   stays in the table as reported, without a band. The diagnostic is `results/validation/mms_time_weno/mms_time_weno_diagnostic.md`.
 
 <figure>
-<img src="{{root}}img/mms_time_weno.png" style="width:60%" alt="Order in time with WENO-Z">
+<img src="{{root}}img/mms_time_weno.svg" style="width:60%" alt="Order in time with WENO-Z">
 <figcaption>Difference to the small-step reference against the time step for WENO3-Z and WENO5-Z (default and
 <code>weno_epsilon</code> 1e-2), SSP-RK3.</figcaption>
 </figure>

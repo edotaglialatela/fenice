@@ -141,12 +141,12 @@ The measurements, and the error each pair reaches, are on the [AMR]({{root}}modu
 | AMR octree sphere | 4.51 s | 2.6x (16 ranks) | 3.9x (16 threads) | 2.0x (8 x 3) |
 
 <figure>
-<img src="{{root}}img/workstation_speedup.png" alt="Speed-up of the six cases on MPI ranks, OpenMP threads and ranks x threads">
+<img src="{{root}}img/workstation_speedup.svg" alt="Speed-up of the six cases on MPI ranks, OpenMP threads and ranks x threads">
 <figcaption>Speed-up of the time loop of the six cases on MPI ranks, OpenMP threads and ranks x threads (triangles, at the number of ranks). The grey band marks the counts above the 24 physical cores.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/workstation_efficiency.png" alt="Parallel efficiency of the six cases on MPI ranks, OpenMP threads and ranks x threads">
+<img src="{{root}}img/workstation_efficiency.svg" alt="Parallel efficiency of the six cases on MPI ranks, OpenMP threads and ranks x threads">
 <figcaption>Parallel efficiency (speed-up divided by the number of workers) of the same runs.</figcaption>
 </figure>
 
@@ -163,12 +163,12 @@ The weak scaling keeps $1024\times512$ cells per rank (viscous Taylor-Green vort
 threads give 0.78, 0.53 and 0.20.
 
 <figure>
-<img src="{{root}}img/workstation_weak_scaling.png" alt="Weak scaling efficiency on MPI ranks and OpenMP threads">
+<img src="{{root}}img/workstation_weak_scaling.svg" alt="Weak scaling efficiency on MPI ranks and OpenMP threads">
 <figcaption>Weak scaling (fixed cells per rank): $T(1)/T(N)$ on MPI ranks and OpenMP threads.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/workstation_time_split.png" alt="Time of each section over the time loop, for each case and number of MPI ranks">
+<img src="{{root}}img/workstation_time_split.svg" alt="Time of each section over the time loop, for each case and number of MPI ranks">
 <figcaption>Where the time goes: (a) the sections of the uniform cases on one rank (the only rank they were profiled on); (b)-(d) the five largest sections of each adaptive case against the number of MPI ranks (maximum over ranks). Sections may nest, so the fractions of a case can add up to more than 1.</figcaption>
 </figure>
 

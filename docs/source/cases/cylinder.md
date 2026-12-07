@@ -225,7 +225,7 @@ Over $t \ge 25$ (to $t = 60$), 3, 4 and 5 levels (20, 40 and 80 cells per diamet
 | leaves at the end | 36 693 | 42 621 | 55 941 | |
 
 <figure>
-<img src="{{root}}img/cylinder_low_blockage.png" style="width:100%">
+<img src="{{root}}img/cylinder_low_blockage.svg" style="width:100%">
 <figcaption>Re = 100 in the $16\times12$ box, 40 cells per diameter at the body: vorticity at $t = 60$ (the velocity of the
 leaves is smoothed over one coarse wake cell before the derivative; the body is drawn), a zoom on the body at the finest
 cell size (smoothing 2.5 cells, so the boundary layer is not widened; vorticity saturated at $\pm 20$) with the AMR level

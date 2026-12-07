@@ -21,7 +21,7 @@ Rows or columns are distributed as evenly as possible, the counts differing by a
 one. Every strip keeps at least two cells, the depth the halo exchange sends; a run
 whose ranks cannot all get two cells is rejected with an explicit error.
 
-<img src="{{root}}img/mpi_strips.png" style="width:100%">
+<img src="{{root}}img/mpi_strips.svg" style="width:100%">
 
 *Left: four y-strips and the two-row halo of rank 1 (it sends its two outer rows and receives the two outer rows of each neighbour). Right: a mesh with $n_y=2$ is cut into x-strips.*
 
@@ -55,7 +55,7 @@ checkpoint. Each rank uses one OpenMP thread unless `--threads` or `OMP_NUM_THRE
 asks for more.
 
 <figure style="margin:1em 0;">
-<img src="{{root}}img/poiseuille_mpi.png" style="width:100%">
+<img src="{{root}}img/poiseuille_mpi.svg" style="width:100%">
 <figcaption>Hagen-Poiseuille flow (viscous, mass-flow inlet, 60×20, t = 80): serial vs 4-rank
 MPI. The fields agree to 1.8e-15, the round-off of the inlet sum.</figcaption>
 </figure>

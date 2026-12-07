@@ -27,7 +27,7 @@ The rotation can be limited in time: with `ibm_omega_from` $=t_0$ and `ibm_omega
 $\theta(t)=\Omega\,\bigl(\min(\max(t,t_0),t_1)-t_0\bigr)$ and $\Omega(t)=\Omega$ only for $t_0\le t<t_1$: the body rests, turns, and holds the new angle (`ibm_omega_until = 0`: it never stops).
 A nose-up pitch is clockwise, so `ibm_omega` is negative. The case [`IBM Airfoil Pitch`]({{root}}cases/airfoil-pitch.html) uses it for a NACA 0012 at Re = 1000 that rests at 0 degrees, pitches to 15 degrees and holds.
 
-<img src="{{root}}img/ibm_kinematics.png" style="width:100%">
+<img src="{{root}}img/ibm_kinematics.svg" style="width:100%">
 
 *Left: the wall velocity $\mathbf u_w$ along the surface of an airfoil that rises at $\mathbf U_b$ and pitches nose up ($\Omega<0$) about its quarter chord. Right: the angle of a limited rotation: at rest until $t_0$, turning at $\Omega$ until $t_1$, then held.*
 
@@ -65,7 +65,7 @@ both evaluated at the start of the step and advanced by the same law as above (t
 A **sphere** has the isotropic inertia $I$ and no angle (its geometry does not change): the state is the angular velocity vector $\boldsymbol\Omega=(\Omega_x,\Omega_y,\Omega_z)$, started from (`ibm_omega_x`, `ibm_omega_y`, `ibm_omega`),
 $I\,\dot{\boldsymbol\Omega}=\mathbf M_f-c_\theta\boldsymbol\Omega$ (no gyroscopic term, as $I$ is a scalar; no spring: `ibm_stiff_theta` is rejected), and the three moments are summed in the same global order.
 
-<img src="{{root}}img/ibm_coupling.png" style="width:100%">
+<img src="{{root}}img/ibm_coupling.svg" style="width:100%">
 
 *The coupled system. The body hands the fluid its pose and velocity, and the fluid hands the body its load. The spring, damper and weight act on the body only. Buoyancy needs no term of its own: it is part of the pressure load $\mathbf F_f$.*
 
@@ -86,7 +86,7 @@ $I\,\dot{\boldsymbol\Omega}=\mathbf M_f-c_\theta\boldsymbol\Omega$ (no gyroscopi
 
 Let $\mathbf x_b^n,\mathbf U_b^n$ be the body at the start of step $n$ and $\Delta t=t^{n+1}-t^n$.
 
-<img src="{{root}}img/ibm_step.png" style="width:100%">
+<img src="{{root}}img/ibm_step.svg" style="width:100%">
 
 *One coupled step. The fluid advances with the body frozen at its state at $t^n$. The load is read from the first stage, and only then does the body advance. The fluid is not solved again with the new pose within the step.*
 

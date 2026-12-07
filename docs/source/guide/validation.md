@@ -117,7 +117,7 @@ and measures the error against the exact Riemann solution on the cell centres. T
 first run.
 
 <figure>
-<img src="{{root}}img/shock_order.png" style="width:100%">
+<img src="{{root}}img/shock_order.svg" style="width:100%">
 <figcaption>Error against the exact Sod solution; the dotted lines are slopes 1 and 1/2 (0 for $L_\infty$).</figcaption>
 </figure>
 
@@ -173,7 +173,7 @@ loads are averaged over the same time window on every grid, and the time step sh
 the study measures the combined space-time convergence.
 
 <figure>
-<img src="{{root}}img/gci.png" style="width:100%">
+<img src="{{root}}img/gci.svg" style="width:100%">
 <figcaption>Value against grid size for each functional of the finest triplet: the solver, the
 Richardson-extrapolated value, the GCI band on the finest grid and the reference where there is one.
 The star is the AMR airfoil run at its effective grid size (indicative only: changing thresholds is not a
@@ -240,7 +240,7 @@ result is *indeterminate*. A quantity without a valid GCI has no $U_{num}$: it i
 estimate is substituted.
 
 <figure>
-<img src="{{root}}img/vv20.png" style="width:100%">
+<img src="{{root}}img/vv20.svg" style="width:100%">
 <figcaption>Comparison error as a percentage of the reference value, with the interval $\pm U_{val}$, for the
 benchmarks that have a reference value. A hollow marker has no numerical uncertainty (not assessable).</figcaption>
 </figure>

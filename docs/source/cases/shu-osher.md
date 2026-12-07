@@ -58,13 +58,13 @@ L1 density error against the WENO5-Z reference:
 | WENO5-Z | 0.540 | 0.149 | 0.089 | 0.042 |
 
 <figure>
-<img src="{{root}}img/shu_osher_schemes.png" style="width:100%">
+<img src="{{root}}img/shu_osher_schemes.svg" style="width:100%">
 <figcaption>Left: the post-shock entropy waves on 400 cells with each reconstruction against the 6400-cell WENO5-Z reference.
 Right: $L_1$ density error against the number of cells; the dashed line is first order.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/shu_osher_schemes_profile.png" style="width:100%">
+<img src="{{root}}img/shu_osher_schemes_profile.svg" style="width:100%">
 <figcaption>The whole profile on 400 cells.</figcaption>
 </figure>
 
