@@ -635,29 +635,6 @@ CellPhysics ibm_physics(Simulation& sim) {
     return ph;
 }
 
-// Refine `rounds` times the leaves within `band` of the body's surface (the distance of the leaf centre to the uniform mask's
-// boundary, estimated from solid_at at the centre and the 6 neighbours at one leaf width), plus a random sprinkle
-void refine_around_body(CellMesh& m, const ImmersedBoundary& ib, int rounds, unsigned seed) {
-    std::mt19937 rng(seed);
-    for (int r = 0; r < rounds; ++r) {
-        std::vector<char> f(static_cast<size_t>(m.num_leaves()), 0);
-        for (int c = 0; c < m.num_leaves(); ++c) {
-            const int l = m.level[c];
-            const double h[3] = {m.dx(l), m.dy(l), m.dz(l)}, x[3] = {m.xc(c), m.yc(c), m.zc(c)};
-            const bool s0 = ib.solid_at(x[0], x[1], x[2]);
-            bool cut = false;
-            for (int a = 0; a < 3 && !cut; ++a)
-                for (const double sgn : {-1.0, 1.0}) {
-                    double y[3] = {x[0], x[1], x[2]};
-                    y[a] += sgn * h[a];
-                    cut = cut || ib.solid_at(y[0], y[1], y[2]) != s0;
-                }
-            f[c] = cut || rng() % 100 < 4;
-        }
-        m.adapt(f);
-    }
-}
-
 }   // namespace
 
 TEST(cellflux3d_ibm_cylinder_along_z_equals_the_2d_engine) {
@@ -747,31 +724,8 @@ TEST(cellflux3d_ibm_cylinder_along_z_equals_the_2d_engine) {
 }
 
 // ---------------------------------------------------------------------------
-// Q4e: the ghost-cell wall on octree leaves (sparse table of the finest level)
+// Q4e: the ghost values on octree leaves (sparse table of the finest level)
 // ---------------------------------------------------------------------------
-
-namespace {
-
-CellPhysics ghost_physics(Simulation& sim) {
-    CellPhysics ph = ibm_physics(sim);
-    ph.ibm_slip = !sim.p.use_viscous;
-    return ph;
-}
-
-// Refine `rounds` times every leaf whose box, widened by the reach of the ghost wall at the finest level, comes near the surface:
-// exactly the readiness rule of the engine (6 finest widths), so the tests sit at its edge and the comparison with the uniform
-// finest-level wall checks that this reach covers every cell the wall reads
-void refine_for_ghost_wall(CellMesh& m, const ImmersedBoundary& geo, int rounds) {
-    const int M = m.max_level;
-    const double reach = 6.0 * std::max({m.dx(M), m.dy(M), m.dz(M)});
-    for (int r = 0; r < rounds; ++r) {
-        std::vector<char> f(static_cast<size_t>(m.num_leaves()), 0);
-        for (int c = 0; c < m.num_leaves(); ++c) f[c] = near_body_surface(geo, m, m.level[c], m.ci[c], m.cj[c], m.ck[c], reach);
-        m.adapt(f);
-    }
-}
-
-}   // namespace
 
 TEST(ibm_sparse_ghost_table_equals_the_uniform_table) {
     // ImmersedBoundary::enable_ghost_cells_sparse on a mesh that is never stored, visiting only candidate cells (the solid ones, and
