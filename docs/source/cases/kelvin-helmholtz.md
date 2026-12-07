@@ -32,8 +32,7 @@ energy conserved to $10^{-11}$; $\rho, p > 0$.
 
 <figure>
 <img src="{{root}}img/kelvin_helmholtz.png" style="width:70%">
-<figcaption>Growth of the transverse kinetic energy on two grids, with the analytic slope. The fitted rates are 0.03427
-(96 x 109) and 0.03410 (144 x 163), 10 % below the incompressible value on both grids. They agree with each other to 0.5 %,
+<figcaption>Growth of the transverse kinetic energy on two grids, with the analytic slope. The fitted rates are 0.03410 (96 x 109) and 0.03401 (144 x 163), 10 % below the incompressible value on both grids. They agree with each other to 0.5 %,
 so it is not set by the grid resolution at these sizes. The incompressible formula ignores the finite Mach number and the
 walls; whether they account for the 10 % was not tested here (it would take a run at lower Mach number and a taller box).</figcaption>
 </figure>

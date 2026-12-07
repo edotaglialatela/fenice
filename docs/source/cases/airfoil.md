@@ -78,7 +78,7 @@ Add `--set reconstruction=weno5 --set "time_scheme=SSP Runge-Kutta 3"` for the W
 <figure style="margin:1em 0;">
 <img src="{{root}}img/airfoil_amr.png" style="width:100%">
 <figcaption>NACA 0012 at 10°, Re = 1000, up to $t = 6$ (<code>cases/validation/amr/airfoil_amr.py</code>).
-Top: vorticity with the refined leaves of the AMR run, which follow the airfoil and the wake. Bottom: drag and lift of the AMR run and of
+(a) Vorticity with the outlines of the refined regions of the AMR run (dashed: level 1, solid: level 2), which follow the airfoil and the wake. Bottom: drag and lift of the AMR run and of
 uniform 192×96, 384×192 and 768×384 meshes. Bottom right: work and precision, the wall time of each run (on the workstation) against its
 rms load error with respect to the 768×384 run (circles $C_l$, squares $C_d$).</figcaption>
 </figure>

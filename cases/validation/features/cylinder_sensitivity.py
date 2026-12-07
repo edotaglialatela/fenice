@@ -128,7 +128,7 @@ def main():
     fenice.write_summary(STUDY, out)
 
     plt = study.use_style()
-    fig, (a0, a1) = plt.subplots(1, 2, figsize=(11, 4.4))
+    fig, (a0, a1) = plt.subplots(1, 2, figsize=(study.FULL, 2.52))
     x = np.arange(3)
     a0.bar(x - 0.2, S1, 0.4, yerr=[S1 - s1_lo, s1_hi - S1], capsize=3, color="#2980b9", label="first order $S_1$")
     a0.bar(x + 0.2, ST, 0.4, yerr=[ST - st_lo, st_hi - ST], capsize=3, color="#c0392b", label="total $S_T$")
@@ -142,7 +142,6 @@ def main():
     a1.axhline(CD_REF, color="0.3", ls=":", lw=1)
     a1.set_xlabel("Reynolds number $u_{in} D / \\mu$")
     a1.set_ylabel("$C_d$ (A sample)")
-    plt.tight_layout()
     study.save(fig, STUDY, "cylinder_sensitivity.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1

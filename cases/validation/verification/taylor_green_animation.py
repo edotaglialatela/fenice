@@ -53,7 +53,7 @@ def main():
     print(f"t = {ts[-1]:.1f}: max |w_solver - w_exact| = {np.abs(data[-1][3] - exact(ts[-1])).max():.2e}, "
           f"E/E0 = {ke[-1]:.4f} (exact {np.exp(-4 * MU * K ** 2 * ts[-1]):.4f})")
 
-    fig = plt.figure(figsize=(10.5, 4.6))
+    fig = plt.figure(figsize=(study.FULL, 2.76))
     a3 = fig.add_subplot(1, 2, 1, projection="3d")
     a2 = fig.add_subplot(1, 2, 2)
     fig.subplots_adjust(left=0.0, right=0.97, bottom=0.12, top=0.9, wspace=0.12)
@@ -74,7 +74,7 @@ def main():
         a3.set_zlabel(r"$\omega = \partial_x v - \partial_y u$", labelpad=2)
         a3.set_box_aspect((1, 1, 0.7))
         a3.view_init(elev=32, azim=-58)
-        a3.set_title(rf"surface: solver, wireframe: exact   $t = {t:.2f}$", fontsize=11, pad=-4)
+        a3.set_title(rf"surface: solver, wireframe: exact   $t = {t:.2f}$", pad=-4)
         curve.set_data(ts[: i + 1], ke[: i + 1])
         dot.set_data([t], [ke[i]])
         return []

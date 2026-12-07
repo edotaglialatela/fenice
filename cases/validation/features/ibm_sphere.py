@@ -93,7 +93,7 @@ def final_cd(run_dir):
 def figure(args, sizes, out):
     """ibm_sphere.png: drag histories and drag against the resolution (the flow field is in amr/octree_sphere.py, at 80 cells per diameter)."""
     plt = study.use_style()
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 4.4))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.52))
     col = "#27ae60"
     for n, ls in zip(sizes, (":", "-")):
         d = fenice.read_monitor(monitor_dir(study.study_dir(STUDY) / f"ghost_{n}"))
@@ -102,13 +102,12 @@ def figure(args, sizes, out):
     a1.set_xlabel("$t$")
     a1.set_ylabel("$C_d$")
     a1.set_title("Drag history")
-    a1.legend(fontsize=8)
+    a1.legend()
     a2.plot(1.0 / np.array(sizes), [r[0] for r in out["ghost"]], "o-", color=col, ms=7)
     a2.set_xlabel("cell size / $D$")
     a2.set_ylabel("$C_d$ at $t = 30$")
     a2.set_xlim(0, 0.12)
     a2.set_title("Drag against resolution")
-    plt.tight_layout()
     study.save(fig, STUDY, "ibm_sphere.png", args.docs)
 
 

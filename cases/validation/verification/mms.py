@@ -250,35 +250,45 @@ def main():
                      f" | {lo} to {hi} | {'ok' if ok is True else 'outside (explained)' if ok == 'documented' else 'outside'} |")
     (study.study_dir(STUDY) / "mms_table.md").write_text("\n".join(lines) + "\n", encoding="utf8")
 
-    fig, ax = plt.subplots(1, 3, figsize=(17, 5.4))
+    from matplotlib.lines import Line2D
+    fig, ax = plt.subplots(1, 3, figsize=(study.FULL, 2.75))
     colors = {"Manufactured Solution": "C0", "Manufactured Solution Euler": "C1", "Manufactured Solution 3D": "C2",
               "Manufactured Solution Walls": "C3", "Manufactured Solution Outflow": "C4"}
-    marks = {"MUSCL": "o-", "MUSCL-Hancock": "^:", "1st order": "s--"}
+    marks = {"MUSCL": ("o", "-"), "MUSCL-Hancock": ("^", ":"), "1st order": ("s", "--")}
     short = {"Manufactured Solution": "NS 2-D", "Manufactured Solution Euler": "Euler 2-D", "Manufactured Solution 3D": "NS 3-D",
-             "Manufactured Solution Walls": "Walls", "Manufactured Solution Outflow": "Outflow"}
-    short_scheme = {"MUSCL": "MUSCL", "MUSCL-Hancock": "Hancock", "1st order": "1st"}
+             "Manufactured Solution Walls": "walls", "Manufactured Solution Outflow": "outflow"}
+    short_scheme = {"MUSCL": "MUSCL", "MUSCL-Hancock": "MUSCL-Hancock", "1st order": "first order"}
+    used = []
     for sol in sols:
         h = [1.0 / n for n in GRIDS[sol.dim]]
         for scheme in schemes_of(sol):
-            lab = f"{short[sol.name()]} {short_scheme[scheme]}"
-            ax[0].loglog(h, resid[sol.name(), scheme], marks[scheme], color=colors[sol.name()], label=lab)
+            m, ls = marks[scheme]
+            kw = dict(marker=m, ls=ls, color=colors[sol.name()], ms=3.2, lw=1.0)
+            used.append(scheme)
+            ax[0].loglog(h, resid[sol.name(), scheme], **kw)
             for k, norm in enumerate(("L2", "Linf")):
                 hh, e, p = curves[sol.name(), scheme, norm]
-                ax[k + 1].loglog(hh, e, marks[scheme], color=colors[sol.name()])   # the observed orders are in mms_table.md
-    for a, title, ylab in ((ax[0], "Truncation error from the exact state", "rms of $(U_1 - U_0)/\\Delta t$"),
-                           (ax[1], f"$L_2$ error at $t = {T_END}$ (worst variable)", "$L_2$ error"),
-                           (ax[2], f"$L_\\infty$ error at $t = {T_END}$ (worst variable)", "$L_\\infty$ error")):
+                ax[k + 1].loglog(hh, e, **kw)   # the observed orders are in mms_table.md
+    for a, title in ((ax[0], "(a) truncation error"),
+                     (ax[1], f"(b) $L_2$ error, $t = {T_END}$"),
+                     (ax[2], f"(c) $L_\\infty$ error, $t = {T_END}$")):
         lim = a.get_xlim()
-        for p, ls in ((1, ":"), (2, "-.")):
+        for p, ls in ((1, (0, (1, 1.5))), (2, (0, (5, 2, 1, 2)))):
             y0 = a.get_ylim()[1] * 0.6
-            a.loglog(lim, [y0 * (x / lim[1]) ** p for x in lim], "gray", ls=ls, lw=1, label=f"slope {p}")
-        a.set_title(title, fontsize=11)
+            a.loglog(lim, [y0 * (x / lim[1]) ** p for x in lim], color="0.45", ls=ls, lw=0.8)
+        a.set_xlim(lim)
+        a.set_title(title, loc="left")
         a.set_xlabel("$h$")
-        a.set_ylabel(ylab)
-    handles, labels = ax[0].get_legend_handles_labels()   # one legend for the three panels: a column on the right
-    fig.suptitle("Manufactured solutions: periodic (Euler, Navier-Stokes, 2-D, 3-D) and with walls / outflow", fontsize=12, y=1.02)
-    fig.tight_layout(rect=(0, 0, 0.88, 1))
-    fig.legend(handles, labels, loc="center right", fontsize=11, ncol=1, frameon=True, borderaxespad=0.2)
+        a.set_xticks([0.01, 0.02, 0.05], ["0.01", "0.02", "0.05"])
+        a.minorticks_off()
+    # one legend for the three panels: colour = solution, line and marker = scheme, then the slope guides
+    hs = [Line2D([], [], color=colors[sol.name()], lw=2.2, label=short[sol.name()]) for sol in sols]
+    hs += [Line2D([], [], color="0.25", marker=marks[k][0], ls=marks[k][1], ms=3.2, lw=1.0, label=short_scheme[k])
+           for k in marks if k in used]
+    hs += [Line2D([], [], color="0.45", ls=(0, (1, 1.5)), lw=0.8, label="slope 1"),
+           Line2D([], [], color="0.45", ls=(0, (5, 2, 1, 2)), lw=0.8, label="slope 2")]
+    fig.legend(handles=hs, loc="outside lower center", ncol=(len(hs) + 1) // 2, frameon=False, columnspacing=1.2,
+               handlelength=2.0)
     study.save(fig, STUDY, "mms.png", args.docs)
     print("\nresult: " + ("FAILED (see above)" if failed else "all checks passed"))
     sys.exit(1 if failed else 0)

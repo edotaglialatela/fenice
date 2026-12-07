@@ -109,7 +109,7 @@ def main():
         print(f"{base}: period {a['period']:.2f} / {b['period']:.2f} (coarse / fine, {100 * dp:.1f} %), ratio {a['ratio']:.3f} / {b['ratio']:.3f} (difference {dr:.3f})  {'ok' if good else 'OUT OF BAND'}")
 
     plt = study.use_style()
-    fig, ax = plt.subplots(figsize=(8.5, 4.0))
+    fig, ax = plt.subplots(figsize=(study.FULL, 2.96))
     for tag, col in (("k0.05", "tab:purple"), ("k0.1", "tab:green"), ("k0.3", "tab:orange"), ("k1", "tab:blue")):
         k, levels, t, th, cm = runs[tag]
         ax.plot(t, th, color=col, lw=1.3, label=f"$K = {k:g}$")
@@ -120,8 +120,7 @@ def main():
     ax.set_xlabel("$t\\,u_{\\rm in}/c$")
     ax.set_ylabel("pitch angle [deg]")
     ax.legend(loc="center right", ncol=1)
-    ax.set_title("Released at 0° with $\\dot\\theta = 0.1$; dashed: the finer mesh (twice the cells per chord at the body)", fontsize=10)
-    fig.tight_layout()
+    ax.set_title("Released at 0° with $\\dot\\theta = 0.1$; dashed: the finer mesh (twice the cells per chord at the body)")
     study.save(fig, STUDY, "airfoil_pitch_response.png", docs=args.docs)
     print("ALL IN BAND" if ok else "OUT OF BAND")
 

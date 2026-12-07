@@ -83,14 +83,17 @@ def main():
     fenice.write_summary(STUDY, out)
 
     plt = study.use_style()
-    fig, ax = plt.subplots(figsize=(7, 4.5))
-    for nx, (t, K) in series.items():
-        ax.semilogy(t, K, "o-", ms=3, lw=1, label=f"{nx} cells")
+    fig, ax = plt.subplots(figsize=(study.HALF, 3.6))   # drawn half-width: shown beside another study
+    shades = ["#6aa8ee", "#0b3a75"]   # coarse light, fine dark
+    for k, (nx, (t, K)) in enumerate(series.items()):
+        ax.semilogy(t, K, "o-", ms=2.2, lw=0.9, color=shades[min(k, len(shades) - 1)], label=f"{nx} cells")
     t = np.linspace(*FIT, 20)
     k0 = series[GRIDS[1][0]][1][np.argmin(abs(series[GRIDS[1][0]][0] - FIT[0]))]
-    ax.semilogy(t, k0 * np.exp(2 * SIGMA_THEORY * (t - FIT[0])), "k--", label=r"theory $2\sigma = 0.3794\,U/\delta$")
-    ax.set_xlabel("$t$"); ax.set_ylabel(r"$\sum \rho v^2$"); ax.legend()
-    plt.tight_layout()
+    ax.semilogy(t, k0 * np.exp(2 * SIGMA_THEORY * (t - FIT[0])), color="#f47230", ls="--", lw=1.2,
+                label=r"linear theory, $2\sigma = 0.3794\,U/\delta$")
+    ax.set_xlabel("$t$")
+    ax.set_title(r"transverse kinetic energy $\sum \rho v^2$", loc="left")
+    fig.legend(loc="outside lower center", ncol=2, frameon=False, columnspacing=0.8, handlelength=1.8)
     study.save(fig, STUDY, "kelvin_helmholtz.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1

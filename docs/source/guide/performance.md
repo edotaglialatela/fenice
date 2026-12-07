@@ -169,10 +169,10 @@ threads give 0.78, 0.53 and 0.20.
 
 <figure>
 <img src="{{root}}img/workstation_time_split.png" alt="Time of each section over the time loop, for each case and number of MPI ranks">
-<figcaption>Where the time goes: the sections of the time loop (they may nest, so a stack can exceed 1) for each case, against the number of MPI ranks (maximum over ranks).</figcaption>
+<figcaption>Where the time goes: (a) the sections of the uniform cases on one rank (the only rank they were profiled on); (b)-(d) the five largest sections of each adaptive case against the number of MPI ranks (maximum over ranks). Sections may nest, so the fractions of a case can add up to more than 1.</figcaption>
 </figure>
 
-The table of every run, with the time split by section, is `results/validation/workstation_scaling/scaling.md` (written by the scaling stage of the workstation script, see `cases/validation/workstation_postprocess.py`).
+The table of every run, with the time split by section, is `results/validation/workstation_scaling/scaling.md` (written by the scaling stage of the workstation script, see `cases/validation/workstation_postprocess.py`); `cases/validation/workstation_figures.py` draws the four figures from it.
 
 {{widget:costEstimator}}
 

@@ -33,7 +33,7 @@ maximum is reported but is not a band (see below).
 <figure>
 <img src="{{root}}img/blast_waves.png" style="width:100%">
 <figcaption>Density and pressure at t = 0.038 on 400, 800 and 1600 cells and the 3200-cell reference. Conservation errors
-are 2-6e-16; the L1 density differences to the reference are 0.109, 0.053 and 0.034 (observed rates 1.0 and 0.6).</figcaption>
+are 2-6e-16; the L1 density differences to the reference are 0.117, 0.049 and 0.020 (observed rates 1.3 and 1.3; the 1600-cell value is one of the two the runs settle on, see below).</figcaption>
 </figure>
 
 **Sensitivity to rounding.** This problem amplifies rounding-level differences. The whole study was repeated six times with the
@@ -74,25 +74,22 @@ Differences are the mean $|\rho_a - \rho_b|$ after averaging both rows onto the 
 | 800 | 0.049 | 0.036 | 2e-13 | 0.147, 19.1 |
 | 1600 | 0.018 | 0.043 | 4e-13 | 0.146, 19.2 |
 
-The observed rates are 1.09 and 1.44 and the study passes. For reference, the MUSCL 800-cell run is 0.053 from its own 3200-cell
+The observed rates are 1.09 and 1.44 and the study passes. For reference, the MUSCL 800-cell run is 0.049 from its own 3200-cell
 reference, and the two 3200-cell references (WENO3-Z and MUSCL) differ by 0.013.
 
 <figure>
 <img src="{{root}}img/blast_waves_weno.png" alt="Blast waves: WENO3-Z on three meshes and the MUSCL 800-cell run">
-<figcaption>Density at t = 0.038 (left, and a zoom on the right) for WENO3-Z on 400, 800 and 1600 cells, MUSCL on 800 cells and
-both 3200-cell references; below, the density difference of WENO3-Z 800 and 1600 to MUSCL 800 (both averaged onto 800 cells) and
-of the two references.</figcaption>
+<figcaption>(a) Density at t = 0.038 where the flow has structure, for WENO3-Z on 400, 800 and 1600 cells, MUSCL on 800 cells and the 3200-cell reference of each scheme. (b) L1 density difference of each scheme to its own reference against the number of cells, with a first-order guide.</figcaption>
 </figure>
 
-* At the same 800 cells WENO3-Z is slightly closer to its reference than MUSCL is to its own (0.049 against 0.053); the two
-  800-cell solutions differ from each other by 0.036, about as much as either differs from its reference, so at this
+* At the same 800 cells WENO3-Z is as close to its reference as MUSCL is to its own (0.049 for both); the two 800-cell solutions differ from each other by 0.037, about as much as either differs from its reference, so at this
   resolution the scheme is not what separates them from the converged answer, the mesh is. They disagree most at the density
   peak ($x \approx 0.76$-$0.80$) and, less, at the left foot of the structure ($x \approx 0.6$), where WENO3-Z is steeper.
-* The distance of the 1600-cell WENO3-Z run to the 800-cell MUSCL run (0.043) is larger than at 800 cells because it is
-  dominated by the error of the 800-cell MUSCL run itself (0.053), not by a disagreement of the schemes: the references differ
+* The distance of the 1600-cell WENO3-Z run to the 800-cell MUSCL run (0.046) is larger than at 800 cells because it is
+  dominated by the error of the 800-cell MUSCL run itself (0.049), not by a disagreement of the schemes: the references differ
   by 0.013.
 * **Sensitivity.** The 1600-cell run and its reference were repeated with the CFL changed by 1e-12 (relative) in both
-  directions: the error is 0.017854, 0.017857 and 0.017858. The error does not jump between two values as the MUSCL error
+  directions: the error is 0.017863 in all three. The error does not jump between two values as the MUSCL error
   does (0.020 or 0.034); with WENO3-Z at this resolution the study is insensitive to the perturbation. That is two perturbations
   at one resolution, with the dissipation on only, a smaller sweep than the six runs of the MUSCL study.
 * The 1600-cell WENO3-Z error (0.018) is about that of the lower MUSCL value (0.020), so WENO3-Z lands where the better of the

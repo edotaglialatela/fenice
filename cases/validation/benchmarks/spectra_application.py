@@ -165,7 +165,7 @@ def main():
     out["passed"] = ok
     fenice.write_summary(STUDY, out)
 
-    fig, axs = plt.subplots(1, 3, figsize=(15, 4.4))
+    fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.2))
     ymin = np.inf
     for n, c in ((32, "#2980b9"), (96, "#27ae60")):
         k, E = tg[n]["spectrum"]
@@ -187,7 +187,7 @@ def main():
         axs[1].plot(tz, visc, "--", color=c, label=f"{n}$^3$ viscous $2\\nu Z$")
     axs[1].set_xlabel("$t$")
     axs[1].set_ylabel("$\\varepsilon$")
-    axs[1].legend(fontsize=7)
+    axs[1].legend()
     axs[1].set_title("what the scheme adds = the gap")
     k, E = wk["spectrum"]
     axs[2].loglog(k[1:], E[1:], color="#c0392b")
@@ -195,7 +195,6 @@ def main():
     axs[2].set_xlabel("$k$")
     axs[2].set_ylabel("$E_v(k)$")
     axs[2].set_title(f"wake line, wavelength {wk['wavelength']:.2f}")
-    plt.tight_layout()
     study.save(fig, STUDY, "spectra_application.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1

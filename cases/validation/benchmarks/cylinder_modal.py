@@ -178,7 +178,7 @@ def main():
 
     # ---- figure
     xc, yc = 0.5 * (xn[1:] + xn[:-1]), 0.5 * (yn[1:] + yn[:-1])
-    fig = plt.figure(figsize=(13, 8.6))
+    fig = plt.figure(figsize=(study.FULL, 4.17))
     gs = fig.add_gridspec(3, 3, height_ratios=(1.15, 1.15, 1.0), hspace=0.55, wspace=0.28)
     ext = (xn[0], xn[-1], yn[0], yn[-1])
     for j, (title, field) in enumerate((("POD mode 1", pod["modes"][:, 0]), ("POD mode 2", pod["modes"][:, 1]),
@@ -187,20 +187,19 @@ def main():
         a = field.reshape(ny, nx)
         lim = np.abs(a).max()
         ax.imshow(a, origin="lower", extent=ext, cmap="RdBu_r", vmin=-lim, vmax=lim, aspect="equal")
-        ax.set_title(f"{title} of $v$" + (f" ({frac[j]:.1%} of the energy)" if j < 2 else f" ($\\mathrm{{St}}={st_dmd:.4f}$)"),
-                     fontsize=9.5)
+        ax.set_title(f"{title} of $v$" + (f" ({frac[j]:.1%} of the energy)" if j < 2 else f" ($\\mathrm{{St}}={st_dmd:.4f}$)"))
         ax.set_xlabel("$x$")
         ax.set_ylabel("$y$")
     ax = fig.add_subplot(gs[1, 0])
     ax.semilogy(np.arange(1, len(frac) + 1), frac, "o-", color="#2980b9")
     ax.set_xlabel("POD mode")
     ax.set_ylabel("energy fraction")
-    ax.set_title("POD spectrum of $v$ ($t \\geq 50$)", fontsize=10)
+    ax.set_title("POD spectrum of $v$ ($t \\geq 50$)")
     ax = fig.add_subplot(gs[1, 1])
     ax.plot(pod["coefficients"][0], pod["coefficients"][1], ".", color="#8e44ad", ms=4)
     ax.set_xlabel("coefficient of mode 1")
     ax.set_ylabel("coefficient of mode 2")
-    ax.set_title(f"Phase portrait: quadrature, {dphi:.0f}$^\\circ$", fontsize=10)
+    ax.set_title(f"Phase portrait: quadrature, {dphi:.0f}$^\\circ$")
     ax.set_aspect("equal", adjustable="datalim")
     ax = fig.add_subplot(gs[1, 2])
     th = np.linspace(0, 2 * np.pi, 400)
@@ -211,8 +210,8 @@ def main():
     ax.set_aspect("equal")
     ax.set_xlabel("Re $\\lambda$")
     ax.set_ylabel("Im $\\lambda$")
-    ax.set_title("DMD eigenvalues, unit circle", fontsize=10)
-    ax.legend(fontsize=8, loc="lower left")
+    ax.set_title("DMD eigenvalues, unit circle")
+    ax.legend(loc="lower left")
     ax = fig.add_subplot(gs[2, :])
     labels = ["lift spectrum\n(cylinder_loads)", "snapshot DMD", "lift time-delay DMD",
               "l3 time-delay DMD", "l3 spectrum", "l4 time-delay DMD", "l4 spectrum", "l4 zero crossings"]
@@ -222,10 +221,9 @@ def main():
     ax.set_xticks(range(len(vals)))
     ax.set_xticklabels(labels, fontsize=8)
     ax.set_ylabel("St")
-    ax.set_title("Strouhal number at Re = 100: 10 % blockage (first three) and 1.7 % blockage (the AMR runs l3, l4)",
-                 fontsize=10)
+    ax.set_title("Strouhal number at Re = 100: 10 % blockage (first three) and 1.7 % blockage (the AMR runs l3, l4)")
     ax.set_ylim(0.1635, 0.1755)
-    ax.legend(loc="center right", fontsize=8)
+    ax.legend(loc="center right")
     study.save(fig, STUDY, "cylinder_modal.png", args.docs)
 
     passed = all(ok.values())

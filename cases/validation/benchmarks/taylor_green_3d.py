@@ -67,6 +67,40 @@ def velocity_gradient(vel):
     return [[d(vel[..., i], 2 - j) for j in range(3)] for i in range(3)]
 
 
+# one blue per resolution, light to dark (the resolution is ordered), with a line style each as a second cue
+SHADES = {32: ("#93c1f2", (0, (1.2, 1.2))), 64: ("#4f97e4", (0, (4, 1.5))), 96: ("#1f66c2", (0, (6, 1.5, 1, 1.5))),
+          128: ("#0b3a75", "-")}
+
+
+def validation_figure(plt, energy, dissipation, resolved):
+    """Energy decay and dissipation rate against time. energy, dissipation: {n: (t, E_k/E_k(0))}, {n: (t, -dE_k/dt)};
+    resolved: {n: (t, 2 nu zeta)}. Also used to redraw the figure from data read off an older image."""
+    from matplotlib.lines import Line2D
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.75))
+    for n, (t, y) in energy.items():
+        c, ls = SHADES.get(n, ("#7f8c8d", "-"))
+        a1.plot(t, y, color=c, ls=ls, lw=1.4)
+    for n, (t, y) in dissipation.items():
+        c, ls = SHADES.get(n, ("#7f8c8d", "-"))
+        a2.plot(t, y, color=c, ls=ls, lw=1.4)
+    for n, (t, y) in resolved.items():
+        step = max(1, len(t) // 40)   # about 40 markers per curve
+        c = SHADES.get(n, ("#7f8c8d", "-"))[0]
+        a2.plot(t[::step], y[::step], "o", ms=3.2, mfc="white", mec=c, mew=1.0)
+    a2.plot(*DNS_PEAK, "*", color="#191919", ms=9, mec="white", mew=0.6, zorder=6)
+    a1.set_title(r"(a) kinetic energy $E_k(t)/E_k(0)$", loc="left")
+    a2.set_title(r"(b) dissipation rate $\varepsilon$", loc="left")
+    for a in (a1, a2):
+        a.set_xlim(0, 20)
+        a.set_xlabel("$t$")
+    a2.set_ylim(0, None)
+    hs = [Line2D([], [], color=SHADES[n][0], ls=SHADES[n][1], lw=1.4, label=f"${n}^3$") for n in SHADES if n in energy]
+    hs += [Line2D([], [], color="0.3", lw=1.4, label=r"total, $-\mathrm{d}E_k/\mathrm{d}t$"),
+           Line2D([], [], color="0.3", ls="none", marker="o", ms=3.2, mfc="white", mew=1.0, label=r"resolved, $2\nu\zeta$"),
+           Line2D([], [], color="#191919", ls="none", marker="*", ms=9, mec="white", mew=0.6, label="DNS peak")]
+    fig.legend(handles=hs, loc="outside lower center", ncol=len(hs), frameon=False, columnspacing=1.1, handlelength=2.2)
+    return fig
+
 def q_animation(case_dir, n, docs, t_start=3.5, frames=60, size=520, q_level=3.0, wz_range=8.0):
     """Iso-surface Q = q_level of the Q-criterion Q = (|Omega|^2 - |S|^2)/2, coloured by omega_z, one frame
     per snapshot from t_start while the camera turns 60 degrees; writes taylor_green_3d_q.gif."""
@@ -172,35 +206,14 @@ def main():
                 pick_snapshot(shots, ts, om)
         resolved[n] = (np.array(t_s), np.array(eps_phys))
 
-    colors = {32: "#2980b9", 64: "#e74c3c", 96: "#27ae60", 128: "#8e44ad"}
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 5))
-    fig.suptitle(r"3-D Taylor-Green vortex ($Re = 1600$, $Ma = 0.1$, periodic $(2\pi)^3$)", fontsize=15,
-                 fontweight="bold")
-    for n, (t, ke, eps) in runs.items():
-        a1.plot(t, ke / ke[0], color=colors.get(n, "#7f8c8d"), lw=2.2, label=f"{n}$^3$")
-        a2.plot(t, eps, color=colors.get(n, "#7f8c8d"), lw=2.2, label=f"$-dE_k/dt$, {n}$^3$")
-    for n, (t_s, eps_phys) in resolved.items():
-        step = max(1, len(t_s) // 40)   # about 40 markers per curve
-        a2.plot(t_s[::step], eps_phys[::step], "o", color=colors.get(n, "#7f8c8d"), ms=5, mec="white", alpha=0.85,
-                label=rf"$2\nu\zeta$ (resolved), {n}$^3$")
-    a2.plot(*DNS_PEAK, "*", color="#2c3e50", ms=16, mec="white", label="DNS peak (van Rees et al. 2011)")
-    a1.set_xlabel("Time, $t$"); a1.set_ylabel(r"Kinetic energy, $E_k(t)/E_k(0)$")
-    a1.set_title("Kinetic-energy decay")
-    a2.set_xlabel("Time, $t$"); a2.set_ylabel(r"Dissipation rate, $\varepsilon$")
-    a2.set_title(r"Dissipation: total $-dE_k/dt$ vs resolved $2\nu\zeta$")
-    for a in (a1, a2):
-        a.set_xlim(0, 20)
-        a.grid(True, ls="--", alpha=0.6)
-    a1.legend(frameon=True)
-    a2.set_ylim(0, 0.0215)   # head-room for the legend above the DNS peak
-    a2.legend(frameon=True, loc="upper right")
-    plt.tight_layout()
-    study.save(fig, STUDY, "taylor_green_3d_validation.png", args.docs, dpi=200)
+    energy = {n: (t, ke / ke[0]) for n, (t, ke, eps) in runs.items()}
+    dissipation = {n: (t, eps) for n, (t, ke, eps) in runs.items()}
+    fig = validation_figure(plt, energy, dissipation, resolved)
+    study.save(fig, STUDY, "taylor_green_3d_validation.png", args.docs)
 
     vmax = max(np.percentile(f, 99.5) for _, f in shots.values())
-    fig = plt.figure(figsize=(16, 7.6))
-    fig.suptitle(rf"3-D Taylor-Green vortex, {nv}$^3$: vorticity magnitude $|\omega|$", fontsize=15,
-                 fontweight="bold")
+    fig = plt.figure(figsize=(study.FULL, 2.99))
+    fig.suptitle(rf"3-D Taylor-Green vortex, {nv}$^3$: vorticity magnitude $|\omega|$")
     for c, target in enumerate(SNAP_TIMES):
         ts, f = shots[target]
         cube_faces(fig.add_subplot(2, 4, c + 1, projection="3d"), f, vmax, f"$t = {ts:.1f}$")
@@ -208,7 +221,7 @@ def main():
         ax.imshow(f[:, :, 0], origin="lower", extent=(0, L, 0, L), cmap="magma", vmin=0, vmax=vmax,
                   interpolation="bilinear")
         ax.set_xlabel("$y$"); ax.set_ylabel("$z$")
-        ax.set_title(f"plane $x = 0$, $t = {ts:.1f}$", fontsize=11)
+        ax.set_title(f"plane $x = 0$, $t = {ts:.1f}$")
     sm = plt.cm.ScalarMappable(cmap="magma", norm=plt.Normalize(0, vmax))
     fig.subplots_adjust(left=0.04, right=0.88, top=0.9, bottom=0.07, hspace=0.12, wspace=0.18)
     fig.colorbar(sm, cax=fig.add_axes([0.9, 0.2, 0.012, 0.6]), label=r"$|\omega|$")

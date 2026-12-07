@@ -5,7 +5,7 @@
 
 The case of blast_waves.py (MUSCL-MC, SSP-RK2, CFL 0.4, HLLC with the default shock-face dissipation) is run with
 WENO3-Z and SSP-RK3 (everything else unchanged) on 400, 800, 1600 cells and on a 3200-cell reference of the same scheme, and with
-MUSCL on 800 and 3200 cells (the reference of the MUSCL study). Reported:
+MUSCL on 400, 800, 1600 and 3200 cells (the reference of the MUSCL study). Reported:
   1. conservation and positivity of every WENO3-Z run (bands as in blast_waves.py: 1e-11, rho and p > 0);
   2. self-convergence of WENO3-Z: L1 density difference to its own reference averaged onto the coarse cells, decreasing at every
      refinement with an observed rate of at least 0.4 (the band of the MUSCL study);
@@ -52,10 +52,54 @@ def l1(a, b):
     return float(np.mean(np.abs(avg(a, m) - avg(b, m))))
 
 
+
+# WENO3-Z resolutions: one blue, light to dark, and a line style each; MUSCL in orange; the references in neutral inks
+RAMP = {400: ("#84b9f3", (0, (5, 1.5, 1, 1.5))), 800: ("#257de0", (0, (4, 1.5))), 1600: ("#0f4a96", "-")}
+INK, INK2, ORANGE = "#191919", "#666666", "#f47230"
+
+
+def figure(plt, weno, muscl):
+    """(a) density where the flow has structure, (b) L1 density difference of each scheme to its own reference.
+    weno, muscl: {cells: density row}."""
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(study.FULL, 2.75), width_ratios=[1.6, 1])
+    x = lambda n: (np.arange(n) + 0.5) / n
+    lo, hi = 0.55, 0.85
+    curves = [(REFERENCE, weno[REFERENCE], INK, "-", 1.5, f"WENO3-Z, {REFERENCE} (reference)"),
+              (REFERENCE, muscl[REFERENCE], INK2, (0, (1.5, 1.5)), 1.2, f"MUSCL, {REFERENCE} (reference)")]
+    curves += [(n, weno[n], RAMP[n][0], RAMP[n][1], 1.2, f"WENO3-Z, {n}") for n in LEVELS]
+    curves.append((800, muscl[800], ORANGE, (0, (1, 1.2)), 1.5, "MUSCL, 800"))
+    for n, rho, c, ls, lw, lab in curves:
+        m = (x(n) > lo) & (x(n) < hi)
+        ax.plot(x(n)[m], rho[m], color=c, ls=ls, lw=lw, label=lab)
+    ax.set_xlim(lo, hi)
+    ax.set_xlabel("$x$")
+    ax.set_title(r"(a) density $\rho$ at $t = 0.038$ (flat outside $0.55 < x < 0.85$)", loc="left")
+    N = np.array(LEVELS, float)
+    ew = [l1(weno[n], weno[REFERENCE]) for n in LEVELS]
+    em = [l1(muscl[n], muscl[REFERENCE]) for n in LEVELS if n in muscl]
+    bx.loglog(N, ew, "o-", color=RAMP[800][0], lw=1.2, ms=4.5, mec="white", mew=0.6)
+    bx.loglog(N[:len(em)], em, "s-", color=ORANGE, lw=1.2, ms=4.5, mec="white", mew=0.6)
+    guide = em[0] * N[0] / N * 1.35
+    bx.loglog(N, guide, color=INK2, lw=0.8, ls=(0, (4, 3)))
+    bx.text(N[1], guide[1] * 1.12, "first order", color=INK2, fontsize=8, ha="center", va="bottom", rotation=-31)
+    bx.text(N[-1] * 1.08, ew[-1] * 0.92, "WENO3-Z", fontsize=8.5, va="top")
+    bx.text(N[-1] * 1.08, em[-1] * 1.08, "MUSCL", fontsize=8.5, va="bottom")
+    bx.set_xlim(300, 3300)
+    bx.set_xticks(N, [str(int(n)) for n in N])
+    bx.minorticks_off()
+    bx.set_yticks([0.02, 0.05, 0.1], ["0.02", "0.05", "0.1"])
+    bx.set_ylim(0.012, 0.2)
+    bx.set_xlabel("cells")
+    bx.set_title(r"(b) $L_1$ difference to own reference", loc="left")
+    fig.legend(*ax.get_legend_handles_labels(), loc="outside lower center", ncol=3, frameon=False, columnspacing=1.4,
+               handlelength=2.6)
+    return fig
+
+
 def main():
     args = study.parser(__doc__.splitlines()[0]).parse_args()
     weno = {n: run(f"weno3_n{n}", n, *WENO, args=args) for n in LEVELS + (REFERENCE,)}
-    muscl = {n: run(f"muscl_n{n}", n, args=args) for n in (800, REFERENCE)}
+    muscl = {n: run(f"muscl_n{n}", n, args=args) for n in LEVELS + (REFERENCE,)}
     gamma = 1.4
     E0 = (0.1 * 1000.0 + 0.8 * 0.01 + 0.1 * 100.0) / (gamma - 1)
     init = np.array([1.0, E0]) * LY
@@ -98,31 +142,7 @@ def main():
     fenice.write_summary(STUDY, out)
 
     plt = study.use_style()
-    fig, ax = plt.subplots(2, 2, figsize=(11, 7))
-    xr = (np.arange(REFERENCE) + 0.5) / REFERENCE
-    for col, (lo, hi) in enumerate(((0.0, 1.0), (0.55, 0.85))):
-        a = ax[0, col]
-        a.plot(xr, weno[REFERENCE][0], "k-", lw=1.0, label="WENO3-Z 3200")
-        a.plot(xr, muscl[REFERENCE][0], "-", color="tab:gray", lw=1.0, label="MUSCL-MC 3200")
-        for n, st in ((400, "-."), (800, "--"), (1600, "-")):
-            a.plot((np.arange(n) + 0.5) / n, weno[n][0], st, lw=1, label=f"WENO3-Z {n}")
-        a.plot((np.arange(800) + 0.5) / 800, muscl[800][0], "r:", lw=1.4, label="MUSCL-MC 800")
-        a.set_xlim(lo, hi)
-        a.set_ylabel(r"density $\rho$")
-        b = ax[1, col]
-        b.plot(xr, weno[REFERENCE][0] - muscl[REFERENCE][0], "-", color="tab:gray", lw=0.8, label="WENO3-Z - MUSCL, 3200")
-        for n, st in ((800, "--"), (1600, "-")):
-            m = min(n, 800)
-            xm = (np.arange(m) + 0.5) / m
-            b.plot(xm, avg(weno[n][0], m) - avg(muscl[800][0], m), st, lw=1, label=f"WENO3-Z {n} - MUSCL 800")
-        b.set_xlim(lo, hi)
-        b.set_xlabel("$x$")
-        b.set_ylabel(r"$\Delta\rho$")
-    ax[0, 0].legend(fontsize=7)
-    ax[1, 0].legend(fontsize=7)
-    ax[0, 1].set_title("zoom, 0.55 < x < 0.85")
-    ax[0, 0].set_title("Woodward-Colella, t = 0.038")
-    plt.tight_layout()
+    fig = figure(plt, {n: weno[n][0] for n in weno}, {n: muscl[n][0] for n in muscl})
     study.save(fig, STUDY, "blast_waves_weno.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1

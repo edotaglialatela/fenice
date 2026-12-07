@@ -119,19 +119,18 @@ def main():
             diag.append(f"| {eps} | " + " | ".join(f"{e:.2e}" for e in errs) + " | " + ", ".join(f"{x:.2f}" for x in o) + " |")
         (study.study_dir(STUDY) / "mms_time_weno_diagnostic.md").write_text("\n".join(diag) + "\n", encoding="utf8")
 
-    fig, ax = plt.subplots(figsize=(6.4, 4.8))
+    fig, ax = plt.subplots(figsize=(study.FULL, 2.9))
     for (label, _, _), color in zip(SPACE, ("C2", "C4", "C1")):
         steps, errs = results[label]
-        ax.loglog(steps / steps[0], errs, "o-", color=color, label=f"{label}, SSP-RK3")
+        ax.loglog(steps / steps[0], errs, "o-", color=color, lw=1.1, ms=3.5, mec="white", mew=0.4, label=f"{label}, SSP-RK3")
     for p_, ls in ((2, "-."), (3, ":"), (4, "--")):
-        ax.loglog([1, 1 / 8], [3e-3, 3e-3 / 8 ** p_], color="gray", ls=ls, lw=0.9)
-        ax.annotate(f"slope {p_}", (1 / 8, 3e-3 / 8 ** p_), fontsize=8, color="gray", xytext=(3, 0), textcoords="offset points")
-    ax.set_xlabel("time step relative to the coarsest (CFL 0.4)")
-    ax.set_ylabel("$L_2$ difference to the SSP-RK3 reference at $t = 0.2$")
-    ax.set_title("Order in time with WENO-Z: unsteady manufactured solution", fontsize=11)
-    ax.grid(True, which="both", alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
+        ax.loglog([1, 1 / 8], [3e-3, 3e-3 / 8 ** p_], color="0.45", ls=ls, lw=0.8)
+        ax.annotate(f"{p_}", (1 / 8, 3e-3 / 8 ** p_), fontsize=8, color="0.35", xytext=(-8, -2), textcoords="offset points")
+    ax.set_xlabel(r"$\Delta t/\Delta t_0$ ($\Delta t_0$: CFL 0.4)")
+    ax.set_title("$L_2$ difference to the SSP-RK3 reference at $t = 0.2$", loc="left")
+    ax.set_xticks([1 / 8, 1 / 4, 1 / 2, 1], ["1/8", "1/4", "1/2", "1"])
+    ax.minorticks_off()
+    ax.legend(loc="lower right", frameon=False)
     study.save(fig, STUDY, "mms_time_weno.png", args.docs)
     print("\nresult: " + ("FAILED (see above)" if failed else "all checks passed"))
     sys.exit(1 if failed else 0)

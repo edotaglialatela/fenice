@@ -31,6 +31,26 @@ import gci  # noqa: E402
 STUDY = "vv20"
 
 
+
+def figure(plt, entries):
+    """entries: (quantity, study, E / |D| in %, U_val / |D| in % or None when not assessable), top to bottom."""
+    fig, ax = plt.subplots(figsize=(study.FULL, 0.42 * len(entries) + 0.9))
+    ys = np.arange(len(entries))[::-1]
+    for y, (name, where, rel, u) in zip(ys, entries):
+        if u is not None:
+            ax.errorbar([rel], [y], xerr=[u], fmt="o", color="#257de0", ms=4, capsize=3, lw=1.2)
+        else:
+            ax.plot([rel], [y], "o", mfc="white", mec="#c0392b", ms=4.5, mew=1.0)
+            ax.annotate("not assessable", (rel, y), xytext=(6, 0), textcoords="offset points", fontsize=8, color="#c0392b",
+                        va="center")
+    ax.axvline(0, color="#191919", lw=0.7)
+    ax.set_xlim(-5, 5)   # symmetric and wide: the not-assessable point and the bars do not set a scale that makes the errors look large
+    ax.set_yticks(ys, [f"{name}, {where}" for name, where, _, _ in entries], fontsize=8.5)
+    ax.set_ylim(-0.6, len(entries) - 0.4)
+    ax.set_xlabel(r"comparison error $E/|D|$ [%], interval $\pm U_{val}$")
+    return fig
+
+
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     args = ap.parse_args()
@@ -55,21 +75,8 @@ def main():
                      f"{'-' if v.ratio is None else format(v.ratio, '.2f')} | {v.verdict} |")
     (study.study_dir(STUDY) / "vv20_table.md").write_text("\n".join(lines) + "\n", encoding="utf8")
 
-    fig, ax = plt.subplots(figsize=(9.5, 0.55 * len(results) + 1.8))
-    ys = np.arange(len(results))[::-1]
-    for y, (r, v) in zip(ys, results):
-        rel = v.E / abs(v.D) * 100
-        if v.assessable:
-            ax.errorbar([rel], [y], xerr=[v.U_val / abs(v.D) * 100], fmt="o", color="C0", capsize=4, lw=2)
-        else:
-            ax.plot([rel], [y], "o", mfc="white", mec="C3", ms=8)
-            ax.annotate("not assessable", (rel, y), xytext=(8, 4), textcoords="offset points", fontsize=8, color="C3")
-    ax.axvline(0, color="k", lw=0.8)
-    ax.set_xlim(-5, 5)   # symmetric and wide: the not-assessable point and the bars no longer set a scale that makes the errors look large
-    ax.set_yticks(ys, [f"{r.name}\n{r.study}" for r, _ in results], fontsize=8)
-    ax.set_xlabel(r"comparison error $E / |D|$ [%], interval $\pm U_{val}$")
-    ax.set_title("Validation uncertainty (V&V 20): the modelling error lies in $E \\pm U_{val}$", fontsize=11)
-    fig.tight_layout()
+    fig = figure(plt, [(r.name, r.study, v.E / abs(v.D) * 100, v.U_val / abs(v.D) * 100 if v.assessable else None)
+                       for r, v in results])
     study.save(fig, STUDY, "vv20.png", args.docs)
 
 

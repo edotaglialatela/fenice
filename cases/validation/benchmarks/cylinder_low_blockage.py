@@ -55,6 +55,82 @@ def raster(snap, window, h):
     return lev, u, v
 
 
+
+RES = {"l3": ("#6aa8ee", (0, (4, 1.5)), "20 cells/D"), "l4": ("#0b3a75", "-", "40 cells/D")}
+
+
+def overview_figure(plt, big, zoom, levels, t_end, lift, spectra):
+    """Wake, near-body vorticity and refinement level of the 40 cells/D run, lift of both runs and their spectra.
+    big, zoom: (field, extent) with field a vorticity array (first row at the bottom) or an RGB picture already coloured (first row at the top: the
+    figure redrawn from an older image); levels: (integer array, extent); lift: {"l3"|"l4": (t, Cl)}; spectra: {"l3"|"l4": (St, amplitude, St of the peak)}."""
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import BoundaryNorm, ListedColormap, Normalize
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    def image(ax, field, ext, cmap, lim):
+        if field.ndim == 3:   # already coloured
+            ax.imshow(field, extent=ext, aspect="equal", interpolation="bilinear")
+            return ScalarMappable(Normalize(-lim, lim), cmap)
+        return ax.imshow(field, origin="lower", extent=ext, cmap=cmap, vmin=-lim, vmax=lim, aspect="equal")
+
+    def body(ax):
+        ax.add_patch(plt.Circle(BODY[:2], BODY[2], facecolor="0.55", edgecolor="k", lw=0.6, zorder=5))
+        ax.grid(False)
+
+    fig = plt.figure(figsize=(study.FULL, 5.9))
+    gs = fig.add_gridspec(3, 2, height_ratios=(1.05, 1.0, 1.0), wspace=0.12)
+    a0 = fig.add_subplot(gs[0, :])
+    sm = image(a0, *big, "RdBu_r", 4)
+    body(a0)
+    a0.set_xlim(big[1][0], big[1][1])
+    a0.set_ylim(big[1][2], big[1][3])
+    a0.set_title(f"(a) vorticity $\\omega$ at $t = {t_end:.0f}$, 40 cells per diameter at the body", loc="left")
+    fig.colorbar(sm, cax=a0.inset_axes([1.015, 0, 0.018, 1]), ticks=[-4, -2, 0, 2, 4])
+    az = fig.add_subplot(gs[1, 0])
+    sm = image(az, *zoom, "RdBu_r", 20)
+    body(az)
+    az.set_title("(b) $\\omega$ near the body", loc="left")
+    fig.colorbar(sm, cax=az.inset_axes([1.03, 0, 0.04, 1]), ticks=[-20, -10, 0, 10, 20])
+    al = fig.add_subplot(gs[1, 1])
+    lev, ext = levels
+    top = int(lev.max())
+    cmap = ListedColormap(plt.get_cmap("viridis")(np.linspace(0, 1, top + 1)))
+    norm = BoundaryNorm(np.arange(-0.5, top + 1), top + 1)
+    al.imshow(lev, origin="lower", extent=ext, cmap=cmap, norm=norm, aspect="equal", interpolation="nearest")
+    body(al)
+    al.set_title("(c) refinement level", loc="left")
+    fig.colorbar(ScalarMappable(norm, cmap), cax=al.inset_axes([1.03, 0, 0.04, 1]), ticks=range(top + 1))
+    for a in (a0, az, al):
+        a.set_xlabel("$x$")
+    a0.set_ylabel("$y$")
+    az.set_ylabel("$y$")
+    al.set_ylabel("$y$")
+    a2 = fig.add_subplot(gs[2, 0])
+    for k, (t, cl) in lift.items():
+        c, ls, lab = RES[k]
+        late = t >= 40
+        a2.plot(t[late], cl[late], color=c, ls=ls, lw=1.0)
+    a2.set_xlim(40, 60)
+    a2.set_xlabel("$t$")
+    a2.set_title("(d) lift coefficient $C_l$", loc="left")
+    a3 = fig.add_subplot(gs[2, 1])
+    a3.axvspan(*REF, color="0.85", lw=0)
+    for k, (st, amp, peak) in spectra.items():
+        c, ls, lab = RES[k]
+        a3.plot(st, amp, color=c, ls=ls, lw=1.3)
+        a3.plot(peak, np.interp(peak, st, amp), "o", color=c, ms=3.5)
+    a3.set_xlim(0.150, 0.182)
+    a3.set_ylim(0, None)
+    a3.set_xlabel(r"$\mathrm{St} = fD/u_\infty$")
+    a3.set_title(r"(e) amplitude spectrum of $C_l$, $t \geq 25$", loc="left")
+    hs = [Line2D([], [], color=RES[k][0], ls=RES[k][1], lw=1.3, label=f"{RES[k][2]}, St $= {spectra[k][2]:.4f}$")
+          for k in ("l3", "l4")]
+    hs.append(Patch(color="0.85", label=f"literature, {REF[0]}--{REF[1]}"))
+    fig.legend(handles=hs, loc="outside lower center", ncol=3, frameon=False, columnspacing=1.2)
+    return fig
+
+
 def main():
     args = study.parser(__doc__.splitlines()[0]).parse_args()
     plt = study.use_style()
@@ -97,63 +173,13 @@ def main():
     uz, vz = gaussian_filter(uz, 2.5), gaussian_filter(vz, 2.5)
     wz = np.gradient(vz, hz, axis=1) - np.gradient(uz, hz, axis=0)
 
-    def body(ax):
-        ax.add_patch(plt.Circle(BODY[:2], BODY[2], facecolor="0.35", edgecolor="k", lw=0.8, zorder=5))
-
-    fig = plt.figure(figsize=(11.5, 9.8))
-    gs = fig.add_gridspec(3, 2, height_ratios=(1, 1.15, 1.1), hspace=0.5)
-    ext = WINDOW
-    a0 = fig.add_subplot(gs[0, :])
-    im = a0.imshow(w_z, origin="lower", extent=ext, cmap="RdBu_r", vmin=-4, vmax=4, aspect="equal")
-    body(a0)
-    a0.set_title(f"Vorticity at $t = {t4[-1]:.0f}$ (four levels, 40 cells per diameter at the body)")
-    fig.colorbar(im, cax=a0.inset_axes([1.012, 0, 0.014, 1]), label=r"$\omega$")
-    az = fig.add_subplot(gs[1, 0])
-    im = az.imshow(wz, origin="lower", extent=ZOOM, cmap="RdBu_r", vmin=-20, vmax=20, aspect="equal")
-    body(az)
-    az.set_title(r"Near the body: vorticity ($\omega$ saturated at $\pm20$)", fontsize=10)
-    fig.colorbar(im, cax=az.inset_axes([1.02, 0, 0.03, 1]))
-    az.set_xlabel("$x$")
-    az.set_ylabel("$y$")
-    al = fig.add_subplot(gs[1, 1])
-    im = al.imshow(levz, origin="lower", extent=ZOOM, cmap="viridis", vmin=0, vmax=int(lev.max()), aspect="equal")
-    body(al)
-    al.set_title("Near the body: AMR level", fontsize=10)
-    fig.colorbar(im, cax=al.inset_axes([1.02, 0, 0.03, 1]), ticks=range(int(lev.max()) + 1))
-    al.set_xlabel("$x$")
-    a0.set_ylabel("$y$")
-    a0.set_xlabel("$x$")
-    a2 = fig.add_subplot(gs[2, 0])
-    a2.plot(t3[t3 >= 40], d3["Cl"][t3 >= 40], color="#2980b9", lw=1.2, label="3 levels (20 cells/D)")
-    a2.plot(t4[t4 >= 40], d4["Cl"][t4 >= 40], color="#c0392b", lw=1.2, label="4 levels (40 cells/D)")
-    a2.set_xlabel("$t$")
-    a2.set_ylabel("$C_l$")
-    a2.set_ylim(-0.45, 0.62)
-    a2.legend(loc="upper center", ncol=2, fontsize=8)
-    a3 = fig.add_subplot(gs[2, 1])
-    a3.axvspan(*REF, color="#27ae60", alpha=0.35, lw=0)
-    a3.axvline(REF[0], color="#1e8449", lw=1.0)
-    a3.axvline(REF[1], color="#1e8449", lw=1.0)
-    for name, color, lab in (("l3", "#2980b9", "20 cells/D"), ("l4", "#c0392b", "40 cells/D")):
-        f_, a_ = res[name][0], res[name][1]
-        a3.plot(f_, a_, color=color, lw=1.6, label=f"{lab}: peak {res[name][2]:.4f}")
-        a3.plot(res[name][2], a_[np.argmin(np.abs(f_ - res[name][2]))], "o", color=color, ms=4)
-    ymax = max(res["l3"][1].max(), a_f.max()) * 1.18
-    a3.annotate(f"literature\n{REF[0]}-{REF[1]}", xy=(sum(REF) / 2, ymax * 0.55), xytext=(0.1515, ymax * 0.82),
-                fontsize=8, color="#1e8449", arrowprops=dict(arrowstyle="->", color="#1e8449", lw=0.9))
-    a3.set_xlim(0.150, 0.182)
-    a3.set_ylim(0, ymax)
-    a3.set_xlabel(r"$\mathrm{St}=fD/u_\infty$")
-    a3.set_ylabel(r"amplitude of $C_l$ ($t\geq25$)")
-    a3.set_title("lift spectrum around the peak", fontsize=10)
-    a3.legend(loc="upper right", fontsize=8)
-    for a in (a2, a3):
-        a.grid(True, ls="--", alpha=0.5)
+    fig = overview_figure(plt, (w_z, WINDOW), (wz, ZOOM), (levz, ZOOM), t4[-1],
+                          {"l3": (t3, d3["Cl"]), "l4": (t4, d4["Cl"])}, {k: res[k] for k in ("l3", "l4")})
     study.save(fig, "cylinder_low_blockage", "cylinder_low_blockage.png", args.docs)
 
     # spectral analysis of the shedding from the two runs: lift, drag (at 2 f) and St from a sliding window
     WIN = 12.0
-    fig2, grid = plt.subplots(2, 2, figsize=(11.5, 7.6))
+    fig2, grid = plt.subplots(2, 2, figsize=(study.FULL, 4.16))
     axs, zoom = [grid[0, 0], grid[1, 0], grid[1, 1]], grid[0, 1]
     for (name, d, color, lab) in (("l3", d3, "#2980b9", "20 cells/D"), ("l4", d4, "#c0392b", "40 cells/D")):
         t, cl, cd = d["t"], d["Cl"], d["Cd"]
@@ -200,9 +226,9 @@ def main():
     zoom.set_ylim(0, ymax)
     zoom.set_xlabel(r"$\mathrm{St}=fD/u_\infty$")
     zoom.set_ylabel("amplitude of $C_l$")
-    zoom.set_title("lift, detail of the peak", fontsize=10)
+    zoom.set_title("lift, detail of the peak")
     zoom.grid(True, ls="--", alpha=0.5)
-    zoom.legend(fontsize=8, loc="upper right")
+    zoom.legend(loc="upper right")
     axs[0].set_xlim(0, 0.7)
     axs[1].set_xlim(0, 0.7)
     for a in axs[:2]:
@@ -213,13 +239,12 @@ def main():
     axs[2].set_xlabel("centre of the window")
     axs[2].set_ylabel(r"St (window of 12 time units)")
     axs[2].set_ylim(0.15, 0.19)
-    axs[0].set_title("lift", fontsize=10)
-    axs[1].set_title("drag", fontsize=10)
-    axs[2].set_title("sliding window", fontsize=10)
+    axs[0].set_title("lift")
+    axs[1].set_title("drag")
+    axs[2].set_title("sliding window")
     for a in axs:
         a.grid(True, ls="--", alpha=0.5)
-        a.legend(fontsize=8, loc="upper right")
-    fig2.tight_layout()
+        a.legend(loc="upper right")
     study.save(fig2, "cylinder_low_blockage", "cylinder_low_blockage_spectra.png", args.docs)
 
 

@@ -57,7 +57,7 @@ def main():
     args = ap.parse_args()
     root = Path(args.runs) if args.runs else study.study_dir("amr_octree_q8")
     plt = study.use_style()
-    fig = plt.figure(figsize=(15, 8.6))
+    fig = plt.figure(figsize=(study.FULL, 3.61))
     gs = fig.add_gridspec(2, 2, height_ratios=[1, 1.15], width_ratios=[1.75, 1])
     a1 = fig.add_subplot(gs[0, 0])
     a2 = fig.add_subplot(gs[0, 1])
@@ -80,7 +80,7 @@ def main():
     h = 1.0 / np.array([n for _, n in RUNS])
     a2.plot(h, cd30, "o-", color="0.25", ms=7)
     for x, y, (_, n) in zip(h, cd30, RUNS):
-        a2.annotate(f"{y:.4f}", (x, y), textcoords="offset points", xytext=(-8, 8), ha="right", fontsize=9)
+        a2.annotate(f"{y:.4f}", (x, y), textcoords="offset points", xytext=(-8, 8), ha="right", fontsize=8.5)
     a2.set_xlabel("finest cell size / $D$")
     a2.set_ylabel("$C_d$ at $t = 30$")
     a2.set_xlim(0, 0.06)
@@ -112,7 +112,6 @@ def main():
     a4.set_xlabel("$x$")
     a4.set_title("Zoom, white lines: levels of the leaves")
     a4.grid(False)
-    plt.tight_layout()
     study.save(fig, STUDY, "ibm_sphere_octree.png", args.docs)
     print("Cd at t = 30:", {n: round(c, 4) for (_, n), c in zip(RUNS, cd30)})
 

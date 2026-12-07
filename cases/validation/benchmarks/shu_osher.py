@@ -11,6 +11,7 @@ solution). The L1 density error is measured against the reference averaged onto 
 Figure: shu_osher.png.
 """
 import numpy as np
+from matplotlib.patches import Rectangle
 
 import fenice
 from fenice import study
@@ -42,30 +43,22 @@ def main():
               "; orders " + " ".join(f"{o:.2f}" for o in np.log2(e[:-1] / e[1:])))
 
     shown = (400, 800)   # grids drawn on the profile; the errors of all grids are printed above
-    fig, a1 = plt.subplots(figsize=(11, 5.6))
-    fig.suptitle(f"Shu-Osher shock / entropy-wave interaction ($t = {t:g}$, MUSCL + SSP-RK2)", fontsize=15,
-                 fontweight="bold")
-    a1.plot(xr, ref, "k-", lw=1.1, label=f"Reference (MC, {N_REF} cells)", zorder=5)
-    for lim, (c, m) in LIMITERS.items():
-        for n, ms in zip(shown, (4.0, 2.6)):
-            xc = (np.arange(n) + 0.5) * L / n
-            a1.plot(xc, rho[lim, n], ls="none", marker=m, ms=ms, mfc="none" if n == shown[0] else c, mec=c,
-                    mew=0.8, label=f"{lim}, {n} cells")
-    a1.set_xlim(0, L)
-    a1.set_xlabel("$x$")
-    a1.set_ylabel(r"Density $\rho$")
-    a1.legend(loc="center right")
-    ins = a1.inset_axes([0.05, 0.08, 0.38, 0.44])   # zoom on the post-shock entropy waves
-    ins.plot(xr, ref, "k-", lw=1.0)
-    for lim, (c, m) in LIMITERS.items():
-        for n, ms in zip(shown, (3.0, 2.0)):
-            xc = (np.arange(n) + 0.5) * L / n
-            ins.plot(xc, rho[lim, n], ls="none", marker=m, ms=ms, mfc="none" if n == shown[0] else c, mec=c, mew=0.7)
-    ins.set_xlim(4.6, 7.4)
-    ins.set_ylim(2.9, 4.8)
-    ins.tick_params(labelsize=8)
-    a1.indicate_inset_zoom(ins, edgecolor="#7f8c8d")
-    plt.tight_layout()
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.7), width_ratios=[1.25, 1])
+    for ax, ms0, (x0, x1) in ((a1, (2.6, 1.6), (0, L)), (a2, (3.4, 2.2), (4.6, 7.4))):
+        ax.plot(xr, ref, "k-", lw=0.9, label=f"reference (MC, {N_REF} cells)", zorder=5)
+        for lim, (c, m) in LIMITERS.items():
+            for n, ms in zip(shown, ms0):
+                xc = (np.arange(n) + 0.5) * L / n
+                ax.plot(xc, rho[lim, n], ls="none", marker=m, ms=ms, mfc="none" if n == shown[0] else c, mec=c,
+                        mew=0.6, label=f"{lim}, {n} cells")
+        ax.set_xlim(x0, x1)
+        ax.set_xlabel("$x$")
+    a2.set_ylim(2.9, 4.8)
+    a1.add_patch(Rectangle((4.6, 2.9), 2.8, 1.9, fill=False, ec="#7f8c8d", lw=0.7, zorder=6))   # the region of (b)
+    a1.set_title(f"(a) density at $t = {t:g}$", loc="left")
+    a2.set_title("(b) entropy waves behind the shock", loc="left")
+    fig.legend(*a1.get_legend_handles_labels(), loc="outside lower center", ncol=5, frameon=False, columnspacing=0.9, handlelength=1.4,
+               handletextpad=0.3)
     study.save(fig, STUDY, "shu_osher.png", args.docs)
 
 

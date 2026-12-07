@@ -224,7 +224,7 @@ Navier-Stokes + IBM path.
 <img src="{{root}}img/sod_amr.png" style="width:100%">
 <figcaption>Sod shock tube, base 10×2 and 4 levels, remeshed every 2 steps, against uniform meshes at the
 two finest levels (<code>cases/validation/amr/sod_amr.py</code>): the error of the 160×32 mesh with
-45 % of its cells.</figcaption>
+47 % of its cells.</figcaption>
 </figure>
 
 ## Output, checkpoints, restart
@@ -380,7 +380,7 @@ the resident memory of the largest rank, at the peak and at the end, and the wal
 
 <img src="{{root}}img/amr_time_split.png" style="width:100%">
 
-Pie charts of the measured splits (`cases/validation/amr/time_split.py`; the "rest" slices are differences of measured totals). Reading them:
+The measured splits as stacked bars, each bar the whole measured time (`cases/validation/amr/time_split.py`; the "rest" parts are differences of measured totals). Reading them:
 
 * **The step is faces.** In the 3-D sphere step (60 steps on one thread, 4.26 s) the face fluxes take 3.54 s (83 %): the convective faces 1.44 s, the primitive state and
   the virtual cells (means of the fine leaves under a coarse neighbour, interpolated values; evaluated for every level's call) 0.89 s, and the rest, the viscous cell quantities and faces, about 1.2 s. The stage copies, flux

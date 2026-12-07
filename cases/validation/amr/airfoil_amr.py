@@ -98,58 +98,68 @@ def main():
     cells_c, cells_f = BASE[0] * BASE[1], BASE[0] * BASE[1] * 4 ** LEVELS
     u, v, h, meta = fine_velocity(amr)
     cells_a = len(meta)
-    runs = [("Uniform 192$\\times$96", coarse, "#95a5a6", cells_c, w_c),
-            ("Uniform 768$\\times$384", fine, "#2980b9", cells_f, w_f),
-            ("AMR, 192$\\times$96 + 2 levels", amr, "#e74c3c", cells_a, w_a)]
+    runs = [(r"uniform 192$\times$96", coarse, ("#9a9a9a", (0, (4, 1.5))), cells_c, w_c),
+            (r"uniform 768$\times$384 (reference)", fine, ("#191919", "-"), cells_f, w_f),
+            (r"AMR, 192$\times$96 + 2 levels", amr, ("#257de0", "-"), cells_a, w_a)]
+    mid_run = (r"uniform 384$\times$192", mid, ("#f47230", "-"), 384 * 192, w_m)
 
-    for label, run, _, cells, wall in runs + [("Uniform 384$\\times$192", mid, "", 384 * 192, w_m)]:
+    for label, run, _, cells, wall in runs + [mid_run]:
         e_d, e_l = load_errors(run, fine)
-        print(f"{label.replace('$', '').replace(chr(92) + 'times', 'x'):32s} {cells:7d} cells {wall:7.1f} s   "
+        print(f"{label.replace('$', '').replace(chr(92) + 'times', 'x'):36s} {cells:7d} cells {wall:7.1f} s   "
               f"rms vs 768x384, t >= 1: Cd {e_d:.4f}  Cl {e_l:.4f}")
 
-    fig = plt.figure(figsize=(11, 8.6))
-    a0 = fig.add_axes([0.06, 0.5, 0.9, 0.45])
+    from matplotlib.lines import Line2D
+    fig = plt.figure(figsize=(study.FULL, 4.6))
+    gs = fig.add_gridspec(2, 3, height_ratios=(1.25, 1))
+    a0 = fig.add_subplot(gs[0, :])
     w = np.gradient(v, h, axis=1) - np.gradient(u, h, axis=0)
     a0.imshow(w, origin="lower", extent=(0, 12, 0, 6), cmap="RdBu_r", vmin=-8, vmax=8, interpolation="bilinear")
-    from matplotlib.collections import PatchCollection
-    colors = {1: "#f39c12", 2: "#c0392b"}
-    for lv in (1, 2):   # the refined leaves; level 0 is everything else
-        boxes = [plt.Rectangle((x0, y0), x1 - x0, y1 - y0) for x0, x1, y0, y1, l in meta
-                 if int(l) == lv and 1.0 <= x1 and x0 <= 9.0 and 1.5 <= y1 and y0 <= 4.5]
-        a0.add_collection(PatchCollection(boxes, facecolor="none", edgecolor=colors[lv], linewidths=0.5))
+    import tomllib
+    from fenice import geometry
+    ibm = tomllib.loads((study.ROOT / "cases" / "ibm_airfoil_amr" / "case.toml").read_text(encoding="utf-8"))["ibm"]
+    foil = geometry.place_airfoil(geometry.naca4(geometry.naca_digits(ibm["ibm_shape"])), ibm["ibm_chord"], ibm["ibm_aoa"],
+                                  ibm["ibm_cx"], ibm["ibm_cy"])
+    a0.fill(foil[:, 0], foil[:, 1], facecolor="0.6", edgecolor="#191919", lw=0.5, zorder=4)
+    lev = np.zeros_like(u)   # the level of each finest cell, from the leaf list
+    for x0, x1, y0, y1, lv in meta:
+        if lv > 0:
+            lev[int(round(y0 / h)):int(round(y1 / h)), int(round(x0 / h)):int(round(x1 / h))] = lv
+    xc = (np.arange(lev.shape[1]) + 0.5) * h
+    yc = (np.arange(lev.shape[0]) + 0.5) * h
+    a0.contour(xc, yc, lev, levels=[0.5], colors="#555555", linewidths=0.8, linestyles=[(0, (3, 1.5))])
+    a0.contour(xc, yc, lev, levels=[1.5], colors="#191919", linewidths=0.9)
     a0.set_xlim(1.0, 9.0)
     a0.set_ylim(1.5, 4.5)
     a0.set_xlabel("$x$")
     a0.set_ylabel("$y$")
     a0.grid(False)
-    a0.set_title(rf"NACA 0012, Re = 1000, $t = {T_END:g}$: vorticity and the refined leaves "
-                 rf"(level 1 orange, 2 red; {cells_a} leaves)", fontsize=12)
-    a1 = fig.add_axes([0.06, 0.07, 0.27, 0.32])
-    a2 = fig.add_axes([0.40, 0.07, 0.27, 0.32])
-    for label, run, c, _, _ in runs:
+    a0.set_title(rf"(a) vorticity at $t = {T_END:g}$ and the refined regions ({cells_a} leaves)", loc="left")
+    a1, a2, a3 = (fig.add_subplot(gs[1, k]) for k in range(3))
+    for label, run, (c, ls), _, _ in runs:
         t, cd, cl = loads(run)
-        a1.plot(t, cd, color=c, lw=1.5, label=label)
-        a2.plot(t, cl, color=c, lw=1.5)
-    a1.set_xlabel("$t$")
-    a1.set_ylabel("$C_d$")
-    a1.legend(loc="upper right", fontsize=8)
-    a2.set_xlabel("$t$")
-    a2.set_ylabel("$C_l$")
+        a1.plot(t, cd, color=c, ls=ls, lw=1.1)
+        a2.plot(t, cl, color=c, ls=ls, lw=1.1)
+    for a, title in ((a1, "(b) drag $C_d$"), (a2, "(c) lift $C_l$")):
+        a.set_xlabel("$t$")
+        a.set_title(title, loc="left")
+    a1.set_ylim(0, 0.6)   # the start-up peak (about 1.2) is cut: the comparison is the shedding after it
     # work-precision: wall time against the load error (the right comparison is at equal accuracy)
-    a3 = fig.add_axes([0.78, 0.07, 0.19, 0.32])
-    for label, run, c, cells, wall in runs + [("Uniform 384$\\times$192", mid, "#27ae60", 384 * 192, w_m)]:
+    for label, run, (c, ls), cells, wall in runs + [mid_run]:
         if run is fine:
             continue
         e_d, e_l = load_errors(run, fine)
-        a3.plot(wall, e_l, "o", color=c, ms=9, mec="white", label=label)
-        a3.plot(wall, e_d, "s", color=c, ms=7, mec="white")
-    a3.axvline(w_f, color="#2980b9", ls=":", lw=1.2)
-    a3.text(w_f, 1.0, r" 768$\times$384 ref.", color="#2980b9", fontsize=7, va="top", ha="right", transform=a3.get_xaxis_transform())
-    a3.legend(loc="upper right", fontsize=6, frameon=False, bbox_to_anchor=(1, 0.9))
+        a3.plot(wall, e_l, "o", color=c, ms=5, mec="white", mew=0.6)
+        a3.plot(wall, e_d, "s", color=c, ms=4.5, mec="white", mew=0.6)
+    a3.axvline(w_f, color="#191919", ls=":", lw=0.9)
+    a3.text(w_f, 0.97, "reference ", fontsize=7.5, va="top", ha="right", transform=a3.get_xaxis_transform())
     a3.set_xscale("log")
     a3.set_yscale("log")
     a3.set_xlabel("wall time [s]")
-    a3.set_ylabel(r"rms error vs 768$\times$384 (circle $C_l$, square $C_d$)", fontsize=8)
+    a3.set_title("(d) rms error to the reference", loc="left")
+    hs = [Line2D([], [], color=c, ls=ls, lw=1.3, label=label) for label, _, (c, ls), _, _ in runs + [mid_run]]
+    hs += [Line2D([], [], color="0.3", ls="none", marker="o", ms=5, label="error of $C_l$"),
+           Line2D([], [], color="0.3", ls="none", marker="s", ms=4.5, label="error of $C_d$")]
+    fig.legend(handles=hs, loc="outside lower center", ncol=3, frameon=False, columnspacing=1.2)
     study.save(fig, STUDY, "airfoil_amr.png", args.docs)
     if args.table:
         table(args, fine, w_f)

@@ -125,23 +125,29 @@ def main():
               ("no GCI (" + "; ".join(g.notes) + ")" if g.gci_fine is None else f"p_obs {g.p:.2f}, fine-grid GCI {100 * g.gci_fine:.2f} %"))
     (study.study_dir(STUDY) / "shock_order_table.md").write_text("\n".join(lines) + "\n", encoding="utf8")
 
-    fig, axs = plt.subplots(1, 3, figsize=(15, 4.6))
-    colors = {"Godunov": "#c0392b", "MUSCL": "#2980b9"}
-    for ax, keys, title in ((axs[0], ("rho_L1", "u_L1", "p_L1"), r"$L_1$ error"), (axs[1], ("rho_L2",), r"$L_2$ error of $\rho$"),
-                            (axs[2], ("rho_Linf",), r"$L_\infty$ error of $\rho$")):
-        for s in SCHEMES:
-            for k, ls, m in zip(keys, ("-", "--", ":"), ("o", "s", "^")):
-                ax.loglog(h, errs[s][k], ls=ls, marker=m, color=colors[s], label=f"{s}, {k.split('_')[0]}")
+    from matplotlib.lines import Line2D
+    fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.6))
+    colors = {"Godunov": "#f47230", "MUSCL": "#257de0"}
+    styles = {"rho": ("-", "o"), "u": ((0, (4, 1.5)), "s"), "p": (":", "^")}
+    for ax, keys, title in ((axs[0], ("rho_L1", "u_L1", "p_L1"), r"(a) $L_1$ error"), (axs[1], ("rho_L2",), r"(b) $L_2$ error of $\rho$"),
+                            (axs[2], ("rho_Linf",), r"(c) $L_\infty$ error of $\rho$")):
+        for s_ in SCHEMES:
+            for k in keys:
+                ls, m = styles[k.split("_")[0]]
+                ax.loglog(h, errs[s_][k], ls=ls, marker=m, color=colors[s_], lw=1.0, ms=3, mec="white", mew=0.4)
         ref = errs["MUSCL"][keys[0]][0]
         for p_ in ((1.0, 0.5) if keys[0] != "rho_Linf" else (0.0,)):
-            ax.loglog(h, ref * (h / h[0]) ** p_, "k:", lw=0.9)
-            ax.annotate(f"slope {p_:g}", (h[-2], ref * (h[-2] / h[0]) ** p_), fontsize=8, xytext=(3, 4), textcoords="offset points")
+            ax.loglog(h, ref * (h / h[0]) ** p_, color="0.45", ls=(0, (1, 1.5)), lw=0.8)
+            hm = h[len(h) // 2]
+            ax.annotate(f"{p_:g}", (hm, ref * (hm / h[0]) ** p_), fontsize=8, color="0.35", xytext=(0, 3),
+                        textcoords="offset points", ha="center", va="bottom")
         ax.set_xlabel("$h$")
-        ax.set_title(title)
-        ax.grid(True, which="both", alpha=0.3)
-    axs[0].legend(fontsize=7, ncol=2)
-    fig.suptitle("Sod's problem: error against the exact solution (discontinuities limit the order)", fontsize=12)
-    fig.tight_layout()
+        ax.set_title(title, loc="left")
+    hs = [Line2D([], [], color=c, lw=2, label=f"{n}" + (" (first order)" if n == "Godunov" else "")) for n, c in colors.items()]
+    hs += [Line2D([], [], color="0.3", ls=ls, marker=m, ms=3, lw=1.0, label=f"${v}$".replace("rho", r"\rho"))
+           for v, (ls, m) in styles.items()]
+    hs.append(Line2D([], [], color="0.45", ls=(0, (1, 1.5)), lw=0.8, label="slope guides"))
+    fig.legend(handles=hs, loc="outside lower center", ncol=6, frameon=False, columnspacing=1.1)
     study.save(fig, STUDY, "shock_order.png", args.docs)
     print("result:", "all checks passed" if ok else "FAILED (see above)")
     sys.exit(0 if ok else 1)

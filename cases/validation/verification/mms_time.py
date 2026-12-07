@@ -174,26 +174,29 @@ def main():
               f"   expected {'-' if band is None else f'>= {band}'} {note}")
     (study.study_dir(STUDY) / "mms_time_table.md").write_text("\n".join(lines + [""] + joint) + "\n", encoding="utf8")
 
-    fig, grid = plt.subplots(len(cases), 2, figsize=(12, 4.8 * len(cases)), sharey=True, sharex=True, squeeze=False)
+    from matplotlib.lines import Line2D
+    fig, grid = plt.subplots(len(cases), 2, figsize=(study.FULL, 2.7 * len(cases)), sharey=True, sharex=True, squeeze=False)
     colors = {"Explicit Euler": "C3", "SSP-RK2": "C0", "SSP-RK3": "C2", "MUSCL-Hancock": "C1"}
+    letters = iter("abcdefgh")
     for ax, (eq, space) in zip(grid.ravel(), [(e, sp_) for e in cases for sp_ in SPACE]):
         for (eq_, name, sp_), (steps, errs) in results.items():
             if (eq_, sp_) != (eq, space):
                 continue
             x = steps / steps[0]
-            ax.loglog(x, errs, "o-", color=colors[name], label=name.replace("Explicit Euler", "Euler"))   # orders: mms_time_table.md
+            ax.loglog(x, errs, "o-", color=colors[name], lw=1.1, ms=3.5, mec="white", mew=0.5,
+                      label=name.replace("Explicit Euler", "forward Euler"))   # orders: mms_time_table.md
         for p_, ls in ((1, ":"), (2, "-."), (4, "--")):
-            ax.loglog([1, 1 / 8], [3e-3, 3e-3 / 8 ** p_], color="gray", ls=ls, lw=0.9)
-            ax.annotate(f"slope {p_}", (1 / 8, 3e-3 / 8 ** p_), fontsize=8, color="gray", xytext=(3, 0), textcoords="offset points")
-        ax.set_title(f"{eq}, space: {space}")
-        ax.set_xlabel("time step relative to the coarsest (CFL 0.4)")
-        ax.grid(True, which="both", alpha=0.3)
-    for ax in grid[:, 0]:
-        ax.set_ylabel("$L_2$ difference to the SSP-RK3 reference at $t = 0.2$")
-    fig.suptitle("Order of accuracy in time: unsteady manufactured solution", fontsize=12)
+            ax.loglog([1, 1 / 8], [3e-3, 3e-3 / 8 ** p_], color="0.45", ls=ls, lw=0.8)
+            ax.annotate(f"{p_}", (1 / 8, 3e-3 / 8 ** p_), fontsize=8, color="0.35", xytext=(-8, -2), textcoords="offset points")
+        ax.set_title(f"({next(letters)}) {eq}, " + ("first-order space" if space.startswith("1st") else f"{space} in space"),
+                     loc="left")
+        ax.set_xlabel(r"$\Delta t/\Delta t_0$")
+        ax.set_xticks([1 / 8, 1 / 4, 1 / 2, 1], ["1/8", "1/4", "1/2", "1"])
+        ax.minorticks_off()
     handles, labels = grid[0, 1].get_legend_handles_labels()   # a MUSCL panel holds every scheme
-    fig.tight_layout(rect=(0, 0, 0.89, 1))
-    fig.legend(handles, labels, loc="center right", fontsize=11, ncol=1, frameon=True, borderaxespad=0.2)
+    handles += [Line2D([], [], color="0.45", ls=ls, lw=0.8) for ls in (":", "-.", "--")]
+    labels += ["slope 1", "slope 2", "slope 4"]
+    fig.legend(handles, labels, loc="outside lower center", ncol=4, frameon=False, columnspacing=1.2)
     study.save(fig, STUDY, "mms_time.png", args.docs)
     print("\nresult: " + ("FAILED (see above)" if failed else "all checks passed"))
     sys.exit(1 if failed else 0)

@@ -55,47 +55,51 @@ def main():
                              f"amr_max_level={LEVELS}", f"amr_init_levels={LEVELS}", "amr_refine_every=2", *COMMON, force=args.force))
     t = fine[4]
     size = lambda lv: f"{PX * 2 ** lv}$\\times${PY * 2 ** lv}"
-    runs = [(f"Uniform {size(LEVELS - 1)}", coarse, "#95a5a6", "s"),
-            (f"Uniform {size(LEVELS)}", fine, "#2980b9", "o"),
-            (f"AMR, {LEVELS} levels", a, "#e74c3c", "^")]
+    runs = [(f"uniform {size(LEVELS - 1)}", coarse, "#8a8a8a", "s"),
+            (f"uniform {size(LEVELS)}", fine, "#257de0", "o"),
+            (f"AMR, {LEVELS} levels", a, "#f47230", "^")]
     errs = [l1(r[0], r[1], r[2], t) for _, r, _, _ in runs]
     for (label, r, _, _), e in zip(runs, errs):
         name = label.replace("$\\times$", "x")
         print(f"{name:24s} {r[3]:6d} cells, L1 density error {e:.3e}")
 
-    fig = plt.figure(figsize=(15, 5.6))
-    gs = fig.add_gridspec(2, 2, width_ratios=(2.1, 1), height_ratios=(4, 1), hspace=0.08, wspace=0.28)
+    from matplotlib.lines import Line2D
+    fig = plt.figure(figsize=(study.FULL, 3.7))
+    gs = fig.add_gridspec(2, 2, width_ratios=(1.75, 1), height_ratios=(3.2, 1))
     ax, axl, axb = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[:, 1])
-    fig.suptitle(f"Sod shock tube with AMR ($t = {t:g}$, 1st-order Godunov)", fontsize=15, fontweight="bold")
     xe = np.linspace(0, 1, 2000)
-    ax.plot(xe, riemann(xe, t)[0], "k-", lw=1.4, label="Exact (Toro)", zorder=5)
+    ax.plot(xe, riemann(xe, t)[0], color="#191919", lw=1.1, zorder=5)
     for label, r, c, m in runs:
-        ax.plot(r[0], r[1], ls="none", marker=m, ms=3.5, mfc="none", mec=c, mew=0.9,
-                label=label)
-    ax.set_ylabel(r"Density $\rho$")
+        ax.plot(r[0], r[1], ls="none", marker=m, ms=2.6, mfc="none", mec=c, mew=0.6)
     ax.set_xlim(0, 1)
     ax.tick_params(labelbottom=False)
-    ax.legend(loc="lower left")
-    axl.step(a[0], a[5], where="mid", color="#e74c3c", lw=1.6)
+    ax.set_title(rf"(a) density $\rho$ at $t = {t:g}$", loc="left")
+    axl.step(a[0], a[5], where="mid", color=runs[2][2], lw=1.2)
     axl.set_yticks(range(LEVELS + 1))
     axl.set_ylim(-0.4, LEVELS + 0.4)
     axl.set_xlim(0, 1)
     axl.set_xlabel("$x$")
-    axl.set_ylabel("AMR level")
+    axl.set_title("(b) refinement level of the AMR run", loc="left")
 
     # error against cost: the two uniform meshes define the line a uniform refinement follows
     cells = [r[3] for _, r, _, _ in runs]
-    axb.loglog(cells[:2], errs[:2], "--", color="0.45", lw=1.2, zorder=1)
-    for (label, r, c, m), n, e in zip(runs, cells, errs):
-        axb.plot(n, e, marker=m, ms=9, mfc=c, mec="black", ls="none", zorder=3)
-        axb.annotate(f"{n} cells\n$L_1$ = {e:.2e}", (n, e), textcoords="offset points", xytext=(10, 6), fontsize=9)
-    axb.annotate(f"AMR: {cells[2] / cells[1]:.0%} of the cells of the finer mesh,\n{errs[2] / errs[1]:.2f} times its error",
-                 (cells[2], errs[2]), textcoords="offset points", xytext=(22, -46), fontsize=8.5, ha="center", color="#c0392b")
-    axb.set_xlim(min(cells) / 1.6, max(cells) * 2.6)
-    axb.set_ylim(min(errs) / 1.5, max(errs) * 1.5)
-    axb.set_xlabel("cells at $t$ = 0.2")
-    axb.set_ylabel(r"$L_1$ density error")
-    axb.set_title("Error against cells")
+    axb.loglog(cells[:2], errs[:2], "--", color="0.45", lw=0.9, zorder=1)
+    short = [label.split(",")[0].replace("uniform ", "") for label, _, _, _ in runs[:2]] + ["AMR"]
+    for (label, r, c, m), n, e, sh in zip(runs, cells, errs, short):
+        axb.plot(n, e, marker=m, ms=6, mfc=c, mec="white", mew=0.6, ls="none", zorder=3)
+        axb.annotate(sh, (n, e), textcoords="offset points", xytext=(6, 5), fontsize=8.5)
+    axb.text(0.04, 0.05, f"AMR: {cells[2] / cells[1]:.0%} of the cells of\n{short[1]}, {errs[2] / errs[1]:.2f} times its error",
+             transform=axb.transAxes, fontsize=8.5, color="#191919", va="bottom")
+    axb.set_xlim(min(cells) / 1.6, max(cells) * 2.2)
+    axb.set_ylim(min(errs) / 1.6, max(errs) * 1.4)
+    axb.minorticks_off()
+    axb.set_xticks([1000, 2000, 5000], ["1000", "2000", "5000"])
+    axb.set_yticks([0.01, 0.015, 0.02], ["0.010", "0.015", "0.020"])
+    axb.set_xlabel("cells")
+    axb.set_title(r"(c) $L_1$ density error", loc="left")
+    hs = [Line2D([], [], color="#191919", lw=1.1, label="exact")]
+    hs += [Line2D([], [], ls="none", marker=m, ms=4, mfc="none", mec=c, mew=0.8, label=label) for label, _, c, m in runs]
+    fig.legend(handles=hs, loc="outside lower center", ncol=4, frameon=False, columnspacing=1.2)
     study.save(fig, STUDY, "sod_amr.png", args.docs)
 
 

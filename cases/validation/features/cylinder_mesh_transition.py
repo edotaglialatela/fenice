@@ -40,9 +40,8 @@ def main():
     print(f"last 2 time units: Cd coarse {mc['Cd'][late_c].mean():.3f}, fine {mf['Cd'][late_f].mean():.3f}; "
           f"Cl amplitude coarse {np.ptp(mc['Cl'][late_c]) / 2:.3f}, fine {np.ptp(mf['Cl'][late_f]) / 2:.3f}")
 
-    fig, (a1, a2) = plt.subplots(2, 1, figsize=(11, 6.6), sharex=True)
-    fig.suptitle(rf"Cylinder, $Re = 100$: hot start {COARSE[0]}$\times${COARSE[1]} $\to$ {FINE[0]}$\times${FINE[1]}",
-                 fontsize=15, fontweight="bold")
+    fig, (a1, a2) = plt.subplots(2, 1, figsize=(study.FULL, 3.78), sharex=True)
+    fig.suptitle(rf"Cylinder, $Re = 100$: hot start {COARSE[0]}$\times${COARSE[1]} $\to$ {FINE[0]}$\times${FINE[1]}")
     t_end = tf[-1]
     t_show = tc[-1] - T_SHOW
     shown = tc >= t_show
@@ -55,14 +54,13 @@ def main():
         ax.set_ylabel(label)
     a1.axhline(CD_REF, color="gray", ls="--", lw=1.2, label=f"Literature $C_d$ = {CD_REF}")
     a2.set_xlabel("Time, $t$")
-    a2.text(tc[-1], a2.get_ylim()[1], " hot start", va="top", fontsize=10)
+    a2.text(tc[-1], a2.get_ylim()[1], " hot start", va="top", fontsize=8.5)
     lines = {}
     for ax, key in ((a1, "Cd"), (a2, "Cl")):
         lines[key, "c"], = ax.plot([], [], color="#5dade2", lw=1.6, label=f"{COARSE[0]}$\\times${COARSE[1]}")
         lines[key, "f"], = ax.plot([], [], color="#c0392b", lw=2.0, label=f"{FINE[0]}$\\times${FINE[1]}")
         lines[key, "h"], = ax.plot([], [], "o", color="k", ms=5)
     a1.legend(loc="upper left", ncol=3)
-    plt.tight_layout()
 
     frames = np.linspace(t_show, t_end, 120)
 

@@ -41,9 +41,7 @@ def main():
     err = np.array(err)
     print("observed orders:", " ".join(f"{o:.2f}" for o in np.log2(err[:-1] / err[1:])))
 
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 5.2))
-    fig.suptitle(r"Hagen-Poiseuille flow: developed profile at $x = 0.95\,L_x$ and grid convergence", fontsize=15,
-                 fontweight="bold")
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.52))
     yf = np.linspace(0, LY, 300)
     a1.plot(6 * U_IN * yf * (LY - yf) / LY ** 2, yf, color="#2c3e50", lw=2.2, label="Exact")
     for ny, c, m in zip(GRIDS, ("#85c1e9", "#2e86c1", "#1b4f72"), ("s", "^", "o")):
@@ -51,18 +49,19 @@ def main():
         a1.plot(u, y, m, color=c, ms=5, mec="white", mew=0.5, label=f"$n_y = {ny}$")
     a1.set_xlabel("$u$")
     a1.set_ylabel("$y$")
-    a1.set_title("Velocity profile")
+    a1.set_title(r"(a) velocity $u$ at $x = 0.95\,L_x$", loc="left")
+    a1.set_xticks([0, 0.005, 0.01, 0.015], ["0", "0.005", "0.010", "0.015"])
     a1.legend()
     h = LY / np.array(GRIDS, dtype=float)
     p = np.polyfit(np.log(h), np.log(err), 1)[0]
-    a2.loglog(h, err, "D-", color="#8e44ad", lw=2, ms=7, mec="white", label=f"Relative $L_2$ error (slope {p:.2f})")
-    a2.loglog(h, err[0] * (h / h[0]) ** 2, "--", color="gray", label="2nd order")
-    a2.set_xlabel(r"Grid spacing $\Delta y$")
-    a2.set_ylabel("Relative $L_2$ error of $u$")
-    a2.set_title("Grid convergence")
+    a2.loglog(h, err, "o-", color="#0b3a75", lw=1.2, ms=3.6, mec="white", mew=0.4, label=f"fitted slope {p:.2f}")
+    a2.loglog(h, err[0] * (h / h[0]) ** 2, color="0.45", ls=(0, (4, 2)), lw=0.8, label="second order")
+    a2.set_xticks(h, [f"{v:g}" for v in h])
+    a2.minorticks_off()
+    a2.set_xlabel(r"grid spacing $\Delta y$")
+    a2.set_title("(b) relative $L_2$ error of $u$", loc="left")
     a2.grid(True, which="both", ls="--", alpha=0.5)
     a2.legend()
-    plt.tight_layout()
     study.save(fig, STUDY, "poiseuille_convergence.png", args.docs)
 
     ny = 20
@@ -72,9 +71,7 @@ def main():
     U_p = fenice.read_dump(study.study_dir(STUDY) / f"ny{ny}_mpi{MPI_RANKS}" / "final.npz")["U"]
     diff = np.max(np.abs(U_s - U_p))
     print(f"serial vs {MPI_RANKS} MPI ranks, whole field: max |dU| = {diff:.3e}")
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 5.2))
-    fig.suptitle(f"Hagen-Poiseuille flow: serial vs {MPI_RANKS} MPI ranks ($n_y = {ny}$)", fontsize=15,
-                 fontweight="bold")
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.52))
     a1.plot(6 * U_IN * yf * (LY - yf) / LY ** 2, yf, color="#2c3e50", lw=2.2, label="Exact")
     a1.plot(serial[1], serial[0], "o", color="#2e86c1", ms=7, mfc="none", mew=1.2, label="Serial")
     a1.plot(par[1], par[0], "x", color="#e74c3c", ms=6, mew=1.4, label=f"MPI, {MPI_RANKS} ranks")
@@ -82,13 +79,12 @@ def main():
         a1.axhline(k * LY / MPI_RANKS, color="#e74c3c", lw=0.8, ls=":")
     a1.set_xlabel("$u$")
     a1.set_ylabel("$y$")
-    a1.set_title("Velocity profile (dotted: rank interfaces)")
+    a1.set_title("(a) velocity $u$; dotted: rank interfaces", loc="left")
+    a1.set_xticks([0, 0.005, 0.01, 0.015], ["0", "0.005", "0.010", "0.015"])
     a1.legend()
     a2.plot(np.abs(serial[1] - par[1]), serial[0], "D-", color="#8e44ad", ms=5)
     a2.set_xlabel(r"$|u_{\rm serial} - u_{\rm MPI}|$")
-    a2.set_ylabel("$y$")
-    a2.set_title(f"Difference (whole field: max $|\\Delta U|$ = {diff:.1e})")
-    plt.tight_layout()
+    a2.set_title(f"(b) serial minus MPI, largest {diff:.1e}", loc="left")
     study.save(fig, STUDY, "poiseuille_mpi.png", args.docs)
 
 

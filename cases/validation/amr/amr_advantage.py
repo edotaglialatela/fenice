@@ -58,7 +58,7 @@ def main():
         if r.get("memory"):
             print(f"{tag} resident memory (peak, 1 thread): {r['memory']}")
 
-    fig, ax = plt.subplots(1, 2, figsize=(11.5, 4.6), gridspec_kw={"width_ratios": [1.5, 1]})
+    fig, ax = plt.subplots(1, 2, figsize=(study.FULL, 2.52), gridspec_kw={"width_ratios": [1.5, 1]})
     ax[0].loglog(THREADS, [uni[n]["wall"] for n in THREADS], "o-", color="#7f8c8d", lw=2, label=f"uniform {2880}x{1440} ({cells / 1e6:.1f} M cells)")
     ax[0].loglog(THREADS, [amr[n]["wall"] for n in THREADS], "s-", color="#2a78d6", lw=2,
                  label=f"adaptive, same finest mesh ({leaves / 1e3:.0f} k leaves)")
@@ -69,11 +69,11 @@ def main():
     ax[0].set_xlabel("OpenMP threads")
     ax[0].set_ylabel("wall time, same simulated time [s]")
     ax[0].set_title("Airfoil, Re 1000: time to the same finest-grid solution")
-    ax[0].legend(fontsize=8)
+    ax[0].legend()
     ax[0].grid(True, which="both", ls="--", alpha=0.4)
     r16 = uni[16]["wall"] / amr[16]["wall"]
     ax[0].text(11.5, (uni[16]["wall"] * amr[16]["wall"]) ** 0.5, f"{r16:.0f}x faster\non 16 threads", ha="center", va="center",
-               fontsize=10, color="#2a78d6")
+               fontsize=8.5, color="#2a78d6")
 
     names = ["airfoil 2-D\n(16 threads)", "sphere 3-D, Re 20\n(16 threads)"]
     sph = json.loads((fenice.RESULTS / "validation" / "amr_octree_q8" / "summary.json").read_text())["runs"]
@@ -86,15 +86,14 @@ def main():
     ax[1].bar(x - 0.18, leaf_share, 0.34, color="#eb6834", label="leaves / uniform cells")
     ax[1].bar(x + 0.18, time_share, 0.34, color="#2a78d6", label="time / uniform time")
     for xi, v in zip(x - 0.18, leaf_share):
-        ax[1].text(xi, v + 0.01, f"{v:.2f}", ha="center", fontsize=9)
+        ax[1].text(xi, v + 0.01, f"{v:.2f}", ha="center", fontsize=8.5)
     for xi, v in zip(x + 0.18, time_share):
-        ax[1].text(xi, v + 0.01, f"{v:.2f}", ha="center", fontsize=9)
+        ax[1].text(xi, v + 0.01, f"{v:.2f}", ha="center", fontsize=8.5)
     ax[1].set_xticks(x)
-    ax[1].set_xticklabels(names, fontsize=9)
+    ax[1].set_xticklabels(names, fontsize=8.5)
     ax[1].set_ylim(0, 0.5)
     ax[1].set_title("Adaptive / uniform, same finest mesh")
-    ax[1].legend(fontsize=8)
-    plt.tight_layout()
+    ax[1].legend()
     study.save(fig, STUDY, "amr_advantage.png", args.docs)
 
 

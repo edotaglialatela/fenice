@@ -92,52 +92,82 @@ def main():
                   f"({vortex[0]:.4f}, {vortex[1]:.4f}), psi_min {vortex[2]:.5f}")
     print(f"      Ghia: vortex at ({GHIA_VORTEX[0]}, {GHIA_VORTEX[1]}), psi_min {GHIA_VORTEX[2]}")
 
-    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(17, 5.6))
-    fig.suptitle(r"Lid-driven cavity, $Re = 400$: centreline velocities against Ghia et al. (1982)", fontsize=15,
-                 fontweight="bold")
     shades = {1: plt.cm.Oranges(np.linspace(0.45, 0.95, len(args.grids))),
               2: plt.cm.Blues(np.linspace(0.45, 0.95, len(args.grids)))}
-    for order in args.orders:
-        for k, n in enumerate(args.grids):
-            r = res[(order, n)]
-            ls = "-" if order == 2 else "--"
-            lab = f"{n}$^2$, {'MUSCL' if order == 2 else '1st order'}"
-            a1.plot(r["uc"], r["y"], ls, color=shades[order][k], lw=1.6, label=lab)
-            a2.plot(r["y"], r["vc"], ls, color=shades[order][k], lw=1.6, label=lab)
-    for a, xs, ys in ((a1, GHIA_U, GHIA_Y), (a2, GHIA_X[~V_SUSPECT], GHIA_V[~V_SUSPECT])):
-        a.plot(xs, ys, "o", ms=6, mfc="white", mec="k", mew=1.4, label="Ghia et al. (1982)", zorder=5)
-        a.grid(True, ls="--", alpha=0.5)
-    a2.plot(GHIA_X[V_SUSPECT], GHIA_V[V_SUSPECT], "x", ms=8, mew=2, color="#c0392b", zorder=5,
-            label="Ghia, x = 0.9063 (likely misprint;\nnot in the error)")
-    a2.legend(loc="lower left")
-    a1.set_xlabel("$u$ on $x = 0.5$"); a1.set_ylabel("$y$"); a1.set_title("Vertical centreline")
-    a2.set_xlabel("$x$"); a2.set_ylabel("$v$ on $y = 0.5$"); a2.set_title("Horizontal centreline")
-    a1.legend(loc="lower right")
+    name = lambda order: "MUSCL" if order == 2 else "first order"
+
+    def draw_centrelines(a1, a2, grids):
+        for order in args.orders:
+            for k, n in enumerate(args.grids):
+                if n not in grids:
+                    continue
+                r = res[(order, n)]
+                ls = "-" if order == 2 else (0, (4, 1.5))
+                a1.plot(r["uc"], r["y"], color=shades[order][k], ls=ls, lw=1.1, label=f"{n}$^2$, {name(order)}")
+                a2.plot(r["y"], r["vc"], color=shades[order][k], ls=ls, lw=1.1)
+        a1.plot(GHIA_U, GHIA_Y, "o", ms=3.4, mfc="white", mec="#191919", mew=0.8, label="Ghia et al. (1982)", zorder=5)
+        a2.plot(GHIA_X[~V_SUSPECT], GHIA_V[~V_SUSPECT], "o", ms=3.4, mfc="white", mec="#191919", mew=0.8, zorder=5)
+        a2.plot(GHIA_X[V_SUSPECT], GHIA_V[V_SUSPECT], "x", ms=5, mew=1.2, color="#c0392b", zorder=5,
+                label="Ghia, $x = 0.9063$ (likely misprint, not in the error)")
+        a1.set_xlabel("$u$")
+        a1.set_ylabel("$y$")
+        a1.set_title("(a) $u$ on $x = 0.5$", loc="left")
+        a2.set_xlabel("$x$")
+        a2.set_title("(b) $v$ on $y = 0.5$", loc="left")
+
+    def draw_streamlines(ax, letter):
+        order, n = max(args.orders), max(args.grids)
+        r = res[(order, n)]
+        c = (np.arange(n) + 0.5) / n
+        ax.imshow(np.hypot(r["u"], r["v"]), origin="lower", extent=(0, 1, 0, 1), cmap="magma", alpha=0.85)
+        ax.streamplot(c, c, r["u"], r["v"], color="white", density=1.6, linewidth=0.5, arrowsize=0.5)
+        ax.plot(*r["vortex"][:2], "o", ms=4.5, mfc="#2ecc71", mec="white", mew=0.6, label="vortex centre")
+        ax.plot(*GHIA_VORTEX[:2], "+", ms=8, mew=1.4, color="#3498db", label="Ghia et al. (1982)")
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+        ax.set_yticks([0, 0.5, 1], ["0", "0.5", "1"])
+        ax.set_xlabel("$x$")
+        ax.grid(False)
+        ax.set_title(rf"{letter} streamlines and $|\mathbf{{u}}|$, {n}$^2$", loc="left")
+
+    # documentation: both centrelines and the convergence of the error
+    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(study.FULL, 2.6))
+    draw_centrelines(a1, a2, args.grids)
     grids = np.array(args.grids, dtype=float)
+    slopes = {}
     for order in args.orders:
         e = np.array([0.5 * (res[(order, n)]["eu"] + res[(order, n)]["ev"]) for n in args.grids])
-        a3.loglog(grids, e, "o-" if order == 2 else "s--", color=shades[order][-1], lw=2,
-                  label=f"{'MUSCL' if order == 2 else '1st order'} (slope {np.polyfit(np.log(grids), np.log(e), 1)[0]:.2f})")
-    a3.loglog(grids, (grids / grids[0]) ** -1.0 * e[0], ":", color="gray", label="slope $-1$")
-    a3.loglog(grids, (grids / grids[0]) ** -2.0 * e[0], "-.", color="gray", label="slope $-2$")
-    a3.set_xlabel("Cells per side"); a3.set_ylabel("RMS error vs Ghia (u and v)"); a3.set_title("Grid convergence")
-    a3.grid(True, which="both", ls="--", alpha=0.5)
-    a3.legend()
-    plt.tight_layout()
+        slopes[order] = np.polyfit(np.log(grids), np.log(e), 1)[0]
+        a3.loglog(grids, e, "o-" if order == 2 else "s--", color=shades[order][-1], lw=1.1, ms=3.5)
+    a3.loglog(grids, (grids / grids[0]) ** -1.0 * e[0], color="0.45", ls=":", lw=0.8, label="slope $-1$")
+    a3.loglog(grids, (grids / grids[0]) ** -2.0 * e[0], color="0.45", ls="-.", lw=0.8, label="slope $-2$")
+    a3.set_xticks(grids, [str(int(g)) for g in grids])
+    a3.minorticks_off()
+    a3.set_xlabel("cells per side")
+    a3.set_title("(c) rms error against Ghia", loc="left")
+    a3.text(0.04, 0.04, "fitted slopes:\n" + "\n".join(f"{name(o)} {-slopes[o]:.2f}" for o in args.orders),
+            transform=a3.transAxes, fontsize=8, va="bottom")
+    h1, l1 = a1.get_legend_handles_labels()
+    h2, l2 = a2.get_legend_handles_labels()
+    h3, l3 = a3.get_legend_handles_labels()
+    fig.legend(h1 + h2 + h3, l1 + l2 + l3, loc="outside lower center", ncol=3, frameon=False, columnspacing=1.0)
     study.save(fig, STUDY, "cavity_validation.png", args.docs)
 
-    order, n = max(args.orders), max(args.grids)
-    r = res[(order, n)]
-    c = (np.arange(n) + 0.5) / n
-    fig, ax = plt.subplots(figsize=(7.2, 6.4))
-    speed = np.hypot(r["u"], r["v"])
-    ax.imshow(speed, origin="lower", extent=(0, 1, 0, 1), cmap="magma", alpha=0.85)
-    ax.streamplot(c, c, r["u"], r["v"], color="white", density=2.2, linewidth=0.7, arrowsize=0.7)
-    ax.plot(*r["vortex"][:2], "o", ms=8, mfc="#2ecc71", mec="white", label="vortex centre (Fenice)")
-    ax.plot(*GHIA_VORTEX[:2], "+", ms=14, mew=2.2, color="#3498db", label="Ghia et al. (1982)")
-    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.set_xlabel("$x$"); ax.set_ylabel("$y$")
-    ax.set_title(rf"Streamlines and $|\mathbf{{u}}|$, {n}$^2$, {'MUSCL' if order == 2 else '1st order'}")
-    ax.legend(loc="lower left", fontsize=9)
+    # the paper: the two centrelines on the finest grids and the streamlines
+    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(study.FULL, 2.55), width_ratios=[1, 1.15, 1])
+    draw_centrelines(a1, a2, args.grids[-1:])
+    draw_streamlines(a3, "(c)")
+    h1, l1 = a1.get_legend_handles_labels()
+    h2, l2 = a2.get_legend_handles_labels()
+    fig.legend(h1 + h2, l1 + l2, loc="outside lower center", ncol=2, frameon=False, columnspacing=1.0)
+    study.save(fig, STUDY, "cavity_panels.png")
+
+    # documentation: the streamlines alone
+    fig, ax = plt.subplots(figsize=(study.HALF + 0.4, study.HALF + 0.75))
+    draw_streamlines(ax, "")
+    ax.set_ylabel("$y$")
+    ax.legend(loc="lower left", fontsize=8)
     study.save(fig, STUDY, "cavity_streamlines.png", args.docs)
 
 

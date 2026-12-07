@@ -153,7 +153,7 @@ def main():
                      f" | {err:.2e} | {lo} to {hi} | {'ok' if ok is True else ok if ok else 'outside'} |")
     (study.study_dir(STUDY) / "mms_weno_table.md").write_text("\n".join(lines) + "\n", encoding="utf8")
 
-    fig, ax = plt.subplots(1, 3, figsize=(17, 5.4))
+    fig, ax = plt.subplots(1, 3, figsize=(study.FULL, 2.2))
     colors = {"Manufactured Solution": "C0", "Manufactured Solution Euler": "C1", "Manufactured Solution 3D": "C2"}
     short = {"Manufactured Solution": "NS 2-D", "Manufactured Solution Euler": "Euler 2-D", "Manufactured Solution 3D": "NS 3-D"}
     marks = {"WENO3-Z": "o-", "WENO5-Z": "s--"}
@@ -171,13 +171,13 @@ def main():
         for p, ls in ((1, ":"), (2, "-.")):
             y0 = a.get_ylim()[1] * 0.6
             a.loglog(lim, [y0 * (x / lim[1]) ** p for x in lim], "gray", ls=ls, lw=1, label=f"slope {p}")
-        a.set_title(title, fontsize=11)
+        a.set_title(title)
         a.set_xlabel("$h$")
         a.set_ylabel(ylab)
     handles, labels = ax[0].get_legend_handles_labels()
-    fig.suptitle("Manufactured solutions with WENO3-Z and WENO5-Z (SSP-RK3)", fontsize=12, y=1.02)
+    fig.suptitle("Manufactured solutions with WENO3-Z and WENO5-Z (SSP-RK3)", y=1.02)
     fig.tight_layout(rect=(0, 0, 0.88, 1))
-    fig.legend(handles, labels, loc="center right", fontsize=11, ncol=1, frameon=True, borderaxespad=0.2)
+    fig.legend(handles, labels, loc="center right", ncol=1, frameon=True, borderaxespad=0.2)
     study.save(fig, STUDY, "mms_weno.png", args.docs)
     print("\nresult: " + ("FAILED (see above)" if failed else "all checks passed"))
     sys.exit(1 if failed else 0)

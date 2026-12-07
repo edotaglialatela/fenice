@@ -190,6 +190,44 @@ def report(rows):
     return "\n".join(lines)
 
 
+
+def figure(plt, groups):
+    """One panel per functional (rows of the finest triplet first): the values against h, the Richardson value and the GCI band
+    of the finest grid, the reference value, and an AMR point where there is one."""
+    from matplotlib.lines import Line2D
+    n = len(groups)
+    cols = 4
+    nrow = (n + cols - 1) // cols
+    fig, axes = plt.subplots(nrow, cols, figsize=(study.FULL, 2.0 * nrow + 0.5))
+    for ax, r in zip(np.atleast_1d(axes).ravel(), groups):
+        t = r.main
+        ax.plot(r.h, r.values, "o-", color="#257de0", lw=1.1, ms=3.4)
+        if t.f_extrapolated is not None:
+            ax.axhline(t.f_extrapolated, color="#191919", ls=":", lw=0.9)
+            ax.errorbar([r.h[-1]], [r.values[-1]], yerr=[abs(t.gci_fine) * abs(r.values[-1])], color="#c0392b", capsize=3, lw=1.2)
+        if r.reference is not None:
+            ax.axhline(r.reference, color="#2a9d55", ls="--", lw=1.0)
+        if getattr(r, "amr", None) is not None:
+            ax.plot([r.amr[0]], [r.amr[1]], "*", color="#f47230", ms=7)
+        ax.set_xscale("log")
+        ax.set_xticks([r.h[0], r.h[-1]], [f"{r.h[0]:.2g}", f"{r.h[-1]:.2g}"], fontsize=7)
+        ax.minorticks_off()
+        ax.tick_params(axis="y", labelsize=7)
+        short = r.study.split(",")[0].replace("IBM airfoil", "airfoil")
+        g = getattr(r, "gci_quoted", None) or (100 * abs(t.gci_fine) if t.gci_fine is not None else None)
+        ax.set_title(f"{r.name}\n{short}" + (f", GCI {g:.2g} %" if g is not None else ""), loc="left", fontsize=8.5)
+        ax.set_xlabel("$h$", labelpad=1)
+    for ax in np.atleast_1d(axes).ravel()[n:]:
+        ax.axis("off")
+    hs = [Line2D([], [], color="#257de0", marker="o", ms=3.4, lw=1.1, label="solver"),
+          Line2D([], [], color="#191919", ls=":", lw=0.9, label="Richardson extrapolation"),
+          Line2D([], [], color="#c0392b", lw=1.2, label="GCI band of the finest grid"),
+          Line2D([], [], color="#2a9d55", ls="--", lw=1.0, label="reference (Ghia et al. 1982, DNS)"),
+          Line2D([], [], color="#f47230", marker="*", ls="none", ms=7, label="AMR run (indicative)")]
+    fig.legend(handles=hs, loc="outside lower center", ncol=3, frameon=False, columnspacing=1.2)
+    return fig
+
+
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("which", nargs="*", choices=[[]] + ["cavity", "airfoil", "taylor_green_3d"], default=[],
@@ -213,28 +251,7 @@ def main():
         for r in rows], indent=1), encoding="utf8")
 
     # figure: one panel per functional of the finest triplet, value against h with the GCI band
-    groups = [r for r in rows if r.study.startswith(("cavity, MUSCL", "IBM", "3-D"))]
-    n = len(groups)
-    cols = 4
-    fig, axes = plt.subplots((n + cols - 1) // cols, cols, figsize=(4.0 * cols, 3.3 * ((n + cols - 1) // cols)))
-    for ax, r in zip(np.atleast_1d(axes).ravel(), groups):
-        t = r.main
-        ax.plot(r.h, r.values, "o-", color="C0", label="solver")
-        if t.f_extrapolated is not None:
-            ax.axhline(t.f_extrapolated, color="k", ls=":", lw=1.2, label="Richardson")
-            ax.errorbar([r.h[-1]], [r.values[-1]], yerr=[abs(t.gci_fine) * abs(r.values[-1])], color="C3", capsize=4,
-                        lw=2, label=f"GCI {100 * abs(t.gci_fine):.2g} %")
-        if r.reference is not None:
-            ax.axhline(r.reference, color="C2", ls="--", lw=1.4, label=r.ref_label)
-        if hasattr(r, "amr"):
-            ax.plot([r.amr[0]], [r.amr[1]], "*", color="C1", ms=11, label="AMR (indicative)")
-        ax.set_xscale("log")
-        ax.set_title(f"{r.name}\n{r.study}", fontsize=8.5)
-        ax.set_xlabel("grid size $h$")
-        ax.legend(fontsize=7)
-    for ax in np.atleast_1d(axes).ravel()[n:]:
-        ax.axis("off")
-    fig.tight_layout()
+    fig = figure(plt, [r for r in rows if r.study.startswith(("cavity, MUSCL", "IBM", "3-D"))])
     study.save(fig, STUDY, "gci.png", args.docs)
 
 

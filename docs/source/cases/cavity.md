@@ -39,9 +39,9 @@ primary vortex with Ghia's stream function.
 
 <figure>
 <img src="{{root}}img/cavity_validation.png" style="width:100%">
-<figcaption>Left and centre: u on the vertical centreline and v on the horizontal one, against
-Ghia et al. (1982). Right: RMS difference from Ghia's points over the grids; MUSCL converges
-at 2nd order (slope −2.1), Godunov at 1st order (slope −1.0).</figcaption>
+<figcaption>(a) u on the vertical centreline and (b) v on the horizontal one, against
+Ghia et al. (1982). (c) RMS difference from Ghia's points over the grids, with the fitted slopes: MUSCL 1.9 with the
+default second-order boundary faces (2.1 with first-order ones, table below), Godunov 1.0.</figcaption>
 </figure>
 
 | Grid | Scheme | RMS error u | RMS error v | Vortex centre | ψ<sub>min</sub> |

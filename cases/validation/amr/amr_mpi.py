@@ -199,6 +199,7 @@ def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="bitwise equality with serial on 1..7 ranks")
     ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7; CI pushes use 4)")
+    ap.add_argument("--phys", type=int, default=0, help="physical cores of the machine that ran the timings (default: this one)")
     args = ap.parse_args()
     if args.check:
         os.environ["FENICE_CHECK_HALO"] = "1"   # every rank checks that its share holds what its faces read
@@ -226,45 +227,43 @@ def main():
 
     # Speed-up over the serial adaptive run (whole time loop, and the time stepping alone: the remesh is the part that scales
     # least), and what the adaptive run gains over the uniform solver on the same threads (the runs of amr_advantage.py, if there)
-    fig, ax = plt.subplots(1, 2, figsize=(11, 4.4))
+    fig, ax = plt.subplots(1, 2, figsize=(study.FULL, 2.52))
     n_all = np.array([1, 2, 4, 8, 16])
     step1 = serial["wall"] - serial["remesh"]
     ax[0].plot(n_all, n_all, ":", color="grey", label="ideal")
     for runs, counts, c, name in ((omp, THREADS, "#2a78d6", "OpenMP threads"), (mpi, [1] + RANKS, "#eb6834", "MPI ranks")):
         info = [serial if n == 1 else runs[n][1] for n in counts]
-        ax[0].plot(counts, [step1 / (i["wall"] - i["remesh"]) for i in info], "o-", color=c, lw=2, label=f"{name}: time stepping")
-        ax[0].plot(counts, [serial["wall"] / i["wall"] for i in info], "s--", color=c, lw=1.3, alpha=0.75, label=f"{name}: with the remesh")
+        ax[0].plot(counts, [step1 / (i["wall"] - i["remesh"]) for i in info], "o-", color=c, lw=1.2, ms=3.5, label=f"{name}: time stepping")
+        ax[0].plot(counts, [serial["wall"] / i["wall"] for i in info], "s--", color=c, lw=1.0, ms=3.2, alpha=0.8, label=f"{name}: with the remesh")
     ax[0].set_xscale("log", base=2)
     ax[0].set_yscale("log", base=2)
     ax[0].set_xticks(n_all, [str(n) for n in n_all])
     ax[0].set_yticks(n_all, [str(n) for n in n_all])
-    phys = max(1, (os.cpu_count() or 2) // 2)   # physical cores, taking two hardware threads per core as elsewhere in the package
+    phys = args.phys or max(1, (os.cpu_count() or 2) // 2)   # cores of the timing machine (two hardware threads per core)
     if phys < 16:   # the counts above the physical cores use both hardware threads of a core
         ax[0].axvspan(phys, 16.5, color="grey", alpha=0.08)
         ax[0].text((phys * 16.5) ** 0.5, 1.08, "SMT", fontsize=8, color="grey", ha="center")
-    ax[0].set(xlabel=f"threads or ranks ({phys} physical cores)", ylabel="speed-up over the serial adaptive run", title="Scaling of the adaptive run",
+    ax[0].set(xlabel=f"threads or ranks ({phys} physical cores)", title="(a) speed-up over the serial adaptive run",
               xlim=(0.9, 16.5), ylim=(0.9, 16.5))
-    ax[0].legend(fontsize=8)
     ax[0].grid(True, which="major", ls="--", alpha=0.4)
     adv = fenice.RESULTS / "validation" / "amr_advantage"
     uni = {n: json.loads((adv / f"uni_t{n}" / "info.json").read_text())["wall"] for n in THREADS if (adv / f"uni_t{n}" / "info.json").exists()}
     if len(uni) == len(THREADS):
         gain = [uni[n] / (serial if n == 1 else omp[n][1])["wall"] for n in THREADS]
-        ax[1].plot(THREADS, gain, "o-", color="#2a78d6", lw=2)
+        ax[1].plot(THREADS, gain, "o-", color="#2a78d6", lw=1.2, ms=3.5)
         for n, g in zip(THREADS, gain):
-            ax[1].annotate(f"{g:.0f}x", (n, g), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=10, color="#2a78d6")
+            ax[1].annotate(f"{g:.0f}x", (n, g), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=8.5, color="#2a78d6")
         ax[1].axhline(1.0, color="grey", ls=":")
         ax[1].text(1.05, 1.6, "uniform solver", fontsize=8, color="grey")
         ax[1].set_xscale("log", base=2)
         ax[1].set_xticks(THREADS, [str(n) for n in THREADS])
-        ax[1].set(xlabel="OpenMP threads (both solvers)", ylabel="uniform time / adaptive time", ylim=(0, 1.25 * max(gain)),
-                  title="Against the uniform solver, same finest mesh")
+        ax[1].set(xlabel="OpenMP threads (both solvers)", ylim=(0, 1.25 * max(gain)),
+                  title="(b) uniform over adaptive time")
         ax[1].grid(True, which="major", ls="--", alpha=0.4)
     else:
         ax[1].axis("off")
         ax[1].text(0.5, 0.5, "run amr_advantage.py for the comparison\nwith the uniform solver", ha="center", transform=ax[1].transAxes)
-    fig.suptitle(f"AMR airfoil, 720×360 base mesh, 2 levels, {STEPS} steps ({serial['leaves']} leaves at the end)", y=1.0)
-    plt.tight_layout()
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="outside lower center", ncol=2, frameon=False, columnspacing=1.2)
     study.save(fig, STUDY, "amr_mpi.png", args.docs)
 
 

@@ -74,19 +74,19 @@ def figure(table, pub, args):
     best-performing reconstructions (one per family: WENO5-Z, the sharpest MUSCL limiter, WENO3-Z); right: their density at
     100 cells around the contact and the shock against the exact solution."""
     plt = study.use_style()
-    fig, (a, b) = plt.subplots(1, 2, figsize=(12, 4.8))
+    fig, (a, b) = plt.subplots(1, 2, figsize=(study.FULL, 2.52))
     a.loglog(NS, pub, "ks-", ms=6, lw=1.2, label="published, 2nd order (arXiv:1108.2876)")
     for name, c, m in FIGURE_SCHEMES:
         a.loglog(NS, [r[0]["rho"][1] for r in table[name]], marker=m, color=c, lw=1.4, ms=6, label=name)
     ref = pub[0]
     a.loglog(NS, [ref * (NS[0] / n) for n in NS], ":", color="grey", label="order 1")
     a.set_xlabel("cells $N$")
-    a.set_ylabel(r"relative $L_1$ error of $\rho$, $t = 0.2$")
     a.set_xticks(NS)
+    a.set_yticks([0.003, 0.005, 0.01], ["0.003", "0.005", "0.01"])
     a.set_xticklabels([str(n) for n in NS])
     a.minorticks_off()
-    a.legend(fontsize=9)
-    a.set_title("Convergence against a published table")
+    fig.legend(*a.get_legend_handles_labels(), loc="outside lower center", ncol=3, frameon=False)
+    a.set_title(r"(a) relative $L_1$ density error, $t = 0.2$", loc="left")
     xe = np.linspace(0.55, 0.95, 800)
     b.plot(xe, riemann(xe, T_END)[0], "k-", lw=1.4, label="exact")
     for name, c, m in FIGURE_SCHEMES:
@@ -94,10 +94,8 @@ def figure(table, pub, args):
         k = (x > 0.55) & (x < 0.95)
         b.plot(x[k], rho[k], ls="none", marker=m, ms=5, mfc="none", mec=c, label=name)
     b.set_xlabel("$x$")
-    b.set_ylabel(r"density $\rho$")
-    b.set_title("100 cells, contact and shock")
-    b.legend(fontsize=9)
-    plt.tight_layout()
+    b.set_title(r"(b) density $\rho$, 100 cells", loc="left")
+    b.legend()
     study.save(fig, STUDY, "sod_schemes.png", args.docs)
 
 

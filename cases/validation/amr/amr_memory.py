@@ -52,6 +52,34 @@ def reach(name, steps):
     return [line for line in r.stdout.splitlines() if "halo reach" in line]
 
 
+
+LABELS = {"airfoil_720": r"airfoil, $720\times360$ base", "airfoil_1440": r"airfoil, $1440\times720$ base"}
+
+
+def figure(plt, ranks, runs, steps):
+    """runs: {case: {"peak", "end": MB of the largest rank, "step", "remesh": s}, one value per rank count}."""
+    from matplotlib.lines import Line2D
+    fig, ax = plt.subplots(1, 2, figsize=(study.FULL, 2.7))
+    colours = ["#257de0", "#f47230", "#2a9d55"]
+    for k, (name, r) in enumerate(runs.items()):
+        c = colours[k % 3]
+        ax[0].plot(ranks, r["peak"], "o-", color=c, lw=1.1, ms=3.4)
+        ax[0].plot(ranks, r["end"], "s--", color=c, lw=1.0, ms=3.0)
+        ax[1].plot(ranks, r["step"], "o-", color=c, lw=1.1, ms=3.4)
+        ax[1].plot(ranks, r["remesh"], "s--", color=c, lw=1.0, ms=3.0)
+    for a in ax:
+        a.set_xscale("log", base=2)
+        a.set_xticks(ranks, [str(n) for n in ranks])
+        a.minorticks_off()
+        a.set_xlabel("MPI ranks (1: serial)")
+        a.set_ylim(0, None)
+    ax[0].set_title("(a) memory of the largest rank [MB]:\npeak (solid), at the end (dashed)", loc="left")
+    ax[1].set_title(f"(b) wall time of {steps} steps [s]:\ntime stepping (solid), remesh (dashed)", loc="left")
+    hs = [Line2D([], [], color=colours[k % 3], lw=2, label=LABELS.get(name, name)) for k, name in enumerate(runs)]
+    fig.legend(handles=hs, loc="outside lower center", ncol=len(hs), frameon=False)
+    return fig
+
+
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--ranks", type=int, nargs="+", default=RANKS, help="rank counts (1: serial, one thread)")
@@ -82,22 +110,11 @@ def main():
     (study.study_dir(STUDY) / "summary.json").write_text(json.dumps(results, indent=1))
 
     plt = study.use_style()
-    fig, ax = plt.subplots(1, 2, figsize=(10.5, 4))
-    for k, name in enumerate(names):
-        res = results[name]
-        ax[0].plot(args.ranks, [res[n]["memory_max"]["peak"] for n in args.ranks], "o-", color=f"C{k}", label=f"{name} peak")
-        ax[0].plot(args.ranks, [res[n]["memory_max"]["end"] for n in args.ranks], "s--", color=f"C{k}", label=f"{name} end")
-        ax[1].plot(args.ranks, [res[n]["wall"] - res[n]["remesh"] for n in args.ranks], "o-", color=f"C{k}",
-                   label=f"{name} time stepping")
-        ax[1].plot(args.ranks, [res[n]["remesh"] for n in args.ranks], "s--", color=f"C{k}", label=f"{name} remesh")
-    for a in ax:
-        a.set_xscale("log", base=2)
-        a.set_xticks(args.ranks, [str(n) for n in args.ranks])
-        a.set_xlabel("MPI ranks (1: serial)")
-        a.legend()
-    ax[0].set(ylabel="resident memory per rank [MB] (max over ranks)", title="Memory")
-    ax[1].set(ylabel=f"wall time of {args.steps} steps [s]", title="Time")
-    fig.suptitle("AMR on MPI ranks: memory and time per rank", y=1.02)
+    runs = {name: {"peak": [results[name][n]["memory_max"]["peak"] for n in args.ranks],
+                   "end": [results[name][n]["memory_max"]["end"] for n in args.ranks],
+                   "step": [results[name][n]["wall"] - results[name][n]["remesh"] for n in args.ranks],
+                   "remesh": [results[name][n]["remesh"] for n in args.ranks]} for name in names}
+    fig = figure(plt, args.ranks, runs, args.steps)
     study.save(fig, STUDY, "amr_memory.png", args.docs)
 
 

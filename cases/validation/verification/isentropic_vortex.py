@@ -53,36 +53,29 @@ def main():
         lim_err[lim] = np.mean(np.abs(rho - ex))
         print(f"limiter {lim:8s} (N = 80): L1 error {lim_err[lim]:.3e}")
 
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 5))
-    fig.suptitle(r"Isentropic vortex after one period ($t = 10$, MUSCL MC, SSP-RK2)", fontsize=15, fontweight="bold")
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.6))
     xf = np.linspace(0, L, 400)
-    a1.plot(xf, exact_rho(xf, 0.5 * L * np.ones_like(xf) + 0.5 * L / 160, T_END), color="#2c3e50", lw=2.5, label="Exact")
-    for n, color, marker in ((40, "#2980b9", "s"), (80, "#e67e22", "^"), (160, "#e74c3c", "o")):
+    a1.plot(xf, exact_rho(xf, 0.5 * L * np.ones_like(xf) + 0.5 * L / 160, T_END), color="#191919", lw=1.1, label="exact")
+    for n, color, marker in ((40, "#93c1f2", "s"), (80, "#4f97e4", "^"), (160, "#0b3a75", "o")):
         xc, num, _ = profiles[n]
-        a1.plot(xc, num, marker, color=color, ms=4 if n == 160 else 6, mec="white", mew=0.5, label=f"$N = {n}$")
+        a1.plot(xc, num, marker, color=color, ms=2.6 if n == 160 else 3.4, mec="white", mew=0.3, label=f"$N = {n}$")
     a1.set_xlim(2, 8)
-    a1.set_xlabel("$x$ (through the vortex centre)")
-    a1.set_ylabel(r"Density, $\rho$")
-    a1.set_title("Centreline density")
-    a1.grid(True, ls="--", alpha=0.6)
-    a1.legend(frameon=True)
+    a1.set_xlabel("$x$ through the vortex centre")
+    a1.set_title(r"(a) density $\rho$ at $t = 10$", loc="left")
+    a1.legend(loc="lower right", frameon=False)
 
-    a2.loglog(ns, errs, "D-", color="#8e44ad", lw=2, ms=7, label="$L_1$ density error (MC)")
-    a2.loglog(ns, errs[0] * (ns[0] / ns) ** 2, "--", color="gray", label="2nd order")
+    a2.loglog(ns, errs, "o-", color="#0b3a75", lw=1.2, ms=3.6, label="MC")
+    a2.loglog(ns, errs[0] * (ns[0] / ns) ** 2, color="0.45", ls=(0, (4, 2)), lw=0.8, label="second order")
     for n, e, o in zip(ns[1:], errs[1:], orders):
-        a2.annotate(f"{o:.2f}", (n, e), textcoords="offset points", xytext=(6, 6), fontsize=10)
-    for lim, mk in zip(lim_err, ("v", "<", ">", "x")):
-        if lim != "MC":
-            a2.loglog([80], [lim_err[lim]], mk, ms=8, label=f"{lim} ($N = 80$)")
+        a2.annotate(f"{o:.2f}", (n, e), textcoords="offset points", xytext=(-4, -2), fontsize=8, ha="right", va="top")
+    for lim, mk, c in zip(("Minmod", "Van Leer", "Koren"), ("v", "s", "D"), ("#f47230", "#2a9d55", "#8e44ad")):
+        a2.loglog([80], [lim_err[lim]], mk, color=c, ms=4, mec="white", mew=0.4, ls="none", label=f"{lim}, $N = 80$")
     a2.set_xticks(ns, [str(n) for n in ns])
     a2.minorticks_off()
-    a2.set_xlabel("Cells per direction, $N$")
-    a2.set_ylabel(r"$L_1$ error of $\rho$")
-    a2.set_title("Grid convergence and limiter comparison")
-    a2.grid(True, which="both", ls="--", alpha=0.5)
-    a2.legend(frameon=True)
-    plt.tight_layout()
-    study.save(fig, STUDY, "isentropic_vortex_validation.png", args.docs, dpi=200)
+    a2.set_xlabel("cells per direction $N$")
+    a2.set_title(r"(b) $L_1$ density error", loc="left")
+    a2.legend(loc="lower left", frameon=False, fontsize=8)
+    study.save(fig, STUDY, "isentropic_vortex_validation.png", args.docs)
 
 
 if __name__ == "__main__":

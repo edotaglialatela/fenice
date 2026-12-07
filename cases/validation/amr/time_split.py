@@ -1,4 +1,4 @@
-"""Where the time of an adaptive run goes: pie charts of the measured splits of the performance guide.
+"""Where the time of an adaptive run goes: the measured splits of the performance guide as stacked bars.
 
     python cases/validation/amr/time_split.py            # results/validation/amr_time_split/
     python cases/validation/amr/time_split.py --docs     # also docs/img/amr_time_split.png
@@ -11,43 +11,46 @@ base mesh 5 cells per box edge, 2 levels, 73 k leaves, immersed sphere, remesh e
 from fenice import study
 
 STUDY = "amr_time_split"
-# categorical slots 1-4 of the documentation palette, in fixed order
+# categorical colours, in fixed order
 COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
 INK, INK2, SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
 
-# (title, [(part, seconds), ...]); the "rest" slices are differences of measured totals
+# (row label, [(part, seconds), ...]); the "rest" parts are differences of measured totals
 PANELS = [
-    ("Octree step, 16 threads\n100 steps, 1.94 s",
-     [("convective faces", 0.68), ("viscous cells and faces", 0.55), ("primitive state, virtual cells", 0.33), ("rest of the step", 0.38)]),
-    ("200 steps, 16 threads\n4.6 s",
-     [("time step", 4.23), ("remesh (7 %)", 0.34)]),
-    ("200 steps, 8 MPI ranks\n10.9 s",
-     [("time step", 8.56), ("remesh (22 %)", 2.35)]),
-    ("Remesh on 8 ranks\n2.35 s",
-     [("fetch of the leaves", 1.33), ("indicator and flags", 0.89), ("rest of the remesh", 0.13)]),
-    ("Airfoil remesh, 8 threads\n3.1 s of a 19.2 s loop",
-     [("indicator", 1.15), ("engine build", 0.75), ("wave-speed bound", 0.68), ("mesh adaptation", 0.55)]),
+    ("octree step, 16 threads (1.94 s)",
+     [("convective", 0.68), ("viscous", 0.55), ("primitive", 0.33), ("rest", 0.38)]),
+    ("octree run, 16 threads (4.6 s)", [("time step", 4.23), ("remesh", 0.34)]),
+    ("octree run, 8 MPI ranks (10.9 s)", [("time step", 8.56), ("remesh", 2.35)]),
+    ("octree remesh, 8 ranks (2.35 s)", [("fetch of leaves", 1.33), ("indicator, flags", 0.89), ("rest", 0.13)]),
+    ("airfoil remesh, 8 threads (3.1 s)",
+     [("indicator", 1.15), ("engine", 0.75), ("wave speed", 0.68), ("adaptation", 0.55)]),
 ]
 
 
 def main():
     args = study.parser(__doc__.splitlines()[0]).parse_args()
     plt = study.use_style()
-    fig, axes = plt.subplots(2, 3, figsize=(13, 9.4), facecolor=SURFACE)
-    for ax in axes.flat:
-        ax.set_facecolor(SURFACE)
-        ax.grid(False)
-    for ax, (title, parts) in zip(axes.flat, PANELS):
-        vals = [v for _, v in parts]
-        tot = sum(vals)
-        ax.pie(vals, colors=COLORS[:len(vals)], startangle=90, counterclock=False,
-               wedgeprops={"edgecolor": SURFACE, "linewidth": 2},
-               autopct=lambda p: f"{p:.0f} %" if p >= 8 else "", pctdistance=0.68, textprops={"color": "white", "fontsize": 11})
-        ax.set_title(title, color=INK, fontsize=12)
-        ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c, label=f"{n}: {v:.2f} s") for (n, v), c in zip(parts, COLORS)],
-                  loc="upper center", bbox_to_anchor=(0.5, 0.02), frameon=False, labelcolor=INK2, fontsize=10)
-    axes.flat[-1].axis("off")
-    fig.tight_layout(h_pad=3.5)
+    fig, ax = plt.subplots(figsize=(study.FULL, 3.3))
+    for row, (label, parts) in enumerate(PANELS):
+        tot = sum(v for _, v in parts)
+        left = 0.0
+        for k, (name, v) in enumerate(parts):
+            f = v / tot
+            ax.barh(row, f, left=left, height=0.62, color=COLORS[k % len(COLORS)], edgecolor="white", linewidth=1.2)
+            if f >= 0.12:
+                ax.text(left + f / 2, row, f"{name}\n{v:.2f} s", ha="center", va="center", fontsize=7.5, color="white",
+                        linespacing=1.15)
+            else:
+                ax.text(1.01, row, f"{name}: {v:.2f} s", ha="left", va="center", fontsize=7.5, color=INK2)
+            left += f
+    ax.set_yticks(range(len(PANELS)), [lab for lab, _ in PANELS])
+    ax.invert_yaxis()
+    ax.set_xlim(0, 1)
+    ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0", "25 %", "50 %", "75 %", "100 %"])
+    ax.grid(False)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.set_title("share of the measured time", loc="left")
     study.save(fig, STUDY, "amr_time_split.png", docs=args.docs)
 
 

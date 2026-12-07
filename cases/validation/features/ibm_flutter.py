@@ -116,9 +116,8 @@ def main():
         ax[row, 1].set_ylabel("pitch [deg]")
     ax[-1, 0].set_xlabel("$t\\,u_{\\rm in}/c$")
     ax[-1, 1].set_xlabel("$t\\,u_{\\rm in}/c$")
-    ax[0, 0].set_title(f"plunge (inviscid flutter at $U^* = {ustar_f:.2f}$)", fontsize=10)
-    ax[0, 1].set_title("pitch", fontsize=10)
-    fig.tight_layout()
+    ax[0, 0].set_title(f"plunge (inviscid flutter at $U^* = {ustar_f:.2f}$)")
+    ax[0, 1].set_title("pitch")
     study.save(fig, STUDY, "airfoil_pitch_flutter.png", docs=args.docs)
 
 

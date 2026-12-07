@@ -46,7 +46,7 @@ def main():
     data = [frame(args, k) for k in range(1, FRAMES + 1)]
     xe = np.linspace(0, 1, 800)
 
-    fig, (a0, a1, a2) = plt.subplots(3, 1, figsize=(9, 7.4), gridspec_kw=dict(height_ratios=[3, 1.1, 1.0]),
+    fig, (a0, a1, a2) = plt.subplots(3, 1, figsize=(study.FULL, 5.18), gridspec_kw=dict(height_ratios=[3, 1.1, 1.0]),
                                      sharex=True)
     fig.subplots_adjust(left=0.08, right=0.98, top=0.93, bottom=0.08, hspace=0.14)
     from matplotlib.collections import PolyCollection
@@ -63,11 +63,11 @@ def main():
     a2.set_ylabel("$y$")
     a2.set_xlabel("$x$")
     a2.grid(False)
-    a2.set_title("mesh (cell edges, coloured by level)", fontsize=10, pad=3)
+    a2.set_title("mesh (cell edges, coloured by level)", pad=3)
     mesh_pc = []
     (exact,) = a0.plot([], [], color="k", lw=1.1, label="exact")
     dots = [a0.plot([], [], "o", ms=3.2, color=COLORS[lv], label=f"AMR cells, level {lv}")[0] for lv in range(LEVELS + 1)]
-    a0.legend(loc="upper right", ncol=3, fontsize=8)
+    a0.legend(loc="upper right", ncol=3)
     title = a0.set_title("")
     bars = []
 

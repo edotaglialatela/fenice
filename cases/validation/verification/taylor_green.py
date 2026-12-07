@@ -62,31 +62,27 @@ def main():
         print(f"      N = {n:4d}: velocity L2 error {e:.3e}")
     print("      observed orders:", " ".join(f"{o:.2f}" for o in orders))
 
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 5))
-    fig.suptitle(r"Taylor-Green vortex ($\nu = %.2f$, periodic $2\pi \times 2\pi$)" % MU, fontsize=15, fontweight="bold")
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.6))
     tt = np.linspace(0, t_v[-1], 200)
-    a1.plot(tt, np.exp(-4 * MU * K ** 2 * tt), color="#2c3e50", lw=2.5, label=r"Exact $e^{-4\nu k^2 t}$")
-    a1.plot(t_v[::3], ke_v[::3], "o", color="#e74c3c", ms=6, mec="white", label=f"Navier-Stokes 64$^2$ (fit $\\nu$ = {nu_eff:.4f})")
-    a1.plot(t_i[::3], ke_i[::3], "s", color="#2980b9", ms=5, mec="white", label=f"Euler 64$^2$ (numerical $\\nu$ = {nu_num:.4f})")
-    a1.set_xlabel("Time, $t$ [s]")
-    a1.set_ylabel(r"Kinetic energy, $E_k(t)/E_k(0)$")
-    a1.set_title("Kinetic-energy decay")
-    a1.grid(True, ls="--", alpha=0.6)
-    a1.legend(frameon=True)
+    a1.plot(tt, np.exp(-4 * MU * K ** 2 * tt), color="#191919", lw=1.1, label=r"exact, $e^{-4\nu k^2 t}$")
+    a1.plot(t_v[::3], ke_v[::3], "o", color="#257de0", ms=3.4, mec="white", mew=0.4,
+            label=f"Navier-Stokes $64^2$, fitted $\\nu = {nu_eff:.4f}$")
+    a1.plot(t_i[::3], ke_i[::3], "s", color="#f47230", ms=3.2, mec="white", mew=0.4,
+            label=f"Euler $64^2$, numerical $\\nu = {nu_num:.4f}$")
+    a1.set_xlabel("$t$")
+    a1.set_title(rf"(a) kinetic energy $E_k(t)/E_k(0)$, $\nu = {MU:g}$", loc="left")
+    a1.legend(loc="lower left", frameon=False, fontsize=8)
 
-    a2.loglog(ns, errs, "D-", color="#8e44ad", lw=2, ms=7, label="Velocity $L_2$ error, $t = 1$")
-    a2.loglog(ns, errs[0] * (ns[0] / ns) ** 2, "--", color="gray", label="2nd order")
+    a2.loglog(ns, errs, "o-", color="#0b3a75", lw=1.2, ms=3.6, label="MUSCL, Van Leer, SSP-RK2")
+    a2.loglog(ns, errs[0] * (ns[0] / ns) ** 2, color="0.45", ls=(0, (4, 2)), lw=0.8, label="second order")
     for n, e, o in zip(ns[1:], errs[1:], orders):
-        a2.annotate(f"{o:.2f}", (n, e), textcoords="offset points", xytext=(6, 6), fontsize=10)
+        a2.annotate(f"{o:.2f}", (n, e), textcoords="offset points", xytext=(-4, -2), fontsize=8, ha="right", va="top")
     a2.set_xticks(ns, [str(n) for n in ns])
     a2.minorticks_off()
-    a2.set_xlabel("Cells per direction, $N$")
-    a2.set_ylabel("Relative $L_2$ error")
-    a2.set_title("Grid convergence (MUSCL Van Leer, SSP-RK2)")
-    a2.grid(True, which="both", ls="--", alpha=0.5)
-    a2.legend(frameon=True)
-    plt.tight_layout()
-    study.save(fig, STUDY, "taylor_green_validation.png", args.docs, dpi=200)
+    a2.set_xlabel("cells per direction $N$")
+    a2.set_title("(b) relative $L_2$ velocity error, $t = 1$", loc="left")
+    a2.legend(loc="lower left", frameon=False, fontsize=8)
+    study.save(fig, STUDY, "taylor_green_validation.png", args.docs)
 
 
 if __name__ == "__main__":

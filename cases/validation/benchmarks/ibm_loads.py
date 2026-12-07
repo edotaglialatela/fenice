@@ -66,7 +66,7 @@ def main():
     w = np.gradient(vel[..., 1], h, axis=1) - np.gradient(vel[..., 0], h, axis=0)
     x0, x1, y0, y1 = b["window"]
     wmax = b["wmax"]
-    fig = plt.figure(figsize=(11, 8.5))
+    fig = plt.figure(figsize=(study.FULL, 4.87))
     a0 = fig.add_axes([0.07, 0.47, 0.88, 0.48])
     a0.imshow(w, origin="lower", extent=(x[0], x[-1], y[0], y[-1]), cmap="RdBu_r", vmin=-wmax, vmax=wmax,
               interpolation="bilinear")
@@ -75,7 +75,7 @@ def main():
     a0.set_xlabel("$x$")
     a0.set_ylabel("$y$")
     a0.grid(False)
-    a0.set_title(rf"{b['case']}: vorticity $\omega_z$ at $t = {ts:.1f}$", fontsize=13)
+    a0.set_title(rf"{b['case']}: vorticity $\omega_z$ at $t = {ts:.1f}$")
     a1 = fig.add_axes([0.07, 0.07, 0.88, 0.3])
     a1.plot(t, cl, color="#2980b9", lw=1.6, label=rf"$C_l$ (mean {cl[late].mean():.3f})")
     a1.plot(t, cd, color="#c0392b", lw=1.6, label=rf"$C_d$ (mean {cd[late].mean():.3f})")

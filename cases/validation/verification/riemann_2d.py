@@ -147,12 +147,17 @@ def main():
     fenice.write_summary(STUDY, out)
 
     plt = study.use_style()
-    fig, axs = plt.subplots(1, 4, figsize=(16, 4.2))
-    for ax, k in zip(axs, CONFIGS):
+    fig, axs = plt.subplots(1, 4, figsize=(study.FULL, 1.95), sharey=True)
+    for ax, k, letter in zip(axs, CONFIGS, "abcd"):
         n = grids[-1]
-        ax.contour(np.linspace(0, 1, n), np.linspace(0, 1, n), fld[k, n], levels=30, colors="k", linewidths=0.5)
-        ax.set_title(f"configuration {k}, {n}$^2$"); ax.set_aspect("equal"); ax.grid(False)
-    plt.tight_layout()
+        ax.contour(np.linspace(0, 1, n), np.linspace(0, 1, n), fld[k, n], levels=30, colors="k", linewidths=0.4)
+        ax.set_title(f"({letter}) configuration {k}", loc="left")
+        ax.set_aspect("equal")
+        ax.grid(False)
+        ax.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+        ax.set_yticks([0, 0.5, 1], ["0", "0.5", "1"])
+        ax.set_xlabel("$x$")
+    axs[0].set_ylabel("$y$")
     study.save(fig, STUDY, "riemann_2d.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1

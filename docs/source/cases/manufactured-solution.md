@@ -116,8 +116,7 @@ figure and the table of this page come from it.
 
 <figure>
 <img src="{{root}}img/mms.png" style="width:100%">
-<figcaption>Left: truncation error from the exact state. Middle and right: $L_2$ and $L_\infty$ error at
-$t = 0.5$ of the worst variable. One legend serves the three panels (NS: Navier-Stokes; MUSCL and 1st: the scheme); the
+<figcaption>(a) Truncation error from the exact state, the rms of $(U_1 - U_0)/\Delta t$. (b), (c) $L_2$ and $L_\infty$ error at $t = 0.5$ of the worst variable. One legend serves the three panels: the colour is the solution (NS: Navier-Stokes), the line and marker the scheme; the
 observed orders of the finest pair of grids are in the table below.</figcaption>
 </figure>
 

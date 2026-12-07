@@ -82,18 +82,24 @@ def main():
     fenice.write_summary(STUDY, out)
 
     plt = study.use_style()
-    fig, ax = plt.subplots(2, 1, figsize=(9, 7), sharex=True)
+    fig, ax = plt.subplots(2, 1, figsize=(study.HALF, 3.6), sharex=True)   # drawn half-width: shown beside another study
     xr = (np.arange(REFERENCE) + 0.5) / REFERENCE
-    ax[0].plot(xr, ref, "k-", lw=1.2, label=f"reference {REFERENCE}")
-    ax[1].semilogy(xr, runs[REFERENCE][1], "k-", lw=1.2)
-    for n, st in zip(LEVELS, ("-.", "--", "-")):
+    shades = {400: ("#84b9f3", (0, (5, 1.5, 1, 1.5))), 800: ("#257de0", (0, (4, 1.5))), 1600: ("#0f4a96", "-")}
+    ax[0].plot(xr, ref, color="#191919", lw=1.0, label=f"{REFERENCE} (reference)")
+    ax[1].semilogy(xr, runs[REFERENCE][1], color="#191919", lw=1.0)
+    for n in LEVELS:
         x = (np.arange(n) + 0.5) / n
-        ax[0].plot(x, runs[n][0], st, lw=1, label=f"{n} cells")
-        ax[1].semilogy(x, runs[n][1], st, lw=1)
-    ax[0].set_ylabel(r"density $\rho$"); ax[1].set_ylabel(r"pressure $p$"); ax[1].set_xlabel("$x$")
-    ax[0].legend()
-    ax[0].set_title(f"Woodward-Colella blast waves, t = {runs[REFERENCE][3]:.3f}")
-    plt.tight_layout()
+        c, ls = shades.get(n, ("0.5", "-"))
+        ax[0].plot(x, runs[n][0], color=c, ls=ls, lw=1.0, label=f"{n}")
+        ax[1].semilogy(x, runs[n][1], color=c, ls=ls, lw=1.0)
+    ax[0].set_title(rf"(a) density $\rho$, $t = {runs[REFERENCE][3]:.3f}$", loc="left")
+    ax[1].set_title(r"(b) pressure $p$", loc="left")
+    ax[1].set_xlabel("$x$")
+    ax[1].set_xlim(0, 1)
+    ax[1].set_yticks([30, 100, 300], ["30", "100", "300"])
+    ax[1].minorticks_off()
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="outside lower center", ncol=4, frameon=False, columnspacing=0.8,
+               handlelength=1.8, title="cells", title_fontsize=8.5)
     study.save(fig, STUDY, "blast_waves.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1

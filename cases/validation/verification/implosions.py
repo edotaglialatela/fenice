@@ -188,21 +188,26 @@ def main():
     fenice.write_summary(STUDY, out)
 
     plt = study.use_style()
-    fig, ax = plt.subplots(1, 2, figsize=(12, 4.5))
-    for n, c in ((100, "C0"), (200, "C1")):
+    fig, ax = plt.subplots(1, 2, figsize=(study.FULL, 2.45))
+    light, dark = ("#6aa8ee", (0, (4, 1.5))), ("#0b3a75", "-")   # coarse, fine
+    for n, (c, ls) in ((100, light), (200, dark)):
         d = fenice.read_dump(study.study_dir(STUDY) / f"noh_{n}" / "final.npz")
         r, prof = radial_profile(fenice.primitive(d["U"])[0], n)
-        ax[0].plot(r, prof, c, lw=1, label=f"{n} x {n}")
+        ax[0].plot(r, prof, color=c, ls=ls, lw=1.1, label=rf"${n}^2$ cells")
     rr = np.linspace(0.005, 1, 800)
-    ax[0].plot(rr, noh_exact(rr, 0.6), "k-", lw=1.2, label="exact")
-    ax[0].set_xlabel("$r$"); ax[0].set_ylabel(r"density $\rho$"); ax[0].set_title("Noh, t = 0.6"); ax[0].legend()
-    for n, c in ((200, "C0"), (400, "C1")):
+    ax[0].plot(rr, noh_exact(rr, 0.6), color="#f47230", lw=1.1, label="exact", zorder=0)
+    ax[0].set_xlabel("$r$")
+    ax[0].set_title(r"(a) Noh: density $\rho$, $t = 0.6$", loc="left")
+    ax[0].legend(loc="upper right", frameon=False)
+    for n, (c, ls) in ((200, light), (400, dark)):
         d = fenice.read_dump(study.study_dir(STUDY) / f"sedov_{n}_t0.2" / "final.npz")
         r, prof = radial_profile(fenice.primitive(d["U"])[0], n)
-        ax[1].plot(r, prof, c, lw=1, label=f"{n} cells / unit")
-    ax[1].set_xlabel("$r$"); ax[1].set_ylabel(r"radially averaged density"); ax[1].set_title("Sedov-Taylor, t = 0.2")
-    ax[1].legend()
-    plt.tight_layout()
+        ax[1].plot(r, prof, color=c, ls=ls, lw=1.1, label=f"{n} cells per unit")
+    ax[1].set_xlabel("$r$")
+    ax[1].set_title(r"(b) Sedov-Taylor: mean density, $t = 0.2$", loc="left")
+    ax[1].legend(loc="upper right", frameon=False)
+    for a_ in ax:
+        a_.set_xlim(0, 1)
     study.save(fig, STUDY, "implosions.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1

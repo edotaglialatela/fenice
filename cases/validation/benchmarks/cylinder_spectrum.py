@@ -60,9 +60,8 @@ def main():
         sts.append(peak(s, a, 0.05, 0.4)[0])
     print("sliding window St: " + ", ".join(f"{c:g}: {s:.3f}" for c, s in zip(centres, sts)))
 
-    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(15, 4.6))
-    fig.suptitle(f"Cylinder, $Re = 100$ ($400\\times200$): spectra of the loads, $t \\geq {T_START:g}$", fontsize=14,
-                 fontweight="bold")
+    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(study.FULL, 2.2))
+    fig.suptitle(f"Cylinder, $Re = 100$ ($400\\times200$): spectra of the loads, $t \\geq {T_START:g}$")
     for ax, st, a, s0, name in ((a1, st_l, a_l, s1, "$C_l$"), (a2, st_d, a_d, s2, "$C_d$")):
         ax.semilogy(st, a, color="#2980b9", lw=1.5)
         if ax is a1:

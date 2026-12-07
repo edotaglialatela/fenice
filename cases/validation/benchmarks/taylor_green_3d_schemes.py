@@ -85,7 +85,7 @@ def main():
               f"numerical share {100 * share:.0f} %")
     fenice.write_summary("taylor_green_3d_schemes", {"rows": rows, "dns_peak": list(DNS_PEAK)})
 
-    fig, axs = plt.subplots(1, 3, figsize=(16, 4.8))
+    fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.2))
     ls = {32: "--", 64: "-"} if len(grids) == 2 else {n: "-" for n in grids}
     for sc, (label, _, c) in SCHEMES.items():
         for n in grids:
@@ -97,7 +97,7 @@ def main():
     axs[0].set_xlabel("$t$")
     axs[0].set_ylabel(r"$\varepsilon = -dE_k/dt$")
     axs[0].set_title("Dissipation rate")
-    axs[0].legend(fontsize=7, ncol=2, loc="upper right")
+    axs[0].legend(ncol=2, loc="upper right")
     axs[0].grid(True, ls="--", alpha=0.5)
 
     ymin = np.inf
@@ -114,7 +114,7 @@ def main():
     axs[1].set_xlabel("shell $k$")
     axs[1].set_ylabel("$E(k)$")
     axs[1].set_title(f"Spectrum at the dissipation peak, {nbig}$^3$")
-    axs[1].legend(fontsize=8)
+    axs[1].legend()
 
     series = fenice.read_pvd(runs["weno5", nbig]["case"])
     cmap = plt.cm.viridis
@@ -131,9 +131,8 @@ def main():
     axs[2].set_xlabel("shell $k$")
     axs[2].set_ylabel("$E(k)$")
     axs[2].set_title(f"Decay of the spectrum, WENO5-Z, {nbig}$^3$")
-    axs[2].legend(fontsize=8)
-    fig.suptitle(r"3-D Taylor-Green vortex ($Re = 1600$): the three reconstructions", fontsize=14, fontweight="bold")
-    plt.tight_layout()
+    axs[2].legend()
+    fig.suptitle(r"3-D Taylor-Green vortex ($Re = 1600$): the three reconstructions")
     study.save(fig, STUDY, "taylor_green_3d_schemes.png", args.docs, dpi=200)
 
     # box images of the WENO5 run
@@ -141,8 +140,8 @@ def main():
     for ts, path in fenice.read_pvd(runs["weno5", nbig]["case"]):
         pick_snapshot(shots, ts, vorticity(read_vtr(path)[1]))
     vmax = max(np.percentile(f, 99.5) for _, f in shots.values())
-    fig = plt.figure(figsize=(16, 7.6))
-    fig.suptitle(rf"3-D Taylor-Green vortex, WENO5-Z, {nbig}$^3$: vorticity magnitude $|\omega|$", fontsize=15, fontweight="bold")
+    fig = plt.figure(figsize=(study.FULL, 2.99))
+    fig.suptitle(rf"3-D Taylor-Green vortex, WENO5-Z, {nbig}$^3$: vorticity magnitude $|\omega|$")
     for c, target in enumerate(SNAP_TIMES):
         ts, f = shots[target]
         cube_faces(fig.add_subplot(2, 4, c + 1, projection="3d"), f, vmax, f"$t = {ts:.1f}$")
@@ -150,7 +149,7 @@ def main():
         ax.imshow(f[:, :, 0], origin="lower", extent=(0, L, 0, L), cmap="magma", vmin=0, vmax=vmax, interpolation="bilinear")
         ax.set_xlabel("$y$")
         ax.set_ylabel("$z$")
-        ax.set_title(f"plane $x = 0$, $t = {ts:.1f}$", fontsize=11)
+        ax.set_title(f"plane $x = 0$, $t = {ts:.1f}$")
     sm = plt.cm.ScalarMappable(cmap="magma", norm=plt.Normalize(0, vmax))
     fig.subplots_adjust(left=0.04, right=0.88, top=0.9, bottom=0.07, hspace=0.12, wspace=0.18)
     fig.colorbar(sm, cax=fig.add_axes([0.9, 0.2, 0.012, 0.6]), label=r"$|\omega|$")

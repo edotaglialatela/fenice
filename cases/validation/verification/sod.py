@@ -26,23 +26,23 @@ def profile(run_dir, nx=200, ny=20):
     return (np.arange(nx) + 0.5) / nx, row(rho), row(u), row(p), float(d["t"])
 
 
-def four_panels(plt, title, runs, t):
+def four_panels(plt, runs, t):
     """rho, u, p, T = p / rho against the exact solution; runs: [(label, style, (x, rho, u, p))]."""
     xe = np.linspace(0, 1, 2000)
     re, ue, pe = riemann(xe, t)
-    fig, axs = plt.subplots(2, 2, figsize=(12, 8.5))
-    fig.suptitle(title, fontsize=14, fontweight="bold")
-    for ax, name, ex, k in ((axs[0, 0], r"Density $\rho$", re, 1), (axs[0, 1], "Velocity $u$", ue, 2),
-                            (axs[1, 0], "Pressure $p$", pe, 3), (axs[1, 1], r"Temperature $T = p/\rho$", pe / re, 4)):
-        ax.plot(xe, ex, "k-", lw=1.4, label="Exact (Toro)", zorder=5)
+    fig, axs = plt.subplots(2, 2, figsize=(study.FULL, 4.3), sharex=True)
+    for ax, name, ex, k in ((axs[0, 0], rf"(a) density $\rho$, $t = {t:g}$", re, 1), (axs[0, 1], "(b) velocity $u$", ue, 2),
+                            (axs[1, 0], "(c) pressure $p$", pe, 3), (axs[1, 1], r"(d) temperature $T = p/\rho$", pe / re, 4)):
+        ax.plot(xe, ex, color="#191919", lw=1.0, label="exact", zorder=5)
         for label, style, prof in runs:
             y = prof[3] / prof[1] if k == 4 else prof[k]
             ax.plot(prof[0], y, label=label, **style)
-        ax.set_title(name)
+        ax.set_title(name, loc="left")
         ax.set_xlim(0, 1)
+    for ax in axs[1]:
         ax.set_xlabel("$x$")
-    axs[0, 0].legend(loc="lower left")
-    plt.tight_layout()
+    fig.legend(*axs[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=len(runs) + 1 if len(runs) < 3 else 3, frameon=False,
+               columnspacing=1.2)
     return fig
 
 
@@ -63,18 +63,15 @@ def main():
     print(f"L1 density error at t = {t:g}: Godunov {l1(first, t):.2e}; " +
           ", ".join(f"MUSCL {k} {l1(v, t):.2e}" for k, v in lims.items()))
 
-    dots = lambda c, m="o": dict(ls="none", marker=m, ms=3.5, mfc="none", mec=c, mew=0.9)
-    fig = four_panels(plt, f"Sod shock tube, 200 cells, 1st-order Godunov ($t = {t:g}$)",
-                      [("Godunov (1st order)", dots("#1f4e9c"), first[:4])], t)
+    dots = lambda c, m="o": dict(ls="none", marker=m, ms=2.8, mfc="none", mec=c, mew=0.6)
+    fig = four_panels(plt, [("first order (Godunov), 200 cells", dots("#257de0"), first[:4])], t)
     study.save(fig, STUDY, "sod_exact.png", args.docs)
-    fig = four_panels(plt, f"Sod shock tube: 1st vs 2nd order ($t = {t:g}$)",
-                      [("Godunov (1st order)", dots("#c0392b"), first[:4]),
-                       ("MUSCL Van Leer + SSP-RK2", dots("#2980b9", "^"), second[:4])], t)
+    fig = four_panels(plt, [("first order (Godunov)", dots("#f47230"), first[:4]),
+                            ("MUSCL, Van Leer, SSP-RK2", dots("#257de0", "^"), second[:4])], t)
     study.save(fig, STUDY, "sod_orders.png", args.docs)
-    colors = {"Minmod": "#e67e22", "Van Leer": "#27ae60", "MC": "#8e44ad", "Koren": "#16a085"}
+    colors = {"Minmod": "#257de0", "Van Leer": "#f47230", "MC": "#2a9d55", "Koren": "#8e44ad"}
     markers = {"Minmod": "o", "Van Leer": "s", "MC": "^", "Koren": "D"}
-    fig = four_panels(plt, f"Sod shock tube: MUSCL limiters ($t = {t:g}$)",
-                      [(f"{k} (L1 {l1(v, t):.1e})", dots(colors[k], markers[k]), v[:4]) for k, v in lims.items()], t)
+    fig = four_panels(plt, [(f"{k} ($L_1$ {l1(v, t):.1e})", dots(colors[k], markers[k]), v[:4]) for k, v in lims.items()], t)
     study.save(fig, STUDY, "sod_limiters.png", args.docs)
 
 
