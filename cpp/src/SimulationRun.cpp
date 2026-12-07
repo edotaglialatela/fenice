@@ -151,28 +151,8 @@ inline std::array<double, 3> residual_norms(const ResSums& s) {
 }
 }   // namespace
 
-std::array<double, 3> Simulation::ibm_loads(const Mesh& m, const ImmersedBoundary& ib, const Field& U,
-                                            const Field& R) const {
-    if (cut_on()) return cut_loads_;   // the cut-cell wall: the wall pressures of the residual of this state, summed over the wall
-    const std::vector<char>& solid = ib.mask();
-    const double vol = m.is3d() ? m.cell_volume() : m.cell_area();
-    double fx = 0.0, fy = 0.0, mz = 0.0;
-    // the moment centre follows the body: from the whole-mesh body (an MPI strip's `ib` is a mask that was never placed)
-    const bool follows = ibm && ibm->moving();
-    const double pivot_x = follows ? p.ibm_cx + ibm->pose().x : p.ibm_cx, pivot_y = follows ? p.ibm_cy + ibm->pose().y : p.ibm_cy;
-    for (int c = 0; c < m.num_cells(); ++c) {
-        if (!solid[c]) continue;
-        double rx = R[c][1], ry = R[c][2];
-        if (body_force) {
-            rx -= U[c][0] * body_force->gx;
-            ry -= U[c][0] * body_force->gy;
-        }   // not a load
-        const double ex = rx * vol, ey = ry * vol;
-        fx += ex;
-        fy += ey;
-        mz += (m.xc(c % m.nx) - pivot_x) * ey - (m.yc((c / m.nx) % m.ny) - pivot_y) * ex;
-    }
-    return {fx, fy, mz};
+std::array<double, 3> Simulation::ibm_loads() const {
+    return cut_loads_;   // the wall's loads of the last residual: its pressure and shear summed over the wall
 }
 
 // ---------------------------------------------------------------------------
@@ -408,46 +388,6 @@ void Simulation::advance_body(double dt, bool mid_step) {
     b.captured = false;
 }
 
-void Simulation::ibm_load_terms(const Mesh& m, const Mesh& g, int i0, int j0, const std::vector<char>& solid, const Field& U, const Field& R,
-                                double pivot_x, double pivot_y, std::vector<LoadTerm>& out, double pivot_z) const {
-    const double vol = g.is3d() ? g.cell_volume() : g.cell_area();
-    for (int c = 0; c < m.num_cells(); ++c) {
-        if (!solid[static_cast<size_t>(c)]) continue;
-        double rx = R[static_cast<size_t>(c)][1], ry = R[static_cast<size_t>(c)][2];
-        if (body_force) {
-            rx -= U[static_cast<size_t>(c)][0] * body_force->gx;
-            ry -= U[static_cast<size_t>(c)][0] * body_force->gy;
-        }   // not a load
-        const double ex = rx * vol, ey = ry * vol;
-        const int i = i0 + c % m.nx, j = j0 + (c / m.nx) % m.ny, k = c / (m.nx * m.ny);
-        double ez = 0.0, mx = 0.0, my = 0.0;
-        if (g.is3d()) {
-            double rz = R[static_cast<size_t>(c)][4];
-            if (body_force) rz -= U[static_cast<size_t>(c)][0] * body_force->gz;
-            ez = rz * vol;
-            const double x = g.xc(i) - pivot_x, y = g.yc(j) - pivot_y, z = g.zc(k) - pivot_z;
-            mx = y * ez - z * ey;
-            my = z * ex - x * ez;
-        }
-        // (the order of the sum: the global index with the layer, so that no two cells tie in 3-D)
-        out.push_back({(static_cast<long long>(k) * g.ny + j) * g.nx + i, ex, ey, (g.xc(i) - pivot_x) * ey - (g.yc(j) - pivot_y) * ex, ez, mx, my});
-    }
-}
-
-std::array<double, 6> Simulation::sum_load_terms(std::vector<LoadTerm>& terms) {
-    std::sort(terms.begin(), terms.end(), [](const LoadTerm& a, const LoadTerm& b) { return a.cell < b.cell; });
-    double fx = 0.0, fy = 0.0, mz = 0.0, fz = 0.0, mx = 0.0, my = 0.0;
-    for (const LoadTerm& t : terms) {
-        fx += t.fx;
-        fy += t.fy;
-        mz += t.mz;
-        fz += t.fz;
-        mx += t.mx;
-        my += t.my;
-    }
-    return {fx, fy, mz, fz, mx, my};
-}
-
 // ---------------------------------------------------------------------------
 // Serial time loop
 // ---------------------------------------------------------------------------
@@ -475,33 +415,26 @@ void Simulation::solve() {
     bool r_valid = false;
     double r_speed = 0.0;
     const bool moving = p.use_ibm && ibm->moving();
-    // the body at time `tt` (constant velocities from its placement at t = 0); the pose is fixed during a step
+    // the body at time `tt` (constant velocities from its placement at t = 0); the pose is fixed during a step: the wall's geometry at the
+    // step's pose, the states remapped conservatively
     const auto place_body = [&](double tt) {
-        if (cut_on()) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
-            if (cut_) cut_move(body_pose(tt), &U);
-            else cut3_move(body_pose(tt), &U);
-            hancock_sides_.clear();   // (the solid cells follow the wall)
-            return;
-        }
-        if (ibm->move_to(mesh, body_pose(tt))) {
-            ibm->fill_fresh(U, fluid);   // the cells the body left take the state of the wall layer before any ghost fill
-            hancock_sides_.clear();      // the solid-side flags of the MUSCL-Hancock predictor follow the mask
-        }
+        if (cut_) cut_move(body_pose(tt), &U);
+        else cut3_move(body_pose(tt), &U);
+        hancock_sides_.clear();   // (the solid cells follow the wall)
     };
-    // A body driven by the flow: the loads of the first stage of each step, R of U^n at the pose and velocity of the step, summed in global cell order
-    // (the order of the serial sum, which any partition reproduces). The same evaluation the step needs anyway: no residual is added.
+    // A body driven by the flow: the wall's loads of the first stage of each step, R of U^n at the pose and velocity of the step. The same
+    // evaluation the step needs anyway: no residual is added.
     const bool dynamic = moving && p.ibm_dynamic();
     bool stage1_done = false;
-    std::vector<LoadTerm> load_terms;
     // MUSCL-Hancock (the cut-cell wall): the loads of its one residual, of the states predicted to the middle of the step (advance_body's midpoint
     // rule); the plain residual a run starts with (its wave speed) is not a step's
     const bool mid_loads = dynamic && body_loads_mid_step();
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = residual(Uin, R);
         if (mid_loads && !(scheme->predictor_half_dt > 0.0)) return s;
-        if (!stage1_done && cut_on()) {   // the cut-cell wall: its own loads (pressure and shear on the true surface, moment about the pivot now)
+        if (!stage1_done) {   // the wall's own loads (pressure and shear on the true surface, moment about the pivot now)
             stage1_done = true;
-            if (cut3_) {   // a sphere: the whole force and moment about its centre
+            if (cut3_) {   // 3-D: the whole force and moment (a sphere about its centre)
                 const std::array<double, 6>& l = cut3_->loads6();
                 body_.fx = l[0];
                 body_.fy = l[1];
@@ -517,19 +450,6 @@ void Simulation::solve() {
             }
             body_.captured = true;
         }
-        if (!stage1_done) {
-            stage1_done = true;
-            load_terms.clear();
-            ibm_load_terms(mesh, mesh, 0, 0, ibm->mask(), Uin, R, p.ibm_cx + body_.x, p.ibm_cy + body_.y, load_terms, p.ibm_cz + body_.z);
-            const std::array<double, 6> F = sum_load_terms(load_terms);
-            body_.fx = F[0];
-            body_.fy = F[1];
-            body_.fz = F[3];
-            body_.mz = F[2];
-            body_.mx = F[4];
-            body_.my = F[5];
-            body_.captured = true;
-        }
         return s;
     };
     const auto offer_residual = [&] {
@@ -543,7 +463,7 @@ void Simulation::solve() {
         std::array<double, 3> loads{};
         r_speed = residual(U, R_loads);
         r_valid = true;
-        if (p.use_ibm) loads = ibm_loads(mesh, *ibm, U, R_loads);
+        if (p.use_ibm) loads = ibm_loads();
         ResSums rs{};
         for (int c = 0; c < mesh.num_cells(); ++c)
             if (!p.use_ibm || !ibm->mask()[c]) add_residual(rs, R_loads[c], 1.0);
@@ -560,14 +480,13 @@ void Simulation::solve() {
         }
         if (step == 0 && post.has_force_due(step, true)) {
             if (!r_valid) residual(U, R_loads);
-            post.write_forces(step, t, ibm_loads(mesh, *ibm, U, R_loads), mesh, true);
+            post.write_forces(step, t, ibm_loads(), mesh, true);
         }
     }
     offer_residual();
     LoopEngine engine;
     engine.advance = [&](int st, double t_stop) {
-        // the first step of a run was placed above; the cut-cell wall moves at the end of each step (below)
-        if (moving && !cut_on() && st > start_step + 1) place_body(t);
+        // the first step of a run was placed above; the wall moves at the end of each step (below)
         stage1_done = false;
         cut_powers_.clear();
         cut_convs_.clear();
@@ -620,7 +539,7 @@ void Simulation::solve() {
             if (post.has_averages()) post.observe_averages(st, t, volume_primitive_means(fluid, mesh, U));
             if (post.has_force_due(st)) {
                 if (!r_valid) residual(U, R_loads);
-                post.write_forces(st, t, ibm_loads(mesh, *ibm, U, R_loads), mesh);
+                post.write_forces(st, t, ibm_loads(), mesh);
             }
         }
         offer_residual();
@@ -656,7 +575,7 @@ void Simulation::solve() {
         if (post.has_averages()) post.observe_averages(step, t, volume_primitive_means(fluid, mesh, U), true);
         if (post.has_force_due(step, true)) {
             residual(U, R_loads);
-            post.write_forces(step, t, ibm_loads(mesh, *ibm, U, R_loads), mesh, true);
+            post.write_forces(step, t, ibm_loads(), mesh, true);
         }
     }
     if (loop.interrupted) std::printf("\n[INTERRUPTED] Stopping the simulation...\n");
@@ -900,48 +819,10 @@ void Simulation::solve_amr() {
             amr_body_->geo = body_pose(t_end);
             eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights());
         };
-    const auto place_body = [&] {
-        if (cut_moving) {
-            if (eng.cut_band_holds(cm)) return;
-            const auto r0 = Clock::now();
-            cell_adaptor->body_changed();   // the band round the pose of the moment
-            if (local_run) {
-                cell_par->remesh(*cell_adaptor, true, false);
-            } else {
-                if (cell_par) cell_par->gather_state();
-                cell_adaptor->remesh(true, false);
-                if (cell_par) cell_par->partition();
-            }
-            if (!eng.cut_band_holds(cm) || !eng.cut_ready())
-                throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
-            ++cut_band_remeshes;
-            S = wave_speed();
-            cell_speed_ = S;
-            remesh_wall += seconds_since(r0);
-            profile_add(Section::Remesh, seconds_since(r0));
-            return;
-        }
-        const ImmersedBoundary::BodyPose pose = body_pose(t);
-        const ImmersedBoundary::BodyPose& g = amr_body_->geo;
-        const double shift = std::max(std::max(std::abs(pose.x - g.x), std::abs(pose.y - g.y)), std::abs(pose.angle - g.angle) * ibm->rotation_reach());
-        const double shift_z = octree ? std::max(shift, std::abs(pose.z - g.z)) : shift;   // (a sphere: translation only)
-        if (dynamic) {   // the wall velocity changes every step, the geometry only when the body has moved a quarter cell
-            amr_body_->geo.u = pose.u;
-            amr_body_->geo.v = pose.v;
-            amr_body_->geo.w = pose.w;
-            eng.set_body_velocity(pose.u, pose.v, pose.w);
-            if (p.ibm_drives_rotation()) {   // the angular velocity of the wall follows too; only the angle (reach times angle) rebuilds
-                amr_body_->geo.omega = pose.omega;
-                amr_body_->geo.omega_x = pose.omega_x;
-                amr_body_->geo.omega_y = pose.omega_y;
-                eng.set_body_angular_velocity(pose.omega, pose.omega_x, pose.omega_y);
-            }
-        }
-        if (shift_z <= 0.25 * h_fine && pose.omega == g.omega && pose.omega_x == g.omega_x && pose.omega_y == g.omega_y) return;   // (the wall velocity of a rotation is that of the built pose: a stop rebuilds it)
+    const auto place_body = [&] {   // the band round the body's pose (the wall moves after every finest substep: finest_moved)
+        if (eng.cut_band_holds(cm)) return;
         const auto r0 = Clock::now();
-        amr_body_->geo = pose;
-        eng.body_changed();
-        cell_adaptor->body_changed();
+        cell_adaptor->body_changed();   // the band round the pose of the moment
         if (local_run) {
             cell_par->remesh(*cell_adaptor, true, false);
         } else {
@@ -949,115 +830,15 @@ void Simulation::solve_amr() {
             cell_adaptor->remesh(true, false);
             if (cell_par) cell_par->partition();
         }
-        eng.fill_fresh_leaves(cm.U);   // the leaves the body left take the state of the wall layer
-        if (cell_par)   // (the other ranks hold them as halo leaves: a residual evaluated before the first stage, the loads of a body driven by the flow, reads them)
-            for (int l = 0; l <= cm.max_level; ++l)
-                if (cell_par->level_present(l)) cell_par->exchange_stage(l);
+        if (!eng.cut_band_holds(cm) || !eng.cut_ready()) throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
+        ++cut_band_remeshes;
         S = wave_speed();
         cell_speed_ = S;
         remesh_wall += seconds_since(r0);
         profile_add(Section::Remesh, seconds_since(r0));
     };
-    // A body driven by the flow: the loads of the state at the start of the step (R of U^n at the pose and velocity of the step; with subcycling there
-    // is no single first stage, so one residual of the whole mesh), the contributions of the solid leaves summed in (level, ci, cj) order, which every
-    // partition reproduces (the ranks exchange the solid leaves only: the band).
-    const auto capture_loads = [&] {
-        ProfileScope ps(Section::AmrLoads);
-        scheme->stage_time = t;
-        eng.stage_time = t;
-        update_boundary_values(t, boundaries);
-        Field Rl;
-        residual_of_state(Rl);
-        if (cut_moving && octree) {   // a sphere: the whole force and moment about its centre, from its cut-cell wall
-            const std::array<double, 6> l = eng.cut_loads6();
-            body_.fx = l[0];
-            body_.fy = l[1];
-            body_.fz = l[2];
-            body_.mx = l[3];
-            body_.my = l[4];
-            body_.mz = l[5];
-            body_.captured = true;
-            return;
-        }
-        if (cut_moving) {   // the cut-cell wall: its own loads (the wall pressures and stresses of this residual, moments about the pivot)
-            const std::array<double, 3> f = eng.cut_loads();
-            body_.fx = f[0];
-            body_.fy = f[1];
-            body_.mz = f[2];
-            body_.captured = true;
-            return;
-        }
-        const std::vector<char>& solid = eng.solid();
-        std::vector<double> mine;   // level, ci, cj, ex, ey per solid leaf
-        for (int l = 0; l <= cm.max_level; ++l)
-            for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) {
-                if (!solid[static_cast<size_t>(c)]) continue;
-                double rx = Rl[static_cast<size_t>(c)][1], ry = Rl[static_cast<size_t>(c)][2];
-                double rz = octree ? Rl[static_cast<size_t>(c)][4] : 0.0;
-                if (body_force) {
-                    rx -= cm.U[static_cast<size_t>(c)][0] * body_force->gx;
-                    ry -= cm.U[static_cast<size_t>(c)][0] * body_force->gy;
-                    if (octree) rz -= cm.U[static_cast<size_t>(c)][0] * body_force->gz;
-                }   // not a load
-                const double a = cm.volume(c);
-                const double px = cm.xc(c) - (p.ibm_cx + body_.x), py = cm.yc(c) - (p.ibm_cy + body_.y);
-                const double mzc = px * (ry * a) - py * (rx * a);
-                double mxc = 0.0, myc = 0.0;
-                if (octree) {   // the moments about x and y of a sphere
-                    const double pz = cm.zc(c) - (p.ibm_cz + body_.z);
-                    mxc = py * (rz * a) - pz * (ry * a);
-                    myc = pz * (rx * a) - px * (rz * a);
-                }
-                mine.insert(mine.end(), {static_cast<double>(l), static_cast<double>(cm.ci[static_cast<size_t>(c)]),
-                                         static_cast<double>(cm.cj[static_cast<size_t>(c)]), static_cast<double>(cm.ck[static_cast<size_t>(c)]),
-                                         rx * a, ry * a, rz * a, mzc, mxc, myc});
-            }
-        std::vector<double> all;
-        if (cell_par) {
-            const int R = cell_comm.size;
-            std::vector<double> sizes(static_cast<size_t>(R)), one(1, static_cast<double>(mine.size()));
-            std::vector<int> counts(static_cast<size_t>(R), 1), displs(static_cast<size_t>(R));
-            for (int r = 0; r < R; ++r) displs[static_cast<size_t>(r)] = r;
-            cell_comm.allgatherv(one.data(), 1, sizes.data(), counts.data(), displs.data());
-            int total = 0;
-            for (int r = 0; r < R; ++r) {
-                counts[static_cast<size_t>(r)] = static_cast<int>(sizes[static_cast<size_t>(r)]);
-                displs[static_cast<size_t>(r)] = total;
-                total += counts[static_cast<size_t>(r)];
-            }
-            all.resize(static_cast<size_t>(total));
-            cell_comm.allgatherv(mine.data(), static_cast<int>(mine.size()), all.data(), counts.data(), displs.data());
-        } else {
-            all.swap(mine);
-        }
-        const size_t n = all.size() / 10;
-        std::vector<size_t> order(n);
-        for (size_t k = 0; k < n; ++k) order[k] = k;
-        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {   // (level, ci, cj, ck): the order of the sum, the same for any partition
-            const double* x = &all[10 * a];
-            const double* y = &all[10 * b];
-            return x[0] != y[0] ? x[0] < y[0] : (x[1] != y[1] ? x[1] < y[1] : (x[2] != y[2] ? x[2] < y[2] : x[3] < y[3]));
-        });
-        double fx = 0.0, fy = 0.0, fz = 0.0, mz = 0.0, mx = 0.0, my = 0.0;
-        for (const size_t k : order) {
-            fx += all[10 * k + 4];
-            fy += all[10 * k + 5];
-            fz += all[10 * k + 6];
-            mz += all[10 * k + 7];
-            mx += all[10 * k + 8];
-            my += all[10 * k + 9];
-        }
-        body_.fx = fx;
-        body_.fy = fy;
-        body_.fz = fz;
-        body_.mz = mz;
-        body_.mx = mx;
-        body_.my = my;
-        body_.captured = true;
-    };
     engine.advance = [&](int st, double t_stop) {
         if (moving) place_body();
-        if (dynamic && !cut_moving) capture_loads();
         // the time-step length of the base mesh: min(dx, dy) in 2-D, 2 / sum 1/h in 3-D (Simulation::dt_length)
         const double h0 = octree ? step_length_3d(cm.dx(0), cm.dy(0), cm.dz(0)) : step_length_2d(cm.dx(0), cm.dy(0));
         double dt = std::min(scheme->cfl * h0 / std::max(S, 1e-10), p.t_end - t);
@@ -1086,10 +867,6 @@ void Simulation::solve_amr() {
                                          "not all at the finest level after a remesh");
             eng.solid_reset(cm, cm.U);
             if (cell_par) cell_par->exchange_solid();
-        }
-        if (dynamic && !cut_moving) {
-            if (!body_.captured) throw std::logic_error("the loads of the body were not taken at the start of the step");
-            advance_body(dt);
         }
         t += dt;
         return StepResult{dt, S};
@@ -1535,7 +1312,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         if (post->has_averages()) post->observe_averages(st, t, volume_primitive_means(fluid, mesh, global), force, emit);
         if (emit && post->has_force_due(st, force)) {
             residual(global, R_post);
-            post->write_forces(st, t, ibm_loads(mesh, *ibm, global, R_post), mesh, force);
+            post->write_forces(st, t, ibm_loads(), mesh, force);
         }
     };
 
@@ -1622,9 +1399,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         r_speed = res(U_local, R_loads);   // residual of the current state: the IBM loads and the norms, summed over the strips
         r_valid = true;
         if (p.use_ibm) {
-            const std::array<double, 3> mine = ibm_loads(lm, *local_ibm, U_local, R_loads);
-            if (cut_on()) loads = mine;   // the cut-cell wall: every rank summed the whole wall, in the serial order
-            else MPI_Allreduce(mine.data(), loads.data(), 3, MPI_DOUBLE, MPI_SUM, comm);
+            loads = ibm_loads();   // every rank summed the whole wall, in the serial order
         }
         ResSums mine_rs{}, rs{};
         for (int c = 0; c < lm.num_cells(); ++c)
@@ -1655,31 +1430,16 @@ void Simulation::run_mpi(MPI_Comm comm) {
             }
         };
     }
-    // Every rank places the body at the same time with the same bits (the pose is a function of t; the replicated ghost table is rebuilt
-    // everywhere together). What depends on the table is made again: the strip's solid cells, the ghost fetch plan (collective), the list of forced
-    // cells, the Hancock sides; the cells the body left take the wall-layer state from fluid cells fetched from the other strips.
+    // Every rank moves the whole wall at the same time with the same bits (the pose is a function of t), the states remapped conservatively;
+    // what depends on the wall is made again: the strip's solid cells, the ghost fetch plan (collective), the list of forced cells, the Hancock sides
     const auto place_body = [&](double tt) {
-        if (cut_on()) {   // the cut-cell wall: its geometry at every step's pose, the states remapped conservatively
-            if (cut_) cut_move(body_pose(tt), &cut_view, &cut_io);
-            else cut3_move(body_pose(tt), &cut_view, &cut_io);
-            build_local_ibm();
-            plan_ghost_fetch();
-            list_forced();
-            build_strip_sides();
-            plan_cut_fetch();
-            return;
-        }
-        if (!ibm->move_to(mesh, body_pose(tt))) return;
-        MPIDecomposition::CellFetch plan = decomp.plan_fetch(ibm->fresh_inputs(local_of));
-        std::vector<State> remote;
-        decomp.fetch(plan, U_local, remote);
-        std::unordered_map<int, int> pos;
-        for (size_t k = 0; k < plan.want.size(); ++k) pos[plan.want[k]] = static_cast<int>(k);
-        ibm->fill_fresh_part(local_of, cells_of(U_local, remote, pos), U_local, fluid);
+        if (cut_) cut_move(body_pose(tt), &cut_view, &cut_io);
+        else cut3_move(body_pose(tt), &cut_view, &cut_io);
         build_local_ibm();
         plan_ghost_fetch();
         list_forced();
         build_strip_sides();
+        plan_cut_fetch();
     };
     const auto offer_residual = [&] {
         if (r_valid && !moving) scheme->offer_first_residual(R_loads, r_speed);   // a moving body: the table changes before the next step
@@ -1688,18 +1448,17 @@ void Simulation::run_mpi(MPI_Comm comm) {
     if (moving) place_body(t);
     if (monitoring && step == 0) row(step);
     offer_residual();
-    // A body driven by the flow: the loads of the first stage of each step (R of U^n at the pose of the step), the terms of every strip's solid cells
-    // gathered on every rank and summed in global cell order: the bits of the serial sum, the same on every rank, so every rank advances the same body.
+    // A body driven by the flow: the wall's loads of the first stage of each step (R of U^n at the pose of the step), the same on every rank
+    // (each sums the whole wall in the serial order), so every rank advances the same body.
     const bool dynamic = moving && p.ibm_dynamic();
     bool stage1_done = false;
-    std::vector<LoadTerm> load_terms;
     const bool mid_loads = dynamic && body_loads_mid_step();   // MUSCL-Hancock: as in the serial loop
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = res(Uin, R);
         if (mid_loads && !(scheme->predictor_half_dt > 0.0)) return s;
-        if (!stage1_done && cut_on()) {   // the cut-cell wall: its own loads, the same on every rank (each holds the whole wall)
+        if (!stage1_done) {
             stage1_done = true;
-            if (cut3_) {   // a sphere: the whole force and moment about its centre
+            if (cut3_) {   // 3-D: the whole force and moment (a sphere about its centre)
                 const std::array<double, 6>& l = cut3_->loads6();
                 body_.fx = l[0];
                 body_.fy = l[1];
@@ -1715,41 +1474,11 @@ void Simulation::run_mpi(MPI_Comm comm) {
             }
             body_.captured = true;
         }
-        if (!stage1_done) {
-            stage1_done = true;
-            load_terms.clear();
-            ibm_load_terms(lm, mesh, dir == 'x' ? decomp.i_start : 0, dir == 'y' ? decomp.j_start : 0, local_ibm->mask(), Uin, R,
-                           p.ibm_cx + body_.x, p.ibm_cy + body_.y, load_terms, p.ibm_cz + body_.z);
-            std::vector<double> mine;
-            for (const LoadTerm& lt : load_terms) mine.insert(mine.end(), {static_cast<double>(lt.cell), lt.fx, lt.fy, lt.mz, lt.fz, lt.mx, lt.my});
-            std::vector<int> counts(static_cast<size_t>(decomp.n_ranks)), displs(static_cast<size_t>(decomp.n_ranks), 0);
-            int n_mine = static_cast<int>(mine.size());
-            MPI_Allgather(&n_mine, 1, MPI_INT, counts.data(), 1, MPI_INT, comm);
-            int total = 0;
-            for (int r = 0; r < decomp.n_ranks; ++r) {
-                displs[static_cast<size_t>(r)] = total;
-                total += counts[static_cast<size_t>(r)];
-            }
-            std::vector<double> all(static_cast<size_t>(total));
-            MPI_Allgatherv(mine.data(), n_mine, MPI_DOUBLE, all.data(), counts.data(), displs.data(), MPI_DOUBLE, comm);
-            load_terms.clear();
-            for (size_t q = 0; q < all.size(); q += 7)
-                load_terms.push_back({static_cast<long long>(all[q]), all[q + 1], all[q + 2], all[q + 3], all[q + 4], all[q + 5], all[q + 6]});
-            const std::array<double, 6> F = sum_load_terms(load_terms);
-            body_.fx = F[0];
-            body_.fy = F[1];
-            body_.fz = F[3];
-            body_.mz = F[2];
-            body_.mx = F[4];
-            body_.my = F[5];
-            body_.captured = true;
-        }
         return s;
     };
     LoopEngine engine;
     engine.advance = [&](int st, double t_stop) {
-        // the first step of a run was placed above; the cut-cell wall moves at the end of each step (below)
-        if (moving && !cut_on() && st > start_step + 1) place_body(t);
+        // the first step of a run was placed above; the wall moves at the end of each step (below)
         stage1_done = false;
         cut_powers_.clear();
         cut_convs_.clear();

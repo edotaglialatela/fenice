@@ -78,7 +78,7 @@ jobs:
       - name: AMR on 1-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
         run: python cases/validation/amr/amr_mpi.py --check --ranks 4
       - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
-        run: python cases/validation/features/ibm_ghost.py --check --ranks 4
+        run: python cases/validation/features/ibm_wall.py --check --ranks 4
       - name: positivity_fallback on 2-4 MPI ranks bitwise equal to serial
         run: python cases/validation/features/positivity_mpi.py --check
       - name: Post-processing outputs on 2-7 MPI ranks bitwise equal to serial
@@ -134,7 +134,7 @@ jobs:
       - name: AMR on 1-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
         run: python cases/validation/amr/amr_mpi.py --check --ranks 4
       - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
-        run: python cases/validation/features/ibm_ghost.py --check --ranks 4
+        run: python cases/validation/features/ibm_wall.py --check --ranks 4
       - name: Post-processing outputs on 2-7 MPI ranks bitwise equal to serial
         run: python cases/validation/features/postprocess.py --check
       - name: Environment switches (table, code and documentation agree)

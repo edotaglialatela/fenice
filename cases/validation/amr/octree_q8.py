@@ -1,6 +1,6 @@
 """Phase Q8a of the 3-D octree AMR: what the 3-D octree costs and what it gives against the uniform 3-D solver (no engine change).
 
-    python cases/validation/amr/octree_q8.py calibrate    # level-0 octree against the uniform solver (the monitor's Cd), ghost wall active
+    python cases/validation/amr/octree_q8.py calibrate    # level-0 octree against the uniform solver (the monitor's Cd), the wall active
     python cases/validation/amr/octree_q8.py run          # accuracy runs to t = 30, cached: sphere Re 20 and 100, uniform and octree
     python cases/validation/amr/octree_q8.py timing       # steady-state cost: threads, MPI ranks, remesh share, memory (resumes the runs)
     python cases/validation/amr/octree_q8.py report       # tables, bands, summary.json and a figure
@@ -96,7 +96,7 @@ def run_one(c, force=False):
     total = time.time() - t0
     marker = "Ghost-cell wall active" if octree else "Ghost-cell wall ("   # (the uniform solver prints the wall, the octree whether it is active)
     if marker not in r.stdout:
-        raise RuntimeError(f"{c['tag']}: the ghost-cell wall is not active")
+        raise RuntimeError(f"{c['tag']}: the immersed wall is not active")
     got = fenice.parse_summary(r.stdout, require=("amr",) if octree else ())
     cd, settling = final_cd(d)
     out = dict(c, cd=cd, settling=settling, wall=got["wall"], steps=got["steps"], total=total, t=float(np.load(d / "final.npz")["t"]))

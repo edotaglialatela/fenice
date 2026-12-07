@@ -1,4 +1,4 @@
-// The cut-cell wall on a 3-D uniform mesh (ibm_wall = "cut"): the host side of CutWall3 (CutWall3.cpp holds the wall's operations). The wall
+// The cut-cell wall on a 3-D uniform mesh: the host side of CutWall3 (CutWall3.cpp holds the wall's operations). The wall
 // runs on the whole mesh as its window; this file loads the zone's states (serial: copied; MPI: this strip's and the others' fetched) and writes
 // only the cells and faces of this strip, so any rank count gives the serial bits. Under MPI the wall works on the strip's share
 // (CutWall3::set_share, set with the fetch plans in SimulationRun.cpp): the fits of the band cells the strip reads, the balances of its cut
@@ -93,7 +93,7 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
         ibm->set_angular_velocity(pose.omega, pose.omega_x, pose.omega_y);
         return;
     }
-    if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a cell in a step (lower the CFL number)");
+    if (travel > 0.5) throw std::runtime_error("the cut-cell wall: the moving body travelled more than half a cell in a step (lower the CFL number)");
     const double ub[3] = {ibm->pose().u, ibm->pose().v, ibm->pose().w};   // the translation during the step that ends here
     const CutGeometry3& a = from->geometry();
     const std::array<double, 3> back = {old.x - pose.x, old.y - pose.y, old.z - pose.z};   // (before `old`, the built pose, moves on)

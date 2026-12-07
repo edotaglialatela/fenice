@@ -62,7 +62,7 @@ run is bit-identical for any number of OpenMP threads and of MPI ranks.
 
 The immersed body is classified **per leaf** (there is no uniform mask over the finest level, which would be as large as the uniform
 mesh): a leaf is solid if its centre is inside the body, and the body band is kept at the finest level wherever a finest cell lies within
-the margin of the surface (`near_body_surface`). The ghost-cell wall works on leaves in 2-D and 3-D,
+the margin of the surface (`near_body_surface`). The wall works on the finest-level leaves in 2-D and 3-D,
 also on the shares of an MPI run (bitwise equal to serial).
 
 A body with a prescribed motion (ibm_vx, ibm_vy, ibm_omega, 2-D) is built again each time it has moved a quarter of a finest cell: the engine's leaf classification and finest-level ghost table follow the new pose, the body band is made again, and a remesh builds the engine (on several ranks the shares) whether or not a leaf changes, so the refined band moves with the body. Between the scheduled remeshes the update looks only at the body: its leaves are classified by the centre test of the geometry and its ghost table is built from the solid cells of its bounding box (no array over a level), the band is a box around those cells, and no indicator is evaluated (leaves are refined near the body, none is joined). The pose is fixed during a step, the ghost leaves carry the wall velocity and the deep solid leaves ride with the body; the leaves the body leaves take the state of the wall layer from an image point in settled fluid (as on the uniform mesh). A body may not travel more than one finest cell in a step. A checkpoint keeps the pose the geometry was last built at, and a resumed run builds the body there again (the same bits as the uninterrupted run, on any rank count). Serial and MPI runs agree bit for bit.
@@ -203,7 +203,7 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
   body, or lies in the band of the ghost cells' interpolation stencils around it (about 6
   finest cells), is kept at the finest level from $t = 0$ and never joined, so the sharp wall works on the finest level.
   The test is on the finest-level cells, so a thin trailing edge cannot slip between cell centres. With the
-  [cut-cell wall](../ibm/cut-wall.html) the band is at least six finest cells round the solid and the cut cells in 2-D, seven finest cells
+  [immersed wall](../ibm/wall.html#on-the-adaptive-mesh) the band is at least six finest cells round the solid and the cut cells in 2-D, seven finest cells
   round the surface in 3-D, and the wall works on the finest level alone; for a moving body four cells more, remeshed round the body when
   it is about to leave them.
 * **Remeshing** happens every `amr_refine_every` coarse steps. A remesh that changes no leaf costs only the

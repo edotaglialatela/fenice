@@ -21,7 +21,7 @@ shedding counter-rotating vortices alternately from the top and bottom of the bo
 | case | flow | domain | mesh | what it checks |
 |---|---|---|---|---|
 | [`IBM Flow over Cylinder`](#re-100-in-a-42-box) | Re = 100, Ma 0.085 | $4\times2$, $r = 0.1$, blockage 10 % | uniform, 400×200 | shedding, loads, spectra, hot start across meshes |
-| [`IBM Cylinder Low Blockage AMR`](#re-100-in-a-large-box-amr) | Re = 100, Ma 0.085 | $16\times12$, blockage 1.7 % | AMR, 20 or 40 cells per diameter | Strouhal number free of confinement, ghost-cell wall |
+| [`IBM Cylinder Low Blockage AMR`](#re-100-in-a-large-box-amr) | Re = 100, Ma 0.085 | $16\times12$, blockage 1.7 % | AMR, 20 or 40 cells per diameter | Strouhal number free of confinement |
 
 Both runs are at Re = 100 and Mach 0.085: a channel that blocks 10 % of the flow, and a box so large (blockage 1.7 %) that the Strouhal number
 is that of the unbounded cylinder, which is covered with adaptive meshing.
@@ -136,16 +136,17 @@ circle just outside the cylinder (no viscous stresses).</figcaption>
 
 <figure>
 <img src="{{root}}img/cylinder_sensitivity.png" style="width:100%">
-<figcaption>Sobol indices of the steady drag coefficient of the Re = 40 cylinder (ghost-cell wall, channel 4 × 2, $t = 20$) for
+<figcaption>Sobol indices of the steady drag coefficient of the Re = 40 cylinder (channel 4 × 2, $t = 20$) for
 the inlet speed (viscosity fixed, so Re = 30 to 50), the resolution (6 to 12 cells per diameter) and the limiter, with 95 %
 bootstrap intervals; 160 runs. Right: $C_d$ of the A sample against Re, coloured by resolution; the dotted line is the
-converged value 1.8836 of the loads study.</figcaption>
+converged value 1.908 of the loads study.</figcaption>
 </figure>
 
-`cases/validation/features/cylinder_sensitivity.py --full` (about 40 minutes on 8 workers) gives total indices of $0.46$ for the
-inlet speed (interval 0.26 to 0.74), $0.42$ for the resolution (0.26 to 0.66) and $0.05$ for the limiter (0.02 to 0.09). $C_d$ ranges from 1.73 to 2.15
-and falls with the Reynolds number (rank correlation $-0.64$). At these meshes the discretisation error of $C_d$ is therefore as large
-a part of the variance as the whole 30-50 range of Re; the limiter hardly matters. A run at Re = 40 on 12 cells per diameter gives 1.918, 1.8 % above the converged 1.8836.
+`cases/validation/features/cylinder_sensitivity.py --full` (about 20 minutes on 8 workers) gives total indices of $0.80$ for the
+inlet speed (interval 0.48 to 1.25), $0.17$ for the resolution (0.12 to 0.24) and $0.002$ for the limiter (0.001 to 0.004). $C_d$ ranges from 1.81 to 2.19
+and falls with the Reynolds number (rank correlation $-0.88$). The 30-50 range of Re dominates the variance; the discretisation error of $C_d$ at
+these meshes is a smaller part, below the study's band (a total index of at least 0.25, set when the resolution was found to matter as much as Re),
+and the limiter hardly matters. A run at Re = 40 on 12 cells per diameter gives 1.966, 3.0 % above the converged 1.908.
 The default mode (8 base points, 41 runs) is a smoke test: its intervals are wider than the indices.
 
 ### Analysis in the workbench
@@ -167,7 +168,7 @@ $80\times60$ diameters, with a blockage $D/L_y$ of 1.7 %. Covering that box with
 $3200\times2400 = 7.7$ million cells, so the case uses the [cell-based AMR]({{root}}modules/AMR.html):
 
 * a $200\times150$ base mesh and three refinement levels (20 cells per diameter at the body; `amr_max_level = 4` gives 40),
-* the body kept at the finest level with the **ghost-cell wall**, which needs about
+* the body kept at the finest level with the [immersed wall]({{root}}ibm/wall.html), which needs about
   20 cells per diameter at $\mathrm{Re} = 40$,
 * the wake followed by the speed indicator (`amr_indicator = "velocity"`: the density hardly varies at this Mach number),
 * a velocity inlet, a **transmissive** right side and slip walls above and below.
@@ -193,7 +194,7 @@ size, $h_\ell = 0.08/2^\ell$:
 | 3 | 0.01 | 20 | the body of the 3-level run (`amr_max_level = 3`); a transition level in the 4-level run |
 | 4 | 0.005 | 40 | the body of the 4-level run (8 412 leaves, around the body and the first part of the wake) |
 
-* The cells touching the body, and a band of 6 finest-level cells around it (what the ghost-cell wall reads), are on the
+* The cells touching the body, and a band of 6 finest-level cells around it (what the wall reads), are on the
   finest level from $t = 0$ and are never joined.
 * Elsewhere a leaf is refined when the relative variation of the **speed** across its faces reaches
   `amr_refine_threshold` (0.15); the indicator is smoothed `amr_diffusion = 2` times, which widens the band, and four siblings are joined

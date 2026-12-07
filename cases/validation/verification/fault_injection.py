@@ -3,7 +3,7 @@
 Known defects are put into the solver's source one at a time, the solver is rebuilt, and every check of the repository is
 run on it. Two kinds of check are compared: the ones that compare against a TOLERANCE (the reference states at 1e-8, the
 manufactured-solution convergence bands) and the ones that compare BITS between code paths (the bitwise unit tests,
-serial against 1-7 MPI ranks and restarts on the adaptive mesh, the ghost-cell wall on 1-7 ranks).
+serial against 1-7 MPI ranks and restarts on the adaptive mesh, the immersed wall on 1-7 ranks).
 
     python cases/validation/verification/fault_injection.py            # all faults (about 100 s each), results/validation/fault_injection/
     python cases/validation/verification/fault_injection.py --only F03 F05
@@ -40,7 +40,7 @@ DETECTORS = [
     ("mms", "MMS convergence bands", "tolerance", [PY, "cases/validation/verification/mms.py"], ["mms"]),
     ("unit", "unit tests", "bitwise", [str(BUILD / ("fenice_tests" + EXT))], []),
     ("amr", "AMR 1-7 ranks + restart", "bitwise", [PY, "cases/validation/amr/amr_mpi.py", "--check"], ["amr_mpi"]),
-    ("ibm", "ghost-cell wall 1-7 ranks", "bitwise", [PY, "cases/validation/features/ibm_ghost.py", "--check"], ["ibm_ghost"]),
+    ("ibm", "immersed wall 1-7 ranks", "bitwise", [PY, "cases/validation/features/ibm_wall.py", "--check"], ["ibm_wall"]),
 ]
 KEYS = [d[0] for d in DETECTORS]
 

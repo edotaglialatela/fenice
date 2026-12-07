@@ -88,14 +88,6 @@ void CellFluxEngine::size_work_arrays(const CellMesh& m) {
     }
 }
 
-void CellFluxEngine::body_changed() {
-    body_dirty_ = true;
-    level_mask_.clear();
-    ghost_ib_.reset();
-    if (ibm_geo_) ibm_geo_prev_ = ibm_geo_;   // (a second change before a build keeps the pose of the last build)
-    ibm_geo_.reset();
-}
-
 void CellFluxEngine::set_body_angular_velocity(double omega, double omega_x, double omega_y) {
     if (ghost_ib_) ghost_ib_->set_angular_velocity(omega, omega_x, omega_y);
 }
@@ -267,7 +259,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         const bool cut3 = cut_wall3_ != nullptr;
 #pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
         for (int c = 0; c < nleaf_; ++c)   // (the cut-cell wall: a finest leaf in its window is solid when it has no fluid)
-            solid_[c] = inc && !body_dirty_ && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
+            solid_[c] = inc && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
                         : cut3 ? static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))))
                                : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), m.zc(c)));
         forced_.resize(static_cast<size_t>(nleaf_));
@@ -278,16 +270,6 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         cut_setup(m);
         cut_classify(m);
         ghost_ib_.reset();
-        forced_.resize(static_cast<size_t>(nleaf_));
-    } else if (has_body() && phys_.ibm_velocity) {
-        // a moving body: the centre test of its geometry (a two-by-two mesh is enough for that) at the leaf centres, which is the uniform mask of
-        // the leaf's level (the same cell centres), with no array over the levels
-        solid_.assign(static_cast<size_t>(nleaf_), 0);
-        const ImmersedBoundary& ib = moving_geometry(m);
-#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
-        for (int c = 0; c < nleaf_; ++c)
-            solid_[c] = inc && !body_dirty_ && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
-                                                                   : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), 0.0));
         forced_.resize(static_cast<size_t>(nleaf_));
     } else if (has_body()) {
         cut_setup(m);   // the cut-cell wall: its geometry (once)
@@ -308,12 +290,11 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
             const int cb = m.level_begin[l], ce = m.level_begin[l + 1];
 #pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
             for (int c = cb; c < ce; ++c)
-                solid_[c] = inc && !body_dirty_ && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
+                solid_[c] = inc && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
                                                                        : mk[static_cast<size_t>(m.cj[c]) * m.nx_at(l) + m.ci[c]];
         }
         forced_.resize(static_cast<size_t>(nleaf_));
     }
-    body_dirty_ = false;
     far_cells(m);   // WENO5-Z: after the stencils, the neighbour codes and the solid mask, before the lists (need_ reads it)
     if (whole) {   // a partial mesh: the lists come with the partition
         for (auto* v : {&lface_, &lheld_, &need_, &vcells_}) v->clear();
@@ -1125,14 +1106,6 @@ std::vector<int> CellFluxEngine::ghost_referenced_cells(const CellMesh& m) {
         if (cut_moving()) {   // a moving cut-cell wall: the table of its cells with no fluid
             cut_setup(m);
             cut_ghost_table(m);
-        } else if (phys_.ibm_velocity) {   // a moving body: the table built from the solid cells of the bounding box (the same table, no array over the level)
-            auto ib = std::make_shared<ImmersedBoundary>(moving_geometry(m));
-            ib->enable_ghost_cells_sparse(fine, phys_.ibm_slip, phys_.ibm_curvature, ib->solid_cells_near(fine));
-            if (ibm_geo_prev_) {
-                ib->make_fresh_sparse(*ibm_geo_prev_, fine);
-                ibm_geo_prev_.reset();
-            }
-            ghost_ib_ = ib;
         } else {
             ghost_ib_ = std::make_shared<ImmersedBoundary>(phys_.ibm_factory(fine));
             if (cut_wall()) {   // the cut-cell wall: the ghost cells are the cells with no fluid, filled with the curved-wall rule
@@ -1141,7 +1114,7 @@ std::vector<int> CellFluxEngine::ghost_referenced_cells(const CellMesh& m) {
                 cut_mask(mk, m.nx_at(M));
                 ghost_ib_->set_mask(mk);
             }
-            ghost_ib_->enable_ghost_cells(fine, phys_.ibm_slip, phys_.ibm_curvature || cut_wall());
+            ghost_ib_->enable_ghost_cells(fine, phys_.ibm_slip, cut_wall());
         }
     }
     const auto& cells = ghost_ib_->referenced_cells();
@@ -1157,7 +1130,6 @@ void CellFluxEngine::map_ghost_cells(const CellMesh& m, const CellMesh* whole) {
     ghost_ready_ = false;
     fine_leaf_.clear();
     ghost_reads_leaf_.clear();
-    fresh_reads_leaf_.clear();
     ghost_incomplete_.clear();
     ghost_leaf_mask_.assign(static_cast<size_t>(nleaf_), 0);
     if (!has_body()) return;
@@ -1190,14 +1162,6 @@ void CellFluxEngine::map_ghost_cells(const CellMesh& m, const CellMesh* whole) {
         } else if (a != fine_leaf_.end()) {
             ghost_incomplete_.resize(static_cast<size_t>(nleaf_), 0);
             ghost_incomplete_[static_cast<size_t>(a->second)] = 1;
-        }
-    }
-    for (const auto& pr : ghost_ib_->fresh_reads()) {   // the fresh fill's leaves, where the share holds them at the finest level
-        const int leaf = m.find(M, pr.second % NX, pr.second / NX);
-        if (leaf >= 0) {
-            fine_leaf_[pr.second] = leaf;
-            const int fresh = m.find(M, pr.first % NX, pr.first / NX);
-            if (fresh >= 0) fresh_reads_leaf_.push_back({fresh, leaf});
         }
     }
     ghost_ready_ = true;
@@ -1260,8 +1224,7 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
     std::sort(cand.begin(), cand.end());
     const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);
     auto ib = std::make_shared<ImmersedBoundary>(geo);
-    ib->enable_ghost_cells_sparse(fine, phys_.ibm_slip, phys_.ibm_curvature, cand);
-    if (ibm_geo_prev_) ib->make_fresh_sparse(*ibm_geo_prev_, fine);   // a moving body: the leaves it left (kept until fill_fresh_leaves has used them)
+    ib->enable_ghost_cells_sparse(fine, phys_.ibm_slip, false, cand);
     ghost_ib_ = ib;
     // 3) every cell the wall reads is a finest leaf
     for (const int fc : ghost_ib_->referenced_cells()) {
@@ -1284,14 +1247,6 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
         } else if (a != fine_leaf_.end()) {
             ghost_incomplete_.resize(static_cast<size_t>(nleaf_), 0);
             ghost_incomplete_[static_cast<size_t>(a->second)] = 1;
-        }
-    }
-    for (const auto& pr : ghost_ib_->fresh_reads()) {   // the fresh fill's leaves, where the share holds them at the finest level
-        const int leaf = m.find(M, pr.second % NX, (pr.second / NX) % NY, pr.second / (NX * NY));
-        if (leaf >= 0) {
-            fine_leaf_[pr.second] = leaf;
-            const int fresh = m.find(M, pr.first % NX, (pr.first / NX) % NY, pr.first / (NX * NY));
-            if (fresh >= 0) fresh_reads_leaf_.push_back({fresh, leaf});
         }
     }
     ghost_ready_ = true;
@@ -1340,34 +1295,6 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
             return it == fine_leaf_.end() ? nan_state : U[static_cast<size_t>(it->second)];
         },
         out, eos_);
-}
-
-void CellFluxEngine::fill_fresh_leaves(Field& U) {
-    if (!ghost_ib_ || !ghost_ready_) return;
-    static const State nan_state = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
-                                    std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
-                                    std::numeric_limits<double>::quiet_NaN()};
-    std::unordered_set<int> unreadable;   // a fresh cell with a leaf to read that is not at the finest level keeps its state
-    for (const auto& pr : ghost_ib_->fresh_reads())
-        if (!fine_leaf_.count(pr.second)) unreadable.insert(pr.first);
-    ghost_ib_->fill_fresh_part(
-        [&](int fc) {
-            const auto it = fine_leaf_.find(fc);
-            if (it == fine_leaf_.end() || unreadable.count(fc)) return -1;
-            return owned_mask_.empty() || owned_mask_[static_cast<size_t>(it->second)] ? it->second : -1;
-        },
-        [&](int fc) -> const State& {
-            const auto it = fine_leaf_.find(fc);
-            return it == fine_leaf_.end() ? nan_state : U[static_cast<size_t>(it->second)];
-        },
-        U, eos_);
-    ibm_geo_prev_.reset();   // (the fresh leaves are filled: a later build has none)
-}
-
-std::array<double, 3> CellFluxEngine::ghost_loads(const Field& U, double mu, double cx, double cy) const {
-    if (!ghost_ready_) return {0.0, 0.0, 0.0};
-    return ghost_ib_->surface_loads_part(0, 1, [&](int fc) -> const State& { return U[static_cast<size_t>(fine_leaf_.at(fc))]; },
-                                         eos_, mu, cx, cy);
 }
 
 void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const std::vector<int>* need, bool refresh) {

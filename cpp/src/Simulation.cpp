@@ -296,7 +296,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         // the cut-cell wall always fills its ghost cells (the values its reconstruction reads inside the body) with the curved-wall rule:
         // with a zero normal pressure gradient the band gradients are biased at every curved wall (supersonic vortex: order 1.6 -> 2)
         // (a moving cut wall takes the plain rule, as the ghost-cell wall of a moving body does: the curved-wall rule assumes a wall at rest)
-        ibm->enable_ghost_cells(mesh, !p.use_viscous, p.ibm_curvature || (p.ibm_cut() && !mesh.is3d() && !p.ibm_moving()));
+        ibm->enable_ghost_cells(mesh, !p.use_viscous, !mesh.is3d() && !p.ibm_moving());
         if (verbose)
             std::printf("[IBM] Ghost-cell wall (%s): %d ghost cells, loads on the true surface\n", p.use_viscous ? "no-slip" : "slip",
                         ibm->ghost_count());
@@ -474,30 +474,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cell_physics.source_mesh = &mesh;
         }
         if (p.use_ibm) {
-            cell_physics.ibm_factory = ibm_factory;
-            cell_physics.ibm_curvature = p.ibm_curvature;
-            cell_physics.ibm_slip = !p.use_viscous;
-            cell_physics.ibm_cut = p.ibm_cut();
-            cell_physics.cut_options.viscous = p.use_viscous;
-            cell_physics.cut_options.shock_blend = p.shock_blend;
-            cell_physics.cut_options.cx = p.ibm_cx;
-            cell_physics.cut_options.cy = p.ibm_cy;
-            cell_physics.cut_round = lower(p.ibm_shape) == "cylinder" || lower(p.ibm_shape) == "sphere";   // (a spin moves no geometry)
-            {   // the octree's 3-D wall
-                CutWall3::Options& o3 = cell_physics.cut_options3;
-                const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
-                o3.viscous = p.use_viscous;
-                o3.shock_blend = p.shock_blend;
-                o3.cx = p.ibm_cx;
-                o3.cy = p.ibm_cy;
-                o3.sphere = lower(p.ibm_shape) == "sphere";
-                o3.round = cell_physics.cut_round;
-                o3.radius = p.ibm_radius;
-                o3.zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;
-                o3.wall_lo = is_wall(parse_bc(p.bc_zmin));
-                o3.wall_hi = is_wall(parse_bc(p.bc_zmax));
-                cell_physics.cut_cz = p.ibm_cz;
-            }
+            fill_body_physics(cell_physics);
             if (amr_body_)
                 cell_physics.ibm_velocity = [st = amr_body_](double x, double y, double z, double& bu, double& bv, double& bw) {
                     bu = st->geo.u - st->geo.omega * (y - (st->py + st->geo.y));
@@ -536,7 +513,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         if (p.use_ibm && mesh.is3d()) {
             // 3-D: a shell of finest leaves around the surface (near_body_surface), wide enough for the ghost cells and their images; the
             // cut-cell wall reads cells up to 6.06 finest widths from the surface (three cells from a cut cell, diagonally): seven
-            const int margin = (p.ibm_cut() ? 7 : 6) + (p.ibm_cut() && p.ibm_moving() ? kCutMoveSlack : 0);   // (as in 2-D)
+            const int margin = 7 + (p.ibm_moving() ? kCutMoveSlack : 0);   // (as in 2-D)
             cell_adaptor->set_body(ibm_factory, margin);
             if (verbose) std::printf("[AMR] Body band: %d finest-level cells on both sides of the surface\n", margin);
         } else if (p.use_ibm) {
@@ -550,13 +527,13 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             if (placed) amr_body_->geo.x = amr_body_->geo.y = amr_body_->geo.z = amr_body_->geo.angle = 0.0;
             ImmersedBoundary ib = ibm_factory(fine);
             if (placed) amr_body_->geo = now;
-            ib.enable_ghost_cells(fine, !p.use_viscous, p.ibm_curvature || p.ibm_cut());
+            ib.enable_ghost_cells(fine, !p.use_viscous, true);
             // the cut-cell wall reads up to three cells from a cut cell, and the faces of its band cells read three more (WENO5-Z): a band of
             // at least six cells round the cut cells keeps all of them at the finest level (a fixed width)
             // (a moving cut-cell wall: kCutMoveSlack cells more, so the band is remeshed only after the body has moved on that far)
-            const int margin = std::max(p.ibm_cut() ? 6 : 2, ib.ghost_reach()) + (p.ibm_cut() && p.ibm_moving() ? kCutMoveSlack : 0);
+            const int margin = std::max(6, ib.ghost_reach()) + (p.ibm_moving() ? kCutMoveSlack : 0);
             if (verbose)
-                std::printf("[AMR] %s wall: finest-level band of %d cells around the body\n", p.ibm_cut() ? "Cut-cell" : "Ghost-cell", margin);
+                std::printf("[AMR] Cut-cell wall: finest-level band of %d cells around the body\n", margin);
             if (ib.ghost_fallback_count() > 0)
                 std::printf("[WARNING] %d ghost cells have no fluid around their image point (a part of the body thinner than the "
                             "stencil): they take the nearest fluid cell, first order there\n", ib.ghost_fallback_count());
@@ -1187,7 +1164,33 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
 }
 
 // ---------------------------------------------------------------------------
-// Cut-cell wall (ibm_wall = "cut") in 2-D: the host side of CutWall2 (the zone's states, the strip's cells and faces)
+void Simulation::fill_body_physics(CellPhysics& ph) const {
+    if (!p.use_ibm) return;
+    ph.ibm_factory = ibm_factory;
+    ph.ibm_slip = !p.use_viscous;
+    ph.cut_options.viscous = p.use_viscous;
+    ph.cut_options.shock_blend = p.shock_blend;
+    ph.cut_options.cx = p.ibm_cx;
+    ph.cut_options.cy = p.ibm_cy;
+    ph.cut_round = lower(p.ibm_shape) == "cylinder" || lower(p.ibm_shape) == "sphere";   // (a spin moves no geometry)
+    {   // the octree's 3-D wall
+        CutWall3::Options& o3 = ph.cut_options3;
+        const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
+        o3.viscous = p.use_viscous;
+        o3.shock_blend = p.shock_blend;
+        o3.cx = p.ibm_cx;
+        o3.cy = p.ibm_cy;
+        o3.sphere = lower(p.ibm_shape) == "sphere";
+        o3.round = ph.cut_round;
+        o3.radius = p.ibm_radius;
+        o3.zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;
+        o3.wall_lo = is_wall(parse_bc(p.bc_zmin));
+        o3.wall_hi = is_wall(parse_bc(p.bc_zmax));
+        ph.cut_cz = p.ibm_cz;
+    }
+}
+
+// Cut-cell wall in 2-D: the host side of CutWall2 (the zone's states, the strip's cells and faces)
 // ---------------------------------------------------------------------------
 
 FaceOverride Simulation::cut_face_override(const Mesh& m, bool reconstructed) {
@@ -1442,7 +1445,7 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
         ibm->set_angular_velocity(pose.omega);
         return;
     }
-    if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a cell in a step (lower the CFL number)");
+    if (travel > 0.5) throw std::runtime_error("the cut-cell wall: the moving body travelled more than half a cell in a step (lower the CFL number)");
     // the velocity of the wall during the step that ends here: the rigid motion of the pose it was built at (copied before the body is placed
     // at the new one); a circle's rotation is along the wall, so only its translation sweeps
     const bool round = lower(p.ibm_shape) == "cylinder";

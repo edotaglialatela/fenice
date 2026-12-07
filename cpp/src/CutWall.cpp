@@ -290,7 +290,7 @@ void CutWall2::band_setup() {
         // the viscous pass copies the sweep's flux on the faces a band cell shares with an ordinary cell, from the cells' central
         // differences: they must not reach the domain sides (their ghost ring)
         if (opt_.viscous && (i < 2 || i > nx - 3 || j < 2 || j > ny - 3))
-            throw std::invalid_argument("ibm_wall = cut with use_viscous: the body must stay three cells away from the domain sides");
+            throw std::invalid_argument("the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides");
         // the neighbours of the 3 x 3 block (fluid only: the wall rows replace the ghost values), and their normal matrix
         const auto gather = [&](bool fluid_only, double& a, double& bb, double& cc) {
             b.n = 0;
@@ -1366,7 +1366,7 @@ CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& 
     std::sort(givers.begin(), givers.end());
     for (const int c : givers) {
         const int r = partner(c, a, b, false);
-        if (r < 0) throw std::runtime_error("ibm_wall = cut: a cell the moving body covered has no fluid neighbour (the body travelled too far in a step)");
+        if (r < 0) throw std::runtime_error("the cut-cell wall: a cell the moving body covered has no fluid neighbour (the body travelled too far in a step)");
         const State give = amt(c);
         State& to = amt(r);
         for (int q = 0; q < kNVar; ++q) to[q] += give[q];
@@ -1380,7 +1380,7 @@ CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& 
     for (const int c : changed) {
         if (a.alpha[static_cast<size_t>(c)] > 0.0 || !(b.alpha[static_cast<size_t>(c)] > 0.0)) continue;
         const int d = partner(c, b, a, true);
-        if (d < 0) throw std::runtime_error("ibm_wall = cut: a cell the moving body uncovered has no fluid neighbour (the body travelled too far in a step)");
+        if (d < 0) throw std::runtime_error("the cut-cell wall: a cell the moving body uncovered has no fluid neighbour (the body travelled too far in a step)");
         pools[d].push_back(c);
         pooled[static_cast<size_t>(c)] = 1;
         ++cnt.uncovered;

@@ -670,7 +670,7 @@ def _make(project=None):
                              f"{'diameter' if self.body.kind == 'circle' else 'chord'}, {solid} solid cells (cell centre inside the body).")
             if flag(p, "use_amr"):
                 L = int(p.get("amr_max_level", "0"))
-                tail = (f"; the leaves that touch the body and the band the ghost-cell wall reads stay at level {L}."
+                tail = (f"; the leaves that touch the body and the band the wall reads stay at level {L}."
                         if self.body is not None else ".")
                 lines.append(f"AMR: {L} levels above the base mesh, finest cell {dx / (1 << L):.5g}{tail}")
             self.info.setText("   ".join(lines))

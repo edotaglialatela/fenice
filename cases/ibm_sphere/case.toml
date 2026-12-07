@@ -1,12 +1,12 @@
 # Flow past a sphere (diameter 1) in a 6 x 3 x 3 channel with walls on four sides, Re = 100, Mach 0.3. The octree AMR keeps the sphere
-# at 20 cells per diameter (a 30 x 15 x 15 base mesh and two levels) with the sharp ghost-cell wall and follows the wake with the
+# at 20 cells per diameter (a 30 x 15 x 15 base mesh and two levels) with the cut-cell wall and follows the wake with the
 # velocity-and-density indicator; the uniform mesh of the same resolution has 432 000 cells and the octree about 100 000 leaves.
 # The flow is steady and axisymmetric at this Reynolds number (shedding starts above Re ~ 270: raise u_in, or lower mu, and lengthen
 # the channel). Snapshots every 0.5 time units for ParaView; the monitor has the drag and lift.
 
 [case]
 name = "IBM Sphere"
-description = "3-D sphere in a channel, Re = 100: octree AMR, ghost-cell wall"
+description = "3-D sphere in a channel, Re = 100: octree AMR"
 order = 96
 requires_viscous = true
 requires_3d = true

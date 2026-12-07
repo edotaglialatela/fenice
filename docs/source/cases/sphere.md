@@ -12,7 +12,7 @@ summary: Steady flow past a sphere at Re = 20 on an octree: the 3-D immersed wal
 
 A sphere of diameter $D = 1$ in a $6 \times 3 \times 3$ channel with walls on four sides (8.7 % blockage), inflow at $x = 0$, Reynolds
 number $\mathrm{Re} = 20$ and Mach 0.3, run to $t = 30$, when the flow is steady. It is the 3-D check of the immersed boundary: the
-**ghost-cell wall** with trilinear image points over eight cells.
+[cut-cell wall]({{root}}ibm/wall.html#in-3-d) of a triangulated sphere.
 
 There is no exact 3-D reference for this confined flow. An unbounded sphere at Re = 20 has $C_d \approx 2.6$ (Schiller-Naumann); the
 walls raise it, so the check is a sanity range ($2 \le C_d \le 4$) plus **self-convergence**: how little the drag changes
@@ -35,12 +35,12 @@ The flow field at 80 cells per diameter is in the figure of the next section.</f
 
 | $C_d$, 10 cells / D | $C_d$, 20 cells / D | change |
 |---:|---:|---:|
-| 3.460 | 3.514 | 0.054 (1.5 %) |
+| 3.566 | 3.610 | 0.044 (1.2 %) |
 
 * Both runs are settled ($|\Delta C_d| / C_d < 10^{-4}$ over the last rows).
-* The drag still moves upward with refinement, by 1.5 %. Two meshes are not a convergence proof: a third mesh would be needed to
+* The drag still moves upward with refinement, by 1.2 % (at 40 cells per diameter it is 3.589). Two meshes are not a convergence proof: a third mesh would be needed to
   say where it is going. The study's band (a change of at most 3 %) is a regression guard set after the run.
-* The serial and distributed runs of the sphere agree bit for bit (`ibm_ghost.py --check`, 2 to 7 ranks).
+* The serial and distributed runs of the sphere agree bit for bit (`ibm_wall.py --check`, 2 to 7 ranks).
 
 ### Finer meshes on the octree
 

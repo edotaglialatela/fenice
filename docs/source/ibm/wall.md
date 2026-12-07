@@ -5,10 +5,18 @@ section: Immersed boundary
 order: 10
 ---
 
-> **In short.** A body is placed on the Cartesian mesh without meshing it (`use_ibm`). The cells under the body are removed from the flow, and the
-> cells next to the wall (**ghost cells**) are given a state that makes the wall condition hold on the true surface, not on the staircase. The force on the
-> body is the momentum flux into its cells. This page states the problem and the discrete wall; [Moving bodies](moving-bodies.html) adds the motion and the coupling.
-> A conservative alternative for static bodies, `ibm_wall = cut`, is described on [The cut-cell wall](cut-wall.html).
+> **In short.** A body is placed on the Cartesian mesh without meshing it (`use_ibm`). Every cell the surface crosses is cut exactly: it keeps
+> its fluid part, the open part of each of its faces and the piece of wall inside it. The wall pushes on the gas with its pressure (and, with
+> `use_viscous`, its shear) and lets nothing through, so mass and energy are conserved to roundoff, and the force on the body is exactly what the
+> gas loses. Cells too small for the time step share their update with their neighbours. The same wall runs in 2-D and 3-D, on uniform and
+> adaptive meshes, for fixed bodies and for bodies that move ([Moving bodies](moving-bodies.html)), serial, OpenMP or MPI.
+
+<img src="{{root}}img/ibm_cut_overview.png" style="width:100%">
+
+*A cylinder on the mesh. White cells are untouched: the regular scheme runs there. The cells the wall crosses keep their own fluid volume
+(teal), or, when less than half of the cell is fluid, share their update with their neighbours (orange). A thin film of fluid under the wall
+(a sliver, red) is merged with a neighbour into one control volume. The body's cells carry no gas; those within reach of a stencil hold
+ghost values (light grey).*
 
 ## The problem
 
@@ -22,9 +30,8 @@ $$\partial_t \mathbf U + \nabla\!\cdot\!\mathbf F(\mathbf U) = \nabla\!\cdot\!\m
 with the fluxes of the [Physics]({{root}}modules/Physics.html) page and $\mathbf S$ the body force and source terms. On $\Gamma$ the wall conditions are
 
 $$\begin{aligned}
-\text{no-slip } (\texttt{use\_viscous}):\quad & \mathbf u = \mathbf u_w, \\
-\text{slip (inviscid)}:\quad & (\mathbf u-\mathbf u_w)\cdot\mathbf n = 0, \\
-\text{both}:\quad & \partial_n\rho = \partial_n p = 0,
+\text{no-slip, adiabatic } (\texttt{use\_viscous}):\quad & \mathbf u = \mathbf u_w,\quad \partial_n T = 0, \\
+\text{slip (inviscid)}:\quad & (\mathbf u-\mathbf u_w)\cdot\mathbf n = 0,
 \end{aligned}$$
 
 where $\mathbf u_w(\mathbf x,t)$ is the velocity of the wall: zero for a fixed body, the rigid-body velocity of a moving one. The loads the fluid exerts on the body are
@@ -34,129 +41,318 @@ M_z = -\oint_\Gamma (\mathbf x-\mathbf x_{\rm ref})\times\bigl(p\,\mathbf n - \b
 
 ## Bodies
 
-A cell is **solid** when its centre lies in $\Omega_b$:
-
-* **Circle / sphere.** In 2-D `Cylinder` and `Sphere` are the same circle. In 3-D, `Sphere` is a ball centred at (`ibm_cx`, `ibm_cy`, `ibm_cz`), and `Cylinder` is a
-  circular cylinder running through the whole depth along z.
+* **Circle / sphere.** In 2-D `Cylinder` and `Sphere` are the same circle, whose polygon is its regular 256-gon. In 3-D, `Sphere` is a ball centred at
+  (`ibm_cx`, `ibm_cy`, `ibm_cz`), and `Cylinder` is a circular cylinder running through the whole depth along z.
 * **Airfoil.** A closed polygon (`Geometry.hpp`): a `NACA dddd` section from the 4-digit formulas (closed trailing edge, 200 cosine-spaced points per surface), or
   `Airfoil` read from `ibm_file` in the Selig or Lednicer format of the UIUC database. The section is normalised to unit chord, scaled to `ibm_chord`, rotated by
-  `ibm_aoa` (nose up) about its quarter chord and placed with the quarter chord at (`ibm_cx`, `ibm_cy`); the point test is the even-odd rule. In 3-D it is extruded along z.
+  `ibm_aoa` (nose up) about its quarter chord and placed with the quarter chord at (`ibm_cx`, `ibm_cy`). In 3-D it is extruded along z.
 
 A sharp trailing edge is only a few cells thick, so airfoil lift converges slowly with the grid; resolve the chord with at least ~60 cells.
 
-## The ghost-cell wall
+## The wall at a glance
 
-The wall exists for the cylinder and the airfoil (2-D, uniform or AMR, or extruded along z in 3-D) and for the 3-D sphere, serial, OpenMP or MPI.
+Each residual evaluation does five things on top of the regular scheme:
 
-**Ghost cells.** Let $h$ be the cell size. The solid cells that the fluid stencils read, those within two cells of a fluid cell, form the set $\mathcal G$. For $g\in\mathcal G$ at
+1. **Geometry** (once for a fixed body; after every step for a moving one). Every cell the surface crosses is clipped by the body: its fluid fraction $\alpha$,
+   the open fraction $\beta$ of each face, and its wall vector $\mathbf L_c$.
+2. **States next to the wall.** The cut cells and their neighbours are reconstructed from where their averages really sit, with the wall condition in the fit.
+3. **Fluxes.** Each cut cell sums the fluxes through the open parts of its faces and the pressure (and shear) of its piece of wall.
+4. **Small cells.** The update of the cells with less than half their volume is shared with their neighbours, so the whole mesh keeps the time step of a whole cell.
+5. **Loads.** The force and moment on the body are the sums of the wall terms of step 3.
+
+The body's own cells take no part in the balance. Those that a reconstruction stencil can reach hold ghost values (below), so the regular scheme can run
+on the whole mesh unchanged.
+
+## A cut cell
+
+<img src="{{root}}img/ibm_cut_cell.png" style="width:100%">
+
+*One cut cell. Its fluid part has the volume $\alpha_c V$; each face is open over the fraction $\beta_f$ of its area (thick); the wall inside it has the
+length and outward normal of $\mathbf L_c$. Nothing but pressure and shear crosses the wall.*
+
+The body polygon is clipped against every cell square it crosses (`CutCell.hpp`). Per cell $c$ this gives the fluid fraction $\alpha_c = |c\cap\Omega_f|/|c|$,
+the centroid $\mathbf x_c$ of the fluid part and its second moments; per face $f$ the wetted fraction $\beta_f$ and the midpoint of the wetted part. The wall
+vector is defined by closure,
+
+$$\mathbf L_c = -\sum_{f\in\partial c}\beta_f\,A_f\,\mathbf n_f ,$$
+
+the length of the wall times its normal out of the fluid, so every cut cell closes to one rounding and a gas at rest has a zero residual. The wall
+midpoint $\mathbf x_w$ is the length-weighted midpoint of the clipped body edges. A polygon edge that lies on a grid line belongs to the fluid side.
+
+* **Small cells** ($\alpha < 1/2$) take the full time step through a weighted state redistribution (below).
+* **Slivers** ($\alpha < 0.05$: a thin film of fluid under a wall that runs nearly along a grid line) are linked to the neighbour across their most wetted face
+  that is not small. The pair is one control volume: one state, one residual (the volume-weighted mean of the two, in which the shared face cancels) and one
+  fit, while the sliver keeps its own faces and its true wall segment.
+
+{{widget:cutCell}}
+
+## Fluxes and the wall terms
+
+The regular flux pass runs on the whole mesh, with the face states round the wall replaced by the wall's own (next section). The residual of every cut cell is
+then rebuilt from its wetted faces and its wall:
+
+$$\alpha_c V\,\mathbf R_c = -\sum_{f\in\partial c}\beta_f A_f\,\mathbf F_f - \bigl[0,\ p_w\mathbf L_c,\ 0\bigr]^\top + \bigl[0,\ \boldsymbol\tau_w\mathbf L_c,\ 0\bigr]^\top .$$
+
+The mass and energy rows have no wall term: a fixed wall lets no gas through and does no work. On a uniform 2-D mesh the one-pass residual takes the wall's
+face fluxes directly; MUSCL-Hancock, the fourth-order flux, the positivity repairs, 3-D and the adaptive mesh store every face flux in two passes, with the same bits.
+
+**Reconstruction next to the wall.** The cut cells and their neighbours are reconstructed from where their averages sit, the fluid centroids, by least squares over
+the fluid cells of the $3\times3$ block ($3\times3\times3$ in 3-D), with the wall in the fit: on a slip wall zero normal velocity at each wall midpoint and the normal
+momentum balance $\partial_n p = \rho\,\kappa\,u_t^2$ ($\kappa$ the wall's curvature); on a no-slip wall zero velocity. The slopes are limited (Barth-Jespersen) and the
+face states taken at the wetted midpoints.
+
+**Wall pressure.** With $\mathbf W_w$ the state extrapolated from the centroid to the wall midpoint and $p^*$ the star pressure of the reflective Riemann problem along
+the wall normal,
+
+$$p_w = p(\mathbf W_w) + \varphi\,\bigl(p^* - p(\mathbf W_w)\bigr),$$
+
+where $\varphi$ is the shock-face weight of `shock_blend` applied to the largest relative pressure jump across the cell's wetted faces and across the wall
+itself: the star pressure where a shock reaches the wall, the reconstructed pressure in smooth flow (the acoustic term of $p^*$ would turn the small normal velocity
+of a smooth flow at the wall into entropy). `shock_blend = 0` uses the star pressure everywhere.
+
+**Viscous fluxes (`use_viscous`).** The velocity next to a no-slip wall is fitted by a quadratic that keeps every cell's average (the neighbours' averages, with their
+second moments, as equations; zero velocity at the wall midpoints of the block), with $\mathbf u = 0$ imposed exactly at the midpoint of the control volume's own wall;
+density and pressure keep zero normal gradients (adiabatic wall). On a face between two such cells the viscous flux is taken at the wetted midpoint, with the
+mean of the two fits' gradients corrected along the line between the two centroids; on a face shared with an ordinary cell it is the flux of the regular viscous
+sweep, bit for bit, so both cells receive the same flux. The wall shear $\boldsymbol\tau_w$ is the stress of the fit at the wall midpoint.
+
+**MUSCL-Hancock.** With `time_scheme = MUSCL-Hancock` every point state of a cell next to the wall (its wetted face midpoints and its wall midpoint) is advanced by half a
+step with the cell's own rate, the primitive form of the Euler equations at its centroid from its limited gradients,
+$\mathbf W_t = -(\mathbf u\cdot\nabla)\mathbf W - \bigl(\rho\,\nabla\cdot\mathbf u,\ \nabla p/\rho,\ \rho c^2\,\nabla\cdot\mathbf u\bigr)$, plus half a step of its body force and
+sources; a state that would lose positive density or pressure keeps its limited value. The other cells take the regular predictor. The wall pressure is then that
+of the middle of the step. On the supersonic vortex the wall's pressure error with MUSCL-Hancock is 0.9 times that of SSP-RK2 at 160 cells per radius, observed order 2.0.
+
+**Positivity fallback.** With `positivity_fallback = true` a stage that leaves a fluid cell with no density or pressure is repeated with first-order faces round it, as
+elsewhere in the mesh. A band cell's side of a face next to a flagged cell is its cell value, and a flagged cut cell's wall state is its own state; a sliver and its master
+are flagged together. With every cell flagged the residual is that of the first-order scheme bit for bit. Two jets pulling apart at Mach 90 round a cylinder open a near
+vacuum at the wall: at CFL 0.6 with WENO3-Z ($60^2$ cells, $t = 0.002$) stages leave cells without pressure, and with the key they are repeated six times over
+the run, 18 band cells of the wall taking first-order states.
+
+## Small cells
+
+<img src="{{root}}img/ibm_cut_redistribution.png" style="width:100%">
+
+*A small cell borrows the volume it lacks from its neighbours toward the fluid. Its update is averaged over that neighbourhood and given back with a limited slope,
+so the gas it holds is kept exactly and the time step stays that of a whole cell.*
+
+Every Runge-Kutta stage's forward-Euler part $\hat{\mathbf U} = \mathbf U + \Delta t\,\mathbf R$ is redistributed before the stage's combination
+(weighted state redistribution after Berger and Giuliani). A small cell's neighbourhood is itself and the neighbours toward the fluid along its wall normal (the
+nearer direction first, then the other and the diagonal, a $2\times2$ block; the $3\times3$ block where those do not reach half a cell). The cell keeps a weight
+$\alpha_i$ in its own neighbourhood, the others enter with $\beta_i = \min\bigl(1,\ (V_t - V_i)/\sum_r V_r/N_r\bigr)$, $V_t$ half a cell and $N_r$ the number of
+neighbourhoods cell $r$ belongs to. Each neighbourhood gets its weighted average and a limited least-squares slope about its weighted centroid, and every cell is
+set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times each other one's, at its own centroid. The update is conservative to roundoff, keeps
+uniform and linear states, and lets the small cells take the time step of a whole cell.
+
+**Time step.** It is that of the regular cells, except that a cut cell between half and a whole cell (not redistributed) counts its convective and viscous speeds
+with $1/\alpha$.
+
+## Loads on the body
+
+<img src="{{root}}img/ibm_cut_loads.png" style="width:85%; display:block; margin:0 auto;">
+
+*The force on the body is the sum of the wall terms of the cut cells: what the wall takes from the gas in the residual, cell by cell.*
+
+The force and moment are the sums of the wall terms of the last residual,
+
+$$\mathbf F_f = \sum_{c\ \rm cut}\bigl(p_w\,\mathbf L_c - \boldsymbol\tau_w\mathbf L_c\bigr), \qquad
+M_z = \sum_{c\ \rm cut}(\mathbf x_w-\mathbf x_{\rm ref})\times\bigl(p_w\,\mathbf L_c - \boldsymbol\tau_w\mathbf L_c\bigr),$$
+
+with $\mathbf x_{\rm ref}$ = (`ibm_cx`, `ibm_cy`), carried with the body if it moves. Since the same terms leave the gas, the loads are exactly the momentum the
+fluid loses through the wall; on the Re = 40 cylinder they agree with a control-volume momentum balance of the field to $10^{-3}$. With `monitor_interval` the monitor
+gets $F_x$, $F_y$ and $C_d = F_x/(q A)$, $C_l = F_y/(q A)$, $C_m = -M_z/(q A L)$ (nose-up positive), with $q = \tfrac12\rho_{\rm in}u_{\rm in}^2$, $L$ the chord or
+diameter and $A = L$ per unit depth in 2-D ($L L_z$ in 3-D, $\pi r^2$ for a sphere). Under MPI every rank holds the whole sum, added in the serial order.
+
+## Ghost values inside the body
+
+<img src="{{root}}img/ibm_ghost_geometry.png" style="width:100%">
+
+*The state a stencil reads inside the body: the image point mirrors the solid cell across the true wall, and the line from the ghost value to the image passes through
+the wall velocity on the surface.*
+
+The regular scheme's stencils reach up to two cells into the body. The solid cells within that reach (cells with no fluid at all; a cut cell whose centre lies in
+the body is fluid) hold **ghost values** built from the flow outside, so that what a stencil reads there is a smooth continuation of the gas. For a solid cell at
 $\mathbf x_g$ the solver finds
 
 $$\mathbf x_w = \operatorname*{arg\,min}_{\mathbf x\in\Gamma}|\mathbf x-\mathbf x_g|,\qquad d_g = |\mathbf x_g-\mathbf x_w|,\qquad
 \mathbf x_i = \mathbf x_w + d_i\,\mathbf n,\qquad d_i \ge \max(1.5\,h,\ d_g+h),$$
 
-the closest point of the true surface, the distance to it, and the **image point**: the mirror of the ghost cell across the wall, pushed out to at least 1.5 cells into the fluid (and
-farther in half-cell steps, up to 4 cells, if the cells around it are not all fluid). The state at $\mathbf x_i$ is interpolated from the fluid cells around it,
+the closest point of the surface, the distance to it, and the **image point** pushed at least 1.5 cells into the fluid (farther in half-cell steps, up to 4 cells, if
+the cells around it are not all fluid). The image state is interpolated from the fluid cells around it, bilinearly in 2-D and trilinearly in 3-D (an extruded body:
+in its own layer). With $\varsigma = d_g/d_i$ and $\mathbf r_i = \mathbf u_i-\mathbf u_w$,
 
-$$\mathbf W_i = \sum_k w_k\,\mathbf W_k,$$
-
-bilinearly in 2-D, trilinearly over the eight cells around the image point in 3-D with the solid ones left out and the weights renormalised (a body extruded along z: in the layer of the ghost cell, so every
-layer is the 2-D run). With $\varsigma = d_g/d_i$ and the relative velocity of the image $\mathbf r_i = \mathbf u_i-\mathbf u_w$, the ghost state is
-
-$$\rho_g=\rho_i,\qquad p_g=p_i,\qquad
+$$\rho_g=\rho_i,\qquad
 \mathbf u_g=\begin{cases}\mathbf u_w-\varsigma\,\mathbf r_i & \text{no-slip}\\[2pt]
 \mathbf u_w+\mathbf r_i-(1+\varsigma)\,(\mathbf r_i\!\cdot\!\mathbf n)\,\mathbf n & \text{slip}\end{cases}$$
 
-For a fixed body $\mathbf u_w=0$ and no-slip gives $\mathbf u_g=-\varsigma\,\mathbf u_i$. The construction puts the wall conditions on the real surface: the line through $\mathbf x_g$ (at
-$-d_g$ along the normal) and $\mathbf x_i$ (at $+d_i$) takes at the wall the value
+and the pressure $p_g = p_i$, with two corrections. Under gravity (`use_bodyforce`) it follows the hydrostatic gradient, $p_g = p_i-\rho_i\,(d_g+d_i)\,\mathbf g\!\cdot\!\mathbf n$.
+On a 2-D slip wall of a fixed body it follows the normal momentum balance, $p_g = p_i - \rho\,\kappa\,u_t^2\,(d_i + d_g)$ (limited to a factor 0.5 to 2, the density at
+constant entropy along the normal, weighted by $\max(0, 1 - |u_n|/(0.2\,|u_t|))$ so that a bow shock is not pinned to the wall). A solid cell with no image point that has
+fluid around it (a slot one or two cells wide) copies the nearest fluid cell at the wall velocity; the solver prints how many there are. The deeper solid cells are held at
+the reference state (`rho_in`, `p_out`) moving with the body. The ghost values are filled inside every residual (`apply_forcing`) and the deep cells reset once per step
+(`apply_solid_reset`).
 
-$$\frac{d_i\,\mathbf u_g+d_g\,\mathbf u_i}{d_i+d_g}=\mathbf u_w \quad(\text{no-slip}),\qquad
-\text{and, for the normal part of } \mathbf u-\mathbf u_w,\ \ \frac{d_i(-\varsigma r_n)+d_g\,r_n}{d_i+d_g}=0 \quad(\text{slip}),$$
+## Moving bodies
 
-and $\rho,p$ have zero slope across $\Gamma$ by $\rho_g=\rho_i$, $p_g=p_i$.
+<img src="{{root}}img/ibm_cut_motion.png" style="width:100%">
 
-**Gravity (`use_bodyforce`).** A gas at rest under the body force $\mathbf g$ has the pressure gradient $\nabla p=\rho\,\mathbf g$, not zero. The ghost pressure then follows it from the
-image point to the ghost cell, $p_g=p_i-\rho_i\,(d_g+d_i)\,\mathbf g\!\cdot\!\mathbf n$ ($\mathbf n$ points into the fluid), so that the wall pressure of a hydrostatic gas is the hydrostatic one
-and the load on a held body is the weight of the gas it displaces from the first step. With the plain copy a held cylinder saw a vertical load 12 % above that weight (7 % at twice the resolution) for the
-first few sound crossing times, a kick that every released body took. Without gravity the ghost state is the plain copy above.
+*Between two steps the wall moves by at most half a cell. Every face hands on the volume its open part sweeps, with the gas of the cell that gives it; a cell the
+body covers passes its gas to a neighbour, a cell it uncovers takes a share of one. Mass and momentum are kept to roundoff and the energy changes by exactly the
+work of the wall.*
 
-<img src="{{root}}img/ibm_ghost_geometry.png" style="width:100%">
+The pose is fixed during a step ([Moving bodies](moving-bodies.html) has the motion and the coupling). At the end of every step the wall is built again at the new pose,
+together with the solid cells and their ghost values; a body may travel at most half a cell in a step (the run stops otherwise). A circle or a sphere spinning about its
+centre keeps its geometry: its spin moves the wall along itself and only changes the wall's velocity.
 
-*Left: a ghost cell $\mathbf x_g$, its closest wall point $\mathbf x_w$ and its image point $\mathbf x_i$. The image state is interpolated from the four fluid cells around $\mathbf x_i$ (green). Ghost cells are the solid cells within two cells of the fluid; deeper solid cells are reset. Right: along the normal, the ghost velocity is chosen so that the line from $\mathbf u_g$ to $\mathbf u_i$ passes through the wall velocity on the true surface.*
+**During the step** the wall has the rigid velocity $\mathbf u_w$ of the body. The fits next to it work on the velocity relative to the rigid motion,
+which is zero at a no-slip wall and has a zero normal part at a slip wall (for a circle or sphere the spin's normal part is taken out), and the
+rigid motion's gradient is added back; the wall pressure's Riemann problem takes the normal velocity relative to the wall. As the wall is frozen
+while the gas moves with it, it also carries the flux of its own state at its normal velocity (transpiration),
 
- In 3-D the velocity has three components: slip removes only the normal part (a spanwise velocity along an
-extruded body survives), no-slip scales all three.
+$$\alpha_c V\,\mathbf R_c \mathrel{-}= \mathbf U_w\,(\mathbf u_w\cdot\mathbf L_c) + \bigl[0,\ p_w\mathbf L_c,\ p_w\,\mathbf u_w\cdot\mathbf L_c\bigr]^\top,$$
 
-**Per step.**
+so that a uniform state moving with the body has a zero residual in every cell. The pressure and the shear do the work $p_w\,\mathbf u_w\cdot\mathbf L_c$
+and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 
-* The deeper solid cells (not in $\mathcal G$) stay at rest and are reset to the reference state (`rho_in`, `p_out`, energy from the EOS) each step.
-* The ghost cells are filled inside every residual evaluation (`apply_forcing`), so at every Runge-Kutta stage, and once more after the complete step together with the
-  reset of the deeper cells (`apply_solid_reset`).
-* A ghost cell for which no image point with fluid cells around it exists (a slot one or two cells wide) copies the nearest fluid cell and gets a zero velocity; the solver prints how many there are.
+**At the end of the step** the states are carried from the old geometry to the new one, conservatively:
 
-**Properties.**
+* the convected part of the transpiration, $\Delta t\sum_s w_s\,\mathbf U_w(\mathbf u_w\cdot\mathbf L_c)$ with the time scheme's stage weights, is given
+  back to the cell it left;
+* the apertures of the faces of the cut cells averaged over the step, $\bar\beta_f = \int_0^1\beta_f(s)\,ds$ along the body's motion, enter as a
+  volume per face, $\phi_f = -\Delta t\,(\bar\beta_f-\beta_f^{n})A_f\,\mathbf u_w\cdot\mathbf n_f$, passed between the face's two cells with the state
+  of the cell that gives it, so a cell's volume changes by the swept volume of the wall. For a translating polygon the wetted length of a face is
+  linear in $s$ between the instants where a vertex crosses the face's line or an edge passes an end of the face: the average is exact there and
+  a uniform state moving with the body stays uniform to roundoff. A turning polygon and a sphere are averaged by the trapezoid rule on eight
+  sub-intervals of the step. The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error
+  per step of order $(|\mathbf u_w|\Delta t/h)^2$ that does not shrink with the mesh at a fixed CFL number;
+* every cell keeps its amount $\alpha V\mathbf U$ over its new volume; a cell the body covers gives its amount to its neighbour across its most
+  wetted face; a cell the body uncovers takes a share of a neighbour's amount (the two take the state of their pooled amount over their pooled volume);
+* the linked slivers' control volumes take one state and the small cells are redistributed.
 
-* The wall position is exact, so no staircase waves are shed and the solution converges fast with the grid: on a cylinder at Re = 40 the drag is within 0.15 % of its converged value at 20 cells per diameter.
-* The wall is not conservative. A slip ghost cell mirrors the velocity about the true wall normal, but the fluxes are taken on the
-  axis-aligned faces of the cells around the body; there the flow along the wall crosses the faces of the staircase, and the faces of
-  neighbouring cells do not cancel exactly. In a closed $2\times2$ box with slip walls and a cylinder of radius 0.15 (inviscid, Mach 0.17
-  at the start) the fluid mass grows steadily, by 0.86 %, 0.62 % and 0.36 % by $t = 4$ on $80^2$, $160^2$ and $320^2$ cells (first order
-  in $h$), the energy a little more; the gain is the same with a smaller time step or another Runge-Kutta scheme, about half with
-  first-order faces, and zero with the fluid at rest. For long runs, resolve the wall more finely, or use the [cut-cell wall](cut-wall.html) (static
-  bodies), which conserves mass and energy to roundoff.
-* Under MPI each rank fills its own ghost cells and fetches the few cells of other strips their image points read, so the result is identical for any number of ranks (also in 3-D). With AMR the
-  body is kept at the finest level in a band as wide as the ghost stencils (2-D; in 3-D the band is six finest cells wide, and the wall is active once no leaf coarser than the finest level lies
-  within that reach of the surface, a fact the ranks settle together; a run stops if that cannot be reached).
-* `reconstruction = weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six, as the adaptive mesh does.
-* In 3-D there are no surface samples (`surface_loads` is zero): the monitor loads are the momentum flux into the solid cells, which is dimension independent.
+Each of these moves amounts between cells, so mass and momentum are kept to roundoff and the energy changes by exactly the work of the wall. A body
+driven by the flow takes the wall's force and moment of the first stage of the step (with MUSCL-Hancock those of its one residual, of the states predicted
+to the middle of the step). In 2-D the move works on the body's window, four cells wider than a fixed body's and kept until the body's own window leaves it
+(a new window gives the same numbers); the solid cells and their ghost values change only where the body was or is.
+
+## In 3-D
+
+<img src="{{root}}img/ibm_cut_sphere.png" style="width:90%; display:block; margin:0 auto;">
+
+*A sphere is a closed triangulated surface, clipped exactly to the cells; each grid plane slices it into the chain that bounds the open part of the faces lying in that plane.*
+
+**A body extruded along z** repeats the 2-D cut cells in every layer (the z faces of a cut cell are wetted like its fluid fraction), and the operations are those
+of the 2-D wall with the $3\times3\times3$ block: the band fit over the 26 neighbours with the wall rows of the block's cut cells, the quadratic no-slip velocity fit
+with nine unknowns, the neighbourhoods of the small cells along the wall normal. Beyond a z side of the domain a stencil sees the periodic image of a cell, or its
+mirror image (on a wall with the z velocity reversed), as the solver's own ghost layers do; offsets are kept as whole cells plus the offset inside a cell, and the two
+images of an offset across a layer are added together first, so that in a flow that does not vary along z every layer does the same arithmetic: with periodic z the
+layers stay equal bit for bit and $w$ stays exactly zero. A moving extruded body moves every layer as the 2-D wall moves its section (x, y and a turn about z; the
+body law is the 2-D one), and its loads, mass, inertia, springs and dampers are totals over the depth $L_z$.
+
+**A sphere** is a subdivided icosahedron (edges at most a quarter of a cell, the vertices on the sphere) clipped exactly to the cells. One rule decides every side
+test: a point on a grid plane counts as lying above it. The body is sliced by every grid plane (the slice chained along the surface's edges) for the faces' wetted
+parts, each triangle is clipped to the cell boxes for the wall, and the fluid fraction, centroid and second moments follow from the divergence theorem over the two;
+a body face lying on a grid plane is the wall of the fluid cell beside it. The pressure balance of the band fit uses the sphere's own curvature, $1/r$ in every
+tangential direction. A sphere may translate in any direction and spin about all three axes.
+
+## On the adaptive mesh
+
+The wall lives at the finest level, on a window of it round the body (the body's box of cells and eight cells more on every side; an extruded body's 2-D window
+through every layer, spanning the whole of z whenever it reaches a z side). Every position in the window is formed from the whole level's origin, so the window gives
+the numbers of the whole level bit for bit. The wall's operations are those above, shared with the uniform mesh (`CutWall.hpp`).
+
+The body band of the remesh keeps every cell within six finest cells of a solid or cut cell at the finest level in 2-D (seven round the surface on the octree): the
+wall reads up to three cells from a cut cell, and the faces of its band cells read three more. The wall's cells are therefore leaves of one size, none of its faces is
+a coarse-fine face, and the subcycling and its flux registers never meet it. The solid leaves of the finest level are the cells with no fluid; the coarser levels keep
+the centre test. After each flux pass of the finest level the faces of the band cells are computed again from the fits, the band leaves take their residuals from the
+wall, and after every stage of the finest level the small cells are redistributed. A run starts only when the wall is set up, and stops if a remesh ever undoes it.
+At level 0 the adaptive mesh gives the uniform wall's residual to roundoff; its body forcing rounds the state through the primitive variables.
+
+A moving body follows the finest level's $2^M$ substeps of a coarse step: the wall moves after every one of them, with the move of the uniform mesh on the substep's
+length and stage weights. Its window is the body's and four finest cells more, and its band four finest cells wider than a fixed body's; it is remeshed round the body
+at the start of a coarse step when the cells the wall and its ghost values read, widened by one finest cell, are not all finest leaves. That test depends only on the
+pose and the leaves, so a resumed run remeshes at the same steps. A body driven by the flow advances its law after every finest substep, from the wall's loads of the
+substep's first stage.
+
+## Under MPI
+
+On a 2-D uniform mesh every rank holds the wall's tables and fetches the states of the cells within three cells of a cut cell (each residual and each stage) and the
+residuals of the linked slivers' partners on other strips; it then runs the band fits, wall pressures and shear, redistribution and links of the whole wall in the serial
+order and writes only its own cells and faces. On a 3-D mesh, uniform or octree, the ranks share the wall out instead: each fits only the band cells its own cells and
+faces read and balances only its own cut cells, and the wall pressure, transpiration and traction of every cut cell are gathered and summed in the serial order. A moving
+wall is moved by every rank on a view of the mesh into which the cells the move reads are fetched. The ghost values' image points are fetched from the ranks that own
+them. The states and the loads are those of the serial run bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks
+(`features/ibm_wall.py --check`).
+
+## What is supported
+
+A fixed body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving one (a cylinder or polygon in 2-D or extruded along z, moving in x and y and
+turning about z; a sphere in 3-D; prescribed or driven by the flow), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
+SSP Runge-Kutta or MUSCL-Hancock; any reconstruction (`weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six);
+`flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with
+a fixed or prescribed body. Not available (the run stops with a message): `flux_quadrature = fourth`, and an octree whose finest level would have more than $2^{31}$ cells.
+
+The keys `ibm_method`, `ibm_wall` and `ibm_curvature` are retired: `ibm_method = auto`, `ibm_wall = cut` and `ibm_curvature = true` are still read (they describe
+the only wall), any other value stops the run with a message.
 
 <details markdown="1">
-<summary>Curvature correction (`ibm_curvature`, 2-D slip walls)</summary>
+<summary>Evidence</summary>
 
-**Curvature correction (`ibm_curvature`, 2-D slip walls).** The zero normal gradient of the pressure is a first-order error on a curved wall, where
-the normal momentum equation gives $\partial p/\partial n = \rho\,\kappa\,u_t^2$ ($\kappa$: curvature of the wall, positive for a convex body; $1/R$ for a
-cylinder, estimated from the turning of the normal over three cells for a polygon). With `ibm_curvature = true` the ghost pressure is
-$p_{\rm image} - \rho\,\kappa\,u_t^2\,(d_{\rm image} + d_{\rm ghost})$, limited to a factor 0.5 to 2, and the density follows constant entropy along the normal. The
-balance holds where the flow follows the wall, so the correction is weighted by $\max(0, 1 - |u_n|/(0.2\,|u_t|))$ at the image point: unweighted, the
-bow shock of an impulsively started Mach 2 cylinder stays pinned to the wall. It is opt-in, rejected in 3-D and for a moving body, and leaves flat walls unchanged.
+| check | result |
+|---|---|
+| closed $2\times2$ box, slip walls, cylinder of radius 0.15, inviscid, Mach 0.17 at the start, $t = 4$ | mass $1.5\times10^{-13}$, energy $1.8\times10^{-12}$ at $320^2$ (roundoff, as without a body); a gas at rest stays exactly at rest |
+| the same box, viscous ($\mu = 2\times10^{-3}$), no-slip walls | mass and energy at the roundoff of the box without a body |
+| Mach 2 wedge, exact oblique shock (`verification/ibm_wedge.py`), pressure error 2.5-5 cells above the face at 50, 100, 200, 400 cells per unit | 6.2e-4, 1.3e-4, 5.2e-5, 2.7e-5 (orders 1.3, 0.95: the nose's entropy spike, below); at a fixed distance 0.05-0.10 from the face second order (5.6e-6 at 400) |
+| Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 |
+| Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ |
+| Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908; first order in $h$, extrapolated 1.881 |
+| the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
+| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20, 40 cells per diameter ($t = 30$, the last whole step) | 3.566, 3.610, 3.589 (a control-volume balance of the field 3.60-3.63 at 10 and 20) |
+| adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body |
+| adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) |
+| adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.946, 1.921 (+0.5 %, +0.7 % against the uniform mesh: the coarser far field) |
+| adaptive mesh: Mach 2 and Mach 10 cylinders, four schemes | every run finishes with $\rho, p > 0$ |
+| octree: sphere in a closed box (base $16^3$, finest $32^3$ and $64^3$, remeshes), slip walls | mass and energy at the roundoff of the same box without a body |
+| octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.565, 3.616 (the uniform mesh at the same time 3.567, 3.620) |
+| octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) |
+| octree: Mach 2 sphere, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ |
+| moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) |
+| moving: the same with a sphere (one diameter, $32^3$ and $64^3$) | slip $3.0\times10^{-6}$, $3.4\times10^{-6}$; no-slip $4.3\times10^{-7}$, $1.9\times10^{-7}$ |
+| moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ |
+| moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.833 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.46 %) |
+| moving: Mach 2 cylinder and sphere started through a gas at rest | every run finishes with $\rho, p > 0$ |
+| moving, extruded along z (two layers of cubic cells, periodic z) against the 2-D run: spring cylinder (10 per diameter), translating and turning airfoil, pitch and plunge airfoil; uniform and octree | every layer the 2-D fluid fractions bit for bit, no z momentum; body histories within 0.9 % of the largest displacement (octree 0.8 %), airfoil $C_d$, $C_l$ within 2.4 %; octree closed box: energy = work of the wall to $3\times10^{-14}$ |
+| driven: a cylinder on a spring (`features/ibm_spring.py`) against the exact linear response of its impulsive start, frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.04, +0.20, +0.32 % (+0.02, +0.11, +0.17 % at 40 per diameter); rms error of the trajectory 0.2, 1.1, 1.5 % of the amplitude (0.1, 0.8, 1.1 %) |
+| driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), displacement of the sinking and the rising body at $t$ = 0.6, 0.9, 1.2 against the exact linear response | within 0.33 %, 0.56 % |
+| driven: a heavy cylinder (mass ratio 1000) in harmonic motion on a spring, the added mass from the in-phase wall force against the exact 1.0535 $\rho\pi R^2$ at 10, 20, 40, 80 per diameter | −1.39, −0.89, −0.47, −0.21 % (first order) |
+| driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.024 from $t = 0.01$ |
+| adaptive mesh, moving: a cylinder or sphere moving in a closed box (2 levels) | 2-D: mass at the roundoff of the box without a body, energy = work of the wall to $2\times10^{-13}$; octree: mass $3\times10^{-14}$, energy = work to $10^{-12}$ |
+| adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $5\times10^{-12}$, $1.3\times10^{-11}$; slip $2\times10^{-9}$, $1.2\times10^{-11}$ (roundoff) |
+| adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8334 (the uniform mesh 1.8331) |
+| adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ |
+| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | against the exact linear responses: frequency +0.04, +0.22, +0.34 %, amplitude +0.05, −0.06, +0.06 %, within 0.10, 0.53, 0.86 % of the amplitude of the uniform mesh's trajectory; displacement of the sinking and the rising body within 0.38 %, 0.45 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) |
+
+On the Re = 40 cylinder the drag converges at first order in $h$, as conservative cut-cell walls do on this flow. The steady state of the redistribution depends slightly
+on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %. On the sphere the drag rises from 10 to 20 and falls from 20 to 40 cells per diameter (not
+yet in the range of a steady order). On the adaptive mesh the drag moves by 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field, not the
+wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
+
+**Open.** On the Mach 2 wedge the wall makes an entropy spike in the first eight or so cells from the sharp nose, where the attached shock forms (about 1 % in
+$\ln(p/\rho^\gamma)$ next to the wall, the same strength on every mesh). The flow along the inclined face crosses grid lines and spreads it over more cells as the mesh
+is refined, so the error a fixed number of cells above the face falls only at order 1 or so; with the face on a grid line the spike stays in the first row and the error
+converges at order 2.5. The shock blend of the wall pressure at the nose makes 20-40 % of the spike; the slopes, their limiter and the redistribution of the small cells
+at the nose do not change it. The radiation damping fitted on the heavy cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40
+and 80 per diameter). With a slip sphere moving with the gas the error of the state ($3\times10^{-6}$ after one diameter) does not fall from $32^3$ to $64^3$: it is the
+error of the eight-interval average of the apertures (a face's open fraction has a kink in time each time a vertex of the triangulated surface crosses the face's plane;
+16 intervals would give about $8\times10^{-7}$, 32 give $2\times10^{-7}$ at 57 % more run time). A body polygon with vertices exactly on grid nodes (a cylinder centred on a grid
+node whose radius is a whole number of cells) is not mirror symmetric at those vertices: on a symmetric channel the lift is $1.4\times10^{-3}$ of the drag after
+200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback` the jets case above can still end a step with a few whole fluid cells
+next to the cut cells without pressure (they recover within the run). A moving sphere on the adaptive mesh rebuilds its triangulated geometry
+and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
+a fixed sphere's.
 
 </details>
-
-<details markdown="1">
-<summary>Evidence for the ghost-cell wall</summary>
-
-**Evidence.** Mach 2 flow along a 10 degree wedge (`verification/ibm_wedge.py`, exact oblique shock, faces inclined to the grid): the pressure error of the
-ghost wall is 2.3e-2, 7.7e-4 and 6.3e-5 at 50, 100 and 200 cells per unit length (order 3.6). The supersonic vortex around a cylinder (`verification/ibm_vortex.py`, exact solution): the ghost wall's pressure error
-falls only as $h^1$ (2.3e-2 at 160 cells per radius), with the correction it is 8.7e-4 and falls as $h^{1.5}$. In 3-D the evidence is the exactness of the
-trilinear image state on a linear field (unit test), the equality of extruded bodies with the 2-D run, bitwise MPI equality, and the self-convergence of
-the sphere's drag (`features/ibm_sphere.py`: Cd 3.46 and 3.51 at 10 and 20 cells per diameter, a change of 1.5 %; weak evidence, with no exact reference).
-
-</details>
-
-## Loads on the body
-
-<img src="{{root}}img/ibm_loads.png" style="width:85%; display:block; margin:0 auto;">
-
-*Summing the momentum residuals of the solid cells. Each face between two solid cells appears twice with opposite signs (grey). Only the faces between fluid and solid (red) are left, and they carry the force the fluid exerts on the body.*
-
-Write the semi-discrete update of a cell as $V_c\,\dot{\mathbf U}_c = -\sum_{f\in\partial c}\mathbf F_f\!\cdot\!\mathbf n_f A_f + V_c\mathbf S_c$, with residual
-$\mathbf R_c=\dot{\mathbf U}_c$. Sum the momentum rows over all solid cells: the fluxes through faces between two solid cells cancel in pairs and only the faces
-on the body surface remain, which carry the momentum that the fluid hands to the body, pressure and viscous stress alike and for any shape,
-
-$$\mathbf F_f \simeq \sum_{c\ \in\ \rm solid} V_c\,\mathbf R_c^{\rm mom}, \qquad
-M_z \simeq \sum_{c\ \in\ \rm solid} V_c\,(\mathbf x_c - \mathbf x_{\rm ref}) \times \mathbf R_c^{\rm mom},$$
-
-with $\mathbf R^{\rm mom}$ the momentum residual of the forced state (body force removed, so that $\mathbf F_f$ is the surface force alone) and
-$\mathbf x_{\rm ref}$ = (`ibm_cx`, `ibm_cy`), or the body's own reference point if it moves. With `monitor_interval` the monitor gets $F_x$, $F_y$ and
-$C_d = F_x/(q A)$, $C_l = F_y/(q A)$, $C_m = -M_z/(q A L)$ (nose-up positive), with
-$q = \tfrac12\rho_{\rm in}u_{\rm in}^2$, $L$ the chord or diameter and $A = L$ per unit depth
-in 2-D ($L L_z$ in 3-D, $\pi r^2$ for a sphere). On the cylinder at Re = 100 (400 × 200) this
-gives $\overline{C_d} = 1.54$, a lift amplitude of 0.46 at its peak and St = 0.178 over
-$50 \le t \le 80$, against
-$C_d \approx 1.35$ and $C_l' \approx 0.33$ for an unconfined cylinder; the 10 % blockage of the
-channel raises both. `ImmersedBoundary::surface_loads` integrates the true surface from probes at $d$ and $2d$ along the normal (for surface distributions; that integral is 1-3 % low).
-
-{{widget:IBM}}
 
 ---
 
-*Declarations: [`fv/Physics.hpp`]({{root}}api/Physics.html).*
+*Declarations: `fv/CutCell.hpp` (the geometry), `fv/CutWall.hpp` (the 2-D and 3-D wall's operations, uniform and adaptive mesh),
+[`fv/Physics.hpp`]({{root}}api/Physics.html) (bodies and their ghost values), [`fv/Simulation.hpp`]({{root}}api/Simulation.html) (the uniform mesh's passes),
+`fv/CellFlux.hpp` (the adaptive mesh's).*

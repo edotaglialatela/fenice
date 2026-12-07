@@ -42,7 +42,7 @@ def steps(args):
         ("regression serial", [PY, "cpp/tests/regression.py"], {}, "quick"),
         ("regression 4 ranks", [PY, "cpp/tests/regression.py", "--mpi", "4"], {}, "quick"),
         ("amr_mpi", [PY, "cases/validation/amr/amr_mpi.py", "--check"], {}, "quick"),
-        ("ibm_ghost", [PY, "cases/validation/features/ibm_ghost.py", "--check"], {}, "quick"),
+        ("ibm_wall", [PY, "cases/validation/features/ibm_wall.py", "--check"], {}, "quick"),
         ("positivity_mpi", [PY, "cases/validation/features/positivity_mpi.py", "--check"], {}, "quick"),
         ("postprocess", [PY, "cases/validation/features/postprocess.py", "--check"], {}, "quick"),
         ("mms quick", [PY, "cases/validation/verification/mms.py"], {}, "quick"),

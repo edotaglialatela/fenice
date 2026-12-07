@@ -72,6 +72,7 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
   The fused 2-D viscous residual equals the gradient version `viscous_residual` (kept as the test reference). With the cut-cell wall the fused 2-D and 3-D MUSCL / WENO residuals take the wall's face states (`FaceOverride`) and equal the two passes (`cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit`, `cutcell3d_...`).
 - **Periodic seams are exact** (wrap-around halos, `CrossGhosts::periodic_*`); `periodic_translation_invariance` guards it.
 - **3-D tests** (extrusion equals 2-D per layer; rotated-plane, axis permutation, translation invariance) must keep passing when touching 3-D stencils.
+  With an immersed body the extruded run is not the 2-D run (the 3-D wall fits over the 3 x 3 x 3 block): there every layer must equal the first bit for bit, with w = 0.
 - **Time step**: `Simulation::dt_length` is `min(dx,dy)` in 2-D and `2/(1/dx+1/dy+1/dz)` in 3-D. The convective and viscous eigenvalues share one budget
   (the viscous speed counts twice); a max over cells is partition independent, a sum of per-partition maxima is not. The copies of the viscous expression must stay identical.
 - **Shock-face dissipation** (`shock_blend`, default 0.2) lives in `RiemannSolver::hllc`; the vector twin `hllc4` must stay bit-identical; `shock_blend = 0` is the older solver.
@@ -79,12 +80,15 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
 - **Vector kernels** (`SchemesSimd.cpp`, written on the operations of `SimdOps.hpp`: AVX2 on x86-64, runtime-detected, and NEON on ARM64; `FENICE_NO_SIMD=1` disables) must be bit-identical to the scalar twin: only add / sub / mul / div / sqrt and masks,
   the scalar operation order, no FMA (check `dumpbin /disasm` or `objdump -d` for `vfm`), `std::min/max` as compare + blend, leftovers through the scalar function.
   Change a scalar kernel and its vector twin together. A kernel uses only the operations of `SimdOps.hpp` (no intrinsics); a new operation goes into every backend. Keep CPU-independent code out of that file. Keep a new vector kernel only if it is faster with MSVC too.
-- **IBM**: the ghost-cell wall is the only wall (`ibm_method`, `amr_refine_ibm` are retired keys). `apply_forcing` (ghost fill) inside every residual (all RK stages);
-  `apply_solid_reset` once per complete step only. With AMR the body band is always at the finest level and a run stops if the wall is not ready.
-  `cases/validation/features/ibm_ghost.py --check` must keep passing (serial vs 2-7 ranks, uniform and AMR; CI runs 2-4 ranks on every push, `benchmarks.yml` 2-7 weekly).
-- **Body driven by the flow** (`ibm_mass > 0` for its translation, `ibm_inertia > 0` for its rotation; uniform mesh, serial or MPI): the loads that advance it (forces and the moments about the pivot of the current pose; a centre of mass off the pivot, `ibm_cm_x` / `ibm_cm_y`, only changes the local law `coupled_accelerations`) are those of the first stage of each step, summed over the solid cells in ascending
-  global cell order (`ibm_load_terms` / `sum_load_terms`, global coordinates), never per-rank partial sums; every rank advances its own copy of `body_` from the same bits. With AMR the same moments ride in the sorted (level, ci, cj, ck) sum of `capture_loads`.
-  A cell the body leaves is filled from leaves the owning rank must hold (`CellFluxEngine::fresh_reads`, kept in `CellParallel::build`). `dynamic_*` cases of `ibm_ghost.py --check` guard it.
+- **IBM**: the cut-cell wall is the only wall (`ibm_method`, `ibm_wall`, `ibm_curvature`, `amr_refine_ibm` are retired keys: `auto`, `cut`, `true` are read, any
+  other value is an error). The wall carries only pressure and shear: mass and energy are conserved to roundoff, and a moving wall changes the energy by exactly its
+  work. The solid cells a stencil reads hold ghost values (`apply_forcing` inside every residual, all stages); `apply_solid_reset` once per complete step only; the
+  small cells are redistributed inside every stage. With AMR the wall lives at the finest level (its band six finest cells round the solid and cut cells in 2-D,
+  seven on the octree, four more for a moving body) and a run stops if the wall is not ready. `cases/validation/features/ibm_wall.py --check` must keep passing
+  (serial vs 2-7 ranks, uniform and AMR, fixed, prescribed and driven bodies, resumes; CI runs 2-4 ranks on every push, `benchmarks.yml` 2-7 weekly).
+- **Body driven by the flow** (`ibm_mass > 0` for its translation, `ibm_inertia > 0` for its rotation): the loads that advance it (forces and the moments about the pivot of the current pose; a centre of mass off the pivot, `ibm_cm_x` / `ibm_cm_y`, only changes the local law `coupled_accelerations`) are the wall's terms of the first stage of each step (MUSCL-Hancock: of its one residual), summed over the
+  whole wall in the serial order on every rank, never per-rank partial sums; every rank advances its own copy of `body_` from the same bits. With AMR the same loads come from the first stage of every finest substep.
+  The move of the wall (swept volumes, covered and uncovered cells) runs on every rank from the states it reads, fetched, in the serial order. The `dynamic_*` and `cut_*` moving rows of `ibm_wall.py --check` guard it.
 - **Source terms**: `[source]` expressions of x, y, z, t and the run parameters; time-dependent ones are evaluated at `TimeScheme::stage_time`.
   The `manufactured_solution*` cases are GENERATED by `python -m fenice.mms --write`: never hand edit.
 
@@ -97,7 +101,7 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
   in the residual must be added to `face_dependencies`, or MPI diverges from serial. No rank holds the whole-mesh topology.
 - Checkpoints hold the leaf list and resume bit for bit, also on another rank count. AMR runs write to `results/<case>_amr/`.
 - WENO5 is not available with AMR yet. The AMR join criterion uses the parent's indicator times `CellIndicator::join_band`; do not make refine and join use the same criterion.
-- The AMR engine's IBM is not bit-identical to the uniform solver's, even at level 0.
+- At level 0 the AMR engine's wall gives the uniform wall's residual to roundoff, not bit for bit (its body forcing rounds the state through the primitive variables).
 
 ## GUI
 
@@ -109,7 +113,7 @@ Numerics for the analysis tools (spectra, modal decomposition, sensitivity, load
 - Unit tests: `TEST(name)` / `CHECK` / `CHECK_NEAR`; temporary files under `tmp_dir()`. Add a case to `CASES` in `regression.py` only together with a validated reference
   (`--create-missing` adds references without touching existing ones).
 - For a change that must not move the bits, dump final states (`dump_state`) before and after and compare hashes (also with `FENICE_NO_SIMD=1` and `FENICE_FULL_REBUILD=1`).
-- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check --ranks 4`, `ibm_ghost.py --check --ranks 4`, MMS quick study; the 5-7 rank runs of both are in `benchmarks.yml` (weekly). Keep every job under its 45-minute limit.
+- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check --ranks 4`, `ibm_wall.py --check --ranks 4`, MMS quick study; the 5-7 rank runs of both are in `benchmarks.yml` (weekly). Keep every job under its 45-minute limit.
   Warnings are errors there (`-DFV_WERROR=ON`, `build.ps1 -Werror`); a Linux job runs the unit tests under the address and undefined-behaviour checks (`cmake --preset sanitize`).
 - Documentation: public C++ declarations carry a `//` comment directly above them (that is the API reference). Images live in `docs/img/`, prefixed by case.
   Validation figures come from `cases/validation/<group>/<study>.py --docs`. Never commit generated HTML.

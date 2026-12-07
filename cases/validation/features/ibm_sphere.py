@@ -1,4 +1,4 @@
-"""3-D sphere with the ghost-cell wall: drag at two resolutions.
+"""3-D sphere with the immersed wall: drag at two resolutions.
 
     python cases/validation/features/ibm_sphere.py            # results/validation/ibm_sphere/  (10 and 20 cells per diameter)
 

@@ -12,7 +12,7 @@ cells, so the wall is rebuilt.
 What it detects: a wrong wall or solid velocity or state on a moving body (a sign, a velocity not refreshed after a move,
 a reference state that is not applied). What it cannot detect: a fresh cell that is not filled or is filled from the wrong
 cells, and a wrong halo index, because every solid and fluid cell already holds the stream state; those are covered by the
-dynamic cases of ibm_ghost.py --check (bit for bit against serial) and by the added-mass studies.
+dynamic cases of ibm_wall.py --check (bit for bit against serial) and by the added-mass studies.
 Runs: slip and no-slip wall, uniform mesh and adaptive mesh (two levels, the body band at the finest one), 2-D and 3-D.
 
 Measured: the largest deviation of rho, u, v, (w), p from the uniform state over ALL cells (leaves) at the end.

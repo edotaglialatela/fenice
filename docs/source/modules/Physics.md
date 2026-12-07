@@ -86,7 +86,7 @@ The energy component is the power delivered by the force, $\mathbf u\cdot\rho\ma
 
 ## Immersed boundary
 
-A body in the flow (`use_ibm`) has its own section: [the ghost-cell wall]({{root}}ibm/wall.html) (geometry, wall condition, loads) and
+A body in the flow (`use_ibm`) has its own section: [the wall]({{root}}ibm/wall.html) (cut cells, wall terms, small cells, loads) and
 [moving bodies and fluid-structure coupling]({{root}}ibm/moving-bodies.html).
 
 ---

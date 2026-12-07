@@ -19,7 +19,7 @@ What the study measures, with bands set AFTER the sizing runs (the first runs we
 * the whole fall: the speed within 15 % of the reference's from t = 6 on (measured -7 .. -13 %, the early excess drag of an accelerating body);
 * the coupling: a sphere prescribed at the measured terminal speed in the same gas carries the weight, mean load over t = 20 .. 30 within 3 % of the mean load
   of the free fall over t = 34 .. 50 (measured 0.6 %). The monitored `Fy` is the surface load, which reads 4 % below the weight at terminal speed (the load that drives
-  the body is the solid-cell balance, 1-2.5 % above the surface one for a ghost wall); both runs have the same offset, which is what the check compares.
+  the body is the wall's sum of pressure and shear); both runs have the same offset, which is what the check compares.
 
 Measured while sizing (not gated): the fall at 10 / 20 / 40 cells per diameter is within 0.7 % in distance at t = 20 (speed over the reference 0.918 / 0.924 / 0.917);
 a box 4 x 8 x 4 gives the same fall (0.920); the terminal drag implied by the free fall is about 10 % above Schiller-Naumann (6 % above the correlation

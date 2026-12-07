@@ -353,8 +353,8 @@ void CutWall3::setup() {
         ijk(c, i, j, k);
         if (opt_.viscous && (i + off[0] < 2 || i + off[0] > opt_.domain[0] - 3 || j + off[1] < 2 || j + off[1] > opt_.domain[1] - 3 ||
                              (sphere && (k + off[2] < 2 || k + off[2] > opt_.domain[2] - 3))))
-            throw std::invalid_argument(sphere ? "ibm_wall = cut with use_viscous: the body must stay three cells away from the domain sides"
-                                               : "ibm_wall = cut with use_viscous: the body must stay three cells away from the x and y sides");
+            throw std::invalid_argument(sphere ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides"
+                                               : "the cut-cell wall with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];
         int zo[5];
@@ -1802,7 +1802,7 @@ CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& a, const CutGeometry
     std::sort(givers.begin(), givers.end());
     for (const int c : givers) {
         const int r = partner(c, a, b, false);
-        if (r < 0) throw std::runtime_error("ibm_wall = cut: a cell the moving body covered has no fluid neighbour (the body travelled too far in a step)");
+        if (r < 0) throw std::runtime_error("the cut-cell wall: a cell the moving body covered has no fluid neighbour (the body travelled too far in a step)");
         const State give = amt(c);
         State& to = amt(r);
         for (int q = 0; q < kNVar; ++q) to[q] += give[q];
@@ -1816,7 +1816,7 @@ CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& a, const CutGeometry
     for (const int c : changed) {
         if (a.alpha_of(c) > 0.0 || !(b.alpha_of(c) > 0.0)) continue;
         const int d = partner(c, b, a, true);
-        if (d < 0) throw std::runtime_error("ibm_wall = cut: a cell the moving body uncovered has no fluid neighbour (the body travelled too far in a step)");
+        if (d < 0) throw std::runtime_error("the cut-cell wall: a cell the moving body uncovered has no fluid neighbour (the body travelled too far in a step)");
         pools[d].push_back(c);
         pooled[static_cast<size_t>(c)] = 1;
         ++cnt.uncovered;

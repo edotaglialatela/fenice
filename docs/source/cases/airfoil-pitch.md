@@ -121,7 +121,7 @@ the mesh has 331 164 leaves: 256 758 at level 0, 3 162 at level 1, 11 484 at lev
 | mesh: two levels against three, settled loads | $C_l$ 1.05 %, $C_d$ 0.79 % |
 
 The runs used here are workstation runs (24 cores); the case is a few-hours job at three levels and is not part of the automatic checks. The prescribed-rotation schedule itself is covered by a unit test and by the serial / MPI checks of
-`features/ibm_ghost.py --check` ([Moving bodies]({{root}}ibm/moving-bodies.html#validation)).
+`features/ibm_wall.py --check` ([Moving bodies]({{root}}ibm/moving-bodies.html#validation)).
 
 **Limits.** Slip walls at ±3 chords and Ma = 0.2 differ from the free-air incompressible set-up of most published results; the rotation starts and stops impulsively (constant rate); the angle at the start of the rotation is exactly 0.
 

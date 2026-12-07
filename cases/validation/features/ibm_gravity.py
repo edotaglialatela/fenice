@@ -1,7 +1,6 @@
 """A cylinder released in a stratified gas: weight and buoyancy of a body driven by the flow.
 
     python cases/validation/features/ibm_gravity.py              # three mass ratios at 20 cells per diameter (seconds)
-    python cases/validation/features/ibm_gravity.py --wall cut   # the same with the cut-cell wall (default: the ghost-cell wall)
 
 A rigid cylinder of radius R = 0.1 (inviscid, MUSCL, SSP-RK2, closed box of 2.4 x 2.4, gravity g = 0.2 downwards) sits at rest in an isothermal gas
 in hydrostatic balance, p / rho = 1, rho = rho0 exp(-g y), so that the pressure the wall sees gives the buoyancy: the force of the pressure on the body
@@ -12,14 +11,12 @@ response of a cylinder in a gas at rest is the inverse Laplace transform of
     Y(s) = F / (s^3 (m + m_a(s))),        m_a(s) = rho_c V K1(x) / (x K0(x) + K1(x)),  x = s R / c
 
 (`fenice.exact.cylinder_force_release`). The constant added mass of a steady oscillation (1.0535 rho V at kR = 0.169) is not the answer to a step: the
-added mass builds up over the acoustic time, and a constant-acceleration fit read against it is 1.3 - 2 % (sinking) and 4 - 7 % (rising) fast for
-either wall. The mass ratio m / (rho_c V) is 3 (it sinks), 1 (neutral: it must stay, the check of the buoyancy itself) and 0.5 (it rises). The
+added mass builds up over the acoustic time, and a constant-acceleration fit read against it is 1.3 - 2 % (sinking) and 4 - 7 % (rising) fast. The mass ratio m / (rho_c V) is 3 (it sinks), 1 (neutral: it must stay, the check of the buoyancy itself) and 0.5 (it rises). The
 hydrostatic state is not exactly balanced by the scheme (a transient of the second order in the cell size) and the neutral body measures that.
 
-Bands, set after the exploratory runs against the exact response (20 cells per diameter, both walls) and before the study runs: the displacement at t = 0.6, 0.9 and 1.2 within 2 % of the exact one for the
-sinking body and within 5 % for the rising one; the neutral body displaced at most 5 % of the sinking body's displacement at t = 1.2. With the
-ghost-cell wall the rising body stays about 3 % ahead (+2.8 / +2.9 / +3.9 % at t = 1.2 and 10 / 20 / 40 cells per diameter): about 0.6 % of excess
-static buoyancy (the held body's load) multiplied by the small net force of the light body.
+Bands, set after the exploratory runs against the exact response (20 cells per diameter) and before the study runs: the displacement at t = 0.6, 0.9 and 1.2 within 2 % of the exact one for the
+sinking body and within 5 % for the rising one; the neutral body displaced at most 5 % of the sinking body's displacement at t = 1.2. Measured:
+within 0.33 % (sinking) and 0.56 % (rising) of the exact response.
 """
 import argparse
 import math
@@ -79,11 +76,11 @@ state = { rho = "exp(-0.2 * y)", u = 0.0, v = 0.0, p = "exp(-0.2 * y)" }
 """
 
 
-def run(ratio, cells=240, wall="ghost"):
-    out = study.study_dir(STUDY) / (f"mu{ratio:g}_n{cells}" + ("" if wall == "ghost" else f"_{wall}"))
+def run(ratio, cells=240):
+    out = study.study_dir(STUDY) / f"mu{ratio:g}_n{cells}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "case.toml").write_text(CASE)
-    fenice.run(str(out), f"nx={cells}", f"ny={cells}", f"ibm_mass={ratio * RHO_C * V!r}", f"ibm_wall={wall}", out_root=out / "run")
+    fenice.run(str(out), f"nx={cells}", f"ny={cells}", f"ibm_mass={ratio * RHO_C * V!r}", out_root=out / "run")
     d = fenice.read_monitor(study.case_output(out / "run"))
     return d["t"], d["body_y"]
 
@@ -104,12 +101,11 @@ def exact_drop(ratio):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--wall", choices=("ghost", "cut"), default="ghost", help="the immersed wall (ibm_wall)")
-    wall = ap.parse_args().wall
+    ap.parse_args()
     ok = True
     drop = {}
     for ratio in (3, 1, 0.5):
-        t, y = run(ratio, wall=wall)
+        t, y = run(ratio)
         y = y - y[0]
         i = int(np.searchsorted(t, 1.2))
         drop[ratio] = float(y[min(i, len(y) - 1)])
@@ -118,12 +114,12 @@ def main():
         rel = np.interp(T_CHECK, t, y) / exact_drop(ratio) - 1.0
         good = float(np.max(np.abs(rel))) < (0.02 if ratio > 1 else 0.05)
         ok = ok and good
-        print(f"{wall}, mass ratio {ratio:4g}: displacement at t = 0.6 / 0.9 / 1.2 {' / '.join(f'{100 * r:+.2f}' for r in rel)} % of the exact one  "
+        print(f"mass ratio {ratio:4g}: displacement at t = 0.6 / 0.9 / 1.2 {' / '.join(f'{100 * r:+.2f}' for r in rel)} % of the exact one  "
               f"{'ok' if good else 'OUT OF BAND'}", flush=True)
     neutral = abs(drop[1]) / abs(drop[3])
     good = neutral < 0.05
     ok = ok and good
-    print(f"{wall}, mass ratio    1: displacement at t = 1.2 is {100 * neutral:.1f} % of the sinking body's  {'ok' if good else 'OUT OF BAND'}", flush=True)
+    print(f"mass ratio    1: displacement at t = 1.2 is {100 * neutral:.1f} % of the sinking body's  {'ok' if good else 'OUT OF BAND'}", flush=True)
     print("ALL IN BAND" if ok else "OUT OF BAND")
     raise SystemExit(0 if ok else 1)
 

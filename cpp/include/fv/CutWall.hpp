@@ -1,4 +1,4 @@
-// The 2-D cut-cell wall (ibm_wall = "cut"): the operations on the cells the wall crosses and their neighbourhood, shared by the uniform
+// The 2-D cut-cell wall: the operations on the cells the wall crosses and their neighbourhood, shared by the uniform
 // solver (Simulation) and the adaptive mesh (CellFluxEngine, the finest level). It works on a WINDOW of a uniform mesh: a box of the uniform
 // mesh, or of the finest level of an adaptive mesh, round the body (cut_window, cut_move_window); its cells and faces are numbered like a Mesh of
 // the window's size, its coordinates are the whole mesh's (the geometry's window offset added to every index). The host owns the states and the face data: it loads the states of the zone

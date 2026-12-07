@@ -207,8 +207,9 @@ TEST(boundary_order_default) {
 // with its old meaning, so every old input means what it meant: false (with reconstruction absent or its old default muscl) is first
 // order, true with reconstruction absent is muscl, true with a reconstruction keeps it, false with a WENO scheme is an error as before.
 TEST(retired_ibm_keys_are_read_and_refuse_the_removed_choices) {
-    // ibm_method and amr_refine_ibm are retired: an immersed body always has the ghost-cell wall, kept at the finest level of an
-    // adaptive mesh. Old case files that say so still load; the removed choices (the mask, no body band) are an error.
+    // ibm_method, ibm_wall, ibm_curvature and amr_refine_ibm are retired: an immersed body always has the cut-cell wall (its ghost values
+    // follow the wall's curvature), kept at the finest level of an adaptive mesh. Old case files that say so still load; the removed
+    // choices (the ghost-cell wall, the mask, no curvature, no body band) are an error.
     const auto throws = [](std::initializer_list<std::pair<const char*, const char*>> sets) {
         Params p = baseline_defaults();
         p.merge(get_test_case("IBM Flow over Cylinder").defaults);
@@ -220,8 +221,13 @@ TEST(retired_ibm_keys_are_read_and_refuse_the_removed_choices) {
     };
     CHECK(!throws({}));
     CHECK(!throws({{"ibm_method", "auto"}}));
-    CHECK(!throws({{"ibm_method", "Ghost"}}));
+    CHECK(throws({{"ibm_method", "Ghost"}}));
     CHECK(throws({{"ibm_method", "mask"}}));
+    CHECK(!throws({{"ibm_wall", "cut"}}));
+    CHECK(!throws({{"ibm_wall", "Cut"}}));
+    CHECK(throws({{"ibm_wall", "ghost"}}));
+    CHECK(!throws({{"ibm_curvature", "true"}}));
+    CHECK(throws({{"ibm_curvature", "false"}}));
     CHECK(!throws({{"use_amr", "true"}, {"amr_refine_ibm", "true"}}));
     CHECK(throws({{"use_amr", "true"}, {"amr_refine_ibm", "false"}}));
 }

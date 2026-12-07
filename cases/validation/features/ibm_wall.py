@@ -1,22 +1,23 @@
-"""Ghost-cell (sharp-interface) IBM wall: MPI against serial, bit for bit.
+"""The immersed (cut-cell) wall: MPI against serial, bit for bit.
 
-    python cases/validation/features/ibm_ghost.py --check [--ranks N]   # serial against 2 to N MPI ranks (default 7; CI on every push: 4)
-    python cases/validation/features/ibm_ghost.py --negative-control   # a resume from a changed body pose must differ (the resume check can fail)
-    python cases/validation/features/ibm_ghost.py --loads     # cylinder Re = 40: monitor loads against a control volume (hours)
+    python cases/validation/features/ibm_wall.py --check [--ranks N]   # serial against 2 to N MPI ranks (default 7; CI on every push: 4)
+    python cases/validation/features/ibm_wall.py --negative-control   # a resume from a changed body pose must differ (the resume check can fail)
+    python cases/validation/features/ibm_wall.py --loads     # cylinder Re = 40: monitor loads against a control volume (hours)
 
-Runs short immersed-body cases serially and on 2 to 7 MPI ranks and compares the final states bit for bit, and the loads
-the monitor writes (Cd, Cl) to roundoff (the strips' load sums are added in another order): a viscous cylinder (no-slip), a
-short channel whose strips are a few rows thick (the image points of a strip's ghost cells lie in other strips), the Mach 2
-cylinder (slip wall), the NACA 0012 airfoil (a polygon body), and on AMR meshes the airfoil and an adapting cylinder (the
-ghost table lives on the finest level and its image leaves are part of the MPI halo). Each rank fills its own ghost cells
-from the cells their image points read, so the states must not depend on the rank count. CI runs it on every platform.
+Runs short immersed-body cases serially and on 2 to 7 MPI ranks and compares the final states bit for bit, and the loads the
+monitor writes (Cd, Cl) to roundoff: fixed bodies (a viscous and an inviscid cylinder, a cylinder touching a grid line, a channel
+whose strips are a few rows thick or cut along x, the Mach 2 cylinder, the NACA 0012 airfoil), bodies on a prescribed path and
+bodies driven by the flow, MUSCL-Hancock, and in 3-D spheres and bodies extruded along z, on uniform meshes and on the quadtree and
+octree. Every rank fetches what the wall reads from the other strips or shares and runs the wall in the serial order, so the states
+must not depend on the rank count. Moving bodies are also stopped halfway and resumed, on another number of ranks too. CI runs it on
+every platform.
 
---loads: the steady cylinder at Re = 40 (Mach 0.27 to shorten the runs; channel 4 x 2, 10 % blockage) with the ghost-cell wall at
-20 cells per diameter (to t = 40) and 40 (hot-started from it, 15 more time units). The monitor's loads (the momentum flux into the
-solid cells, from a residual of the state) are compared with an independent control-volume momentum balance of the final field on
-three boxes (face values and central-difference stresses from the cell averages), after checking that Cd has settled. Then the
-unsteady case: the NACA 0012 airfoil at Re = 1000 (360 x 180) at step 1250 (t = 3.2, vortex shedding), against the same balance
-with the momentum change of the fluid cells in the box (central difference of the states at steps 1249 and 1251).
+--loads: the steady cylinder at Re = 40 (Mach 0.27 to shorten the runs; channel 4 x 2, 10 % blockage) at 20 cells per diameter
+(to t = 40) and 40 (hot-started from it, 15 more time units). The monitor's loads (the wall's pressure and shear summed over the
+cut cells) are compared with an independent control-volume momentum balance of the final field on three boxes (face values and
+central-difference stresses from the cell averages), after checking that Cd has settled. Then the unsteady case: the NACA 0012
+airfoil at Re = 1000 (360 x 180) at step 1250 (t = 3.2, vortex shedding), against the same balance with the momentum change of
+the fluid cells in the box (central difference of the states at steps 1249 and 1251).
 """
 from pathlib import Path
 
@@ -25,13 +26,8 @@ import numpy as np
 import fenice
 from fenice import study
 
-STUDY = "ibm_ghost"
+STUDY = "ibm_wall"
 CHECK_CASES = {   # name: (case, overrides)
-    "cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30"]),
-    "thin_strips": ("IBM Flow over Cylinder", ["Lx=1.5", "Ly=0.5", "nx=150", "ny=50", "ibm_cx=0.5", "ibm_cy=0.25",
-                                               "max_steps=30"]),
-    "supersonic": ("IBM Supersonic Flow over Cylinder", ["nx=100", "ny=100", "max_steps=30"]),
-    "airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20"]),
     # WENO3-Z next to the wall (the strips exchange two layers; WENO5-Z is serial on a uniform mesh)
     "cylinder_weno3": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30", "reconstruction=weno3",
                                                   "time_scheme=SSP Runge-Kutta 3"]),
@@ -41,234 +37,212 @@ CHECK_CASES = {   # name: (case, overrides)
                                                        "time_scheme=MUSCL-Hancock"]),
     "sphere3d_hancock": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16", "Lz=1.0",
                                                      "bc_zmin=wall", "bc_zmax=wall", "max_steps=15", "time_scheme=MUSCL-Hancock"]),
-    "supersonic_hancock": ("IBM Supersonic Flow over Cylinder", ["nx=100", "ny=100", "max_steps=30", "time_scheme=MUSCL-Hancock"]),
     # ... and strips cut along x (8 rows: y strips up to 4 ranks, x strips from 5): the body's side mask is cut from the whole mesh
-    "thin_xstrips_hancock": ("IBM Flow over Cylinder", ["Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_radius=0.025",
+    "thin_xstrips_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_radius=0.025",
                                                         "max_steps=30", "time_scheme=MUSCL-Hancock"]),
-    "sphere3d_xstrips_hancock": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "Lx=1.5", "Ly=0.16", "Lz=0.16", "nx=96", "ny=8", "nz=8",
+    "sphere3d_xstrips_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_shape=Sphere", "Lx=1.5", "Ly=0.16", "Lz=0.16", "nx=96", "ny=8", "nz=8",
                                                             "ibm_cx=0.5", "ibm_cy=0.08", "ibm_cz=0.08", "ibm_radius=0.05", "bc_zmin=wall",
                                                             "bc_zmax=wall", "max_steps=15", "time_scheme=MUSCL-Hancock"]),
-    # 3-D: a sphere (trilinear image points over eight cells, fetched across strips), no-slip and slip, and the cylinder along z
-    "sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16", "Lz=1.0",
-                                            "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
-    "sphere3d_slip": ("IBM Supersonic Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=2.0", "ibm_radius=0.8", "nx=48", "ny=72", "nz=16",
-                                                            "Lz=4.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
-    "cylinder3d": ("IBM Flow over Cylinder", ["nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=15"]),
-    # ibm_curvature (slip walls): the curvature of each ghost cell is geometry only, the correction reads the image point
-    "supersonic_curv": ("IBM Supersonic Flow over Cylinder", ["ibm_curvature=true", "nx=100", "ny=100", "max_steps=30"]),
-    "naca_slip_curv": ("IBM Airfoil", ["use_viscous=false", "reynolds=0", "ibm_curvature=true", "nx=192", "ny=96", "max_steps=20"]),
-    # prescribed motion (uniform mesh): every rank rebuilds the replicated ghost table together, the cells the body left are filled from
-    # fluid cells of other strips, and the fetch plan, the strip masks and the Hancock sides follow; the body crosses 1 to 3 cells
-    "moving_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0", "ibm_vy=0.7"]),
+    # a slip airfoil (the curved-wall ghost values the stencils read inside the body; slivers at the trailing edge)
+    "airfoil_slip": ("IBM Airfoil", ["use_viscous=false", "reynolds=0", "nx=192", "ny=96", "max_steps=20"]),
+    # prescribed motion (uniform mesh): thin strips, a slip cylinder, a rotation that holds, MUSCL-Hancock; the body crosses 1 to 3 cells
     "moving_thin_strips": ("IBM Flow over Cylinder", ["Lx=1.5", "Ly=0.5", "nx=150", "ny=50", "ibm_cx=0.5", "ibm_cy=0.25", "max_steps=30",
                                                       "ibm_vx=2.0", "ibm_vy=0.3"]),
     "moving_slip_cylinder": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0", "ibm_vy=-0.5"]),
-    "moving_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_omega=2.0"]),
     # a rotation that stops (ibm_omega_until) inside the run: the angle is held and the wall velocity of the rotation goes to zero
     "moving_airfoil_hold": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20", "ibm_vx=1.0", "ibm_omega=-2.0", "ibm_omega_from=0.01", "ibm_omega_until=0.05"]),
     "moving_cylinder_hancock": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0", "ibm_vy=0.7",
                                                            "time_scheme=MUSCL-Hancock"]),
-    # a body driven by the flow (uniform mesh): the loads of the first stage of each step, summed in global cell order whatever the cut, advance
-    # the same body on every rank (the strips are cut along y, and along x in the last case); the body moves one to four cells
-    "dynamic_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5",
-                                                    "ibm_damp_x=0.05", "ibm_vx=0.5"]),
-    # gravity: the ghost pressure follows the hydrostatic gradient (weight on the body, driven by the flow)
+    # a body driven by the flow (uniform mesh): the wall's loads of the first stage of each step, summed in the serial order on every rank,
+    # advance the same body on every rank (the strips are cut along y, and along x in the last case); the body moves one to four cells
+    # gravity: the ghost values follow the hydrostatic gradient (weight on the body, driven by the flow)
     "dynamic_gravity_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=80", "use_bodyforce=true", "gx=0.0", "gy=-3.0", "ibm_mass=0.02",
                                                             "ibm_stiff_y=5", "ibm_damp_y=0.05"]),
     "dynamic_thin_strips": ("IBM Flow over Cylinder", ["Lx=1.5", "Ly=0.5", "nx=150", "ny=50", "ibm_cx=0.5", "ibm_cy=0.25", "max_steps=80",
                                                        "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_vy=0.3"]),
     "dynamic_slip_cylinder": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "max_steps=80", "ibm_mass=0.02",
                                                          "ibm_stiff_y=5", "ibm_vx=0.5"]),
-    "dynamic_xstrips": ("IBM Flow over Cylinder", ["Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_radius=0.025",
+    "dynamic_xstrips": ("IBM Flow over Cylinder", ["use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_radius=0.025",
                                                    "max_steps=80", "ibm_mass=0.002", "ibm_stiff_x=5", "ibm_vx=0.5"]),
-    # a rotation driven by the flow (ibm_inertia): the torque of the first stage about the pivot, summed in the same global order as the forces; a cylinder that
+    # a rotation driven by the flow (ibm_inertia): the torque of the first stage about the pivot, summed in the same order as the forces; a cylinder that
     # also translates (free translation and rotation about its centre), and an airfoil pinned at its quarter chord that pitches on a torsional spring
     "dynamic_spin_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_vx=0.5", "ibm_inertia=0.002",
                                                          "ibm_omega=5", "ibm_stiff_theta=1", "ibm_damp_theta=0.01"]),
-    "dynamic_pitch_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.01", "ibm_omega=3", "ibm_stiff_theta=2", "ibm_damp_theta=0.01"]),
     # pitch and plunge: the translation freed too, the centre of mass behind and above the pivot (the coupled accelerations)
-    "dynamic_plunge_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.5", "ibm_omega=1", "ibm_stiff_theta=2", "ibm_damp_theta=0.01",
-                                               "ibm_mass=2", "ibm_stiff_y=5", "ibm_stiff_x=50", "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
-    "dynamic_pitch_airfoil_xstrips": ("IBM Airfoil", ["Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_shape=NACA 0040", "ibm_chord=0.07", "max_steps=60",
+    "dynamic_pitch_airfoil_xstrips": ("IBM Airfoil", ["use_viscous=false", "reynolds=0", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_shape=NACA 0040", "ibm_chord=0.07", "max_steps=60",
                                                       "ibm_inertia=0.00005", "ibm_omega=3", "ibm_stiff_theta=0.01"]),
-    "dynamic_plunge_airfoil_xstrips": ("IBM Airfoil", ["Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_shape=NACA 0040", "ibm_chord=0.07",
+    "dynamic_plunge_airfoil_xstrips": ("IBM Airfoil", ["use_viscous=false", "reynolds=0", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_shape=NACA 0040", "ibm_chord=0.07",
                                                        "max_steps=60", "ibm_inertia=0.00005", "ibm_omega=3", "ibm_stiff_theta=0.01", "ibm_mass=0.02", "ibm_stiff_y=0.5",
                                                        "ibm_stiff_x=5", "ibm_vy=0.2", "ibm_cm_x=0.01", "ibm_cm_y=0.002"]),
-    # a sphere in 3-D (uniform mesh): prescribed, and driven by the flow with the strips cut along y (2-4 ranks) and along x (more ranks on the thin mesh);
-    # the loads are summed in the global cell order with the layer in the index, so that no two cells tie
-    "moving_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
+    # a sphere in 3-D (uniform mesh): prescribed, and driven by the flow with the strips cut along y (2-4 ranks) and along x (more ranks on the thin mesh)
+    "moving_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                    "bc_zmax=wall", "max_steps=30", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.2"]),
     # a sphere that also spins about all three axes (the wall carries omega x r; the spin stops at ibm_omega_until, the translation goes on)
-    "spin_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
+    "spin_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                  "bc_zmax=wall", "max_steps=30", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.2", "ibm_omega=2.0", "ibm_omega_x=1.5",
                                                  "ibm_omega_y=-1.0", "ibm_omega_until=0.25"]),
-    "dynamic_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
+    "dynamic_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                     "bc_zmax=wall", "max_steps=60", "ibm_mass=0.1", "ibm_stiff_x=5", "ibm_stiff_z=3", "ibm_vx=0.5", "ibm_vz=0.2"]),
     # a sphere whose spin is driven by the flow too (isotropic inertia about its centre, the three moments in the ordered sum; the torque of a sphere in a gas at rest spins it down)
-    "dynamic_spin_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
+    "dynamic_spin_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                          "bc_zmax=wall", "max_steps=60", "ibm_mass=0.1", "ibm_stiff_x=5", "ibm_vx=0.5", "ibm_vz=0.2", "ibm_inertia=0.01",
                                                          "ibm_omega=3", "ibm_omega_x=-2", "ibm_omega_y=1.5", "ibm_damp_theta=0.001"]),
-    "dynamic_sphere3d_xstrips": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "Lx=1.5", "Ly=0.4", "Lz=0.4", "nx=60", "ny=8", "nz=8", "ibm_cx=0.6", "ibm_cy=0.2",
+    "dynamic_sphere3d_xstrips": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_shape=Sphere", "Lx=1.5", "Ly=0.4", "Lz=0.4", "nx=60", "ny=8", "nz=8", "ibm_cx=0.6", "ibm_cy=0.2",
                                                             "ibm_cz=0.2", "ibm_radius=0.12", "bc_zmin=wall", "bc_zmax=wall", "max_steps=60", "ibm_mass=0.01",
                                                             "ibm_stiff_x=5", "ibm_stiff_z=3", "ibm_vx=0.5", "ibm_vz=0.2"]),
-    # the cut-cell wall (ibm_wall = cut): every rank runs the wall's operations on the whole wall from the states of the cells within three of
+    # the cut-cell wall: every rank runs the wall's operations on the whole wall from the states of the cells within three of
     # it (fetched) and writes its own cells; the loads are the whole wall's on every rank (equal bits). The pole cases put a linked sliver and
     # small-cell neighbourhoods across the interface of two ranks; the airfoil has trailing-edge slivers; the last one is cut along x.
-    "cut_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "max_steps=30"]),
-    "cut_cylinder_first": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "reconstruction=none", "nx=200", "ny=100", "max_steps=30"]),
-    "cut_pole": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30"]),
-    "cut_pole_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30"]),
-    "cut_thin_strips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "Lx=1.5", "Ly=0.5", "nx=150", "ny=50", "ibm_cx=0.5", "ibm_cy=0.25", "max_steps=30"]),
-    "cut_supersonic": ("IBM Supersonic Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=100", "max_steps=30"]),
-    "cut_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "max_steps=20"]),
-    "cut_xstrips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5",
+    "cut_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30"]),
+    "cut_cylinder_first": ("IBM Flow over Cylinder", ["use_viscous=false", "reconstruction=none", "nx=200", "ny=100", "max_steps=30"]),
+    "cut_pole": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30"]),
+    "cut_pole_slip": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30"]),
+    "cut_thin_strips": ("IBM Flow over Cylinder", ["Lx=1.5", "Ly=0.5", "nx=150", "ny=50", "ibm_cx=0.5", "ibm_cy=0.25", "max_steps=30"]),
+    "cut_supersonic": ("IBM Supersonic Flow over Cylinder", ["nx=100", "ny=100", "max_steps=30"]),
+    "cut_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20"]),
+    "cut_xstrips": ("IBM Flow over Cylinder", ["use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5",
                                                "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30"]),
     # the cut-cell wall in 3-D (bodies extruded along z; the strips span every layer): slip and no-slip, a sliver at a strip interface, the
     # airfoil, strips cut along x
-    "cut3_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
-    "cut3_cylinder_visc": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
-    "cut3_pole": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "nz=4", "Lz=0.08", "ibm_cy=0.9005", "max_steps=20"]),
-    "cut3_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "nz=4", "Lz=0.5", "max_steps=20"]),
-    "cut3_xstrips": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "nz=4", "Lz=0.04",
+    "cut3_cylinder": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
+    "cut3_cylinder_visc": ("IBM Flow over Cylinder", ["nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
+    "cut3_pole": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "nz=4", "Lz=0.08", "ibm_cy=0.9005", "max_steps=20"]),
+    "cut3_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "nz=4", "Lz=0.5", "max_steps=20"]),
+    "cut3_xstrips": ("IBM Flow over Cylinder", ["use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "nz=4", "Lz=0.04",
                                                 "ibm_cx=0.5", "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30"]),
     # the cut-cell wall round a sphere (a triangulated surface clipped to the cells), no-slip and slip
-    "cut3_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
+    "cut3_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
                                                "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
-    "cut3_sphere_slip": ("IBM Supersonic Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=2.0", "ibm_radius=0.8", "nx=48", "ny=72",
+    "cut3_sphere_slip": ("IBM Supersonic Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=2.0", "ibm_radius=0.8", "nx=48", "ny=72",
                                                                "nz=16", "Lz=4.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
     # the cut-cell wall on the adaptive mesh (2-D, the finest level): every rank runs the whole wall from the states of its zone, gathered from
     # their owners, and writes its own leaves and the faces it computes; remeshes every 4 steps; no-slip, slip, a pole cylinder (slivers), the airfoil
-    "cut_amr_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=24"]),
-    "cut_amr_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50",
+    "cut_amr_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=24"]),
+    "cut_amr_slip": ("IBM Flow over Cylinder", ["use_viscous=false", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50",
                                                 "max_steps=24"]),
-    "cut_amr_pole": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "ibm_cy=0.9005",
+    "cut_amr_pole": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "ibm_cy=0.9005",
                                                 "max_steps=24"]),
-    "cut_amr_airfoil": ("IBM Airfoil AMR", ["ibm_wall=cut", "max_steps=12"]),
+    "cut_amr_airfoil": ("IBM Airfoil AMR", ["max_steps=12"]),
     # ... and on the octree (3-D): a sphere, slip and no-slip, and a cylinder extruded along periodic z
-    "cut3_amr_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16", "nz=8", "Lz=1.0",
+    "cut3_amr_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16", "nz=8", "Lz=1.0",
                                                    "bc_zmin=wall", "bc_zmax=wall", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "max_steps=16"]),
-    "cut3_amr_sphere_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16", "nz=8",
+    "cut3_amr_sphere_slip": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16", "nz=8",
                                                         "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_viscous=false", "use_amr=true", "amr_max_level=2",
                                                         "amr_refine_every=4", "max_steps=16"]),
-    "cut3_amr_extruded": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic", "bc_zmax=periodic",
+    "cut3_amr_extruded": ("IBM Flow over Cylinder", ["nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic", "bc_zmax=periodic",
                                                      "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "max_steps=16"]),
     # the cut-cell wall of a moving body (2-D, uniform mesh): every rank moves the whole wall and remaps the states it holds from the cells the
     # move reads, fetched; prescribed (translation, a turning airfoil) and driven by the flow (spring, pitch, pitch and plunge)
-    "cut_moving_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0", "ibm_vy=0.7"]),
-    "cut_moving_cylinder_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0",
+    "cut_moving_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0", "ibm_vy=0.7"]),
+    "cut_moving_cylinder_slip": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0",
                                                             "ibm_vy=0.7"]),
-    "cut_moving_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "max_steps=20", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_omega=2.0"]),
-    "cut_dynamic_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5",
+    "cut_moving_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_omega=2.0"]),
+    "cut_dynamic_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5",
                                                         "ibm_stiff_y=5", "ibm_damp_x=0.05", "ibm_vx=0.5"]),
-    "cut_dynamic_pitch_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.01", "ibm_omega=3",
+    "cut_dynamic_pitch_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.01", "ibm_omega=3",
                                                   "ibm_stiff_theta=2", "ibm_damp_theta=0.01"]),
-    "cut_dynamic_plunge_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.5", "ibm_omega=1",
+    "cut_dynamic_plunge_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.5", "ibm_omega=1",
                                                    "ibm_stiff_theta=2", "ibm_damp_theta=0.01", "ibm_mass=2", "ibm_stiff_y=5", "ibm_stiff_x=50",
                                                    "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
     # the cut-cell wall of a moving body on the 2-D adaptive mesh: every rank moves the whole wall after each finest substep from the states
     # its owners gather; the band follows the body (readiness trigger); prescribed and driven by the flow
-    "cut_amr_moving_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "nx=50", "ny=25", "max_steps=80",
+    "cut_amr_moving_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25", "max_steps=80",
                                                            "ibm_vx=0.5", "ibm_vy=0.2"]),
-    "cut_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "nx=50", "ny=25", "max_steps=80",
+    "cut_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25", "max_steps=80",
                                                             "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5", "ibm_damp_x=0.05", "ibm_vx=0.5"]),
     # ... with WENO5-Z: a face takes the six-cell stencil only when its outer cells are fluid, so the moving body changes which faces do
-    "cut_amr_moving_cylinder_weno5": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "nx=50", "ny=25",
+    "cut_amr_moving_cylinder_weno5": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25",
                                                                  "max_steps=80", "ibm_vx=0.5", "ibm_vy=0.2", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
-    "cut_amr_dynamic_cylinder_weno5": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_amr=true", "amr_max_level=2", "nx=50", "ny=25",
+    "cut_amr_dynamic_cylinder_weno5": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25",
                                                                   "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5",
                                                                   "ibm_damp_x=0.05", "ibm_vx=0.5", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
     # ... and of a moving sphere on the octree (short: the sphere's geometry is built again after every finest substep, on every rank)
-    "cut3_amr_moving_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16",
+    "cut3_amr_moving_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16",
                                                           "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true", "amr_max_level=2",
                                                           "max_steps=12", "ibm_vx=2.0", "ibm_vy=0.5", "ibm_vz=0.2", "ibm_omega=0.7"]),
-    "cut3_amr_moving_sphere_weno5": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32",
+    "cut3_amr_moving_sphere_weno5": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32",
                                                                 "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true",
                                                                 "amr_max_level=2", "max_steps=12", "ibm_vx=2.0", "ibm_vy=0.5", "ibm_vz=0.2",
                                                                 "ibm_omega=0.7", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
     # the cut-cell wall of a moving sphere (3-D uniform mesh): translating and spinning about a tilted axis, no-slip and slip; driven by the flow
-    "cut3_moving_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
+    "cut3_moving_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
                                                       "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.1",
                                                       "ibm_omega=2.0", "ibm_omega_x=1.5", "ibm_omega_y=-1.0"]),
-    "cut3_moving_sphere_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3",
+    "cut3_moving_sphere_slip": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3",
                                                            "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15",
                                                            "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=2.0", "ibm_omega_x=1.5", "ibm_omega_y=-1.0"]),
-    "cut3_dynamic_sphere": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
+    "cut3_dynamic_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
                                                        "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=30", "ibm_mass=0.1", "ibm_stiff_x=5",
                                                        "ibm_vx=0.5", "ibm_vz=0.1", "ibm_inertia=0.01", "ibm_omega=3", "ibm_omega_x=-2", "ibm_omega_y=1.5",
                                                        "ibm_damp_theta=0.001"]),
     # ... and of a body extruded along z (uniform 3-D mesh and octree): every layer the 2-D wall, moved in x and y and turned about z; prescribed
     # (a translating cylinder, a turning airfoil) and driven by the flow (spring; pitch and plunge with the centre of mass off the pivot)
-    "cut3_moving_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=50", "nz=4", "Lz=1.0", "max_steps=20", "ibm_vx=2.0",
+    "cut3_moving_cylinder": ("IBM Flow over Cylinder", ["nx=100", "ny=50", "nz=4", "Lz=1.0", "max_steps=20", "ibm_vx=2.0",
                                                         "ibm_vy=0.7"]),
-    "cut3_moving_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "nz=4", "Lz=0.5", "max_steps=15", "ibm_vx=1.0", "ibm_vy=0.3",
+    "cut3_moving_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "nz=4", "Lz=0.5", "max_steps=15", "ibm_vx=1.0", "ibm_vy=0.3",
                                             "ibm_omega=2.0"]),
-    "cut3_dynamic_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=50", "nz=4", "Lz=0.16", "bc_zmin=periodic",
+    "cut3_dynamic_cylinder": ("IBM Flow over Cylinder", ["nx=100", "ny=50", "nz=4", "Lz=0.16", "bc_zmin=periodic",
                                                          "bc_zmax=periodic", "max_steps=40", "ibm_mass=0.0032", "ibm_stiff_x=0.8", "ibm_stiff_y=0.8",
                                                          "ibm_damp_x=0.008", "ibm_vx=0.5"]),
-    "cut3_dynamic_plunge_airfoil": ("IBM Airfoil", ["ibm_wall=cut", "nx=192", "ny=96", "nz=2", "Lz=0.125", "bc_zmin=periodic", "bc_zmax=periodic",
+    "cut3_dynamic_plunge_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "nz=2", "Lz=0.125", "bc_zmin=periodic", "bc_zmax=periodic",
                                                     "max_steps=40", "ibm_inertia=0.0625", "ibm_omega=1", "ibm_stiff_theta=0.25",
                                                     "ibm_damp_theta=0.00125", "ibm_mass=0.25", "ibm_stiff_y=0.625", "ibm_stiff_x=6.25", "ibm_vy=0.5",
                                                     "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
-    "cut3_amr_moving_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
+    "cut3_amr_moving_cylinder": ("IBM Flow over Cylinder", ["nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
                                                             "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "max_steps=24", "ibm_vx=0.5",
                                                             "ibm_vy=0.2"]),
-    "cut3_amr_moving_airfoil": ("IBM Airfoil AMR", ["ibm_wall=cut", "nx=96", "ny=48", "nz=2", "Lz=0.25", "bc_zmin=periodic", "bc_zmax=periodic",
+    "cut3_amr_moving_airfoil": ("IBM Airfoil AMR", ["nx=96", "ny=48", "nz=2", "Lz=0.25", "bc_zmin=periodic", "bc_zmax=periodic",
                                                     "max_steps=12", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_omega=2.0"]),
-    "cut3_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
+    "cut3_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
                                                              "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "max_steps=24", "ibm_mass=0.0032",
                                                              "ibm_stiff_x=0.8", "ibm_stiff_y=0.8", "ibm_damp_x=0.008", "ibm_vx=0.5"]),
     # the cut-cell wall with MUSCL-Hancock: the band's face and wall states predicted from its fits, after the strips swapped their edge states;
     # the sources of the zone fetched like its states (a body force here), so every rank predicts the whole wall alike
-    "cut_hancock_slip": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=200", "ny=100", "max_steps=30", "use_bodyforce=true",
+    "cut_hancock_slip": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "max_steps=30", "use_bodyforce=true",
                                                     "gx=0.5", "gy=-1.0", "time_scheme=MUSCL-Hancock"]),
-    "cut_pole_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30", "time_scheme=MUSCL-Hancock"]),
-    "cut_xstrips_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5",
+    "cut_pole_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "ibm_cy=0.9005", "max_steps=30", "time_scheme=MUSCL-Hancock"]),
+    "cut_xstrips_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5",
                                                        "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30", "time_scheme=MUSCL-Hancock"]),
-    "cut_supersonic_hancock": ("IBM Supersonic Flow over Cylinder", ["ibm_wall=cut", "nx=100", "ny=100", "max_steps=30", "time_scheme=MUSCL-Hancock"]),
-    "cut_moving_cylinder_slip_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=200", "ny=100", "max_steps=30",
+    "cut_supersonic_hancock": ("IBM Supersonic Flow over Cylinder", ["nx=100", "ny=100", "max_steps=30", "time_scheme=MUSCL-Hancock"]),
+    "cut_moving_cylinder_slip_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "max_steps=30",
                                                                     "ibm_vx=2.0", "ibm_vy=0.7", "time_scheme=MUSCL-Hancock"]),
-    "cut3_cylinder_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30",
+    "cut3_cylinder_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30",
                                                          "use_bodyforce=true", "gx=0.5", "gy=-1.0", "time_scheme=MUSCL-Hancock"]),
-    "cut3_moving_sphere_slip_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5",
+    "cut3_moving_sphere_slip_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5",
                                                                    "ibm_radius=0.3", "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall",
                                                                    "bc_zmax=wall", "max_steps=15", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.1",
                                                                    "ibm_omega=2.0", "ibm_omega_x=1.5", "ibm_omega_y=-1.0", "time_scheme=MUSCL-Hancock"]),
-    "cut_amr_slip_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "use_amr=true", "amr_max_level=2", "amr_refine_every=4",
+    "cut_amr_slip_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "use_amr=true", "amr_max_level=2", "amr_refine_every=4",
                                                         "nx=100", "ny=50", "max_steps=24", "use_bodyforce=true", "gx=0.5", "gy=-1.0", "time_scheme=MUSCL-Hancock"]),
-    "cut_amr_moving_cylinder_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "use_amr=true", "amr_max_level=2", "nx=50",
+    "cut_amr_moving_cylinder_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "use_amr=true", "amr_max_level=2", "nx=50",
                                                                    "ny=25", "max_steps=80", "ibm_vx=0.5", "ibm_vy=0.2", "time_scheme=MUSCL-Hancock"]),
-    "cut3_amr_sphere_slip_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16",
+    "cut3_amr_sphere_slip_hancock": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16",
                                                                 "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_viscous=false", "use_amr=true",
                                                                 "amr_max_level=2", "amr_refine_every=4", "max_steps=16", "time_scheme=MUSCL-Hancock"]),
     # ... and a body driven by the flow with MUSCL-Hancock: the loads of its one residual (the predicted states), the midpoint law; uniform 2-D
     # (spring; pitch and plunge with the centre of mass off the pivot), 3-D sphere, quadtree and octree
-    "cut_dynamic_cylinder_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "nx=200", "ny=100", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5",
+    "cut_dynamic_cylinder_hancock": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5",
                                                                 "ibm_stiff_y=5", "ibm_damp_x=0.05", "ibm_vx=0.5", "time_scheme=MUSCL-Hancock"]),
-    "cut_dynamic_plunge_airfoil_hancock": ("IBM Airfoil", ["ibm_wall=cut", "use_viscous=false", "nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.5",
+    "cut_dynamic_plunge_airfoil_hancock": ("IBM Airfoil", ["use_viscous=false", "nx=192", "ny=96", "max_steps=80", "ibm_inertia=0.5",
                                                            "ibm_omega=1", "ibm_stiff_theta=2", "ibm_damp_theta=0.01", "ibm_mass=2", "ibm_stiff_y=5",
                                                            "ibm_stiff_x=50", "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02", "time_scheme=MUSCL-Hancock"]),
-    "cut3_dynamic_sphere_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3",
+    "cut3_dynamic_sphere_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3",
                                                                "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=30",
                                                                "ibm_mass=0.1", "ibm_stiff_x=5", "ibm_vx=0.5", "ibm_vz=0.1", "ibm_inertia=0.01", "ibm_omega=3",
                                                                "ibm_omega_x=-2", "ibm_omega_y=1.5", "ibm_damp_theta=0.001", "time_scheme=MUSCL-Hancock"]),
-    "cut_amr_dynamic_cylinder_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "use_amr=true", "amr_max_level=2", "nx=50",
+    "cut_amr_dynamic_cylinder_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "use_amr=true", "amr_max_level=2", "nx=50",
                                                                     "ny=25", "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5",
                                                                     "ibm_damp_x=0.05", "ibm_vx=0.5", "time_scheme=MUSCL-Hancock"]),
-    "cut3_dynamic_plunge_airfoil_hancock": ("IBM Airfoil", ["ibm_wall=cut", "use_viscous=false", "nx=192", "ny=96", "nz=2", "Lz=0.125",
+    "cut3_dynamic_plunge_airfoil_hancock": ("IBM Airfoil", ["use_viscous=false", "nx=192", "ny=96", "nz=2", "Lz=0.125",
                                                             "bc_zmin=periodic", "bc_zmax=periodic", "max_steps=40", "ibm_inertia=0.0625", "ibm_omega=1",
                                                             "ibm_stiff_theta=0.25", "ibm_damp_theta=0.00125", "ibm_mass=0.25", "ibm_stiff_y=0.625",
                                                             "ibm_stiff_x=6.25", "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02", "time_scheme=MUSCL-Hancock"]),
-    "cut3_amr_dynamic_sphere_hancock": ("IBM Flow over Cylinder", ["ibm_wall=cut", "use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5",
+    "cut3_amr_dynamic_sphere_hancock": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_shape=Sphere", "ibm_cz=0.5",
                                                                    "ibm_radius=0.3", "nx=32", "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall",
                                                                    "use_amr=true", "amr_max_level=2", "max_steps=12", "ibm_mass=0.1", "ibm_stiff_x=5",
                                                                    "ibm_vx=0.5", "ibm_vz=0.1", "ibm_inertia=0.01", "ibm_omega=3", "ibm_damp_theta=0.001",
                                                                    "time_scheme=MUSCL-Hancock"]),
     # AMR: the ghost table on the finest level, the image leaves in the MPI halo
-    "amr_airfoil": ("IBM Airfoil AMR", ["max_steps=12"]),
-    "amr_cylinder_curv": ("IBM Flow over Cylinder", ["use_viscous=false", "ibm_curvature=true", "use_amr=true", "amr_max_level=2",
-                                                    "amr_refine_every=4", "nx=100", "ny=50", "max_steps=16"]),
-    "amr_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50",
-                                                "max_steps=16"]),
     # AMR with a prescribed motion: the body is built again every quarter finest cell (engine, band, leaf classification, shares)
     "amr_moving_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=16",
                                                        "ibm_vx=2.0", "ibm_vy=0.7"]),
@@ -456,7 +430,7 @@ def amr3d_motion_check():
     return worst < 0.05
 
 
-RESUME_CASES = ("cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "moving_cylinder", "moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "dynamic_pitch_airfoil", "dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_moving_cylinder", "cut_dynamic_cylinder", "cut_dynamic_plunge_airfoil", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut_moving_cylinder_slip_hancock", "cut_amr_moving_cylinder_hancock", "cut_dynamic_cylinder_hancock", "cut_amr_dynamic_cylinder_hancock")
+RESUME_CASES = ("cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut_moving_cylinder_slip_hancock", "cut_amr_moving_cylinder_hancock", "cut_dynamic_cylinder_hancock", "cut_amr_dynamic_cylinder_hancock")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
 
 
@@ -505,8 +479,8 @@ def perturb_body_pose(folder, index, delta):
 
 
 # case: (entry of body_pose, change). A resume that reads a wrong pose must not end where the whole run does.
-NEGATIVE_CONTROL_CASES = {"amr_moving_slow_cylinder": (0, 0.002), "dynamic_cylinder": (5, 1e-4), "amr_dynamic_cylinder": (5, 1e-4),
-                          "dynamic_pitch_airfoil": (11, 1e-3), "dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_pitch_airfoil": (11, 1e-3),
+NEGATIVE_CONTROL_CASES = {"amr_moving_slow_cylinder": (0, 0.002), "cut_dynamic_cylinder": (5, 1e-4), "amr_dynamic_cylinder": (5, 1e-4),
+                          "cut_dynamic_pitch_airfoil": (11, 1e-3), "cut_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_pitch_airfoil": (11, 1e-3),
                           "dynamic_spin_sphere3d": (17, 1e-3), "amr3d_dynamic_spin_sphere": (17, 1e-3)}
 
 
@@ -617,7 +591,7 @@ def airfoil_unsteady(args):
     sets = [f"nx={nx}", f"ny={ny}", "save_interval=1000000000"]
     runs = {k: study.run_cached(STUDY, f"airfoil_{k}", "IBM Airfoil", *sets, f"max_steps={k}", f"monitor_interval={step}",
                                 mpi=args.mpi, force=args.force) for k in (step - 1, step, step + 1)}
-    # the solid cells (zero velocity after the mask method's initial forcing): their states are imposed, not part of the balance
+    # the solid cells (held at rest at the reference state by the first step): their states are imposed, not part of the balance
     mask_run = study.run_cached(STUDY, "airfoil_mask", "IBM Airfoil", f"nx={nx}", f"ny={ny}", "max_steps=1",
                                 "save_interval=1000000000", force=args.force)
     fluid = fenice.read_dump(Path(mask_run) / "final.npz")["U"][:, 1] != 0.0

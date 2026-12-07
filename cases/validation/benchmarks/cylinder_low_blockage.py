@@ -3,7 +3,7 @@
     python cases/validation/benchmarks/cylinder_low_blockage.py          # results/validation/cylinder_low_blockage/
     python cases/validation/benchmarks/cylinder_low_blockage.py --docs   # also docs/img/cylinder_low_blockage.png
 
-Runs the "IBM Cylinder Low Blockage AMR" case (16 x 12 box, 200 x 150 base mesh, ghost-cell wall; speed indicator) twice to t = 60, unless
+Runs the "IBM Cylinder Low Blockage AMR" case (16 x 12 box, 200 x 150 base mesh; speed indicator) twice to t = 60, unless
 the runs exist: "l3" with three levels (20 cells per diameter at the body, OpenMP threads) and "l4" with four levels
 (40 cells per diameter, MPI on 8 ranks by default).
 Prints, for both, the mean drag, the lift amplitude and the Strouhal number over t >= 25: the dominant frequency of the

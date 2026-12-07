@@ -50,8 +50,8 @@ Every benchmark, with the command that reproduces it, is in the [gallery]({{root
 * **Numerical schemes.** HLLC and low-Mach HLLC Riemann solvers; first order, MUSCL (four TVD limiters) or WENO3-Z / WENO5-Z
   reconstruction; explicit Euler, SSP-RK2 and SSP-RK3 in time. See [Schemes]({{root}}modules/Schemes.html) and
   [TimeScheme]({{root}}modules/TimeScheme.html).
-* **Bodies in the flow.** A cylinder, a sphere or an airfoil (polygon) placed on the Cartesian grid with a sharp
-  ghost-cell wall; lift, drag and surface loads are monitored. See [Physics]({{root}}modules/Physics.html).
+* **Bodies in the flow.** A cylinder, a sphere or an airfoil (polygon) placed on the Cartesian grid with a conservative
+  cut-cell wall; lift, drag and moment are monitored. See [the wall]({{root}}ibm/wall.html).
 * **Adaptive meshes.** Cell-based refinement (a quadtree in 2-D, an octree in 3-D) with subcycling in time, also on many MPI
   ranks. See [AMR]({{root}}modules/AMR.html).
 * **Parallel and reproducible.** OpenMP threads and MPI ranks give the same bits as a serial run; the regression

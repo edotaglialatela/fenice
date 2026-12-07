@@ -219,16 +219,9 @@ const Spec3 kSpecs[] = {
      12u, true},
     {"walls, nrbc, mass flow, viscous, boundary_order 2", {"massflow_inlet", "nonreflecting", "no_slip", "moving_wall", "wall", "outlet"},
      {{"use_viscous", "true"}, {"mu", "0.03"}, {"boundary_order", "2"}, {"rho_in", "1.1"}}, 13u, true},
-    {"immersed sphere on a random tree (wall not ready: solid leaves at rest), viscous", {"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"},
-     {{"use_viscous", "true"}, {"mu", "0.02"}, {"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.27"},
-      {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.47"}},
-     14u, true},
     // WENO5-Z: six cells where they are fluid leaves of the level, the outer two in the halo
     {"weno5 euler periodic", {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
      {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}, 16u, true},
-    {"weno5 immersed sphere on a random tree (wall not ready), walls, boundary_order 2", {"vel_inlet", "outlet", "wall", "moving_wall", "wall", "transmissive"},
-     {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}, {"boundary_order", "2"}, {"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.27"}, {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.47"}},
-     17u, true},
 };
 
 // MUSCL-Hancock: a prediction per level before the level moves; same-level faces and the coarse side of a jump get their states from the owners
@@ -241,93 +234,9 @@ const Spec3 kHancockSpecs[] = {
      12u, true, 0, true},
     {"hancock walls, nrbc, mass flow, viscous, boundary_order 2", {"massflow_inlet", "nonreflecting", "no_slip", "moving_wall", "wall", "outlet"},
      {{"time_scheme", "MUSCL-Hancock"}, {"use_viscous", "true"}, {"mu", "0.03"}, {"boundary_order", "2"}, {"rho_in", "1.1"}}, 13u, true, 0, true},
-    {"hancock immersed sphere (ghost wall), no-slip", {"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"},
-     {{"time_scheme", "MUSCL-Hancock"}, {"use_viscous", "true"}, {"mu", "0.02"}, {"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.27"},
-      {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.47"}},
-     16u, true, 6, true},
-};
-
-// The ghost-cell wall of a sphere: the tree refined around it so that the wall is active, slip (Euler) and no-slip (viscous)
-const Spec3 kGhostSpecs[] = {
-    {"immersed sphere (ghost wall), slip", {"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"},
-     {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.27"}, {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"},
-      {"ibm_cz", "0.47"}},
-     15u, true, 6},
-    {"immersed sphere (ghost wall), no-slip", {"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"},
-     {{"use_viscous", "true"}, {"mu", "0.02"}, {"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.27"},
-      {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.47"}},
-     16u, true, 6},
-    // WENO5-Z next to the wall: the faces with a solid leaf among their six cells take four
-    {"immersed sphere (ghost wall), weno5, slip", {"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"},
-     {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}, {"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.27"},
-      {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.47"}},
-     18u, true, 6},
 };
 
 }   // namespace
-
-TEST(cellparallel3d_ghost_wall_equals_serial_bitwise) {
-    // The ghost-cell wall on a rank's share of an octree: the readiness is a collective fact of the whole mesh, the table holds the
-    // entries of the leaves the share has, the ghost leaves with images the share lacks are marked incomplete and widen the reach. Final
-    // state equal to the serial run's on 1 - 7 ranks, replicated and localized (whole-mesh remesh), and with the topology-free remesh
-    // (shadow check, first reach too small), the wall active throughout.
-    for (const Spec3& sp : kGhostSpecs) {
-        const Field serial = run3(sp, 0, 4, false);
-        for (const bool local : {false, true})
-            for (const int ranks : {1, 2, 3, 5, 7}) {
-                const Field dist = run3(sp, ranks, 4, local);
-                const bool same = bits_equal(serial, dist);
-                CHECK(same);
-                if (!same) std::printf("    %s on %d ranks (%s) differs from the serial run\n", sp.name, ranks, local ? "localized" : "replicated");
-            }
-        for (const int ranks : {1, 2, 3, 5, 7}) {
-            int retries = 0;
-            const Field dist = run3(sp, ranks, 4, true, nullptr, true, &retries);
-            const bool same = bits_equal(serial, dist);
-            CHECK(same);
-            if (!same) std::printf("    %s on %d ranks (topology-free remesh) differs from the serial run\n", sp.name, ranks);
-            if (ranks > 1) CHECK(retries > 0);
-        }
-        std::printf("    %s: serial == 1-7 ranks\n", sp.name);
-    }
-}
-
-TEST(cellparallel3d_ghost_images_lie_within_the_region_rings) {
-    // The reads of the ghost fill (the image leaves of a ghost leaf, from the leaves of the faces that read it) on trees refined around
-    // a sphere reach no further than the rings of the share's region (the table of cellparallel3d_halo_reach_lies_within_the_region_rings)
-    const auto table = [](int d) { return d < 0 ? 8 : (d == 0 ? 11 : (d == 1 ? 10 : (d == 2 ? 9 : 11))); };
-    int worst = 0;
-    for (const Spec3& sp : kGhostSpecs)
-        for (const int max_level : {2, 3}) {
-            Simulation sim;
-            KV kv = {{"nx", "8"}, {"ny", "6"}, {"nz", "5"}, {"reconstruction", "muscl"}};
-            kv.insert(kv.end(), sp.kv.begin(), sp.kv.end());
-            setup_3d(sim, sp.bc, kv);
-            CellMesh m = octree_of(sim, max_level);
-            refine_around_body(m, sim.ibm_factory(sim.mesh), sp.band, max_level);
-            m.U.resize(static_cast<size_t>(m.num_leaves()));
-            for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
-            CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
-            CellPhysics ph = physics_of(sim);
-            ph.ibm_slip = !sim.p.use_viscous;
-            eng.set_physics(ph);
-            eng.build(m);
-            CHECK(eng.ghost_ready());
-            const CellParallel::HaloReach hr = CellParallel::halo_reach(m, eng);
-            for (int k = 0; k < CellParallel::HaloReach::NumKinds; ++k)
-                for (int idx = 0; idx <= 2 * max_level; ++idx) {
-                    const int ring = hr.ring[k][static_cast<size_t>(idx)];
-                    if (ring < 0) continue;
-                    CHECK(ring <= table(idx - max_level));
-                    if (ring > table(idx - max_level))
-                        std::printf("    %s, %d levels: kind %d, level difference %d reaches %d rings (table %d)\n", sp.name, max_level + 1, k,
-                                    idx - max_level, ring, table(idx - max_level));
-                }
-            CHECK(hr.max(CellParallel::HaloReach::GhostImage) > 0);
-            worst = std::max(worst, hr.max(CellParallel::HaloReach::GhostImage));
-        }
-    std::printf("    ghost images reach %d rings\n", worst);
-}
 
 TEST(cellparallel3d_equals_serial_bitwise_for_any_rank_count) {
     // The distributed run of an octree (owners per level, halos from face_dependencies with six sides, registers of four finer faces,

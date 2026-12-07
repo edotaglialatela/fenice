@@ -130,7 +130,6 @@ struct DistEnv {
         if (sp.body)
             ph.ibm_factory = [](const Mesh& m) { return ImmersedBoundary(m, "Cylinder", 0.18, 0.7, 0.5, 1.0, 17.0); };
         if (sp.body && sp.cut) {
-            ph.ibm_cut = true;
             ph.ibm_slip = !sp.viscous;
             ph.cut_options.viscous = sp.viscous;
             ph.cut_options.cx = 0.7;
@@ -318,7 +317,7 @@ TEST(cellparallel_hancock_equals_serial_bitwise_for_any_rank_count) {
         {"hancock second-order boundary faces, walls and inlet", false, false, {BCType::Wall, BCType::Outlet, BCType::MovingWall, BCType::VelInlet}, false, false, false, false, false, 17u, true, 2, Reconstruction::Muscl, true},
         {"hancock viscous cavity", false, false, {BCType::NoSlip, BCType::MovingWall, BCType::NoSlip, BCType::MovingWall}, true, false, false, false, false, 19u, true, 1, Reconstruction::Muscl, true},
         {"hancock second-order boundary faces, viscous cavity", false, false, {BCType::NoSlip, BCType::MovingWall, BCType::NoSlip, BCType::MovingWall}, true, false, false, false, false, 19u, true, 2, Reconstruction::Muscl, true},
-        {"hancock immersed body (ghost cells), viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true, 1, Reconstruction::Muscl, true},
+        {"hancock immersed body (its ghost values), viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true, 1, Reconstruction::Muscl, true},
     };
     for (const DistSpec& sp : specs)
         for (const int mode : {0, 1, 2}) {   // replicated; localized with the replicated remesh; localized with the distributed remesh
@@ -355,7 +354,7 @@ TEST(cellparallel_localized_run_equals_serial_bitwise_and_keeps_only_its_halo) {
         {"second-order boundary faces, walls and inlet", false, false, {BCType::Wall, BCType::Outlet, BCType::MovingWall, BCType::VelInlet}, false, false, false, false, false, 17u, true, 2},
         {"second-order boundary faces, mass flow, nrbc", false, false, {BCType::MassflowInlet, BCType::NonReflecting, BCType::Wall, BCType::Transmissive}, false, false, false, false, false, 18u, true, 2},
         {"second-order boundary faces, viscous cavity", false, false, {BCType::NoSlip, BCType::MovingWall, BCType::NoSlip, BCType::MovingWall}, true, false, false, false, false, 19u, true, 2},
-        {"immersed body (ghost cells)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true},
+        {"immersed body (its ghost values)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true},
         // WENO5-Z: six cells where they are fluid leaves of the level, the outer two in the halo
         {"weno5 euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 31u, true, 1, Reconstruction::Weno5},
         {"weno5 second-order boundary faces, walls and inlet", false, false, {BCType::Wall, BCType::Outlet, BCType::MovingWall, BCType::VelInlet}, false, false, false, false, false, 32u, true, 2, Reconstruction::Weno5},
@@ -392,7 +391,7 @@ TEST(cellparallel_distributed_init_equals_serial_init_bitwise) {
         {"second-order boundary faces, walls and inlet", false, false, {BCType::Wall, BCType::Outlet, BCType::MovingWall, BCType::VelInlet}, false, false, false, false, false, 17u, true, 2},
         {"second-order boundary faces, mass flow, nrbc", false, false, {BCType::MassflowInlet, BCType::NonReflecting, BCType::Wall, BCType::Transmissive}, false, false, false, false, false, 18u, true, 2},
         {"second-order boundary faces, viscous cavity", false, false, {BCType::NoSlip, BCType::MovingWall, BCType::NoSlip, BCType::MovingWall}, true, false, false, false, false, 19u, true, 2},
-        {"immersed body (ghost cells)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true},
+        {"immersed body (its ghost values)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true},
         {"inlet + mass flow", false, false, {BCType::MassflowInlet, BCType::Transmissive, BCType::Wall, BCType::VelInlet}, true, false, false, false, false, 15u, true},
     };
     struct Out {
@@ -852,7 +851,7 @@ TEST(cellparallel_topology_free_remesh_equals_serial_bitwise) {
         {"second-order boundary faces, walls and inlet", false, false, {BCType::Wall, BCType::Outlet, BCType::MovingWall, BCType::VelInlet}, false, false, false, false, false, 17u, true, 2},
         {"second-order boundary faces, mass flow, nrbc", false, false, {BCType::MassflowInlet, BCType::NonReflecting, BCType::Wall, BCType::Transmissive}, false, false, false, false, false, 18u, true, 2},
         {"second-order boundary faces, viscous cavity", false, false, {BCType::NoSlip, BCType::MovingWall, BCType::NoSlip, BCType::MovingWall}, true, false, false, false, false, 19u, true, 2},
-        {"immersed body (ghost cells)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true},
+        {"immersed body (its ghost values)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, true},
         {"inlet + mass flow", false, false, {BCType::MassflowInlet, BCType::Transmissive, BCType::Wall, BCType::VelInlet}, true, false, false, false, false, 15u, true},
         {"unsteady source, mixed", true, false, {per, per, BCType::NoSlip, BCType::MovingWall}, true, false, true, true, false, 13u, true},
         // WENO5-Z: six cells where they are fluid leaves of the level, the outer two in the halo
@@ -988,8 +987,8 @@ TEST(halo_reach_bounds_the_halo_of_any_partition) {
         {"viscous periodic", true, true, {per, per, per, per}, true, true, true, false, false, 22u, false},
         {"walls, outlet, nrbc, viscous", false, false, {BCType::Wall, BCType::NonReflecting, BCType::NoSlip, BCType::Outlet}, true, false, false, false, false, 23u, false},
         {"inlet + mass flow", false, false, {BCType::MassflowInlet, BCType::Transmissive, BCType::Wall, BCType::VelInlet}, true, false, false, false, false, 24u, false},
-        {"immersed body (mask)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 25u, false},
-        {"immersed body (ghost cells)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, false},
+        {"immersed body", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 25u, false},
+        {"immersed body (its ghost values)", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 26u, false},
     };
     int worst[CellParallel::HaloReach::NumKinds] = {};
     for (const DistSpec& sp : specs) {
@@ -1071,13 +1070,14 @@ TEST(halo_reach_bounds_the_halo_of_any_partition) {
         if (outside) std::printf("    %s: %d halo leaves outside the reach\n", sp.name, outside);
         if (ghost) CHECK(hr.max(CellParallel::HaloReach::GhostImage) > hr.max(CellParallel::HaloReach::Interior));
     }
-    // the reach measured on these meshes (four levels; rings of the driver's level):
+    // the reach measured on these meshes (four levels; rings of the driver's level; the immersed body's with the cut-cell wall, whose ghost
+    // values and solid reset reach further than the interior stencils):
     // a stencil that reaches further must be accounted for in the halo
     CHECK(worst[CellParallel::HaloReach::Interior] <= 5);
     CHECK(worst[CellParallel::HaloReach::CoarseFine] <= 10);
     CHECK(worst[CellParallel::HaloReach::Boundary] <= 4);
-    CHECK(worst[CellParallel::HaloReach::GhostImage] <= 7);
-    CHECK(worst[CellParallel::HaloReach::SolidReset] <= 5);
+    CHECK(worst[CellParallel::HaloReach::GhostImage] <= 9);
+    CHECK(worst[CellParallel::HaloReach::SolidReset] <= 7);
     std::printf("    reach: interior %d, coarse-fine %d, boundary %d, ghost images %d, solid reset %d\n", worst[0], worst[1],
                 worst[2], worst[3], worst[4]);
 }
@@ -1342,8 +1342,11 @@ TEST(remesh_tables_do_not_depend_on_the_thread_count) {
     CellPhysics ph;
     ph.source = &src;
     ph.source_mesh = &base;
-    const auto body = [](const Mesh& m) { return ImmersedBoundary(m, "Cylinder", 0.12, 1.2, 1.0, 1.0, 1.0); };
+    const auto body = [](const Mesh& m) { return ImmersedBoundary(m, "Cylinder", 0.12, 1.2, 0.5, 1.0, 1.0); };
     ph.ibm_factory = body;
+    ph.ibm_slip = true;   // the cut-cell wall, slip (no viscosity here)
+    ph.cut_options.cx = 1.2;
+    ph.cut_options.cy = 0.5;
     CellIndicator ind;
     ind.use_velocity = true;
     struct Snap {

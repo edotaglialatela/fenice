@@ -15,11 +15,11 @@ reference holds until the shear layer reaches the walls (sqrt(nu t) = 0.4, t = 1
 
 Bands, set after the first run (10 cells per diameter: the ratio simulation / exact is 0.984 at every time from t = 0.5 to 8, spread 0.1 %): the ratio within 3 % of 1
 for t = 1 .. 8, and its spread over that interval below 1 %. A constant ratio is a radius: the wall of the method sits within half a per cent of R (the torque goes with R^3). At 20 cells per diameter (`--full`, to t = 3: 0.15 s a step) the ratio is
-0.991 at every time, the error halved: first order in the wall position, as for the other loads of the ghost-cell wall.
+0.991 at every time, the error halved: first order in the wall position.
 
 The spin about x and y (`ibm_omega_x`, `ibm_omega_y`; `ibm_omega` is the z component, as in 2-D) is not visible in a monitor that reports the z-moment, so it is checked by symmetry:
 on a cube, a sphere spun about x (or y) in a gas at rest is the sphere spun about z with the axes relabelled cyclically (x, y, z) -> (z, x, y) ((y, z, x)); the final states of 40 steps
-agree to roundoff (2e-15 measured, band 1e-12). `features/ibm_ghost.py --check` holds the rest: a sphere that translates and spins about all three axes, serial against 2-7 ranks
+agree to roundoff (2e-15 measured, band 1e-12). `features/ibm_wall.py --check` holds the rest: a sphere that translates and spins about all three axes, serial against 2-7 ranks
 bit for bit and resumed across the end of the spin (`ibm_omega_until`), on a uniform mesh and an octree.
 """
 import argparse

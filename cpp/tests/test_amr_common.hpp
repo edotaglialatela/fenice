@@ -430,10 +430,7 @@ inline CellPhysics physics_of(Simulation& sim) {
         ph.source_unsteady = sim.p.source_unsteady;
         ph.source_mesh = &sim.mesh;
     }
-    if (sim.p.use_ibm) {
-        ph.ibm_factory = sim.ibm_factory;
-        ph.ibm_slip = !sim.p.use_viscous;
-    }
+    sim.fill_body_physics(ph);   // a body: the cut-cell wall with the case's options
     return ph;
 }
 

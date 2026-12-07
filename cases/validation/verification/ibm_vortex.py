@@ -1,22 +1,21 @@
-"""Curved immersed wall against an exact solution: the supersonic vortex around a cylinder, ghost wall with and without the curvature correction.
+"""Curved immersed wall against an exact solution: the supersonic vortex around a cylinder.
 
     python cases/validation/verification/ibm_vortex.py            # results/validation/ibm_vortex/  (40, 80, 160 cells per radius)
 
 The steady irrotational vortex u_theta = A / r around a cylinder of radius R = 1 is an exact solution of the Euler equations
 (isentropic, Mach 2.25 at the wall, c = 1 there): p grows outwards with dp/dr = rho u_theta^2 / r. The run starts from the exact
 field with the full cylinder at the centre of a 4 x 4 box (slip wall, transmissive sides) and is read at t = 0.4, before the
-sides can matter: the error of the cells 2.5 to 5 cells from the wall is the error the wall makes. The ghost wall with its zero
-normal pressure gradient (`ibm_curvature = false`) puts a systematic overpressure on the whole ring that falls only as the first
-power of h; with `ibm_curvature = true` (dp/dn = rho kappa u_t^2 and constant entropy along the normal in the ghost state) it is
-an order of magnitude smaller and falls faster.
+sides can matter: the error of the cells 2.5 to 5 cells from the wall is the error the wall makes. A wall that takes a zero
+normal pressure gradient puts a systematic overpressure on the whole ring that falls only as the first power of h; the wall's fit
+carries the normal momentum balance dp/dn = rho kappa u_t^2, and its ghost values inside the body follow it.
 
-Bands (set after an exploratory run, so a regression guard, not a prediction):
-  1. with the correction the mean relative pressure error at the finest mesh is at most 2e-3, and its observed order between the
-     two finest meshes is at least 1.2;
-  2. the error with the correction is at most a fifth of the one without it at the finest mesh.
-  3. start-up: the Mach 2 cylinder (the case of the repository, 25 cells per diameter, started from the uniform state, t = 4) forms a
-     detached bow shock with the correction on, its stand-off distance within 0.8 to 1.1 of the plain ghost wall's (the correction is
-     weighted by how well the flow follows the wall; unweighted, the shock stays pinned to the wall).
+Bands:
+  1. the mean relative pressure error at the finest mesh is at most 2e-3, and its observed order between the two finest meshes is
+     at least 1.2 (set after an exploratory run, so a regression guard, not a prediction);
+  2. start-up: the Mach 2 cylinder (the case of the repository, 25 cells per diameter, started from the uniform state, t = 4) forms a
+     detached bow shock, its stand-off distance over the diameter within 20 % of the correlation for a cylinder,
+     Delta / R = 0.386 exp(4.67 / M^2), 0.62 diameters at Mach 2 (set before the run; the curved-wall ghost values are weighted by how
+     well the flow follows the wall, so an impulsive start does not pin the shock to the wall).
 """
 import math
 
@@ -27,8 +26,9 @@ from fenice import study
 
 STUDY = "ibm_vortex"
 GAMMA, MACH, R, C, L, T_END = 1.4, 2.25, 1.0, 2.0, 4.0, 0.4
-BAND_ERR, BAND_ORDER, BAND_RATIO = 2e-3, 1.2, 0.2
-BAND_STANDOFF = (0.8, 1.1)
+BAND_ERR, BAND_ORDER = 2e-3, 1.2
+STANDOFF_REF = 0.5 * 0.386 * math.exp(4.67 / 4.0)   # Delta / D at Mach 2
+BAND_STANDOFF = (0.8 * STANDOFF_REF, 1.2 * STANDOFF_REF)
 
 CASE = """[case]
 name = "Supersonic vortex"
@@ -116,35 +116,27 @@ def main():
     args = ap.parse_args()
     sizes = (40, 80, 160)
     out = {"sizes": list(sizes), "t": T_END}
-    for tag, sets in (("plain", ["ibm_curvature=false"]), ("curv", ["ibm_curvature=true"])):
-        errs = []
-        for k in sizes:
-            case = vortex_case(int(L * k))
-            d = study.run_cached(STUDY, f"{tag}_{k}", case, *sets, mpi=args.mpi, force=args.force)
-            errs.append(pressure_error(d, k))
-        out[tag] = errs
-        print(f"{tag:5s} mean relative pressure error at {sizes} cells per radius: " + "  ".join(f"{e:+.3e}" for e in errs))
-    order = math.log2(abs(out["curv"][-2]) / abs(out["curv"][-1]))
-    ratio = abs(out["curv"][-1]) / abs(out["plain"][-1])
-    out["order"], out["ratio"] = order, ratio
-    out["pass_error"] = bool(abs(out["curv"][-1]) <= BAND_ERR)
+    errs = []
+    for k in sizes:
+        d = study.run_cached(STUDY, f"wall_{k}", vortex_case(int(L * k)), mpi=args.mpi, force=args.force)
+        errs.append(pressure_error(d, k))
+    out["wall"] = errs
+    print(f"mean relative pressure error at {sizes} cells per radius: " + "  ".join(f"{e:+.3e}" for e in errs))
+    order = math.log2(abs(errs[-2]) / abs(errs[-1]))
+    out["order"] = order
+    out["pass_error"] = bool(abs(errs[-1]) <= BAND_ERR)
     out["pass_order"] = bool(order >= BAND_ORDER)
-    out["pass_ratio"] = bool(ratio <= BAND_RATIO)
     nx, ny, h = 400, 600, 0.02   # the Mach 2 cylinder, 25 cells per diameter
-    so = {}
-    for tag, sets in (("plain", []), ("curv", ["ibm_curvature=true"])):
-        d = study.run_cached(STUDY, f"mach2_{tag}", "IBM Supersonic Flow over Cylinder", *sets, f"nx={nx}", f"ny={ny}",
-                             "t_end=4", "save_interval=1000000000", mpi=args.mpi, force=args.force)
-        so[tag] = standoff(d, nx, ny, h)
+    d = study.run_cached(STUDY, "mach2", "IBM Supersonic Flow over Cylinder", f"nx={nx}", f"ny={ny}",
+                         "t_end=4", "save_interval=1000000000", mpi=args.mpi, force=args.force)
+    so = standoff(d, nx, ny, h)
     out["standoff"] = so
-    ok = so["plain"] is not None and so["curv"] is not None
-    out["pass_standoff"] = bool(ok and BAND_STANDOFF[0] <= so["curv"] / so["plain"] <= BAND_STANDOFF[1])
-    print(f"Mach 2 cylinder, t = 4: stand-off / D plain {so['plain']}, with the correction {so['curv']} "
-          f"(ratio band {BAND_STANDOFF}, {'pass' if out['pass_standoff'] else 'FAIL'})")
-    out["passed"] = out["pass_error"] and out["pass_order"] and out["pass_ratio"] and out["pass_standoff"]
-    print(f"with the correction: finest error {abs(out['curv'][-1]):.2e} (band {BAND_ERR:.0e}, {'pass' if out['pass_error'] else 'FAIL'}); "
-          f"order {order:.2f} (band {BAND_ORDER}, {'pass' if out['pass_order'] else 'FAIL'}); "
-          f"against without {ratio:.3f} (band {BAND_RATIO}, {'pass' if out['pass_ratio'] else 'FAIL'})")
+    out["pass_standoff"] = bool(so is not None and BAND_STANDOFF[0] <= so <= BAND_STANDOFF[1])
+    print(f"Mach 2 cylinder, t = 4: stand-off / D {so} (band {BAND_STANDOFF[0]:.3f}-{BAND_STANDOFF[1]:.3f}, "
+          f"{'pass' if out['pass_standoff'] else 'FAIL'})")
+    out["passed"] = out["pass_error"] and out["pass_order"] and out["pass_standoff"]
+    print(f"finest error {abs(errs[-1]):.2e} (band {BAND_ERR:.0e}, {'pass' if out['pass_error'] else 'FAIL'}); "
+          f"order {order:.2f} (band {BAND_ORDER}, {'pass' if out['pass_order'] else 'FAIL'})")
     fenice.write_summary(STUDY, out)
     print("ALL BANDS PASSED" if out["passed"] else "SOME BANDS FAILED")
     return 0 if out["passed"] else 1

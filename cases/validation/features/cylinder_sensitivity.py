@@ -4,13 +4,13 @@
     python cases/validation/features/cylinder_sensitivity.py --full     # 32 base points = 160 runs, 6-12 cells per diameter (long)
     python cases/validation/features/cylinder_sensitivity.py --docs     # also docs/img/cylinder_sensitivity.png
 
-The case is the steady cylinder of ibm_ghost.py --loads (channel 4 x 2, D = 0.2, ghost-cell wall, mu = 5e-3, p = 9.8, so
+The case is the steady cylinder of ibm_wall.py --loads (channel 4 x 2, D = 0.2, mu = 5e-3, p = 9.8, so
 Mach 0.27 at u_in = 1), run to t = 20 on small meshes. The viscosity is held fixed, so the inlet speed changes the Reynolds
 number: Re = u_in D / mu, 30 to 50 for u_in in [0.75, 1.25] (and the Mach number 0.2-0.34). The other inputs: the resolution in
 cells per diameter (uniform in [5, 8], [6, 12] with --full; the mesh is 20 cells/D x 4 D by 10 cells/D x 2 D) and the limiter
 (Minmod / Van Leer / MC / Koren, equal probability). Output: Cd = mean of the monitor's drag coefficient over the last two time
 units. Sobol indices and 95 % bootstrap intervals from fenice.uq (Saltelli / Jansen, scrambled Sobol sequence with SciPy).
-Reference for the cross-check: ibm_ghost.py --loads found Cd = 1.8836 (40 cells/D, t = 55), 1.8957 at 20 cells/D.
+Reference for the cross-check: ibm_wall.py --loads found Cd = 1.908 (40 cells/D), 1.937 at 20 cells/D.
 
 Bands, fixed before the first run:
   1. every run finishes with a finite Cd that has settled: |mean(last 2 time units) - mean(the 2 before)| <= 2 % of Cd;
@@ -18,11 +18,11 @@ Bands, fixed before the first run:
   3. the resolution matters too, at these coarse meshes: ST(cells per diameter) >= 0.25;
   4. the limiter matters little: ST(limiter) <= 0.10;
   5. cross-check against the converged value: one run at u_in = 1 (Van Leer) on the finest allowed mesh give Cd within 6 %
-     (--full: 3.5 %) of 1.8836.
+     (--full: 3.5 %) of 1.908.
 Bands 2 and 3 were changed after the first runs (separate commit). The first versions predicted that the inlet speed dominates
-(ST >= 0.80, Spearman <= -0.8) and the resolution hardly matters (ST <= 0.20). With 160 runs (6-12 cells/D) the total indices are
-0.46 (inlet speed) and 0.42 (resolution): at these meshes the discretisation error of Cd (about 5 % at 8 cells/D, 2 % at 12) is as
-large a part of the variance as the 30-50 range of Re. Bands 1, 4 and 5 are unchanged and passed. The 8-point default mode gives
+(ST >= 0.80, Spearman <= -0.8) and the resolution hardly matters (ST <= 0.20). Measured now (160 runs, 6-12 cells/D): total
+indices 0.80 (inlet speed) and 0.17 (resolution), Spearman -0.88, Cd 3.0 % above 1.908 at 12 cells/D: band 3 is MISSED (the drag of the
+wall depends less on the resolution at these meshes), recorded as an open item; bands 1, 2, 4 and 5 pass. The 8-point default mode gives
 intervals wider than the indices themselves (it is a smoke test; use --full for indices).
 """
 import math
@@ -35,7 +35,7 @@ from fenice import study, uq
 STUDY = "cylinder_sensitivity"
 LIMITERS = ["Minmod", "Van Leer", "MC", "Koren"]
 T_END, WINDOW = 20.0, 2.0
-CD_REF = 1.8836
+CD_REF = 1.908
 BAND_SETTLED, BAND_ST_U, BAND_RHO, BAND_ST_CPD, BAND_ST_LIM = 0.02, 0.25, -0.5, 0.25, 0.10
 
 

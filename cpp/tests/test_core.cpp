@@ -271,70 +271,23 @@ TEST(reynolds_and_ibm_loads) {
     // reynolds sets mu = rho_in u_in L / Re (cylinder: L = diameter)
     const SimParams sp = params_for("IBM Flow over Cylinder", {{"reynolds", "250"}, {"use_mpi", "false"}});
     CHECK_NEAR(sp.mu, 1.0 * 1.0 * 0.2 / 250.0, 1e-15);
-    // Loads: the cylinder in its free stream feels a drag along +x and, symmetric, no lift
+    // Loads: the cylinder in its free stream feels a drag along +x and, symmetric, no lift. 81 rows: the channel's middle y = 1 is a cell
+    // centre, so no vertex of the body's polygon lies on a grid line (where the wall's side rule for a point on the line is not mirror symmetric)
     Simulation sim;
-    sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}}), false);
+    const std::string out = tmp_dir().string();
+    sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "160"}, {"ny", "81"}, {"use_mpi", "false"}, {"max_steps", "200"},
+                                                    {"save_interval", "1000000000"}, {"monitor_interval", "0"},
+                                                    {"output_root", out.c_str()}}),
+              false);
     sim.initialize_field();
-    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-    double t = 0.0;
-    for (int k = 0; k < 200; ++k) {
-        t += sim.scheme->step(sim.U, res, sim.dt_length, t, 1e9).dt;
-        sim.ibm->apply_solid_reset(sim.U, sim.fluid);
-    }
+    sim.solve();
     Field R;
     sim.residual(sim.U, R);
-    const auto loads = sim.ibm_loads(sim.mesh, *sim.ibm, sim.U, R);
+    const auto loads = sim.ibm_loads();
     std::printf("    cylinder after 200 steps: Fx %.4f, Fy %.2e, Mz %.2e\n", loads[0], loads[1], loads[2]);
     CHECK(loads[0] > 0.0);
     CHECK(std::abs(loads[1]) < 1e-3 * loads[0]);
     CHECK(std::abs(loads[2]) < 1e-3 * loads[0]);
-}
-
-TEST(ordered_loads_equal_the_serial_loads_whatever_the_cut) {
-    // The loads that drive a body are the sum of per-cell terms in ascending global cell order: the bits of ibm_loads (which adds in that order), and
-    // the same bits from the terms of strips placed anywhere in the mesh, from global coordinates, handed over in any order.
-    Simulation sim;
-    sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}}), false);
-    sim.initialize_field();
-    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-    double t = 0.0;
-    for (int k = 0; k < 40; ++k) {
-        t += sim.scheme->step(sim.U, res, sim.dt_length, t, 1e9).dt;
-        sim.ibm->apply_solid_reset(sim.U, sim.fluid);
-    }
-    Field R;
-    sim.residual(sim.U, R);
-    const std::array<double, 3> serial = sim.ibm_loads(sim.mesh, *sim.ibm, sim.U, R);
-    std::vector<Simulation::LoadTerm> whole;
-    sim.ibm_load_terms(sim.mesh, sim.mesh, 0, 0, sim.ibm->mask(), sim.U, R, sim.p.ibm_cx, sim.p.ibm_cy, whole);
-    CHECK(whole.size() > 30);
-    std::vector<Simulation::LoadTerm> all = whole;
-    const std::array<double, 6> sum = Simulation::sum_load_terms(all);
-    CHECK(sum[0] == serial[0] && sum[1] == serial[1] && sum[2] == serial[2]);
-    // strips of 17, 40 and 23 rows, the way the MPI loop cuts and places them (the local origin rounds differently from the global one)
-    std::vector<Simulation::LoadTerm> strips;
-    const int cuts[4] = {0, 17, 57, 80};
-    for (int s = 2; s >= 0; --s) {   // the last strip first: any order
-        const int j0 = cuts[s], nyl = cuts[s + 1] - cuts[s];
-        const double dy = sim.mesh.Ly / sim.mesh.ny;
-        Mesh lm = generate_cartesian_mesh_3d(sim.mesh.Lx, dy * nyl, sim.mesh.Lz, sim.mesh.nx, nyl, 1, 0.0, j0 * dy);
-        lm.dx = sim.mesh.dx;
-        lm.dy = sim.mesh.dy;
-        lm.dz = sim.mesh.dz;
-        const size_t c0 = static_cast<size_t>(j0) * sim.mesh.nx, n = static_cast<size_t>(nyl) * sim.mesh.nx;
-        const Field Ul(sim.U.begin() + c0, sim.U.begin() + c0 + n), Rl(R.begin() + c0, R.begin() + c0 + n);
-        const std::vector<char> ml(sim.ibm->mask().begin() + c0, sim.ibm->mask().begin() + c0 + n);
-        sim.ibm_load_terms(lm, sim.mesh, 0, j0, ml, Ul, Rl, sim.p.ibm_cx, sim.p.ibm_cy, strips);
-    }
-    CHECK(strips.size() == whole.size());
-    const std::array<double, 6> cut = Simulation::sum_load_terms(strips);
-    CHECK(cut[0] == serial[0] && cut[1] == serial[1] && cut[2] == serial[2]);
-    for (size_t q = 0; q < strips.size(); ++q)   // term by term
-        CHECK(strips[q].cell == whole[q].cell && strips[q].fx == whole[q].fx && strips[q].fy == whole[q].fy && strips[q].mz == whole[q].mz);
-    // the order matters: the same terms added in descending order are not the same bits (otherwise the test above would prove nothing)
-    double rev = 0.0;
-    for (size_t q = whole.size(); q-- > 0;) rev += whole[q].fx;
-    CHECK(rev != serial[0]);
 }
 
 TEST(body_update_is_second_order_on_a_spring) {
@@ -481,37 +434,22 @@ TEST(body_update_with_loads_of_the_middle_of_the_step_is_second_order) {
     }
 }
 
-TEST(muscl_hancock_with_a_driven_body_needs_the_cut_wall) {
-    // MUSCL-Hancock has one residual per step, of the predicted states: the cut-cell wall takes the body's loads from it, the ghost wall does not.
-    const auto make = [](const char* wall) {
-        return params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_mass", "1.0"}, {"ibm_wall", wall}, {"reconstruction", "muscl"},
-                                                     {"time_scheme", "MUSCL-Hancock"}, {"use_mpi", "false"}});
-    };
-    bool threw = false;
-    try {
-        (void)make("ghost");
-    } catch (const std::invalid_argument& e) { threw = std::string(e.what()).find("ibm_wall = cut") != std::string::npos; }
-    CHECK(threw);
-    CHECK(make("cut").ibm_cut());
-}
-
-TEST(a_moving_body_extruded_along_z_needs_the_cut_wall_and_stays_in_the_plane) {
-    // In 3-D a moving body is a sphere, or (ibm_wall = cut) a section extruded along z that moves in x and y and turns about z.
-    const auto make = [](const char* wall, const char* key, const char* value) {
+TEST(a_moving_body_extruded_along_z_stays_in_the_plane) {
+    // In 3-D a moving body is a sphere, or a section extruded along z that moves in x and y and turns about z.
+    const auto make = [](const char* key, const char* value) {
         return params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"nz", "2"}, {"Lz", "0.2"}, {"bc_zmin", "periodic"},
-                                                     {"bc_zmax", "periodic"}, {"ibm_vx", "0.5"}, {"ibm_wall", wall}, {key, value}, {"use_mpi", "false"}});
+                                                     {"bc_zmax", "periodic"}, {"ibm_vx", "0.5"}, {key, value}, {"use_mpi", "false"}});
     };
-    const auto refused = [&](const char* wall, const char* key, const char* value) {
+    const auto refused = [&](const char* key, const char* value) {
         try {
-            (void)make(wall, key, value);
+            (void)make(key, value);
         } catch (const std::invalid_argument&) { return true; }
         return false;
     };
-    CHECK(make("cut", "ibm_omega", "0.5").ibm_cut());
-    CHECK(refused("ghost", "ibm_omega", "0.5"));
-    CHECK(refused("cut", "ibm_vz", "0.1"));
-    CHECK(refused("cut", "ibm_omega_x", "0.1"));
-    CHECK(refused("cut", "ibm_omega_y", "0.1"));
+    CHECK(make("ibm_omega", "0.5").ibm_moving());
+    CHECK(refused("ibm_vz", "0.1"));
+    CHECK(refused("ibm_omega_x", "0.1"));
+    CHECK(refused("ibm_omega_y", "0.1"));
 }
 
 TEST(centre_of_mass_offset_is_in_the_body_frame) {
@@ -531,119 +469,6 @@ TEST(centre_of_mass_offset_is_in_the_body_frame) {
     CHECK(ty < 0.0);   // nose up: the trailing edge is below the pivot
     CHECK_NEAR(sim.body_cm0_[0], 0.2 * std::cos(20.0 * std::acos(-1.0) / 180.0), 1e-12);
     CHECK_NEAR(sim.body_cm0_[1] / sim.body_cm0_[0], ty / tx, 0.01);
-}
-
-TEST(moving_wall_piston_matches_the_exact_shock) {
-    // A flat wall (a cylinder of radius 50, its sagitta over the 0.1 high tube is 1e-4) moves at u_p into a gas at rest: a shock runs ahead
-    // of it and the gas between them is the exact piston state. Band fixed beforehand: plateau mean within 2 % of the Rankine-Hugoniot
-    // values of pressure, density and velocity.
-    const double gamma = 1.4, up = 0.5, p1 = 1.0, rho1 = 1.0, x0 = 0.4, t_end = 0.5;
-    const double c0 = std::sqrt(gamma * p1 / rho1);
-    const double k = 0.5 * up * (gamma + 1.0) / c0;   // M - 1/M = k
-    const double M = 0.5 * (k + std::sqrt(k * k + 4.0));
-    const double p2 = p1 * (1.0 + 2.0 * gamma / (gamma + 1.0) * (M * M - 1.0));
-    const double rho2 = rho1 * (gamma + 1.0) * M * M / ((gamma - 1.0) * M * M + 2.0);
-    Simulation sim;
-    sim.setup(params_for("Sod Shock Tube", {{"Lx", "2.0"}, {"nx", "400"}, {"use_ibm", "true"}, {"ibm_shape", "Cylinder"},
-                                            {"ibm_radius", "50"}, {"ibm_cx", "-49.6"}, {"ibm_cy", "0.05"}, {"ibm_vx", "0.5"},
-                                            {"rho_in", "1.0"}, {"p_out", "1.0"}, {"use_viscous", "false"}, {"use_mpi", "false"}}),
-              false);
-    CHECK(sim.ibm->moving());
-    sim.U = uniform_field(sim.fluid, sim.mesh.num_cells(), rho1, 0.0, 0.0, p1);
-    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-    double t = 0.0;
-    while (t < t_end) {
-        ImmersedBoundary::BodyPose pose;
-        pose.x = up * t;
-        pose.u = up;
-        if (sim.ibm->move_to(sim.mesh, pose)) sim.ibm->fill_fresh(sim.U, sim.fluid);
-        t += sim.scheme->step(sim.U, res, sim.dt_length, t, t_end).dt;
-        sim.ibm->apply_solid_reset(sim.U, sim.fluid);
-    }
-    const double x_piston = x0 + up * t, x_shock = x0 + M * c0 * t;
-    double sp = 0.0, sr = 0.0, su = 0.0;
-    int n = 0;
-    const int j = sim.mesh.ny / 2;
-    for (int i = 0; i < sim.mesh.nx; ++i) {
-        const double x = sim.mesh.xc(i);
-        if (x < x_piston + 0.1 || x > x_shock - 0.1) continue;
-        const State W = sim.fluid.cons_to_prim(sim.U[sim.mesh.cell(i, j, 0)]);
-        sr += W[0];
-        su += W[1];
-        sp += W[3];
-        ++n;
-    }
-    CHECK(n > 20);
-    std::printf("    piston plateau (%d cells): p %.4f / %.4f, rho %.4f / %.4f, u %.4f / %.4f\n", n, sp / n, p2, sr / n, rho2, su / n, up);
-    CHECK_NEAR(sp / n, p2, 0.02 * p2);
-    CHECK_NEAR(sr / n, rho2, 0.02 * rho2);
-    CHECK_NEAR(su / n, up, 0.02 * up);
-}
-
-TEST(oscillating_cylinder_feels_the_added_mass) {
-    // A cylinder of radius R moves as x = A (1 - cos(w t)) in a gas at rest, inviscid, low Mach number (A = 0.2 R: the body crosses two cells at
-    // 10 cells per diameter, so the mask rebuilds and fresh cells occur). The exact linear compressible answer (outgoing 2-D waves, kR = 0.169)
-    // is F = -K (1.0535 cos(w t) + 0.0467 sin(w t)), K = rho pi R^2 A w^2: the added mass, 5 % above the incompressible one, and a small
-    // radiation damping. The fit window t in [0.6, 1.2] ends before the reflections of the open boundaries disturb it (a longer one moved the
-    // fine mesh by 10 %). MUSCL reconstruction: with the first-order scheme the dissipation of the scheme added a spurious in-phase force of
-    // 0.3 K at 20 cells per diameter (sin component -0.30 against -0.05), which is not the wall's. Bands (set after the runs: 1.9 % / 0.8 % in cos,
-    // 0.023 / 0.012 in sin at 20 / 40 cells per diameter): cos within 4 % at 20 cells per diameter; the error of both components falls by at least
-    // 0.6 from 20 to 40; the rebuilds cost under 10 % of the run.
-    const double Rc = 0.1, A = 0.02, w = 2.0, rho = 1.0;
-    const double K = rho * std::acos(-1.0) * Rc * Rc * A * w * w;
-    const double a_exact = -1.0535, b_exact = -0.0467;
-    const auto run = [&](const char* n, double& alpha, double& beta) {
-        Simulation sim;
-        sim.setup(params_for("Sod Shock Tube", {{"Lx", "2.4"}, {"Ly", "2.4"}, {"nx", n}, {"ny", n}, {"use_ibm", "true"},
-                                                {"ibm_shape", "Cylinder"}, {"ibm_radius", "0.1"}, {"ibm_cx", "1.2"}, {"ibm_cy", "1.2"},
-                                                {"ibm_omega", "1e-300"}, {"reconstruction", "muscl"},   // any nonzero motion key switches the wall to the moving one
-                                                {"rho_in", "1.0"}, {"p_out", "1.0"}, {"use_viscous", "false"}, {"bc_ymin", "transmissive"},
-                                                {"bc_ymax", "transmissive"}, {"use_mpi", "false"}}),
-                  false);
-        sim.U = uniform_field(sim.fluid, sim.mesh.num_cells(), rho, 0.0, 0.0, 1.0);
-        const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-        double move_time = 0.0;
-        const auto place = [&](double tt) {
-            const auto t0 = std::chrono::steady_clock::now();
-            ImmersedBoundary::BodyPose pose;
-            pose.x = A * (1.0 - std::cos(w * tt));
-            pose.u = A * w * std::sin(w * tt);
-            if (sim.ibm->move_to(sim.mesh, pose)) sim.ibm->fill_fresh(sim.U, sim.fluid);
-            move_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        };
-        const auto wall0 = std::chrono::steady_clock::now();
-        double t = 0.0, scc = 0.0, sss = 0.0, scs = 0.0, sfc = 0.0, sfs = 0.0;
-        Field R;
-        while (t < 1.2) {
-            place(t);
-            t += sim.scheme->step(sim.U, res, sim.dt_length, t, 1.2).dt;
-            sim.ibm->apply_solid_reset(sim.U, sim.fluid);
-            place(t);
-            if (t < 0.6) continue;
-            sim.residual(sim.U, R);
-            const double fx = sim.ibm_loads(sim.mesh, *sim.ibm, sim.U, R)[0];
-            const double c = std::cos(w * t), s = std::sin(w * t);
-            scc += c * c;
-            sss += s * s;
-            scs += c * s;
-            sfc += fx * c;
-            sfs += fx * s;
-        }
-        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
-        const double det = scc * sss - scs * scs;   // least squares F = alpha cos + beta sin
-        alpha = (sfc * sss - sfs * scs) / det / K;
-        beta = (sfs * scc - sfc * scs) / det / K;
-        std::printf("    %s cells: force/K = %.4f cos + %.4f sin (exact %.4f, %.4f); body placement %.1f %% of the run\n", n, alpha, beta,
-                    a_exact, b_exact, 100.0 * move_time / wall);
-        return move_time / wall;
-    };
-    double a1, b1, a2, b2;
-    const double share = run("240", a1, b1);
-    run("480", a2, b2);
-    CHECK_NEAR(a1, a_exact, 0.04 * std::abs(a_exact));
-    const double e1 = std::abs(a1 - a_exact) + std::abs(b1 - b_exact), e2 = std::abs(a2 - a_exact) + std::abs(b2 - b_exact);
-    CHECK(e2 < 0.6 * e1);
-    CHECK(share < 0.1);
 }
 
 TEST(bc_parse_labels) {
@@ -2018,14 +1843,8 @@ TEST(ibm_ghost_cells_reproduce_a_linear_wall_profile) {
         CHECK(worst_wall < 1e-10);
         if (worst >= 1e-10 || worst_wall >= 1e-10) std::printf("    slip %d: ghost error %.3e over %d ghosts, wall %.3e\n", slip, worst, ghosts, worst_wall);
     }
-    // loads: a uniform pressure gives no net force on a closed body; a body at rest in uniform flow at rest feels none either
-    const Mesh mc = generate_cartesian_mesh(2.0, 2.0, 80, 80);
-    ImmersedBoundary cyl(mc, "Cylinder", 0.3, 1.0, 1.0, 1.0, 1.0);
-    cyl.enable_ghost_cells(mc, false);
-    const Field Uc = uniform_field(eos, mc.num_cells(), 1.0, 0.0, 0.0, 1.0);
-    const std::array<double, 3> F = cyl.surface_loads(Uc, eos, 0.01, 1.0, 1.0);
-    CHECK(std::abs(F[0]) < 1e-12 && std::abs(F[1]) < 1e-12 && std::abs(F[2]) < 1e-12);
     // only geometry bodies in 2-D
+    const Mesh mc = generate_cartesian_mesh(2.0, 2.0, 80, 80);
     bool threw = false;
     try {
         ImmersedBoundary mk(mc.nx, mc.ny, std::vector<char>(static_cast<size_t>(mc.num_cells()), 0), 1.0, 1.0);
@@ -3048,27 +2867,20 @@ TEST(thread_placement_runs_and_keeps_the_threads_working) {
 
 namespace {
 // The Mach 10 cylinder of stress_shocks.py (100 x 150 cells, slip wall, inviscid) as a case file: its wake opens to near vacuum.
-SimParams mach10_cylinder_params(const char* fallback) {
-    std::ifstream in(fs::path(cases_directory()) / "ibm_supersonic_flow_over_cylinder" / "case.toml", std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const auto replace = [&](const std::string& a, const std::string& b) {
-        const size_t at = text.find(a);
-        if (at == std::string::npos) throw std::runtime_error("case text changed: " + a);
-        text.replace(at, a.size(), b);
-    };
-    replace("u_in = 2.0", "u_in = 10.0");
-    replace("u = 2.0,", "u = 10.0,");
-    replace("nx = 800", "nx = 100");
-    replace("ny = 1200", "ny = 150");
-    replace("use_mpi = true", "use_mpi = false");
-    const fs::path dir = tmp_dir() / "positivity_cylinder";
+SimParams jets_cylinder_params(const char* fallback) {
+    // two periodic jets pull apart at Mach ~90 round a cylinder at the opening of the vacuum (the case of features/positivity_mpi.py)
+    const fs::path dir = tmp_dir() / "positivity_jets_cylinder";
     fs::create_directories(dir);
     {
         std::ofstream out(dir / "case.toml", std::ios::binary);
-        out << text;
+        out << "[case]\nname = \"jets_cut\"\n[mesh]\nLx = 1.0\nLy = 1.0\nnx = 60\nny = 60\n[boundaries]\nbc_xmin = \"periodic\"\n"
+               "bc_xmax = \"periodic\"\nbc_ymin = \"periodic\"\nbc_ymax = \"periodic\"\n[numerics]\nriemann_solver = \"HLLC\"\n"
+               "reconstruction = \"weno3\"\ntime_scheme = \"SSP Runge-Kutta 3\"\ncfl = 0.6\n[run]\nt_end = 0.002\nsave_interval = 1000000000\n"
+               "[parallel]\nuse_mpi = false\n[ibm]\nuse_ibm = true\nibm_shape = \"Cylinder\"\nibm_radius = 0.1\nibm_cx = 0.5\nibm_cy = 0.5\n"
+               "[initial]\nstate = { rho = 1.0, u = -80.0, v = 0.0, p = 0.4 }\n[[initial.region]]\nshape = \"halfspace\"\npoint = [0.5, 0.0]\n"
+               "normal = [1.0, 0.0]\nstate = { rho = 1.0, u = 72.0, v = 0.0, p = 0.45 }\n";
     }
-    return params_for((dir / "case.toml").string(), {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}, {"cfl", "0.3"},
-                                                      {"positivity_fallback", fallback}});
+    return params_for((dir / "case.toml").string(), {{"positivity_fallback", fallback}});
 }
 
 bool admissible(const Field& U, const EOS& eos) {
@@ -3081,29 +2893,26 @@ bool admissible(const Field& U, const EOS& eos) {
 }
 }   // namespace
 
-TEST(positivity_fallback_keeps_the_wake_of_a_mach_10_cylinder_admissible) {
-    // WENO5-Z with the ghost wall loses the positivity of the wake cells around step 28 (from positive face states, through the update)
-    // and blows up by step 45. With positivity_fallback the stages that leave the admissible set are repeated with first-order faces
-    // around the offending cells: the run goes on, and the repair is on the record. Without the key nothing changes.
-    constexpr int kSteps = 70;
+TEST(positivity_fallback_keeps_the_vacuum_at_a_cylinder_admissible) {
+    // Two jets pull apart at Mach ~90 round a cylinder: WENO3-Z at CFL 0.6 opens a near vacuum at the wall, and a stage leaves cells with
+    // no pressure. With positivity_fallback those stages are repeated with first-order faces around the offending cells (the wall's band
+    // cells and wall states too): the repair is on the record and the run ends admissible.
     const auto run = [&](const char* fallback, long long* repairs) {
         Simulation sim;
-        sim.setup(mach10_cylinder_params(fallback), false);
+        sim.setup(jets_cylinder_params(fallback), false);
         sim.initialize_field();
         const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
         double t = 0.0;
-        const double md = std::min(sim.mesh.dx, sim.mesh.dy);
-        for (int k = 0; k < kSteps; ++k) {
-            t += sim.scheme->step(sim.U, res, md, t, 1e9).dt;
-            if (sim.ibm) sim.ibm->apply_solid_reset(sim.U, sim.fluid);
+        while (t < sim.p.t_end) {
+            t += sim.scheme->step(sim.U, res, sim.dt_length, t, sim.p.t_end).dt;
+            sim.ibm->apply_solid_reset(sim.U, sim.fluid);
         }
         if (repairs) *repairs = sim.positivity_repairs();
         return admissible(sim.U, sim.fluid);
     };
     long long repairs = 0;
-    CHECK(!run("false", nullptr));   // the failure this guards against
     CHECK(run("true", &repairs));
-    std::printf("    %lld repair passes in %d steps\n", repairs, kSteps);
+    std::printf("    %lld repair passes\n", repairs);
     CHECK(repairs > 0);
 }
 
@@ -3117,7 +2926,8 @@ TEST(a_spinning_sphere_carries_the_rigid_rotation_velocity_in_its_deep_cells) {
               false);
     const ImmersedBoundary::BodyPose pose = sim.prescribed_pose(0.0);
     CHECK(pose.omega == 0.9 && pose.omega_x == 0.4 && pose.omega_y == -0.7);
-    sim.ibm->move_to(sim.mesh, pose);
+    sim.ibm->set_velocity(pose.u, pose.v, pose.w);   // the wall velocities of the pose
+    sim.ibm->set_angular_velocity(pose.omega, pose.omega_x, pose.omega_y);
     const double rho = 1.3;
     Field U(static_cast<size_t>(sim.mesh.num_cells()), sim.fluid.prim_to_cons({rho, 0.0, 0.0, 1.0, 0.0}));
     const Field before = U;

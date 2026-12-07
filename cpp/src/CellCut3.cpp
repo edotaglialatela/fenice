@@ -1,4 +1,4 @@
-// The cut-cell wall on the octree (CellPhysics::ibm_cut on a 3-D adaptive mesh): CutWall3 on a window of the finest level round the body, as
+// The cut-cell wall on the octree (a 3-D adaptive mesh): CutWall3 on a window of the finest level round the body, as
 // CellCut.cpp does in 2-D. The body band (seven finest cells round the surface) keeps every cell the wall reads at the finest level. The faces
 // of the band on a z side of the domain take the fits' states too (an extruded body reaches them): on a periodic z axis the face across the
 // seam, on a z wall the boundary face with the side's ghost of the fit's state. Several ranks: the zone's states gathered as in CellCut.cpp,
@@ -17,7 +17,7 @@ namespace fv {
 void CellFluxEngine::cut3_setup(const CellMesh& m) {
     const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M), NZ = m.nz_at(M);
     if (static_cast<long long>(NX) * NY * NZ > 2147483647LL)
-        throw std::invalid_argument("ibm_wall = cut: the finest level has more than 2^31 cells (not available yet)");
+        throw std::invalid_argument("the cut-cell wall: the finest level has more than 2^31 cells (not available yet)");
     const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);
     const CutWall3::Options o = cut3_wall_options(m);
     std::array<int, 6> win{};
@@ -184,7 +184,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
         }
         return;
     }
-    if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a finest cell in a substep (lower the CFL number)");
+    if (travel > 0.5) throw std::runtime_error("the cut-cell wall: the moving body travelled more than half a finest cell in a substep (lower the CFL number)");
     const double ub[3] = {old_body->pose().u, old_body->pose().v, old_body->pose().w};   // the translation during the substep that ends here
     // an extruded section: the rigid motion of the substep about the pivot of the old pose (as the 2-D cut_move)
     const double om = round ? 0.0 : old_body->pose().omega, px = phys_.cut_options3.cx + po.x, py = phys_.cut_options3.cy + po.y;

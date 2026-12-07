@@ -57,13 +57,13 @@ CASES = {
     "amr_cylinder_source":  ("IBM Flow over Cylinder", dict(nx=80, ny=40, t_end=0.05, use_mpi=False, use_amr=True,
                                                            amr_max_level=1, amr_refine_every=5,
                                                            source_mx="0.5*sin(2*pi*x/Lx)", source_my="0.3")),
-    # the ghost-cell wall: no-slip cylinder, slip Mach 2 cylinder (60 x 60 on a 4 x 4 box: the case is 8 x 8 now), polygon airfoil, and
-    # the 3-D sphere with trilinear image points
-    "cylinder_ibm_ghost":  ("IBM Flow over Cylinder", dict(nx=80, ny=40, t_end=0.05, use_mpi=False)),
-    "supersonic_ibm_ghost": ("IBM Supersonic Flow over Cylinder", dict(nx=60, ny=60, Lx=4.0, Ly=4.0, ibm_cx=1.0, ibm_cy=2.0, t_end=0.1, use_mpi=False)),
-    "naca0012_ibm_ghost":  ("IBM Airfoil", dict(nx=192, ny=96, t_end=0.1, use_mpi=False)),
-    "sphere3d_ibm_ghost":  ("IBM Flow over Cylinder", dict(nx=48, ny=24, nz=12, Lz=1.0, t_end=0.03, use_mpi=False,
-                                                       ibm_shape="Sphere", ibm_cz=0.5, ibm_radius=0.3, bc_zmin="wall", bc_zmax="wall")),
+    # the immersed (cut-cell) wall: no-slip cylinder, slip Mach 2 cylinder (60 x 60 on a 4 x 4 box: the case is 8 x 8 now), polygon airfoil,
+    # and the 3-D sphere (a triangulated surface; radius 0.22: three cells from the z walls, as the viscous wall needs)
+    "cylinder_ibm":  ("IBM Flow over Cylinder", dict(nx=80, ny=40, t_end=0.05, use_mpi=False)),
+    "supersonic_ibm": ("IBM Supersonic Flow over Cylinder", dict(nx=60, ny=60, Lx=4.0, Ly=4.0, ibm_cx=1.0, ibm_cy=2.0, t_end=0.1, use_mpi=False)),
+    "naca0012_ibm":  ("IBM Airfoil", dict(nx=192, ny=96, t_end=0.1, use_mpi=False)),
+    "sphere3d_ibm":  ("IBM Flow over Cylinder", dict(nx=48, ny=24, nz=12, Lz=1.0, t_end=0.03, use_mpi=False,
+                                                       ibm_shape="Sphere", ibm_cz=0.5, ibm_radius=0.22, bc_zmin="wall", bc_zmax="wall")),
     "hot_start_mapping":   ("Sod Shock Tube", dict(nx=100, ny=8, t_end=0.03, use_hot_start=True,
                                                    hot_start_file="{REF}/hot_source.npz", reconstruction="muscl", time_scheme="Explicit Euler")),
     "amr_sod_1st":         ("Sod Shock Tube", dict(Lx=2.0, nx=128, ny=16, Ly=0.25, t_end=0.2, use_amr=True,
@@ -159,10 +159,10 @@ CASES = {
                                                   amr_refine_every=4, reconstruction="muscl", bc_ymin="periodic", bc_ymax="periodic",
                                                   bc_zmin="periodic", bc_zmax="periodic", time_scheme="MUSCL-Hancock", use_mpi=False)),
     "amr3d_hancock_sphere": ("IBM Flow over Cylinder", dict(nx=24, ny=12, nz=6, Lz=1.0, use_mpi=False, ibm_shape="Sphere", ibm_cz=0.5,
-                                                           ibm_radius=0.3, bc_zmin="wall", bc_zmax="wall", use_amr=True,
+                                                           ibm_radius=0.22, bc_zmin="wall", bc_zmax="wall", use_amr=True,
                                                            amr_max_level=1, amr_refine_every=3, max_steps=6, time_scheme="MUSCL-Hancock")),
     "hancock_sphere3d":    ("IBM Flow over Cylinder", dict(nx=48, ny=24, nz=12, Lz=1.0, t_end=0.03, use_mpi=False, ibm_shape="Sphere", ibm_cz=0.5,
-                                                         ibm_radius=0.3, bc_zmin="wall", bc_zmax="wall", time_scheme="MUSCL-Hancock")),
+                                                         ibm_radius=0.22, bc_zmin="wall", bc_zmax="wall", time_scheme="MUSCL-Hancock")),
     "vortex_thin_xdecomp": ("Isentropic Vortex", dict(nx=64, ny=6, t_end=0.5)),
     # 3-D (added 2026-10-20; C++ references validated by the fenice_tests 3-D checks)
     "tgv3d_16":            ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, t_end=0.5, mu=0.01)),
@@ -231,8 +231,8 @@ CASES = {
                                                           amr_criterion=2.0, max_steps=8)),
     "amr3d_tgv_box":       ("Taylor-Green Vortex 3D", dict(nx=12, ny=12, nz=12, t_end=1.0, use_amr=True, amr_max_level=2, amr_refine_every=3,
                                                         amr_criterion=5.0, amr_force_box="1.0 2.6 1.6 3.4 2.2 3.9", max_steps=6)),
-    "amr3d_sphere_ghost":  ("IBM Flow over Cylinder", dict(nx=24, ny=12, nz=6, Lz=1.0, use_mpi=False, ibm_shape="Sphere", ibm_cz=0.5,
-                                                           ibm_radius=0.3, bc_zmin="wall", bc_zmax="wall", use_amr=True,
+    "amr3d_sphere":  ("IBM Flow over Cylinder", dict(nx=24, ny=12, nz=6, Lz=1.0, use_mpi=False, ibm_shape="Sphere", ibm_cz=0.5,
+                                                           ibm_radius=0.22, bc_zmin="wall", bc_zmax="wall", use_amr=True,
                                                            amr_max_level=1, amr_refine_every=3, max_steps=6)),
 }
 # Cases also run under MPI (AMR: replicated mesh, leaves distributed per level in Morton order); they cover Y- and X-decomposition,
@@ -243,11 +243,11 @@ MPI_CASES = ["sod_muscl_vl_rk2", "shu_osher", "cavity_rk3_visc", "cavity_periodi
              "vortex_nrbc", "vortex_nrbc_xdecomp", "tgv3d_nrbc",
              "hancock_taylor_green", "hancock_sod", "hancock_cylinder", "hancock_tgv3d", "hancock_sphere3d",
              "hancock_sod_xdecomp", "hancock_vortex_xdecomp", "hancock_cavity_xdecomp", "hancock_tgv3d_xdecomp",
-             "cylinder_ibm_ghost", "supersonic_ibm_ghost", "naca0012_ibm_ghost", "sphere3d_ibm_ghost",
+             "cylinder_ibm", "supersonic_ibm", "naca0012_ibm", "sphere3d_ibm",
              "amr_sod_1st", "amr_sod_muscl_init", "amr_square_rk2", "amr_square_rk3", "amr_weno3_rk3", "amr_bo2_walls", "amr_bo2_weno3", "amr_weno5_rk3", "amr_bo2_weno5", "amr_cavity_b2", "amr_naca0012", "amr_sod_few_roots", "amr_hot_start", "amr_hot_start_from_amr", "hot_start_from_amr", "mms_ns_2d", "mms_euler_xdecomp", "mms_ns_3d", "mms_walls", "mms_outflow_xdecomp", "mms_unsteady_rk3", "mms_unsteady_rk2",
              "blast_waves_100", "kelvin_helmholtz_32", "noh_40", "riemann2d_c3_32", "riemann2d_c6_32",
              "vortex_weno3_rk3", "tgv3d_weno3_rk3", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity_weno3_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
-             "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere_ghost",
+             "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere",
              "amr_hancock_walls", "amr_hancock_cavity", "amr_hancock_forced", "amr_hancock_cylinder", "amr3d_hancock_sod", "amr3d_hancock_sphere"]
 
 

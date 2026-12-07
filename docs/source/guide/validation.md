@@ -61,7 +61,7 @@ accuracy are measured, not estimated.
 | `mms_boundary.py` | order of the manufactured solutions with walls / outflow (Euler and Navier-Stokes) per reconstruction (and MUSCL-Hancock), with `--boundary-order 1` or 2; the tables are committed next to it ([page]({{root}}cases/manufactured-solution.html)) |
 | `mms_amr_boundary.py` | the same solutions on an adaptive mesh with a static refined region (`amr_force_box`) whose seams meet the walls, boundary orders 1 and 2 ([page]({{root}}cases/manufactured-solution.html)); the table is committed next to it |
 | `ibm_wedge.py` | Mach 2 flow along a 10 degree wedge against the exact oblique shock (order 3.6), and the curvature variant on a flat wall ([page]({{root}}modules/Physics.html)) |
-| `ibm_vortex.py` | supersonic vortex around a cylinder against its exact solution: the first-order curved-wall error of the ghost wall and the curvature correction, plus the cold-start Mach 2 cylinder bow shock ([page]({{root}}modules/Physics.html)) |
+| `ibm_vortex.py` | supersonic vortex around a cylinder against its exact solution: the pressure error of the curved wall, plus the cold-start Mach 2 cylinder bow shock ([page]({{root}}modules/Physics.html)) |
 
 </details>
 
@@ -102,8 +102,8 @@ uncertainty of the reference too.
 | Script | Shows |
 |---|---|
 | `cylinder_mesh_transition.py` | cylinder loads across a 400×200 → 800×400 hot start (animation) |
-| `ibm_free_stream.py` | a cylinder or sphere carried by a uniform stream leaves it uniform to roundoff: the wall and solid states of a moving body (slip and no-slip, uniform and adaptive mesh, 2-D and 3-D), with a body at rest as the negative control; it cannot see a wrongly filled fresh cell (`ibm_ghost.py --check` covers those) |
-| `ibm_ghost.py --check` | the sharp IBM wall, serial against 2 to 7 MPI ranks bit for bit (`--ranks 4` on every push, all seven weekly): 2-D cylinder, thin strips, Mach 2, airfoil, curvature cases, AMR, and in 3-D a no-slip sphere, a slip sphere and a cylinder along z |
+| `ibm_free_stream.py` | a cylinder or sphere carried by a uniform stream leaves it uniform to roundoff: the wall and solid states of a moving body (slip and no-slip, uniform and adaptive mesh, 2-D and 3-D), with a body at rest as the negative control; it cannot see a wrongly moved cell (`ibm_wall.py --check` covers those) |
+| `ibm_wall.py --check` | the immersed wall, serial against 2 to 7 MPI ranks bit for bit (`--ranks 4` on every push, all seven weekly): 2-D cylinder, thin strips, Mach 2, airfoil, AMR, fixed, prescribed and driven bodies, MUSCL-Hancock, and in 3-D a no-slip sphere, a slip sphere and bodies extruded along z; resumes on another rank count |
 
 ### Order of accuracy at a shock (`verification/shock_order.py`)
 
@@ -274,7 +274,7 @@ benchmarks that have a reference value. A hollow marker has no numerical uncerta
 
 A check that always passes proves nothing, so the checks themselves are tested: twelve known defects are put into the
 sources one at a time, the solver is rebuilt, and six checks are run on it (the regression references serial and on
-4 ranks, the MMS convergence bands, the unit tests, the adaptive 1-7 ranks and restart comparison, the ghost-cell wall
+4 ranks, the MMS convergence bands, the unit tests, the adaptive 1-7 ranks and restart comparison, the immersed wall
 on 1-7 ranks). The first three compare against a tolerance, the last three compare bits between code paths. The
 predictions of which check catches which defect are written in the script before the first faulty build; the table
 below is the observed result (`--list` prints the predictions, `--dry-run` checks that the patches apply). The
@@ -286,7 +286,7 @@ in a disposable checkout. A full run takes about 20 minutes.
 <details markdown="1">
 <summary>Which check catches which defect</summary>
 
-| defect | size | regression (serial / 4 ranks) | MMS bands | unit tests | adaptive 1-7 ranks | ghost wall 1-7 ranks |
+| defect | size | regression (serial / 4 ranks) | MMS bands | unit tests | adaptive 1-7 ranks | immersed wall 1-7 ranks |
 |---|---|---|---|---|---|---|
 | F01 HLLC star flux rearranged | 1e-16 | caught | passes | caught | caught | caught |
 | F02 Van Leer limiter x (1 + 1e-10) | 1e-10 | caught | passes | caught | caught | caught |
@@ -343,7 +343,7 @@ fewest; (3) the survivors are mostly equivalent mutants.
 | MMS convergence bands | 10 |
 | unit tests | 42 |
 | AMR 1-7 ranks + restart | 7 |
-| ghost-cell wall 1-7 ranks | 12 |
+| immersed wall 1-7 ranks | 12 |
 | any | 52 (87 %) |
 
 * **(1) marginal.** Bitwise checks (unit, AMR, wall) kill 43, tolerance checks (regression, MMS) 39; 13 mutants only fall to a bitwise
@@ -359,7 +359,7 @@ fewest; (3) the survivors are mostly equivalent mutants.
 **Gaps closed.** One unit test per gap, each checked by rebuilding with the survivor and seeing the test fail:
 `forced_box_refines_the_leaves_it_overlaps_and_only_those_regions` (`M008`), `cellparallel_same_lists_tells_a_different_plan_from_the_same_one`
 (`M029`), the ghost-read pairs of every localized share in `cellparallel_localized_run_equals_serial_bitwise_and_keeps_only_its_halo`, which
-now also runs the ghost-cell wall (`M046`: no spec of that test used the ghost-cell wall before),
+now also runs an immersed body (`M046`: no spec of that test had a body before),
 `moving_wall_ghost_has_the_pressure_of_the_interior_at_second_order` (`M048`: the mutated term is the one of the third velocity component, which is
 exactly zero in 2-D, so only a state with `w` different from zero reaches it) and `dilate_cells_equals_a_brute_force_dilation` (`M055`).
 

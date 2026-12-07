@@ -99,11 +99,10 @@ public:
     void dump_final_state(int step, const LeafArrays* leaves = nullptr) const;
     // Volume averages of the field: mass, kinetic energy, total energy (all ranks under MPI).
     std::array<double, 3> volume_averages(const Field& U_part, long long n_global) const;
-    // Loads of the fluid on the IBM body over the cells of `m`: {Fx, Fy, Mz}, Mz about
-    // (ibm_cx, ibm_cy), counter-clockwise positive. The net momentum flux into the solid cells,
-    // i.e. the sum of their residuals R (from residual(U, R)) times the cell volume, body force
-    // excluded: pressure and viscous parts together, for any shape. Per unit depth in 2-D.
-    std::array<double, 3> ibm_loads(const Mesh& m, const ImmersedBoundary& ib, const Field& U, const Field& R) const;
+    // Loads of the fluid on the immersed body from the last residual: {Fx, Fy, Mz}, Mz about the pivot (ibm_cx, ibm_cy moved with the body),
+    // counter-clockwise positive. The wall's pressure and shear summed over its segments (every MPI rank holds the whole sum, in the serial
+    // order). Per unit depth in 2-D, totals over Lz in 3-D.
+    std::array<double, 3> ibm_loads() const;
     // Pose of a body with a prescribed motion (ibm_vx, ibm_vy, ibm_omega) at time t: a pure function of t, so every MPI rank holds the same bits.
     ImmersedBoundary::BodyPose prescribed_pose(double t) const;
 
@@ -148,17 +147,6 @@ public:
     bool body_3d() const;
     // Whether this run's body loads come from the middle of the step (MUSCL-Hancock).
     bool body_loads_mid_step() const;
-    // The contribution of each solid cell of the part `m` of the whole mesh `g` (a strip placed at cell (i0, j0) of it; the whole mesh: m = g, 0, 0) to
-    // the loads: its global index and {Fx, Fy, Mz} about the pivot, from global coordinates so a strip gives the serial bits. The sum is taken in
-    // ascending global index (sum_load_terms), so it does not depend on how the mesh is cut.
-    struct LoadTerm {
-        long long cell;
-        double fx, fy, mz, fz;
-        double mx = 0.0, my = 0.0;   // 3-D: the moments about x and y
-    };
-    void ibm_load_terms(const Mesh& m, const Mesh& g, int i0, int j0, const std::vector<char>& solid, const Field& U, const Field& R, double pivot_x,
-                        double pivot_y, std::vector<LoadTerm>& out, double pivot_z = 0.0) const;
-    static std::array<double, 6> sum_load_terms(std::vector<LoadTerm>& terms);   // Fx, Fy, Mz, Fz, Mx, My
 
     // Shared residual assembly for a (sub)domain, optionally with MPI halos.
     double assemble(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib, const MusclReconstruction* mu,
@@ -192,7 +180,7 @@ public:
     void load_boundary_functions();
     void update_boundary_values(double stage_time, BoundaryManager& manager) const;
     std::unique_ptr<ImmersedBoundary> ibm;                      // optional obstacle
-    // ibm_wall = "cut" in 2-D: the cut-cell geometry of the body (null for the ghost-cell wall) and the wall's operations (CutWall2), both on
+    // The cut-cell wall in 2-D: the cut-cell geometry of the body (null for the ghost-cell wall) and the wall's operations (CutWall2), both on
     // a window of the mesh round the body (cut_window: every cell the wall reads, numbered in the window; the cells outside it are whole fluid
     // cells), and the force and moment of the wall on the body from the last residual.
     std::shared_ptr<const CutGeometry> cut_;
@@ -221,7 +209,7 @@ public:
         std::function<void(const Field&, std::vector<State>&)> fetch_zone, fetch_links;
         std::vector<int> zone_remote, link_remote;   // the global cells they return
     };
-    // ibm_wall = "cut" on a 3-D mesh (SimulationCut3.cpp, the host of CutWall3 on the whole mesh): the geometry, the zone and every table of
+    // The cut-cell wall on a 3-D mesh (SimulationCut3.cpp, the host of CutWall3 on the whole mesh): the geometry, the zone and every table of
     // the wall, stored per zone cell (no whole-mesh arrays besides the body's one byte per cell).
     std::shared_ptr<CutWall3> cut3_;
     std::shared_ptr<const CutGeometry> cut3_layer_;            // a body extruded along z: the 2-D geometry of a layer at the wall's pose
@@ -325,6 +313,9 @@ public:
     std::unique_ptr<CellMesh> cells;
     std::unique_ptr<CellFluxEngine> cell_engine;
     CellPhysics cell_physics;
+    // The immersed body's part of the adaptive engine's physics, from the parameters: the body factory, the slip rule and the options of the
+    // cut-cell wall (2-D and the octree's 3-D wall); nothing without use_ibm. Setup uses it, and so may a caller that builds its own engine.
+    void fill_body_physics(CellPhysics& ph) const;
     CellIndicator cell_indicator;
     std::unique_ptr<CellAdaptor> cell_adaptor;
     CellComm cell_comm;                       // rank and size (1 without MPI)

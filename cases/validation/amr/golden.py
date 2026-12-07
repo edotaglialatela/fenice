@@ -7,7 +7,7 @@
     --set KEY=VALUE ... (solver parameters, e.g. shock_blend=0 for the new binary against one built before the key existed)
 
 Ten adaptive runs (the four cases of amr_mpi.py --check, MMS 40 steps, cavity 200 steps, Sod remeshed every 2 steps, the two AMR
-ghost-cell cases of ibm_ghost.py --check, the 720 x 360 airfoil for 50 steps) on 1 / 2 / 3 / 4 / 7 threads (the large airfoil on
+immersed-wall cases of ibm_wall.py --check, the 720 x 360 airfoil for 50 steps) on 1 / 2 / 3 / 4 / 7 threads (the large airfoil on
 1 / 3 / 4 / 7), each with the monitor every 5 steps (the monitor's loads take a residual between steps: it must not leak into the
 state). The compare step checks every file against the same run in OLD_DIR and against NEW_DIR's 1-thread run (results do not
 depend on the thread count). Use --env FENICE_FULL_REBUILD=1 / FENICE_NO_SIMD=1 for the A/B variants. Takes ~10 min (--quick ~4).

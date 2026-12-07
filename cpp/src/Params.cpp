@@ -179,10 +179,11 @@ const std::vector<ParamSpec>& parameter_table() {
     {"ibm_file", "ibm", ""},
     {"ibm_chord", "ibm", "1.0"},
     {"ibm_aoa", "ibm", "0.0"},
-    // ibm_method: retired (the ghost-cell wall is the only wall); auto and ghost are still read, mask is an error (SimParams::from)
+    // ibm_method, ibm_wall, ibm_curvature: retired (the cut-cell wall is the only wall); ibm_method = auto, ibm_wall = cut and ibm_curvature = true
+    // are still read, any other value is an error (SimParams::from)
     {"ibm_method", "ibm", nullptr},
-    {"ibm_curvature", "ibm", "false"},
-    {"ibm_wall", "ibm", "ghost"},
+    {"ibm_curvature", "ibm", nullptr},
+    {"ibm_wall", "ibm", nullptr},
     {"ibm_vx", "ibm", "0.0"},
     {"ibm_vy", "ibm", "0.0"},
     {"ibm_vz", "ibm", "0.0"},
@@ -313,14 +314,22 @@ SimParams SimParams::from(const Params& p) {
     s.ibm_file = p.str("ibm_file", "");
     s.ibm_chord = p.num("ibm_chord", 1.0);
     s.ibm_aoa = p.num("ibm_aoa", 0.0);
-    if (p.has("ibm_method")) {   // retired: the ghost-cell wall is the only wall
+    // retired keys of the wall: the immersed body always has the cut-cell wall (its ghost values always take the wall's curvature)
+    if (p.has("ibm_method")) {
         const std::string method = lower(p.str("ibm_method", "auto"));
-        if (method != "auto" && method != "ghost")
-            throw std::invalid_argument("ibm_method = " + method + ": the key is retired, the immersed body always has the ghost-cell "
+        if (method != "auto")
+            throw std::invalid_argument("ibm_method = " + method + ": the key is retired, the immersed body always has the cut-cell "
                                         "wall (remove the key)");
     }
-    s.ibm_curvature = p.flag("ibm_curvature");
-    s.ibm_wall = lower(p.str("ibm_wall", "ghost"));
+    if (p.has("ibm_wall")) {
+        const std::string wall = lower(p.str("ibm_wall", "cut"));
+        if (wall != "cut")
+            throw std::invalid_argument("ibm_wall = " + wall + ": the key is retired, the immersed body always has the cut-cell wall "
+                                        "(remove the key)");
+    }
+    if (p.has("ibm_curvature") && !p.flag("ibm_curvature"))
+        throw std::invalid_argument("ibm_curvature = false: the key is retired, the cut-cell wall always takes the wall's curvature "
+                                    "(remove the key)");
     s.ibm_vx = p.num("ibm_vx", 0.0);
     s.ibm_vy = p.num("ibm_vy", 0.0);
     s.ibm_vz = p.num("ibm_vz", 0.0);
@@ -504,23 +513,16 @@ SimParams SimParams::from(const Params& p) {
     if (s.use_ibm && shape == "airfoil" && s.ibm_file.empty())
         throw std::invalid_argument("ibm_shape = Airfoil needs ibm_file (a Selig or Lednicer coordinate file)");
     if (s.use_ibm && airfoil && !(s.ibm_chord > 0.0)) throw std::invalid_argument("ibm_chord must be positive");
-    if (s.use_ibm && s.nz > 1 && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is 2-D only (for now)");
-    if (s.ibm_wall != "ghost" && s.ibm_wall != "cut") throw std::invalid_argument("ibm_wall must be ghost or cut, not '" + s.ibm_wall + "'");
-    if (s.ibm_cut()) {   // the conservative wall: a static 2-D body on the uniform mesh (slip, or no-slip adiabatic with use_viscous)
+    if (s.use_ibm) {   // the cut-cell wall (slip, or no-slip adiabatic with use_viscous)
         if (s.ibm_moving() && s.nz > 1 && shape != "sphere" && (s.ibm_vz != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
-            throw std::invalid_argument("ibm_wall = cut moves a body extruded along z in x and y and turns it about z: ibm_vz, ibm_omega_x and "
+            throw std::invalid_argument("a moving body extruded along z moves in x and y and turns about z: ibm_vz, ibm_omega_x and "
                                         "ibm_omega_y must be 0");
-        if (s.ibm_curvature) throw std::invalid_argument("ibm_wall = cut always uses the curved-wall ghost values: leave ibm_curvature out");
-        if (s.fourth_flux()) throw std::invalid_argument("ibm_wall = cut needs flux_quadrature = midpoint (for now)");
+        if (s.fourth_flux()) throw std::invalid_argument("an immersed body needs flux_quadrature = midpoint (for now)");
     }
     if (!(s.ibm_omega_from >= 0.0) || !(s.ibm_omega_until >= 0.0)) throw std::invalid_argument("ibm_omega_from and ibm_omega_until must be >= 0");
     if ((s.ibm_omega_until > 0.0 || s.ibm_omega_from > 0.0) && s.ibm_omega == 0.0 && s.ibm_omega_x == 0.0 && s.ibm_omega_y == 0.0)
         throw std::invalid_argument("ibm_omega_from / ibm_omega_until need a rotation (ibm_omega)");
     if (s.ibm_omega_until > 0.0 && s.ibm_omega_until <= s.ibm_omega_from) throw std::invalid_argument("ibm_omega_until must be later than ibm_omega_from");
-    if (s.use_ibm && s.ibm_moving() && s.ibm_curvature) throw std::invalid_argument("ibm_curvature is not available for a moving body");
-    if (s.use_ibm && s.ibm_moving() && s.nz > 1) {   // in 3-D: a sphere that translates and spins, or (the cut-cell wall) a body extruded along z
-        if (shape != "sphere" && !s.ibm_cut()) throw std::invalid_argument("a moving body in 3-D is a sphere, or a body extruded along z with ibm_wall = cut");
-    }
     if (s.use_ibm && s.nz == 1 && (s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0)) throw std::invalid_argument("ibm_omega_x and ibm_omega_y need a 3-D mesh (nz > 1)");
     if (s.use_ibm && s.ibm_moving() && s.nz == 1 && s.ibm_vz != 0.0) throw std::invalid_argument("ibm_vz needs a 3-D mesh (nz > 1)");
     if (!(s.ibm_mass >= 0.0) || !(s.ibm_stiff_x >= 0.0) || !(s.ibm_stiff_y >= 0.0) || !(s.ibm_stiff_z >= 0.0) || !(s.ibm_damp_x >= 0.0) ||
@@ -551,9 +553,6 @@ SimParams SimParams::from(const Params& p) {
             if (s.ibm_drives_translation() && shape != "cylinder" && shape != "sphere" && !s.ibm_cm_given)
                 throw std::invalid_argument("a body that translates and turns about its pivot needs the centre of mass: set ibm_cm_x and ibm_cm_y, its offset from the pivot (0 0: at the pivot)");
         }
-        if (const std::string ts = lower(s.time_scheme); (ts == "muscl-hancock" || ts == "hancock") && !s.ibm_cut())
-            throw std::invalid_argument("a body driven by the flow with time_scheme = MUSCL-Hancock needs ibm_wall = cut (the ghost wall takes "
-                                        "its loads from a first stage)");
         if (s.positivity_fallback) throw std::invalid_argument("a body driven by the flow cannot use positivity_fallback");
     }
     if (s.reynolds < 0.0) throw std::invalid_argument("reynolds must be >= 0 (0: use mu)");

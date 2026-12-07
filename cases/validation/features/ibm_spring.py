@@ -2,7 +2,6 @@
 
     python cases/validation/features/ibm_spring.py                 # three mass ratios at 20 cells per diameter (minutes; the exact responses are cached)
     python cases/validation/features/ibm_spring.py --full          # ... and at 40 cells per diameter, and the time-step check
-    python cases/validation/features/ibm_spring.py --wall cut      # the same with the cut-cell wall (default: the ghost-cell wall)
 
 A rigid cylinder of radius R = 0.1 (inviscid, MUSCL, SSP-RK2, non-reflecting sides of a 2.4 x 2.4 box) is given the velocity v0 = 0.04 (Mach 0.034)
 at t = 0 and held by a spring of stiffness k. For a steady oscillation at kR = 0.169 (w = 2, c = sqrt(1.4)) the fluid acts as an added mass and a
@@ -16,14 +15,13 @@ from the exact one at mass ratios 1 / 0.3, and the exact trajectory leads it by 
 alike, x = exp(-s t) (a sin(w t) + b cos(w t)) over t = 0.1 .. 7 (two periods: the sides do not reflect), and compared by frequency and amplitude;
 the rms error of x(t) is in units of the exact amplitude.
 
-Bands, set after the exploratory runs against this reference (uniform mesh, 20 cells per diameter, mass ratios 1 and 0.3, both walls) and before the
-study runs (both walls): at 20 cells per diameter the frequency within 1.5 %, the amplitude within 3 %, the
+Bands, set after the exploratory runs against this reference (uniform mesh, 20 cells per diameter, mass ratios 1 and 0.3) and before the
+study runs: at 20 cells per diameter the frequency within 1.5 %, the amplitude within 3 %, the
 rms error within 10 %; at 40 cells per diameter the frequency within 1 % and the rms error within 6 %, and at most 0.8 of the one at 20 (mass ratios
 1 and 0.3); no divergence at any mass ratio; the whole time-step error (fluid scheme and coupling together: the same run at CFL 0.4 and 0.1) at most
 2 % of the amplitude; time outputs that clamp a step move the trajectory by at most 1 %. On the adaptive mesh (60^2 base cells and two levels, the
 finest level the same 240^2 mesh): frequency within 2 %, amplitude within 4 %, rms error within 12 %, within 5 % of the uniform run.
-Measured at 20 cells per diameter, mass ratios 10 / 1 / 0.3: cut wall frequency +0.04 / +0.20 / +0.32 %, rms error 0.2 / 1.1 / 1.5 %; ghost wall
--0.18 / -0.81 / -1.08 %, 0.9 / 5.1 / 7.6 %. Missed, recorded as open: the ghost wall on the adaptive mesh at mass ratio 0.3, amplitude +5.4 % (band 4 %).
+Measured at 20 cells per diameter, mass ratios 10 / 1 / 0.3: frequency +0.04 / +0.20 / +0.32 %, rms error 0.2 / 1.1 / 1.5 %.
 """
 import argparse
 import math
@@ -80,15 +78,14 @@ state = { rho = 1.0, u = 0.0, v = 0.0, p = 1.0 }
 """
 
 
-def run(ratio, cells, cfl=0.4, *extra, tag="", wall="ghost"):
+def run(ratio, cells, cfl=0.4, *extra, tag=""):
     """Run one mass ratio; returns the monitor (t, body_x)."""
     m = ratio * RHO_PR2
     k = (m + M_ADDED) * W * W
-    wtag = "" if wall == "ghost" else f"_{wall}"
-    out = study.study_dir(STUDY) / f"mu{ratio:g}_n{cells}_cfl{cfl:g}{tag}{wtag}"
+    out = study.study_dir(STUDY) / f"mu{ratio:g}_n{cells}_cfl{cfl:g}{tag}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "case.toml").write_text(CASE)
-    fenice.run(str(out), f"nx={cells}", f"ny={cells}", f"ibm_mass={m!r}", f"ibm_stiff_x={k!r}", f"ibm_vx={V0}", f"cfl={cfl}", f"ibm_wall={wall}",
+    fenice.run(str(out), f"nx={cells}", f"ny={cells}", f"ibm_mass={m!r}", f"ibm_stiff_x={k!r}", f"ibm_vx={V0}", f"cfl={cfl}",
                *extra, out_root=out / "run")
     d = fenice.read_monitor(study.case_output(out / "run"))
     return d["t"], d["body_x"]
@@ -160,45 +157,43 @@ def compare(ratio, t, x):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--full", action="store_true", help="also 40 cells per diameter and the time-step check")
-    ap.add_argument("--wall", choices=("ghost", "cut"), default="ghost", help="the immersed wall (ibm_wall)")
     args = ap.parse_args()
-    wall = args.wall
     ok = True
     err = {}
     for cells in (240, 480) if args.full else (240,):
         for ratio in (10, 1, 0.3):
-            t, x = run(ratio, cells, wall=wall)
+            t, x = run(ratio, cells)
             dw, da, rms, _ = compare(ratio, t, x)
             err[ratio, cells] = rms
             fine = cells == 480
             good = (abs(dw) < (0.01 if fine else 0.015) and (fine or abs(da) < 0.03) and rms < (0.06 if fine else 0.10) and t[-1] > T_END - 0.1)
             ok = ok and good
-            print(f"{wall}, mass ratio {ratio:4g}, {cells // 12:2d} cells/D: frequency {100 * dw:+5.2f} %, amplitude {100 * da:+5.2f} %, "
+            print(f"mass ratio {ratio:4g}, {cells // 12:2d} cells/D: frequency {100 * dw:+5.2f} %, amplitude {100 * da:+5.2f} %, "
                   f"rms error {100 * rms:4.1f} % of the amplitude  {'ok' if good else 'OUT OF BAND'}", flush=True)
     # the same body on an adaptive mesh: 60^2 base cells and two levels (the finest level is the 240^2 mesh); the band follows the body
     for ratio in (10, 1, 0.3):
-        t, x = run(ratio, 60, 0.4, "use_amr=true", "amr_max_level=2", "amr_refine_every=4", tag="_amr", wall=wall)
+        t, x = run(ratio, 60, 0.4, "use_amr=true", "amr_max_level=2", "amr_refine_every=4", tag="_amr")
         dw, da, rms, amp = compare(ratio, t, x)
-        tu, xu = run(ratio, 240, wall=wall)
+        tu, xu = run(ratio, 240)
         dev = float(np.sqrt(np.mean((np.interp(T_FIT, t, x) - np.interp(T_FIT, tu, xu)) ** 2))) / amp
         good = abs(dw) < 0.02 and abs(da) < 0.04 and rms < 0.12 and dev < 0.05 and t[-1] > T_END - 0.1
         ok = ok and good
-        print(f"{wall}, AMR, mass ratio {ratio:4g}: frequency {100 * dw:+5.2f} %, amplitude {100 * da:+5.2f} %, rms error {100 * rms:4.1f} % of the amplitude, "
+        print(f"AMR, mass ratio {ratio:4g}: frequency {100 * dw:+5.2f} %, amplitude {100 * da:+5.2f} %, rms error {100 * rms:4.1f} % of the amplitude, "
               f"{100 * dev:.2f} % from the uniform run  {'ok' if good else 'OUT OF BAND'}", flush=True)
     if args.full:
         for ratio in (1, 0.3):
             fall = err[ratio, 480] / err[ratio, 240]
             ok = ok and fall < 0.8
             print(f"mass ratio {ratio:4g}: error 20 -> 40 cells per diameter x {fall:.2f}  {'ok' if fall < 0.8 else 'OUT OF BAND'}", flush=True)
-        ta, xa = run(0.3, 240, 0.4, wall=wall)
-        tb, xb = run(0.3, 240, 0.1, wall=wall)
+        ta, xa = run(0.3, 240, 0.4)
+        tb, xb = run(0.3, 240, 0.1)
         _, _, _, amp = compare(0.3, ta, xa)
         diff = float(np.sqrt(np.mean((xa - np.interp(ta, tb, xb)) ** 2))) / amp
         ok = ok and diff < 0.02
         print(f"mass ratio 0.3, CFL 0.4 against 0.1: rms difference {100 * diff:.2f} % of the amplitude (time step of the fluid and the coupling together)  "
               f"{'ok' if diff < 0.02 else 'OUT OF BAND'}", flush=True)
         # time outputs clamp a step to the time left before them, a much shorter step than its neighbours: the trajectory must not feel it
-        tc, xc = run(0.3, 240, 0.4, "write_interval_time=0.0517", "save_interval=1000000000", tag="_outputs", wall=wall)
+        tc, xc = run(0.3, 240, 0.4, "write_interval_time=0.0517", "save_interval=1000000000", tag="_outputs")
         diff = float(np.sqrt(np.mean((xa - np.interp(ta, tc, xc)) ** 2))) / amp
         ok = ok and diff < 0.01
         print(f"mass ratio 0.3, with time outputs every 0.0517 (clamped steps): rms difference {100 * diff:.2f} % of the amplitude  "

@@ -14,7 +14,7 @@ boundary (< <-> <=, > <-> >=) or a logical operator swapped (&& <-> ||). Mutants
 THIS SCRIPT EDITS THE SOURCES and rebuilds build/release (see fault_injection.py): run it in a git worktree.
 
 Written before the first run (hypotheses, not predictions per mutant, which cannot be made for random lines):
-1. the checks that compare bits between code paths (unit tests, AMR on 1-7 ranks, ghost wall on 1-7 ranks) kill more mutants than the
+1. the checks that compare bits between code paths (unit tests, AMR on 1-7 ranks, immersed wall on 1-7 ranks) kill more mutants than the
    ones that compare against a tolerance (regression references, convergence bands);
 2. the convergence bands kill the fewest;
 3. the survivors are mostly equivalent mutants (a change that cannot alter any result: an unused branch, a symmetric expression,

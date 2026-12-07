@@ -77,10 +77,9 @@ the domain $\Omega$, divided by a number of cells:
   cell average times the volume $V_0$ of one base cell (its area in 2-D); multiply by $N_0$ for the
   integral, or divide by $V_0$ to compare with a uniform run.
 
-With the cut-cell wall (`ibm_wall = cut`) each cell counts with its fluid fraction ($\alpha_c q_c$; a
+With an immersed body each cell counts with its fluid fraction ($\alpha_c q_c$; a
 cell of the body counts zero), so the columns are the inventory the wall conserves, still divided by
-$N$ or $N_0$ (the body's volume is not taken out). With the ghost-cell wall the body's cells count
-with the state they hold. Under MPI the columns are all-reduced, so the file matches the serial one.
+$N$ or $N_0$ (the body's volume is not taken out). Under MPI the columns are all-reduced, so the file matches the serial one.
 The monitor is much cheaper than snapshots for integral histories. The 3-D Taylor-Green validation
 computes its dissipation rate $-dE_k/dt$ from it.
 

@@ -1,11 +1,11 @@
 # Flow past a circular cylinder at Re = 100 in a box with 1.7 % blockage (D / Ly), on an AMR mesh.
 # The 16 x 12 box is 80 x 60 diameters; a 200 x 150 base mesh with three levels reaches 20 cells per diameter at the body
-# (the ghost-cell wall needs about that), and the wake is followed by the speed indicator. The small transverse kick behind the
+# (the wall needs about that), and the wake is followed by the speed indicator. The small transverse kick behind the
 # cylinder starts the shedding (a symmetric start takes far longer). The loads are in the monitor, as in the uniform cylinder case.
 
 [case]
 name = "IBM Cylinder Low Blockage AMR"
-description = "IBM cylinder at Re = 100 in a large box (1.7 % blockage) with AMR, ghost-cell wall"
+description = "IBM cylinder at Re = 100 in a large box (1.7 % blockage) with AMR"
 order = 95
 requires_viscous = true
 

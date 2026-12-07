@@ -20,7 +20,7 @@ overrides those (see [Parameters]({{root}}guide/parameters.html)).
 | `Poiseuille Flow` | Viscous fluxes, inlet / outlet BCs | [Poiseuille]({{root}}cases/poiseuille.html) |
 | `Lid Driven Cavity` | 2-D Navier-Stokes at Re = 400 (Ghia 1982) | [Cavity]({{root}}cases/cavity.html) |
 | `IBM Flow over Cylinder` | IBM, vortex shedding at Re = 100, hot start | [Cylinder, subsonic]({{root}}cases/cylinder.html) |
-| `IBM Cylinder Low Blockage AMR` | Re = 100 in a box with 1.7 % blockage: AMR, ghost-cell wall, Strouhal number | [Cylinder, subsonic]({{root}}cases/cylinder.html#re-100-in-a-large-box-amr) |
+| `IBM Cylinder Low Blockage AMR` | Re = 100 in a box with 1.7 % blockage: AMR, Strouhal number | [Cylinder, subsonic]({{root}}cases/cylinder.html#re-100-in-a-large-box-amr) |
 | `Shu-Osher Test` | Shock / entropy-wave interaction, MUSCL accuracy | [Shu-Osher]({{root}}cases/shu-osher.html) |
 | `IBM Supersonic Flow over Cylinder` | IBM wall at Mach 2, bow shock | [Cylinder, supersonic]({{root}}cases/cylinder-supersonic.html) |
 | `Woodward-Colella Blast Waves` | Strong shocks between walls, conservation, self-convergence | [Blast waves]({{root}}cases/blast-waves.html) |
@@ -28,7 +28,7 @@ overrides those (see [Parameters]({{root}}guide/parameters.html)).
 | `Kelvin-Helmholtz` | Smooth shear layer, linear growth rate | [Kelvin-Helmholtz]({{root}}cases/kelvin-helmholtz.html) |
 | `Taylor-Green Vortex` | Viscous decay vs exact solution, periodic BCs | [Taylor-Green]({{root}}cases/taylor-green.html) |
 | `Isentropic Vortex` | 2nd-order accuracy on smooth advection, periodic BCs | [Isentropic vortex]({{root}}cases/isentropic-vortex.html) |
-| `IBM Sphere` | 3-D sphere in a channel, Re = 100, octree AMR, ghost-cell wall | [Sphere]({{root}}cases/sphere.html) |
+| `IBM Sphere` | 3-D sphere in a channel, Re = 100, octree AMR | [Sphere]({{root}}cases/sphere.html) |
 | `Taylor-Green Vortex 3D` | 3-D solver: vortex stretching, transition, dissipation peak (Re = 1600) | [Taylor-Green 3-D]({{root}}cases/taylor-green-3d.html) |
 | `IBM Airfoil`, `IBM Airfoil AMR` | NACA 0012 at 10° incidence, Re = 1000: IBM, non-reflecting outlet, lift and drag | [Airfoil]({{root}}cases/airfoil.html) |
 | `Manufactured Solution`, `... Euler`, `... 3D`, `... Walls`, `... Outflow`, `... Unsteady Euler`, `... Box` | Code verification: source terms, observed orders of accuracy, wall and outflow boundary conditions (generated cases) | [Manufactured solutions]({{root}}cases/manufactured-solution.html) |

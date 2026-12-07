@@ -1152,7 +1152,6 @@ double ImmersedBoundary::wall_curvature(double wx, double wy, double nx, double 
 
 bool ImmersedBoundary::is_solid(const Mesh& m, int i, int j, int k) const {
     if (!sparse_) return mask_[static_cast<size_t>(m.cell(i, j, k))] != 0;
-    if (!fresh_solid_.empty() && fresh_solid_.count(m.cell(i, j, k))) return true;
     if (sbox_on_) {
         const int a = i - sb_i0_, b = j - sb_j0_, e = k - sb_k0_;
         if (a >= 0 && a < sb_w_ && b >= 0 && b < sb_h_ && e >= 0 && e < sb_d_)
@@ -1181,7 +1180,7 @@ void ImmersedBoundary::refresh_wall_velocity() {
 void ImmersedBoundary::enable_motion(double px, double py) {
     if (sparse_) throw std::logic_error("ImmersedBoundary::enable_motion: needs the dense ghost-cell wall");
     if (shape_ == Shape::None) throw std::invalid_argument("a moving body is built from its geometry");
-    if (curvature_) throw std::invalid_argument("ibm_curvature is not available for a moving body");
+    if (curvature_) throw std::invalid_argument("the curved-wall ghost values are not available for a moving body");
     moving_ = true;
     ref_cx_ = cx_;
     ref_cy_ = cy_;
@@ -1246,7 +1245,6 @@ void ImmersedBoundary::restore_geometry(const Mesh& m, const BodyPose& built) {
     built_ = built;
     place_geometry(m, built);
     build_ghosts(m, slip_, curvature_, nullptr);
-    fresh_.clear();
 }
 
 void ImmersedBoundary::set_velocity(double u, double v, double w) {
@@ -1265,140 +1263,6 @@ void ImmersedBoundary::set_angular_velocity(double omega, double omega_x, double
     refresh_wall_velocity();
 }
 
-void ImmersedBoundary::build_fresh(const Mesh& m, const std::vector<int>& cells) {
-    // Their probes read settled fluid only, so the fresh cells count as solid while they are made.
-    fresh_.clear();
-    fresh_fallback_ = 0;
-    for (const int c : cells) {
-        if (sparse_) fresh_solid_.insert(c);
-        else mask_[static_cast<size_t>(c)] = 1;
-    }
-    const bool d3 = m.is3d();
-    const double hh = d3 ? std::max(std::max(m.dx, m.dy), m.dz) : std::max(m.dx, m.dy);
-    for (const int c : cells) {
-        const int i = c % m.nx, j = (c / m.nx) % m.ny, k = c / (m.nx * m.ny);   // of the mesh given (a sparse wall is built on a coarse mesh: nx_ is not the finest level's)
-        FreshCell f;
-        f.cell = c;
-        double wx, wy, wz = 0.0, nxw, nyw, nzw = 0.0;
-        double dg;
-        if (d3) {
-            closest_wall_point3(m.xc(i), m.yc(j), m.zc(k), wx, wy, wz, nxw, nyw, nzw);
-            dg = std::sqrt((m.xc(i) - wx) * (m.xc(i) - wx) + (m.yc(j) - wy) * (m.yc(j) - wy) + (m.zc(k) - wz) * (m.zc(k) - wz));
-        } else {
-            closest_wall_point(m.xc(i), m.yc(j), wx, wy, nxw, nyw);
-            dg = std::hypot(m.xc(i) - wx, m.yc(j) - wy);
-        }
-        body_velocity(wx, wy, wz, f.wu, f.wv, f.ww);
-        bool found = false;
-        double d = 0.0;
-        for (d = std::max(dg + hh, 1.5 * hh); d <= 4.0 * hh + dg + 1e-12; d += 0.5 * hh)
-            if (d3 ? make_probe3(m, wx + d * nxw, wy + d * nyw, wz + d * nzw, f.image) : make_probe(m, wx + d * nxw, wy + d * nyw, f.image, k)) {
-                found = true;
-                break;
-            }
-        if (found) {
-            f.ratio = dg / d;
-        } else {   // no settled fluid around any image point: the nearest settled fluid cell of the two-cell neighbourhood, at the wall velocity
-            double best = 1e300;
-            int cn = c;
-            for (int dk = d3 ? -2 : 0; dk <= (d3 ? 2 : 0); ++dk)
-                for (int dj = -2; dj <= 2; ++dj)
-                    for (int di = -2; di <= 2; ++di) {
-                        const int ii = i + di, jj = j + dj, kk = k + dk;
-                        if (ii < 0 || ii >= m.nx || jj < 0 || jj >= m.ny || kk < 0 || kk >= m.nz || is_solid(m, ii, jj, kk)) continue;
-                        const double d2 = static_cast<double>(di * di + dj * dj + dk * dk);
-                        if (d2 < best) {
-                            best = d2;
-                            cn = m.cell(ii, jj, kk);
-                        }
-                    }
-            for (int q = 0; q < 8; ++q) {
-                f.image.cell[q] = cn;
-                f.image.w[q] = q == 0 ? 1.0 : 0.0;
-            }
-            f.ratio = 0.0;
-            ++fresh_fallback_;
-        }
-        fresh_.push_back(f);
-    }
-    for (const int c : cells) {
-        if (sparse_) fresh_solid_.erase(c);
-        else mask_[static_cast<size_t>(c)] = 0;
-    }
-}
-
-std::vector<std::pair<int, int>> ImmersedBoundary::fresh_reads() const {
-    std::vector<std::pair<int, int>> v;
-    for (const FreshCell& f : fresh_) {
-        v.push_back({f.cell, f.cell});
-        for (int k = 0; k < 8; ++k)
-            if (f.image.w[k] != 0.0) v.push_back({f.cell, f.image.cell[k]});
-    }
-    return v;
-}
-
-void ImmersedBoundary::make_fresh_sparse(const ImmersedBoundary& previous, const Mesh& fine) {
-    if (!sparse_) throw std::logic_error("ImmersedBoundary::make_fresh_sparse: a sparse ghost-cell wall");
-    std::vector<int> cells;
-    for (const int c : previous.solid_cells_near(fine))
-        if (!is_solid(fine, c % fine.nx, (c / fine.nx) % fine.ny, c / (fine.nx * fine.ny))) cells.push_back(c);
-    build_fresh(fine, cells);
-}
-
-bool ImmersedBoundary::move_to(const Mesh& m, const BodyPose& pose) {
-    if (!moving_) throw std::logic_error("ImmersedBoundary::move_to: enable_motion first");
-    if (m.is3d() && shape_ != Shape::Ball) throw std::logic_error("ImmersedBoundary::move_to: in 3-D only a sphere moves");
-    mesh_ = m;
-    pose_ = pose;
-    // the geometry follows the pose in steps of a quarter cell; in between only the velocities of the wall are refreshed
-    const double h = m.is3d() ? std::min(std::min(m.dx, m.dy), m.dz) : std::min(m.dx, m.dy);
-    const double shift = std::max(std::max(std::max(std::abs(pose.x - built_.x), std::abs(pose.y - built_.y)), std::abs(pose.z - built_.z)),
-                                  shape_ == Shape::Polygon ? std::abs(pose.angle - built_.angle) * reach_ : 0.0);
-    if (shift <= 0.25 * h) {
-        refresh_wall_velocity();
-        return false;
-    }
-    const std::vector<char> old_mask = mask_;
-    built_ = pose;
-    place_geometry(m, pose);
-    build_ghosts(m, slip_, curvature_, nullptr);
-
-    // fresh cells: solid before, fluid now
-    std::vector<int> cells;
-    for (int c = 0; c < static_cast<int>(mask_.size()); ++c)
-        if (old_mask[static_cast<size_t>(c)] && !mask_[static_cast<size_t>(c)]) cells.push_back(c);
-    build_fresh(m, cells);
-    return true;
-}
-
-void ImmersedBoundary::fill_fresh(Field& U, const EOS& eos) {
-    fill_fresh_part([](int c) { return c; }, [&U](int c) -> const State& { return U[static_cast<size_t>(c)]; }, U, eos);
-}
-
-void ImmersedBoundary::fill_fresh_part(const CellIndex& local, const CellState& in, Field& U_part, const EOS& eos) {
-    std::vector<State> val(fresh_.size());
-    for (size_t q = 0; q < fresh_.size(); ++q) {   // from settled cells only: the order does not matter
-        const FreshCell& f = fresh_[q];
-        if (local(f.cell) < 0) continue;
-        const State W = f.image.at(in, eos);
-        val[q] = eos.prim_to_cons({W[0], f.wu + f.ratio * (W[1] - f.wu), f.wv + f.ratio * (W[2] - f.wv), W[3],
-                                   nz_ > 1 ? f.ww + f.ratio * (W[4] - f.ww) : 0.0});
-    }
-    for (size_t q = 0; q < fresh_.size(); ++q) {
-        const int l = local(fresh_[q].cell);
-        if (l >= 0) U_part[static_cast<size_t>(l)] = val[q];
-    }
-    fresh_.clear();
-}
-
-std::vector<int> ImmersedBoundary::fresh_inputs(const CellIndex& local) const {
-    std::vector<int> v;
-    for (const FreshCell& f : fresh_)
-        if (local(f.cell) >= 0)
-            for (int k = 0; k < 8; ++k)
-                if (f.image.w[k] != 0.0) v.push_back(f.image.cell[k]);
-    return v;
-}
 void ImmersedBoundary::enable_ghost_cells(const Mesh& m, bool slip, bool curvature) {
     sparse_ = false;
     sbox_on_ = false;
@@ -1408,7 +1272,7 @@ void ImmersedBoundary::enable_ghost_cells(const Mesh& m, bool slip, bool curvatu
 void ImmersedBoundary::enable_ghost_cells_sparse(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates) {
     if (shape_ == Shape::None) throw std::invalid_argument("ImmersedBoundary: a sparse ghost-cell wall needs the body's geometry");
     if (static_cast<long long>(fine.nx) * fine.ny * fine.nz > 2147483647LL)
-        throw std::invalid_argument("ibm_method = ghost: the finest level of the adaptive mesh has more than 2^31 cells");
+        throw std::invalid_argument("the immersed body: the finest level of the adaptive mesh has more than 2^31 cells");
     sparse_ = true;
     sbox_on_ = false;
     if (shape_ == Shape::Polygon && !fine.is3d() && !candidates.empty()) {   // the cells within ten of the candidates, tested once
@@ -1438,7 +1302,7 @@ void ImmersedBoundary::enable_ghost_cells_sparse_box(const Mesh& fine, bool slip
                                                      int j0, int w, int h, const std::vector<char>& solid) {
     if (shape_ == Shape::None || fine.is3d()) throw std::invalid_argument("ImmersedBoundary: a sparse ghost-cell wall with a solidity box needs a 2-D body's geometry");
     if (static_cast<long long>(fine.nx) * fine.ny > 2147483647LL)
-        throw std::invalid_argument("ibm_method = ghost: the finest level of the adaptive mesh has more than 2^31 cells");
+        throw std::invalid_argument("the immersed body: the finest level of the adaptive mesh has more than 2^31 cells");
     if (solid.size() != static_cast<size_t>(w) * static_cast<size_t>(h)) throw std::invalid_argument("enable_ghost_cells_sparse_box: the box's solidity has the wrong size");
     sparse_ = true;
     sb_i0_ = i0;
@@ -1457,7 +1321,7 @@ void ImmersedBoundary::enable_ghost_cells_sparse_box3(const Mesh& fine, bool sli
     if (shape_ == Shape::None || !fine.is3d())
         throw std::invalid_argument("ImmersedBoundary: a 3-D solidity box needs a body built from its geometry (a sphere, or a section extruded along z) on a 3-D mesh");
     if (static_cast<long long>(fine.nx) * fine.ny * fine.nz > 2147483647LL)
-        throw std::invalid_argument("ibm_method = ghost: the finest level of the adaptive mesh has more than 2^31 cells");
+        throw std::invalid_argument("the immersed body: the finest level of the adaptive mesh has more than 2^31 cells");
     if (solid.size() != static_cast<size_t>(box[3]) * static_cast<size_t>(box[4]) * static_cast<size_t>(box[5]))
         throw std::invalid_argument("enable_ghost_cells_sparse_box3: the box's solidity has the wrong size");
     sparse_ = true;
@@ -1474,7 +1338,7 @@ void ImmersedBoundary::enable_ghost_cells_sparse_box3(const Mesh& fine, bool sli
 
 void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, const std::vector<int>* candidates) {
     if (shape_ == Shape::None || (shape_ == Shape::Ball && !m.is3d()))
-        throw std::invalid_argument("ibm_method = ghost: cylinder, airfoil (2-D, or extruded in 3-D) or sphere bodies only");
+        throw std::invalid_argument("the immersed body: cylinder, airfoil (2-D, or extruded in 3-D) or sphere bodies only");
     const bool d3 = m.is3d(), ball = shape_ == Shape::Ball;
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const double h = ball ? std::max({m.dx, m.dy, m.dz}) : std::max(m.dx, m.dy);   // an extruded body: the in-plane cell size (dz can be huge)
@@ -1483,7 +1347,6 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     ghost_.clear();
     fallback_ = 0;
     forced_built_ = false;   // the list of force_in_place follows the ghost table
-    surface_.clear();
     if (sparse_)
         ghost_mask_.clear();   // no array over the mesh: the ghost cells are ghost_cell_list()
     else
@@ -1571,45 +1434,6 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
         for (int k = 0; k < nz; ++k)
             for (int j = 0; j < ny; ++j)
                 for (int i = 0; i < nx; ++i) visit(i, j, k);
-    }
-    // surface samples for the loads, at most half a cell apart
-    const auto add_point = [&](double wx, double wy, double nxw, double nyw, double ds) {
-        SurfacePoint sp;
-        sp.x = wx;
-        sp.y = wy;
-        sp.nx = nxw;
-        sp.ny = nyw;
-        sp.ds = ds;
-        if (!probe_out(wx, wy, nxw, nyw, 0.0, sp.d, sp.probe, 0)) return;
-        if (make_probe(m, wx + 2.0 * sp.d * nxw, wy + 2.0 * sp.d * nyw, sp.probe2)) surface_.push_back(sp);
-    };
-    if (d3) {
-        // no surface samples in 3-D: the monitor loads are the momentum flux into the solid cells
-    } else if (shape_ == Shape::Circle) {
-        const double pi = std::acos(-1.0);
-        const int n = std::max(64, static_cast<int>(std::ceil(2.0 * pi * r_ / (0.5 * h))));
-        for (int k = 0; k < n; ++k) {
-            const double th = 2.0 * pi * (k + 0.5) / n;
-            add_point(cx_ + r_ * std::cos(th), cy_ + r_ * std::sin(th), std::cos(th), std::sin(th), 2.0 * pi * r_ / n);
-        }
-    } else {
-        const auto& pts = poly_.pts;
-        for (size_t k = 0; k < pts.size(); ++k) {
-            const auto &a = pts[k], &b = pts[(k + 1) % pts.size()];
-            const double ex = b[0] - a[0], ey = b[1] - a[1], l = std::sqrt(ex * ex + ey * ey);
-            if (l <= 0.0) continue;
-            double nxs = ey / l, nys = -ex / l;
-            const double mx = 0.5 * (a[0] + b[0]), my = 0.5 * (a[1] + b[1]);
-            if (poly_.contains(mx + 1e-6 * l * nxs, my + 1e-6 * l * nys)) {
-                nxs = -nxs;
-                nys = -nys;
-            }
-            const int ns = std::max(1, static_cast<int>(std::ceil(l / (0.5 * h))));
-            for (int q = 0; q < ns; ++q) {
-                const double t = (q + 0.5) / ns;
-                add_point(a[0] + t * ex, a[1] + t * ey, nxs, nys, l / ns);
-            }
-        }
     }
     ghost_on_ = true;
 }
@@ -1715,7 +1539,7 @@ void ImmersedBoundary::fill_ghost_cells(const CellIndex& local, const CellState&
 }
 
 double ImmersedBoundary::memory_bytes() const {
-    return container_bytes(mask_) + container_bytes(ghost_) + container_bytes(surface_) + container_bytes(ghost_mask_);
+    return container_bytes(mask_) + container_bytes(ghost_) + container_bytes(ghost_mask_);
 }
 
 std::vector<std::pair<int, int>> ImmersedBoundary::ghost_reads() const {
@@ -1741,8 +1565,6 @@ std::vector<double> ImmersedBoundary::ghost_ratios() const {
 std::vector<int> ImmersedBoundary::referenced_cells() const {
     std::vector<int> v = ghost_cell_list();
     for (const auto& pr : ghost_reads()) v.push_back(pr.second);
-    const std::vector<int> s = surface_inputs(0, 1);
-    v.insert(v.end(), s.begin(), s.end());
     std::sort(v.begin(), v.end());
     v.erase(std::unique(v.begin(), v.end()), v.end());
     return v;
@@ -1752,13 +1574,6 @@ int ImmersedBoundary::ghost_reach() const {
     const auto cheb = [&](int a, int b) { return std::max(std::abs(a % nx_ - b % nx_), std::abs(a / nx_ - b / nx_)); };
     int r = 0;
     for (const auto& pr : ghost_reads()) r = std::max(r, cheb(pr.first, pr.second));
-    // surface probes: from the nearest ghost cell (inside the body) to the probe cells
-    const std::vector<int> ghosts = ghost_cell_list();
-    for (const int c : surface_inputs(0, 1)) {
-        int best = 1 << 30;
-        for (const int g : ghosts) best = std::min(best, cheb(g, c));
-        r = std::max(r, best);
-    }
     return r + 1;
 }
 
@@ -1769,40 +1584,6 @@ std::vector<int> ImmersedBoundary::ghost_inputs(const CellIndex& local) const {
             for (int k = 0; k < 8; ++k)
                 if (g.image.w[k] != 0.0) v.push_back(g.image.cell[k]);
     return v;
-}
-
-std::vector<int> ImmersedBoundary::surface_inputs(int part, int parts) const {
-    std::vector<int> v;
-    for (size_t k = static_cast<size_t>(part); k < surface_.size(); k += static_cast<size_t>(parts))
-        for (const Probe* pr : {&surface_[k].probe, &surface_[k].probe2})
-            for (int q = 0; q < 8; ++q)
-                if (pr->w[q] != 0.0) v.push_back(pr->cell[q]);
-    return v;
-}
-
-std::array<double, 3> ImmersedBoundary::surface_loads(const Field& U, const EOS& eos, double mu, double cx, double cy) const {
-    return surface_loads_part(0, 1, [&U](int c) -> const State& { return U[c]; }, eos, mu, cx, cy);
-}
-
-std::array<double, 3> ImmersedBoundary::surface_loads_part(int part, int parts, const CellState& in, const EOS& eos, double mu,
-                                                           double cx, double cy) const {
-    double fx = 0.0, fy = 0.0, mz = 0.0;
-    for (size_t k = static_cast<size_t>(part); k < surface_.size(); k += static_cast<size_t>(parts)) {
-        const SurfacePoint& sp = surface_[k];
-        const State W1 = sp.probe.at(in, eos), W2 = sp.probe2.at(in, eos);
-        const double pw = 2.0 * W1[3] - W2[3];   // wall pressure, linear extrapolation from d and 2 d
-        double tx = -pw * sp.nx, ty = -pw * sp.ny;
-        if (mu > 0.0) {   // wall shear: slope at the wall of the quadratic through 0 (no-slip), u_t(d), u_t(2 d)
-            const double un1 = W1[1] * sp.nx + W1[2] * sp.ny, un2 = W2[1] * sp.nx + W2[2] * sp.ny;
-            tx += mu * (4.0 * (W1[1] - un1 * sp.nx) - (W2[1] - un2 * sp.nx)) / (2.0 * sp.d);
-            ty += mu * (4.0 * (W1[2] - un1 * sp.ny) - (W2[2] - un2 * sp.ny)) / (2.0 * sp.d);
-        }
-        const double ex = tx * sp.ds, ey = ty * sp.ds;
-        fx += ex;
-        fy += ey;
-        mz += (sp.x - cx) * ey - (sp.y - cy) * ex;
-    }
-    return {fx, fy, mz};
 }
 
 }   // namespace fv

@@ -75,7 +75,7 @@ CHECK_CASES = {   # name: (case, overrides)
     "sod3d_hancock": ("Sod Shock Tube", ["nx=50", "ny=2", "nz=2", "Ly=0.04", "Lz=0.04", "amr_max_level=2", "amr_refine_every=4",
                                           "bc_ymin=periodic", "bc_ymax=periodic", "bc_zmin=periodic", "bc_zmax=periodic",
                                           "reconstruction=muscl", "time_scheme=MUSCL-Hancock"]),
-    # the ghost-cell wall of a sphere on the shares of the ranks (the wall is active: the body band is six finest cells wide)
+    # the immersed wall of a sphere on the shares of the ranks (the wall is active: the body band is six finest cells wide)
     "sphere3d_ghost": ("IBM Flow over Cylinder", SPHERE_GHOST + ["amr_max_level=2", "amr_refine_every=3", "max_steps=30"]),
 }
 
@@ -108,7 +108,7 @@ def check(ranks):
 
 
 def check_forces_3d(ranks):
-    """The [[force]] rows of a 3-D adaptive sphere (ghost wall): the file of 1..N ranks is the serial one, byte for byte, and
+    """The [[force]] rows of a 3-D adaptive sphere (immersed wall): the file of 1..N ranks is the serial one, byte for byte, and
     Fx equals the monitor's (the same momentum balance of the solid leaves)."""
     out = study.study_dir(STUDY) / "check" / "forces3d"
     case = out / "case"

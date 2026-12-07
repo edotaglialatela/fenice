@@ -48,14 +48,13 @@ struct CellPhysics {
     // Its ghost-cell wall lives on the finest level (ImmersedBoundary::enable_ghost_cells), slip or no-slip; it needs the cells around
     // the body at the finest level (a body band at least ImmersedBoundary::ghost_reach wide). Until then (ghost_ready false) the
     // solid leaves are only kept at rest at the reference state, with no wall condition: a run requires the wall.
-    bool ibm_slip = false, ibm_curvature = false;
+    bool ibm_slip = false;
     // A moving body: its velocity at a point (x, y, z) of the solid, for the deep solid leaves (empty: they rest; z is 0 in 2-D and w is then 0).
     // Constant between body_changed calls.
     std::function<void(double, double, double, double&, double&, double&)> ibm_velocity;
-    // ibm_wall = "cut" (2-D, static body): the cut-cell wall at the finest level (CutWall2 on a window of it round the body) with these
-    // options. The finest level's solid leaves are then the cells with no fluid, and the ghost table (the values the stencils read inside
-    // the body) is built from them with the curved-wall rule.
-    bool ibm_cut = false;
+    // A body has the cut-cell wall at the finest level (CutWall2 on a window of it round the body) with these options. The finest level's
+    // solid leaves are the cells with no fluid, and the ghost table (the values the stencils read inside the body) is built from them with
+    // the curved-wall rule.
     CutWall2::Options cut_options;
     // a moving cut-cell wall (2-D, with ibm_velocity): the body is a circle (its rotation moves the wall along itself)
     bool cut_round = false;
@@ -119,16 +118,10 @@ public:
     // A moving body's geometry (made once per pose, on a two-by-two mesh): the centre test of the leaf classification and the ghost table.
     const ImmersedBoundary& moving_geometry(const CellMesh& mesh);
     void set_ghost_whole_ready(int v) { ghost_whole_ready_ = v; }
-    // The body of the factory has moved: the next build makes the solid classification of every leaf and the finest-level ghost table again
-    // (no leaf keeps its old value), whatever the topology does.
-    void body_changed();
     // A moving body between two body_changed calls: its translational velocity changed (a body driven by the flow); the ghost wall follows.
     void set_body_velocity(double u, double v, double w = 0.0);
     // The same for the angular velocity of a body whose rotation is driven by the flow (about z; omega_x, omega_y of a sphere).
     void set_body_angular_velocity(double omega, double omega_x = 0.0, double omega_y = 0.0);
-    // After a build that followed body_changed: the leaves the body left take the state of the wall layer from image points in settled fluid
-    // (the uniform solver's fresh cells), those this rank owns; the leaves they read are in its share.
-    void fill_fresh_leaves(Field& U);
     // 3-D: some leaf of `mesh` coarser than the finest level lies near the surface (the readiness rule of the wall): a rank tests its
     // own leaves and the ranks reduce the answer.
     bool ghost_band_violated(const CellMesh& mesh);
@@ -220,16 +213,12 @@ public:
     bool ghost_incomplete(int leaf) const { return !ghost_incomplete_.empty() && ghost_incomplete_[static_cast<size_t>(leaf)] != 0; }
     // (ghost leaf, leaf it reads) pairs: the reads of the ghost fill, for the MPI halo.
     const std::vector<std::pair<int, int>>& ghost_reads() const { return ghost_reads_leaf_; }
-    // (fresh leaf, leaf it reads) pairs of a moving body: the leaves its fill reads, where the mesh holds both; a rank that owns the fresh leaf must hold the other.
-    const std::vector<std::pair<int, int>>& fresh_reads() const { return fresh_reads_leaf_; }
-    // Ghost-cell wall: loads on the body's true surface from the state U of every leaf (ImmersedBoundary::surface_loads).
-    std::array<double, 3> ghost_loads(const Field& U, double mu, double cx, double cy) const;
 
-    // --- the cut-cell wall (CellPhysics::ibm_cut) ---
+    // --- the cut-cell wall (every body) ---
     // Ready when every cell the wall's operations read is a finest-level leaf (and none of the band's faces is coarse-fine). Then the
     // finest level's flux pass (and residual()) takes the faces of the band cells from the wall's fits, the band leaves' residuals from the
     // wall (gather_level and residual() use them, and make a sliver's residual its control volume's), and the small cells' time-step speed.
-    bool cut_wall() const { return phys_.ibm_cut && has_body(); }
+    bool cut_wall() const { return has_body(); }
     bool cut_ready() const { return cut_ready_; }
     // The cut cells as cells of the finest level (j NX + i): the body band of the remesh starts from them and the solid leaves.
     std::vector<int> cut_fine_cells(const CellMesh& mesh);
@@ -469,9 +458,8 @@ private:
     double ibm_rho_ref_ = 1.0, ibm_p_ref_ = 1.0;   // deep-solid reset state
     // ghost-cell wall: the table on the finest level, its cells -> leaves, ready when all of them are finest-level leaves
     std::shared_ptr<ImmersedBoundary> ghost_ib_;
-    std::shared_ptr<ImmersedBoundary> ibm_geo_prev_;   // the geometry before the last body_changed (its solid cells are the fresh ones)
     std::unordered_map<int, int> fine_leaf_;
-    std::vector<std::pair<int, int>> ghost_reads_leaf_, fresh_reads_leaf_;
+    std::vector<std::pair<int, int>> ghost_reads_leaf_;
     std::vector<char> ghost_leaf_mask_, held_mask_, ghost_incomplete_;
     int ghost_whole_ready_ = -1;
     bool ghost_ready_ = false;
@@ -479,7 +467,6 @@ private:
     void map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole);
     bool same_fine_leaves(const CellFluxEngine& o) const;   // the sparse table of the finest level from the solid finest leaves
     void fill_ghost_leaves(const Field& U, Field& out, const std::vector<char>* only) const;
-    bool body_dirty_ = false;   // body_changed since the last build
     std::vector<std::vector<char>> level_mask_;   // cache: mask of the uniform mesh of each level (2-D)
     // The cut-cell wall: its body (kept alive), geometry and operations on a window of the finest level; per window cell of the zone its
     // leaf, per leaf its window cell if it is a band cell (-1 otherwise); the engine faces of the band cells' sides (window face -> face),

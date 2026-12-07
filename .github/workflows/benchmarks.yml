@@ -56,7 +56,7 @@ jobs:
 
   ibm_ranks:
     name: Immersed bodies bitwise equality on 2-7 MPI ranks (Linux x64)
-    # CI checks 2-4 ranks on every push (ibm_ghost.py --check --ranks 4); the larger rank counts (the strips cut along x of the thin meshes) run here.
+    # CI checks 2-4 ranks on every push (ibm_wall.py --check --ranks 4); the larger rank counts (the strips cut along x of the thin meshes) run here.
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -73,7 +73,7 @@ jobs:
           cmake --preset release
           cmake --build --preset release -j 4
       - name: Immersed bodies on 2-7 MPI ranks bitwise equal to serial
-        run: python cases/validation/features/ibm_ghost.py --check
+        run: python cases/validation/features/ibm_wall.py --check
 
   studies:
     name: Studies up to the medium tier (Linux x64)

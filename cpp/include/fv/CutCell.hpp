@@ -2,7 +2,7 @@
 // fraction (aperture) of every face, the wall inside each cut cell, and the merge groups of the small cut cells.
 // Everything comes from one clip of the cell square by the body polygon (a circle is its regular polygon), so the faces and
 // the wall of a cut cell close exactly: sum over its faces of aperture x length x outward normal + wall vector = 0, to roundoff.
-// The conservative wall (ibm_wall = "cut") is built on this; the geometry itself does not depend on the flow.
+// The conservative wall is built on this; the geometry itself does not depend on the flow.
 #pragma once
 
 #include <array>

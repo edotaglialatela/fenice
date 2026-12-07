@@ -1,4 +1,4 @@
-// The cut-cell wall on the adaptive mesh (CellPhysics::ibm_cut): CutWall2 on a window of the finest level round the body. The body band
+// The cut-cell wall on the adaptive mesh: CutWall2 on a window of the finest level round the body. The body band
 // keeps every cell the wall reads at the finest level, so the wall's cells are leaves of one size, its faces are faces between two of them,
 // and the subcycling never meets it (no coarse-fine face in the band).
 //
@@ -205,7 +205,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
         }
         return;
     }
-    if (travel > 0.5) throw std::runtime_error("ibm_wall = cut: the moving body travelled more than half a finest cell in a substep (lower the CFL number)");
+    if (travel > 0.5) throw std::runtime_error("the cut-cell wall: the moving body travelled more than half a finest cell in a substep (lower the CFL number)");
     // the velocity of the wall during the substep that ends here: the rigid motion of the pose it was built at; a circle's rotation is along
     // the wall, so only its translation sweeps
     const double ub = old_body->pose().u, vb = old_body->pose().v, om = phys_.cut_round ? 0.0 : old_body->pose().omega;

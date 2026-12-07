@@ -1,0 +1,148 @@
+<div style="max-width: 650px; margin: 20px 0; padding: 15px; border: 1px solid #e1e4e8; border-radius: 6px; background-color: #fafbfc; font-family: sans-serif;">
+    <h4 style="margin-top: 0; color: #24292e;">Cut-cell explorer</h4>
+    <p style="font-size: 13px; color: #586069; margin-bottom: 10px;">
+        <strong>Drag the body</strong> and change its radius. Every cell is clipped exactly by the body polygon (as the solver does with a circle's 256-gon; 64 sides here):
+        its fluid fraction &alpha; decides how the wall treats it. The arrows are the wall vectors <b>L</b><sub>c</sub> = &minus;&Sigma; &beta;<sub>f</sub> A<sub>f</sub> <b>n</b><sub>f</sub>.
+    </p>
+    <div style="display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; font-weight: bold;">
+        <span style="color: #8fc5cf;">&#9632; cut, &alpha; &ge; 1/2</span>
+        <span style="color: #f0a35e;">&#9632; small, &alpha; &lt; 1/2 (redistributed)</span>
+        <span style="color: #c0392b;">&#9632; sliver, &alpha; &lt; 0.05 (linked)</span>
+        <span style="color: #9aa3ae;">&#9632; solid</span>
+    </div>
+    <canvas id="cutCellCanvas" width="600" height="360" style="background: white; border: 1px solid #ccc; border-radius: 4px; cursor: grab; touch-action: none; max-width: 100%;"></canvas>
+    <div style="display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-top: 8px; font-size: 13px;">
+        <label>radius <input id="cutCellRadius" type="range" min="1.2" max="5.5" step="0.01" value="3.3" style="vertical-align: middle;"> <span id="cutCellRadiusVal"></span> cells</label>
+        <label><input id="cutCellVectors" type="checkbox" checked> wall vectors</label>
+    </div>
+    <div id="cutCellInfo" style="margin-top: 6px; font-size: 13px; color: #24292e; font-family: monospace;"></div>
+    <script>
+        (function() {
+            const canvas = document.getElementById('cutCellCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            const h = 30, nx = canvas.width / h, ny = canvas.height / h, N = 64;
+            const body = { x: 10.13, y: 6.07, r: 3.3 };
+            const radius = document.getElementById('cutCellRadius');
+            const radiusVal = document.getElementById('cutCellRadiusVal');
+            const vectors = document.getElementById('cutCellVectors');
+            const info = document.getElementById('cutCellInfo');
+
+            function polygon() {
+                const p = [];
+                for (let k = 0; k < N; k++) {
+                    const t = 2 * Math.PI * k / N;
+                    p.push([body.x + body.r * Math.cos(t), body.y + body.r * Math.sin(t)]);
+                }
+                return p;
+            }
+            // Sutherland-Hodgman: the (convex) body polygon clipped to a cell square
+            function clip(poly, x0, x1, y0, y1) {
+                let out = poly;
+                const planes = [[0, x0, true], [0, x1, false], [1, y0, true], [1, y1, false]];
+                for (const [a, v, above] of planes) {
+                    const pts = out; out = [];
+                    if (!pts.length) break;
+                    const inside = q => above ? q[a] >= v : q[a] <= v;
+                    for (let k = 0; k < pts.length; k++) {
+                        const p = pts[(k + pts.length - 1) % pts.length], q = pts[k];
+                        const cut = () => { const t = (v - p[a]) / (q[a] - p[a]); return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]; };
+                        if (inside(q)) { if (!inside(p)) out.push(cut()); out.push(q); }
+                        else if (inside(p)) out.push(cut());
+                    }
+                }
+                return out;
+            }
+            function area(p) {
+                let a = 0;
+                for (let k = 0; k < p.length; k++) { const q = p[k], r = p[(k + 1) % p.length]; a += q[0] * r[1] - r[0] * q[1]; }
+                return 0.5 * a;
+            }
+            // the wetted (open) fraction of a face: the part of the segment outside the body polygon
+            function wetted(px, py, qx, qy, poly) {
+                const box = px === qx ? clip(poly, px - 1e-9, px + 1e-9, py, qy) : clip(poly, px, qx, py - 1e-9, py + 1e-9);
+                if (box.length < 2) return 1;
+                let lo = Infinity, hi = -Infinity;
+                for (const b of box) { const s = px === qx ? b[1] : b[0]; lo = Math.min(lo, s); hi = Math.max(hi, s); }
+                return 1 - Math.max(0, hi - lo);
+            }
+
+            function draw() {
+                radiusVal.textContent = body.r.toFixed(2);
+                const poly = polygon();
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                let ncut = 0, nsmall = 0, nsliver = 0, solidVol = 0;
+                const cells = [];
+                for (let j = 0; j < ny; j++) {
+                    for (let i = 0; i < nx; i++) {
+                        const a = 1 - Math.abs(area(clip(poly, i, i + 1, j, j + 1)));
+                        solidVol += 1 - a;
+                        let c = '#ffffff';
+                        if (a < 1e-12) c = '#9aa3ae';
+                        else if (a < 0.05) { c = '#c0392b'; nsliver++; }
+                        else if (a < 0.5) { c = '#f0a35e'; nsmall++; }
+                        else if (a < 1 - 1e-12) { c = '#8fc5cf'; ncut++; }
+                        ctx.fillStyle = c;
+                        ctx.fillRect(i * h, canvas.height - (j + 1) * h, h, h);
+                        if (a > 1e-12 && a < 1 - 1e-12) cells.push([i, j]);
+                    }
+                }
+                ctx.strokeStyle = '#d0d5dc'; ctx.lineWidth = 1;
+                for (let i = 0; i <= nx; i++) { ctx.beginPath(); ctx.moveTo(i * h, 0); ctx.lineTo(i * h, canvas.height); ctx.stroke(); }
+                for (let j = 0; j <= ny; j++) { ctx.beginPath(); ctx.moveTo(0, j * h); ctx.lineTo(canvas.width, j * h); ctx.stroke(); }
+                ctx.fillStyle = 'rgba(213, 217, 223, 0.55)';
+                ctx.beginPath();
+                poly.forEach((p, k) => k ? ctx.lineTo(p[0] * h, canvas.height - p[1] * h) : ctx.moveTo(p[0] * h, canvas.height - p[1] * h));
+                ctx.closePath(); ctx.fill();
+                ctx.strokeStyle = '#1f3a5f'; ctx.lineWidth = 2.5; ctx.stroke();
+                if (vectors.checked) {
+                    ctx.strokeStyle = '#c0392b'; ctx.fillStyle = '#c0392b'; ctx.lineWidth = 1.6;
+                    for (const [i, j] of cells) {
+                        const bw = wetted(i, j, i, j + 1, poly), be = wetted(i + 1, j, i + 1, j + 1, poly);
+                        const bs = wetted(i, j, i + 1, j, poly), bn = wetted(i, j + 1, i + 1, j + 1, poly);
+                        const Lx = -(be - bw), Ly = -(bn - bs);
+                        const len = Math.hypot(Lx, Ly);
+                        if (len < 1e-3) continue;
+                        const cx = (i + 0.5) * h, cy = canvas.height - (j + 0.5) * h;
+                        const ex = cx + Lx * 0.8 * h, ey = cy - Ly * 0.8 * h;
+                        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
+                        const ang = Math.atan2(ey - cy, ex - cx);
+                        ctx.beginPath(); ctx.moveTo(ex, ey);
+                        ctx.lineTo(ex - 6 * Math.cos(ang - 0.4), ey - 6 * Math.sin(ang - 0.4));
+                        ctx.lineTo(ex - 6 * Math.cos(ang + 0.4), ey - 6 * Math.sin(ang + 0.4));
+                        ctx.closePath(); ctx.fill();
+                    }
+                }
+                info.textContent = `cut ${ncut}, small ${nsmall}, slivers ${nsliver}  |  solid volume of the cells ${solidVol.toFixed(6)}, body area ${Math.abs(area(poly)).toFixed(6)}`;
+            }
+
+            function toGrid(e) {
+                const r = canvas.getBoundingClientRect();
+                return [(e.clientX - r.left) * canvas.width / r.width / h, (canvas.height - (e.clientY - r.top) * canvas.height / r.height) / h];
+            }
+            let drag = null;
+            canvas.addEventListener('pointerdown', e => {
+                const [x, y] = toGrid(e);
+                if (Math.hypot(x - body.x, y - body.y) <= body.r + 0.5) { drag = [x - body.x, y - body.y]; canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing'; }
+            });
+            canvas.addEventListener('pointermove', e => {
+                if (!drag) return;
+                const [x, y] = toGrid(e);
+                body.x = Math.min(Math.max(x - drag[0], body.r), nx - body.r);
+                body.y = Math.min(Math.max(y - drag[1], body.r), ny - body.r);
+                draw();
+            });
+            const stop = () => { drag = null; canvas.style.cursor = 'grab'; };
+            canvas.addEventListener('pointerup', stop);
+            canvas.addEventListener('pointercancel', stop);
+            radius.addEventListener('input', () => {
+                body.r = parseFloat(radius.value);
+                body.x = Math.min(Math.max(body.x, body.r), nx - body.r);
+                body.y = Math.min(Math.max(body.y, body.r), ny - body.r);
+                draw();
+            });
+            vectors.addEventListener('change', draw);
+            draw();
+        })();
+    </script>
+</div>

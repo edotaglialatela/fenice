@@ -171,16 +171,15 @@ public:
     // Solid mask, one entry per cell (1 = solid).
     const std::vector<char>& mask() const { return mask_; }
 
-    // Sharp-interface (ghost-cell) wall, for a body built from its geometry (cylinder, sphere or polygon). The solid cells that
-    // the fluid stencils read (a fluid cell within two cells) become ghost cells: each gets the state mirrored across the true
-    // wall from an image point in the fluid (bilinear in the fluid cells around it): density and pressure with zero normal
-    // gradient, the velocity reflected (no-slip) or only its normal component (slip), so the wall condition holds on the
-    // body's surface, not on a staircase. apply_forcing fills the ghost cells (and stops the deeper solid cells)
-    // and apply_solid_reset does the same plus the deep-solid reset (energy from the EOS). Throws for a mask-only body.
+    // Ghost values of the solid cells, for a body built from its geometry (cylinder, sphere or polygon): the cut-cell wall's solid cells
+    // (no fluid in them) that the fluid stencils read (a fluid cell within two cells) become ghost cells: each gets the state mirrored
+    // across the true wall from an image point in the fluid (bilinear in the fluid cells around it): density and pressure with zero normal
+    // gradient, the velocity reflected (no-slip) or only its normal component (slip). They are what a reconstruction stencil reaching
+    // into the body reads; the wall flux itself is the cut-cell wall's. apply_forcing fills the ghost cells (and stops the deeper solid
+    // cells) and apply_solid_reset does the same plus the deep-solid reset (energy from the EOS). Throws for a mask-only body.
     // A ghost cell with no fluid around any image point takes the nearest fluid cell (ghost_fallback_count).
     // 3-D: a sphere (trilinear image points over eight cells), or the infinite cylinder / extruded section (the 2-D image point of the
-    // ghost cell's own layer, so each layer equals the 2-D run bit for bit); no surface samples (surface_loads is zero), the monitor loads
-    // come from the momentum flux into the solid cells; ibm_curvature is 2-D only.
+    // ghost cell's own layer); curvature is 2-D only.
     // curvature (slip wall only): the ghost pressure follows the normal momentum equation at the wall, dp/dn = rho kappa u_t^2 (kappa:
     // curvature of the wall, positive for a convex body), and the density follows constant entropy along the normal, instead of a zero
     // normal gradient of both; without it a curved wall carries a first-order pressure error.
@@ -205,13 +204,6 @@ public:
     // Ghost cells with no fluid cell around any image point (a slot, or a part of the body thinner than the stencil): they take the
     // density and pressure of the nearest fluid cell and stay at rest (no-slip) or keep its tangential velocity (slip).
     int ghost_fallback_count() const { return fallback_; }
-    // Ghost-cell wall: force (x, y) and moment about (cx, cy), per unit span, on the body, integrated over its true surface from
-    // two probes at d and 2 d (d >= 1.5 cells) along the normal: wall pressure extrapolated linearly (2 p1 - p2) and, with
-    // mu > 0, the wall shear mu du_t/dn = mu (4 u_t1 - u_t2) / (2 d) of the quadratic through zero at the wall (no-slip).
-    // For surface distributions; the monitor's loads are the momentum flux into the solid cells (Simulation::ibm_loads), which
-    // this integral underestimates by 1-3 % (cylinder at Re = 40, 20 cells per diameter; 1 % at 40), the truncation error of the
-    // wall-shear fit, which converges with the mesh.
-    std::array<double, 3> surface_loads(const Field& U, const EOS& eos, double mu, double cx, double cy) const;
     // Ghost-cell wall on a part of the mesh (MPI strips), on an object built for the whole mesh. local(c): index of global
     // cell c in the part's field, -1 outside it; in(c): input state of global cell c (any cell an owned ghost reads, see
     // ghost_inputs). Fills the ghost cells of the part and stops (reset = false) or resets (reset = true) its deeper solid
@@ -223,7 +215,7 @@ public:
     void fill_ghost_cells(const CellIndex& local, const CellState& in, Field& U_part, const EOS& eos) const;
     // The global cells the ghost cells of the part read.
     std::vector<int> ghost_inputs(const CellIndex& local) const;
-    // (ghost cell, cell it reads) pairs, the ghost cells, and every cell the ghost fill and the surface loads read.
+    // (ghost cell, cell it reads) pairs, the ghost cells, and every cell the ghost fill reads.
     std::vector<std::pair<int, int>> ghost_reads() const;
     std::vector<int> ghost_cell_list() const;
     // Per ghost cell (same order): distance ghost-wall over distance image-wall (the ghost state scales the image state by minus this).
@@ -231,13 +223,9 @@ public:
     std::vector<int> referenced_cells() const;
     // Bytes of the mask and the ghost-cell tables.
     double memory_bytes() const;
-    // Largest distance, in cells (max norm), from the solid cells to a cell the ghost fill or the surface loads read, plus one:
+    // Largest distance, in cells (max norm), from the solid cells to a cell the ghost fill reads, plus one:
     // the width a band of uniform cells around the body needs (AMR: the finest-level band).
     int ghost_reach() const;
-    // Surface loads of the surface samples k with k % parts == part (sum the parts for the total), and the cells they read.
-    std::array<double, 3> surface_loads_part(int part, int parts, const CellState& in, const EOS& eos, double mu, double cx,
-                                             double cy) const;
-    std::vector<int> surface_inputs(int part, int parts) const;
     // Closest point of the body surface to (x, y) and the outward unit normal there (2-D; geometry constructors only).
     void closest_wall_point(double x, double y, double& wx, double& wy, double& nx, double& ny) const;
     // Curvature of the wall at the wall point (wx, wy) with outward normal (nx, ny), signed (convex > 0): 1 / r for a circle; for a
@@ -269,43 +257,20 @@ public:
     void enable_motion(double px, double py);
     // True after enable_motion.
     bool moving() const { return moving_; }
-    // Place the body at `pose`. The geometry (mask, ghost table) is rebuilt only when the body has moved by more than a quarter cell
-    // since the last build (translation, or rotation times the largest distance from the pivot); in between the wall stays where it was
-    // built and only the velocities (of the pose) are refreshed. The ghost cells carry the wall velocity of the pose, rigid-body motion
-    // at the closest wall point; the deeper solid cells carry the body velocity at the reference state. Returns true if it rebuilt.
-    // The cells the body left (fresh cells) hold stale solid states until fill_fresh.
-    bool move_to(const Mesh& mesh, const BodyPose& pose);
     // Change the translational velocity of the pose without moving the geometry: the wall velocities of the ghost table follow (a body driven by the
     // flow on an adaptive mesh, whose table stays between geometry updates).
     void set_velocity(double u, double v, double w = 0.0);
     // The same for the angular velocity (about z; omega_x, omega_y of a sphere): a body whose rotation is driven by the flow.
     void set_angular_velocity(double omega, double omega_x = 0.0, double omega_y = 0.0);
-    // The pose the geometry was last built at (move_to builds it every quarter cell; a checkpoint keeps it), and the way back: build the geometry
-    // (mask and ghost table, no fresh cells) at `built` on a mesh, as a resumed run does before its first step.
+    // The pose the geometry was last built at (a checkpoint keeps it), and the way back: build the geometry (mask and ghost table) at `built`
+    // on a mesh, as a resumed run does before its first step.
     const BodyPose& built_pose() const { return built_; }
     void restore_geometry(const Mesh& mesh, const BodyPose& built);
-    // Place the body (the mask only, no ghost table, no fresh cells) at the pose: for a body made by a factory at the pose of the moment, before
+    // Place the body (the mask only, no ghost table) at the pose: for a body made by a factory at the pose of the moment, before
     // its ghost wall is built (the adaptive mesh); the ghost cells then carry the wall velocity of the pose. Without `mask` only the geometry
     // moves (the mask is the caller's: rebuild_with_solid_cells).
     void set_pose(const Mesh& mesh, const BodyPose& pose, bool mask = true);
-    // After a rebuilding move_to: the fresh cells take the state of the wall layer from an image point in the settled fluid (density and
-    // pressure with zero normal gradient, the velocity linear from the wall velocity at the wall to the image velocity). Call before any
-    // ghost fill; reads fluid cells only.
-    void fill_fresh(Field& U, const EOS& eos);
-    // The same on a part of the mesh (MPI strips; local, in as in fill_ghosts_part): fills the fresh cells the part owns, with the bits of fill_fresh,
-    // and forgets the fresh cells. fresh_inputs: the global cells they read (the part's own are among them).
-    void fill_fresh_part(const CellIndex& local, const CellState& in, Field& U_part, const EOS& eos);
-    std::vector<int> fresh_inputs(const CellIndex& local) const;
-    // The fresh cells of a sparse table (the adaptive mesh's finest level), after enable_ghost_cells_sparse of the new pose: the cells that were solid
-    // in `previous` (the same body at its last pose) and are fluid now, with their image points in settled fluid. fill_fresh_part fills them.
-    void make_fresh_sparse(const ImmersedBoundary& previous, const Mesh& fine);
-    // (fresh cell, cell its fill reads) pairs, the cell itself included (the leaves a share must hold; not part of the wall's readiness).
-    std::vector<std::pair<int, int>> fresh_reads() const;
-    // Number of fresh cells of the last rebuild, and how many of them had no fluid around any image point (they copy the nearest settled
-    // fluid cell at the wall velocity).
-    int fresh_count() const { return static_cast<int>(fresh_.size()); }
-    int fresh_fallback_count() const { return fresh_fallback_; }
-    // The pose of the last move_to (the identity before it).
+    // The pose of the last placement (the identity before it).
     const BodyPose& pose() const { return pose_; }
     // A dense ghost-cell wall: replace the mask (a body whose solid cells are not the centre test's: the cut-cell wall of a moving body) and
     // build the ghost table on it again, with the slip and curvature rule it was enabled with.
@@ -357,25 +322,11 @@ private:
         double wx = 0.0, wy = 0.0, wz = 0.0;   // the closest wall point
         Probe image;
     };
-    struct FreshCell {
-        int cell = 0;
-        double ratio = 0.0;   // distance cell-wall / distance image-wall
-        double wu = 0.0, wv = 0.0, ww = 0.0;
-        Probe image;
-    };
-    std::vector<FreshCell> fresh_;
-    std::unordered_set<int> fresh_solid_;   // sparse table: the fresh cells count as solid while their probes are made
-    void build_fresh(const Mesh& m, const std::vector<int>& cells);   // fresh_ for these cells (they must be fluid now)
-    int fresh_fallback_ = 0;
     BodyPose built_;                 // the pose of the last geometry build
     double reach_ = 0.0;             // largest distance of the body from the pivot (rotation moves the polygon by angle * reach_)
     void refresh_wall_velocity();   // the ghost wall velocities from the current pose on the built geometry
     void place_geometry(const Mesh& m, const BodyPose& pose, bool mask = true);   // the shape and (with mask) the mask at the pose
-    struct SurfacePoint {
-        double x = 0.0, y = 0.0, nx = 0.0, ny = 0.0, ds = 0.0, d = 0.0;   // probes at d and 2 d along the normal
-        Probe probe, probe2;
-    };
-    // motion (enable_motion / move_to): the reference geometry, the pivot, the current pose and the mesh of the last placement
+    // motion (enable_motion, set_pose): the reference geometry, the pivot, the current pose and the mesh of the last placement
     bool moving_ = false;
     double ref_cx_ = 0.0, ref_cy_ = 0.0, ref_cz_ = 0.0, pivot_x_ = 0.0, pivot_y_ = 0.0;
     Polygon2D ref_poly_;
@@ -392,7 +343,6 @@ private:
     bool is_solid(const Mesh& m, int i, int j, int k) const;   // mask_ (dense) or solid_at of the centre (sparse)
     void build_ghosts(const Mesh& m, bool slip, bool curvature, const std::vector<int>* candidates);
     std::vector<Ghost> ghost_;
-    std::vector<SurfacePoint> surface_;
     std::vector<char> ghost_mask_;
     mutable std::vector<int> forced_cells_;   // the cells apply_forcing writes with the ghost wall (built on first use)
     mutable bool forced_built_ = false;
