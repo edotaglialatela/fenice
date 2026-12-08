@@ -28,6 +28,11 @@ constexpr int kCutWindowMargin = 8;
 // A moving body: the cells its window (and on the adaptive mesh its body band) keeps beyond those of its pose, so the wall can follow the body
 // for several cells before the window is taken again (and the band remeshed) (fixed constant).
 constexpr int kCutMoveSlack = 4;
+// The cost of a finest leaf of the wall's band against an ordinary leaf of its level, in the partition of the ranks of an adaptive mesh
+// (CellFluxEngine::partition_weight; fixed constants, measured): in 2-D every rank fits the whole band, so a band leaf costs only its share
+// of the face states and balances; on the octree each rank fits the band cells its own leaves read.
+constexpr int kCutBandWeight2 = 2;
+constexpr int kCutBandWeight3 = 4;
 
 // The window of the uniform mesh `m` round the polygon `body`: `m` with the window's cell counts (origin, spacing and extent kept), and its
 // first column and row in `m` (build_cut_geometry takes them); the whole mesh when the window covers it.

@@ -6,6 +6,7 @@
 #include "fv/CutWall.hpp"
 
 #include <map>
+#include <set>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -2565,4 +2566,63 @@ TEST(cutcell3d_swept_apertures_shrink_the_volume_defect_of_a_moving_sphere) {
     CHECK(w < wt / 20.0);
     // (the faces cancel in the sum: what is left is the geometries' own rounding of the fluid volume, the same for both)
     CHECK(std::abs(s - st) < 1e-11 && std::abs(s) < 1e-9);
+}
+
+TEST(cellcut_partition_weight_covers_the_wall_band) {
+    // The cost weight of the ranks' partition (CellFluxEngine::partition_weight, geometry only) marks every band cell of the wall (the cut
+    // cells and their fluid neighbours, whose fits, face states and balances a rank computes) and not many more, on the quadtree and the
+    // octree; after a move of the body it follows the new pose.
+    for (const int dim : {2, 3}) {
+        Simulation a;
+        if (dim == 2) {
+            amr_cut_setup(a, "IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "40"}, {"ny", "20"}, {"use_mpi", "false"}, {"use_amr", "true"},
+                                                         {"amr_max_level", "2"}});
+        } else {
+            SimParams sp = moving_cut3_params(false, "wall", "16", "8", "8");
+            sp.use_amr = true;
+            sp.amr_max_level = 2;
+            a.setup(sp, false);
+            a.initialize_field();
+            CHECK(a.cell_engine->cut_ready());
+        }
+        CellMesh& cm = *a.cells;
+        CellFluxEngine& eng = *a.cell_engine;
+        const int M = cm.max_level, K = dim == 3 ? kCutBandWeight3 : kCutBandWeight2;
+        const auto check = [&](const char* when) {
+            std::set<std::array<int, 3>> band;
+            if (dim == 3) {
+                const CutWall3& w = *eng.cut_wall3();
+                const CutGeometry3& g = w.geometry();
+                const Mesh& wm = w.mesh();
+                for (const int c : w.band_cells()) band.insert({g.i0 + c % wm.nx, g.j0 + (c / wm.nx) % wm.ny, g.k0 + c / (wm.nx * wm.ny)});
+            } else {
+                const CutWall2& w = *eng.cut_wall2();
+                const CutGeometry& g = w.geometry();
+                const Mesh& wm = w.mesh();
+                for (const int c : w.band_cells()) band.insert({g.i0 + c % wm.nx, g.j0 + c / wm.nx, 0});
+            }
+            int missed = 0, heavy = 0, coarse = 0;
+            for (const auto& b : band)
+                if (eng.partition_weight(cm, M, b[0], b[1], b[2]) != K) ++missed;
+            for (int l = 0; l < cm.num_leaves(); ++l)
+                if (eng.partition_weight(cm, cm.level[l], cm.ci[l], cm.cj[l], cm.ck[l]) != 1) {
+                    ++heavy;
+                    if (cm.level[l] != M) ++coarse;
+                }
+            std::printf("    %d-D, %s: %zu band cells, %d missed; %d leaves weighted %d (%d not at the finest level)\n", dim, when, band.size(), missed,
+                        heavy, K, coarse);
+            CHECK(band.size() > 20);
+            CHECK(missed == 0);
+            CHECK(coarse == 0);
+            CHECK(heavy >= static_cast<int>(band.size()));
+            CHECK(heavy <= 2 * static_cast<int>(band.size()));
+        };
+        check("at the start");
+        if (dim == 3) {
+            const double h = cm.dx(M);
+            amr_cut_move(a, a.prescribed_pose(0.9 * h), 0.9 * h);
+            CHECK(eng.cut_ready());
+            check("after a move");
+        }
+    }
 }

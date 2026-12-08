@@ -230,11 +230,12 @@ void CellParallel::build_share_fetched(const std::vector<int>& lv, const std::ve
 }
 
 void CellParallel::owned_leaves(const CellMesh& topo, std::vector<int>& out) const {
-    const int R = comm_.size, me = comm_.rank;
+    const int me = comm_.rank;
     out.clear();
     for (int l = 0; l <= topo.max_level; ++l) {
-        const long long lb = topo.level_begin[static_cast<size_t>(l)], n = topo.level_begin[static_cast<size_t>(l) + 1] - lb;
-        for (long long c = lb + n * me / R; c < lb + n * (me + 1) / R; ++c) out.push_back(static_cast<int>(c));
+        const long long lb = topo.level_begin[static_cast<size_t>(l)];
+        const std::vector<long long> st = level_blocks(topo, l);
+        for (long long c = lb + st[static_cast<size_t>(me)]; c < lb + st[static_cast<size_t>(me) + 1]; ++c) out.push_back(static_cast<int>(c));
     }
 }
 

@@ -26,6 +26,24 @@ inline uint64_t spread3(uint32_t v) {   // two zero bits between the bits of v (
     x = (x | (x << 2)) & 0x1249249249249249ull;
     return x;
 }
+inline uint32_t compact2(uint64_t x) {   // the bits of the even positions of x (the inverse of spread2)
+    x &= 0x5555555555555555ull;
+    x = (x | (x >> 1)) & 0x3333333333333333ull;
+    x = (x | (x >> 2)) & 0x0F0F0F0F0F0F0F0Full;
+    x = (x | (x >> 4)) & 0x00FF00FF00FF00FFull;
+    x = (x | (x >> 8)) & 0x0000FFFF0000FFFFull;
+    x = (x | (x >> 16)) & 0x00000000FFFFFFFFull;
+    return static_cast<uint32_t>(x);
+}
+inline uint32_t compact3(uint64_t x) {   // every third bit of x (the inverse of spread3)
+    x &= 0x1249249249249249ull;
+    x = (x | (x >> 2)) & 0x10C30C30C30C30C3ull;
+    x = (x | (x >> 4)) & 0x100F00F00F00F00Full;
+    x = (x | (x >> 8)) & 0x1F0000FF0000FFull;
+    x = (x | (x >> 16)) & 0x1F00000000FFFFull;
+    x = (x | (x >> 32)) & 0x1FFFFFull;
+    return static_cast<uint32_t>(x);
+}
 }   // namespace cellkey_detail
 
 // Interleaved bits of (i, j): the Morton (Z-order) key of a cell inside its level (2-D).
@@ -43,6 +61,19 @@ constexpr int cell_key_bits(int dim) { return dim == 3 ? 21 : 29; }
 inline uint64_t cell_key(int dim, int i, int j, int k) {
     return dim == 3 ? morton_key3(static_cast<uint32_t>(i), static_cast<uint32_t>(j), static_cast<uint32_t>(k))
                     : morton_key(static_cast<uint32_t>(i), static_cast<uint32_t>(j));
+}
+
+// The cell (i, j, k) of a key of a D-dimensional mesh (the inverse of cell_key; k = 0 in 2-D).
+inline void cell_of_key(int dim, uint64_t key, int& i, int& j, int& k) {
+    if (dim == 3) {
+        i = static_cast<int>(cellkey_detail::compact3(key));
+        j = static_cast<int>(cellkey_detail::compact3(key >> 1));
+        k = static_cast<int>(cellkey_detail::compact3(key >> 2));
+    } else {
+        i = static_cast<int>(cellkey_detail::compact2(key));
+        j = static_cast<int>(cellkey_detail::compact2(key >> 1));
+        k = 0;
+    }
 }
 
 // Child q (0 .. 2^D - 1) of a cell sits at offset (q & 1, (q >> 1) & 1, (q >> 2) & 1) in the children's level: the children in

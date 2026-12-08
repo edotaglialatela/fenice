@@ -26,6 +26,36 @@ int CellParallel::owner_of(int level, uint64_t key) const {
     return static_cast<int>(std::upper_bound(sp.begin(), sp.end() - 1, key) - sp.begin()) - 1;
 }
 
+std::vector<long long> CellParallel::block_starts(const std::vector<long long>& w, int R) {
+    const long long n = static_cast<long long>(w.size());
+    std::vector<long long> st(static_cast<size_t>(R) + 1, n);
+    long long W = 0;
+    for (const long long x : w) W += x;
+    long long p = 0, through = n > 0 ? w[0] : 0;   // `through`: the weight of the leaves up to p, p included
+    for (int r = 0; r < R; ++r) {
+        if (W == 0) {
+            st[static_cast<size_t>(r)] = 0;
+            continue;
+        }
+        const long long T = W / R * r + W % R * r / R;   // floor(W r / R) without the product W r
+        while (through <= T) through += w[static_cast<size_t>(++p)];
+        st[static_cast<size_t>(r)] = p;
+    }
+    return st;
+}
+
+long long CellParallel::leaf_weight(int level, int i, int j, int k) const {
+    if (weight_override) return weight_override(level, i, j, k);
+    return engine_.partition_weight(mesh_, level, i, j, k);
+}
+
+std::vector<long long> CellParallel::level_blocks(const CellMesh& g, int l) const {
+    const int b = g.level_begin[static_cast<size_t>(l)], e = g.level_begin[static_cast<size_t>(l) + 1];
+    std::vector<long long> w(static_cast<size_t>(e - b));
+    for (int c = b; c < e; ++c) w[static_cast<size_t>(c - b)] = leaf_weight(l, g.ci[static_cast<size_t>(c)], g.cj[static_cast<size_t>(c)], g.ck[static_cast<size_t>(c)]);
+    return block_starts(w, comm_.size);
+}
+
 void CellParallel::partition(const CellMesh* whole, const GlobalFacts* facts) {
     if (!partition_local(whole, facts))
         throw std::logic_error("CellParallel::partition: the leaves this rank keeps do not cover what its faces read");
@@ -49,8 +79,10 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
     for (int l = 0; l <= M; ++l) {
         const long long n = facts ? facts->count[static_cast<size_t>(l)] : g.level_begin[l + 1] - g.level_begin[l];
         level_present_[static_cast<size_t>(l)] = n > 0;
+        // blocks of equal weight (the facts carry the positions the bisection found; the whole mesh gives them by its prefix sums)
+        const std::vector<long long> st = facts ? facts->pos[static_cast<size_t>(l)] : level_blocks(g, l);
         for (int r = 0; r < R; ++r) {
-            const int s0 = static_cast<int>(b + n * r / R), s1 = static_cast<int>(b + n * (r + 1) / R);
+            const int s0 = static_cast<int>(b + st[static_cast<size_t>(r)]), s1 = static_cast<int>(b + st[static_cast<size_t>(r) + 1]);
             ob_[static_cast<size_t>(r)][static_cast<size_t>(l)] = s0;
             oe_[static_cast<size_t>(r)][static_cast<size_t>(l)] = s1;
             if (facts) split_[static_cast<size_t>(l)][static_cast<size_t>(r)] = facts->split[static_cast<size_t>(l)][static_cast<size_t>(r)];

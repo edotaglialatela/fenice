@@ -970,6 +970,13 @@ void Simulation::solve_amr() {
         per_level[static_cast<size_t>(l)] = static_cast<long long>(cell_par ? cell_par->reduce_sum(n) : n);
         leaves_end += per_level[static_cast<size_t>(l)];
     }
+    // the finest level's blocks (blocks of equal weight: a rank holding the wall's band owns fewer leaves)
+    double fine_lo = 0.0, fine_hi = 0.0;
+    if (cell_par) {
+        const double n = eng.owned_end(cm.max_level) - eng.owned_begin(cm.max_level);
+        fine_hi = cell_par->reduce_max(n);
+        fine_lo = -cell_par->reduce_max(-n);
+    }
     if (cell_par) save_checkpoint_streamed(step);
     else save_checkpoint(step);
     // on several ranks the whole mesh is gathered (on rank 0) only for the final dump, a test output
@@ -983,6 +990,8 @@ void Simulation::solve_amr() {
     std::printf("[AMR] %lld leaves at the end (", leaves_end);
     for (int l = 0; l <= cm.max_level; ++l) std::printf("%slevel %d: %lld", l ? ", " : "", l, per_level[static_cast<size_t>(l)]);
     std::printf("); remesh %.2f s of the %.2f s time loop\n", remesh_wall, loop_wall);
+    if (cell_par && nranks > 1)
+        std::printf("[AMR] finest-level leaves owned per rank at the end, min / max: %.0f / %.0f\n", fine_lo, fine_hi);
     std::printf("[AMR] over the run: %lld leaves refined, %lld groups joined\n", static_cast<long long>(cell_adaptor->n_refined),
                 static_cast<long long>(cell_adaptor->n_joined));
     // (a localized run has no gather: the "gather" is the region of the mesh the indicator reads and its state, the "indicator" the

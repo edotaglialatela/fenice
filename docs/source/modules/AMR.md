@@ -245,8 +245,12 @@ uniform 3-D solver report, so a 3-D row equals the serial one for any number of 
 
 ## Parallel runs
 
-OpenMP threads share the face loops of a level. With `use_mpi` each level is cut into contiguous blocks of equal leaf count along
-its Morton order and a rank advances its owned leaves.
+OpenMP threads share the face loops of a level. With `use_mpi` each level is cut into contiguous blocks of equal cost along
+its Morton order and a rank advances its owned leaves. The cost of a leaf is a fixed integer weight: a finest-level leaf of the
+cut-cell wall's band (its centre within half a cell diagonal of the body's surface, or on the fluid side within two finest cells of it)
+counts as several ordinary leaves (`kCutBandWeight2` / `kCutBandWeight3`), every other leaf as one, so the ranks that hold the
+band own fewer leaves. The weight is computed from the leaf and the body's current pose only, so every rank gives the same cut; each
+level is cut on its own because its stages synchronise the ranks on their own. A run without a body has blocks of equal leaf count.
 
 * A rank keeps only its owned leaves and the halo, the leaves its faces read
 (stencil points, virtual cells, gradients): its share of the mesh, faces, stencils and state, with the same numbers a whole-mesh

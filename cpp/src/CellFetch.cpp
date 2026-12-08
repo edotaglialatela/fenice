@@ -37,12 +37,30 @@ GlobalFacts CellParallel::global_facts(const std::vector<std::vector<uint64_t>>&
         if (R > 1) comm_.allgatherv(mine.data(), n, all.data(), counts.data(), displs.data());
         else all = mine;
     };
-    std::vector<double> mine(L), all;
-    for (size_t l = 0; l < L; ++l) mine[l] = static_cast<double>(keys[l].size());
+    // the weights of this rank's keys as prefix sums per level (integers: the sums are exact in doubles, whatever the order)
+    std::vector<std::vector<double>> pre(L);
+    for (size_t l = 0; l < L; ++l) {
+        pre[l].assign(keys[l].size() + 1, 0.0);
+        for (size_t q = 0; q < keys[l].size(); ++q) {
+            int i, j, k;
+            cell_of_key(mesh_.dim, keys[l][q], i, j, k);
+            pre[l][q + 1] = pre[l][q] + static_cast<double>(leaf_weight(static_cast<int>(l), i, j, k));
+        }
+    }
+    std::vector<double> mine(2 * L), all;
+    for (size_t l = 0; l < L; ++l) {
+        mine[l] = static_cast<double>(keys[l].size());
+        mine[L + l] = pre[l].back();
+    }
     gather(mine, all);
+    std::vector<long long> total(L, 0);
     for (int r = 0; r < R; ++r)
-        for (size_t l = 0; l < L; ++l) gf.count[l] += static_cast<long long>(all[static_cast<size_t>(r) * L + l]);
-    // the target position of every (level, rank): the key found is the one of that position in the level's order
+        for (size_t l = 0; l < L; ++l) {
+            gf.count[l] += static_cast<long long>(all[static_cast<size_t>(r) * 2 * L + l]);
+            total[l] += static_cast<long long>(all[static_cast<size_t>(r) * 2 * L + L + l]);
+        }
+    // the target of every (level, rank): the weight floor(W r / R) of the level (block_starts); the key found is that of the leaf whose
+    // weight interval holds it, the first key whose keys up to it weigh more than the target
     struct Target {
         size_t l;
         int r;
@@ -56,17 +74,18 @@ GlobalFacts CellParallel::global_facts(const std::vector<std::vector<uint64_t>>&
         const int dim = mesh_.dim, ext = std::max({mesh_.nx_at(static_cast<int>(l)), mesh_.ny_at(static_cast<int>(l)), mesh_.nz_at(static_cast<int>(l))});
         while ((1 << bits) < ext) ++bits;
         rounds = std::max(rounds, dim * bits);   // (the key interleaves dim coordinates of `bits` bits)
+        const long long W = total[l];
         for (int r = 0; r < R; ++r) {
-            const long long pos = gf.count[l] * r / R;
-            if (pos < gf.count[l]) tg.push_back({l, r, pos, 0, (static_cast<uint64_t>(1) << (dim * bits)) - 1});
+            const long long pos = W / R * r + W % R * r / R;
+            if (pos < W) tg.push_back({l, r, pos, 0, (static_cast<uint64_t>(1) << (dim * bits)) - 1});
         }
     }
     std::vector<double> cnt(tg.size()), tot;
     for (int round = 0; round <= rounds; ++round) {
-        for (size_t k = 0; k < tg.size(); ++k) {   // the keys <= mid of this rank
+        for (size_t k = 0; k < tg.size(); ++k) {   // the weight of the keys <= mid of this rank
             const uint64_t mid = tg[k].lo + (tg[k].hi - tg[k].lo) / 2;
             const std::vector<uint64_t>& kl = keys[tg[k].l];
-            cnt[k] = static_cast<double>(std::upper_bound(kl.begin(), kl.end(), mid) - kl.begin());
+            cnt[k] = pre[tg[k].l][static_cast<size_t>(std::upper_bound(kl.begin(), kl.end(), mid) - kl.begin())];
         }
         gather(cnt, tot);
         for (size_t k = 0; k < tg.size(); ++k) {
@@ -78,6 +97,19 @@ GlobalFacts CellParallel::global_facts(const std::vector<std::vector<uint64_t>>&
         }
     }
     for (const Target& t : tg) gf.split[t.l][static_cast<size_t>(t.r)] = t.lo;
+    // the positions of the blocks: the keys below each splitter (one more gather)
+    gf.pos.assign(L, std::vector<long long>(static_cast<size_t>(R) + 1, 0));
+    for (size_t l = 0; l < L; ++l) gf.pos[l][static_cast<size_t>(R)] = gf.count[l];
+    for (size_t k = 0; k < tg.size(); ++k) {
+        const std::vector<uint64_t>& kl = keys[tg[k].l];
+        cnt[k] = static_cast<double>(std::lower_bound(kl.begin(), kl.end(), tg[k].lo) - kl.begin());
+    }
+    gather(cnt, tot);
+    for (size_t k = 0; k < tg.size(); ++k) {
+        long long below = 0;
+        for (int r = 0; r < R; ++r) below += static_cast<long long>(tot[static_cast<size_t>(r) * tg.size() + k]);
+        gf.pos[tg[k].l][static_cast<size_t>(tg[k].r)] = below;
+    }
     return gf;
 }
 

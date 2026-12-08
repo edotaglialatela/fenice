@@ -275,13 +275,13 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
             mu.push_back(u);
         }
     }
-    {   // the share must be the equal-count block the facts give
+    {   // the share must be the block the facts give
         double bad = 0.0;
         std::vector<long long> got(static_cast<size_t>(M) + 1, 0);
         for (const int l : ml) ++got[static_cast<size_t>(l)];
         for (int l = 0; l <= M; ++l) {
-            const long long n = gf.count[static_cast<size_t>(l)];
-            if (got[static_cast<size_t>(l)] != n * (me + 1) / R - n * me / R) bad = 1.0;
+            const std::vector<long long>& pos = gf.pos[static_cast<size_t>(l)];
+            if (got[static_cast<size_t>(l)] != pos[static_cast<size_t>(me) + 1] - pos[static_cast<size_t>(me)]) bad = 1.0;
         }
         if (reduce_max(bad) != 0.0) throw std::logic_error("CellParallel::remesh: the new leaves are not spread as the splitters say");
     }
@@ -325,6 +325,8 @@ void CellParallel::check_against_whole_build() {
     CellFluxEngine eng(engine_);
     eng.build(whole);
     CellParallel ref(whole, eng, comm_);
+    // (the weights of this object: a fresh engine knows the body only at the pose of its factory)
+    ref.weight_override = [this](int l, int i, int j, int k) { return static_cast<int>(leaf_weight(l, i, j, k)); };
     ref.partition();
     ref.localize();
     for (int l = 0; l <= mesh_.max_level; ++l) ref.exchange_final(l);

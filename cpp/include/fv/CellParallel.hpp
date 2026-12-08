@@ -1,8 +1,9 @@
 // Distributed run of a CellMesh: each rank stores its share of the leaves (the owned ones and the halo) with their faces and
 // stencils, and no rank holds the whole mesh or its topology after the setup (FENICE_REPLICATED_REMESH=1 keeps the whole mesh on
 // every rank, for comparison). The state of a leaf is valid only on the rank that owns it and on the ranks that read it (the halo).
-//  * Ownership: each level is cut into contiguous blocks of equal leaf count along its Morton order, described by per-level
-//    splitters (the first key of each rank's block), so the owner of a leaf follows from its (level, key).
+//  * Ownership: each level is cut into contiguous blocks of equal weight along its Morton order (block_starts; the weight of a leaf
+//    is CellFluxEngine::partition_weight: the wall's band costs more), described by per-level splitters (the first key of each rank's
+//    block), so the owner of a leaf follows from its (level, key).
 //  * Work: a rank advances its owned leaves and computes every face it needs for them: a same-level face is computed by the
 //    owners of both its leaves (redundantly, with identical inputs, hence identical bits), a coarse-fine face and a boundary
 //    face by the owner of the finer leaf. The coarse owner receives the time-averaged registers of its coarse-fine faces
@@ -41,11 +42,13 @@ struct CellComm {
     std::function<void(const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv)> exchange;
 };
 
-// What every rank knows about the whole mesh without holding it: the number of leaves of each level and the splitters (rank r owns at
-// level l the keys [split[l][r], split[l][r + 1]); the position floor(n r / R) of the level, as partition() cuts it).
+// What every rank knows about the whole mesh without holding it: the number of leaves of each level, the splitters (rank r owns at
+// level l the keys [split[l][r], split[l][r + 1])) and the positions in the level of the blocks' first leaves (pos[l][r], R + 1 entries,
+// the last = count[l]), as partition() cuts the level (CellParallel::block_starts).
 struct GlobalFacts {
     std::vector<long long> count;
     std::vector<std::vector<uint64_t>> split;
+    std::vector<std::vector<long long>> pos;
 };
 
 // A part of the mesh asked of the owners: the leaves with a level in [tmin, tmax] that intersect the cells of `box` (cells of `level`).
@@ -130,6 +133,14 @@ public:
     void fetch_leaves(const std::vector<std::vector<uint64_t>>& split, const CellMesh& responder, const Field* resp_state,
                       const std::vector<RegionItem>& items, CellMesh& out, FetchPlan* plan = nullptr,
                       const std::vector<int>* direct = nullptr) const;
+    // The cut of a level into R blocks of equal weight along its Morton order: `w` the weights of its leaves in that order (integers >= 1),
+    // the result the position of each block's first leaf (R + 1 entries, the last = w.size()). Block r starts at the leaf whose weight
+    // interval [before, before + w) holds floor(W r / R), W the level's total; with every weight 1 that is floor(n r / R). A leaf heavier
+    // than a block leaves the blocks before it empty.
+    static std::vector<long long> block_starts(const std::vector<long long>& w, int R);
+    // The weight of the leaf (level, i, j, k) in the cut (CellFluxEngine::partition_weight, or `weight_override` when set: a test hook).
+    long long leaf_weight(int level, int i, int j, int k) const;
+    std::function<int(int level, int i, int j, int k)> weight_override;
     // The rank that owns the cell (level, key) under the splitters `split`.
     static int owner_in(const std::vector<std::vector<uint64_t>>& split, int level, uint64_t key);
     const std::vector<std::vector<uint64_t>>& splitters() const { return split_; }
@@ -236,6 +247,8 @@ private:
     // cover what this rank's faces read (the caller then makes a larger one on every rank before going on); the second is the
     // exchange of the requests and the lists that need the other ranks.
     bool partition_local(const CellMesh* whole, const GlobalFacts* facts = nullptr);
+    // The block starts (positions in the level) of level l of the whole mesh `g` (block_starts of its leaves' weights).
+    std::vector<long long> level_blocks(const CellMesh& g, int l) const;
     void partition_exchange();
     // The share of the leaves `mine` (indices in `topo`, without state): the reach of region_mask with retries, then
     // partition_exchange and localize.
@@ -247,7 +260,7 @@ private:
     // face reads what the share lacks; then partition_exchange and localize.
     void build_share_fetched(const std::vector<int>& lv, const std::vector<int>& ii, const std::vector<int>& jj, const std::vector<int>& kk,
                              const Field& U, const GlobalFacts& gf, std::chrono::steady_clock::time_point* built);
-    // The leaves of `topo` this rank owns under the equal-count split of each level.
+    // The leaves of `topo` this rank owns under the equal-weight split of each level (level_blocks).
     void owned_leaves(const CellMesh& topo, std::vector<int>& out) const;
     // The leaves a rank keeps to build its share directly: those within the reach of its owned leaves of `topo` (the whole mesh
     // after the adapt), `extra` rings more than the measured reach, and the leaves along the mass-flow inlets.

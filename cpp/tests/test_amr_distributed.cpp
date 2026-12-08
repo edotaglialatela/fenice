@@ -138,6 +138,17 @@ struct DistEnv {
     }
 };
 
+// A hash of a leaf (the weights of the weighted-cut tests), the same on every rank.
+unsigned leaf_weight_hash(int l, int i, int j, unsigned seed) {
+    unsigned h = seed * 2246822519u + static_cast<unsigned>(l) * 3266489917u;
+    h = (h ^ (h >> 15)) * 668265263u + static_cast<unsigned>(i) * 374761393u;
+    h = (h ^ (h >> 13)) * 2654435761u + static_cast<unsigned>(j) * 40503u;
+    return h ^ (h >> 16);
+}
+
+// A test hook: the weights of the cut of every CellParallel run_distributed makes (empty: the engine's own).
+std::function<int(int level, int i, int j, int k)> g_weight;
+
 // Run the case for `steps` steps on `ranks` ranks (0: the serial path without CellParallel); returns the final state as every
 // rank sees it after gather_state (all identical, checked), and the held / halo counts of the last rank.
 Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>* counts = nullptr, bool local = false,
@@ -181,6 +192,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                 par->poison = true;
                 par->first_extra = dist_remesh ? -5 : 1;   // the first reach is too small: the retry runs at every remesh
                 par->shadow = dist_remesh;   // the share built directly against the one cut from the whole new mesh, at every remesh
+                if (g_weight) par->weight_override = g_weight;
             }
             CellAdvance adv(m, eng, *ts);
             adv.par = par.get();
@@ -305,6 +317,36 @@ TEST(cellparallel_cut_wall_equals_serial_bitwise_for_any_rank_count) {
                                 mode == 0 ? "" : mode == 1 ? " (localized)" : " (localized, distributed remesh)");
             }
         }
+}
+
+TEST(cellparallel_weighted_cut_equals_serial_bitwise) {
+    // Blocks of equal weight instead of equal count (random weights, and a few leaves heavier than a block: empty blocks): the run is
+    // the serial one bit for bit, with the replicated remesh and with the distributed one (whose share the shadow check compares with the
+    // one cut from the whole new mesh at every remesh, so the bisection's blocks are those of the whole mesh's prefix sums).
+    const BCType per = BCType::Periodic;
+    const DistSpec specs[] = {
+        {"euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 11u, true},
+        {"cut wall, viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 16u, true, 1,
+         Reconstruction::Muscl, false, true},
+    };
+    for (const DistSpec& sp : specs) {
+        const Field serial = run_distributed(sp, 0, 6);
+        for (const int heavy : {0, 1}) {
+            g_weight = [heavy](int l, int i, int j, int) {
+                const unsigned h = leaf_weight_hash(l, i, j, 5u);
+                return heavy ? (h % 41u == 0u ? 1000000 : 1) : 1 + static_cast<int>(h % 20u);
+            };
+            for (const int ranks : {2, 3, 5, 7})
+                for (const int mode : {1, 2}) {
+                    const Field dist = run_distributed(sp, ranks, 6, nullptr, true, mode == 2);
+                    const bool same = bits_equal(serial, dist);
+                    CHECK(same);
+                    if (!same) std::printf("    %s, %s weights, on %d ranks%s differs from the serial run\n", sp.name, heavy ? "heavy" : "random", ranks,
+                                           mode == 2 ? " (distributed remesh)" : "");
+                }
+        }
+        g_weight = nullptr;
+    }
 }
 
 TEST(cellparallel_hancock_equals_serial_bitwise_for_any_rank_count) {
@@ -631,9 +673,46 @@ TEST(fetch_leaves_returns_exactly_the_leaves_of_a_region_from_the_owners) {
     CHECK(remote > checked / 2);   // most ranks do fetch leaves of other ranks
 }
 
+TEST(block_starts_cut_each_level_into_blocks_of_equal_weight) {
+    // Weights 1: floor(n r / R), today's equal-count blocks. Any weights: block r starts at the leaf whose weight interval holds
+    // floor(W r / R) (a leaf heavier than a block leaves the blocks before it empty).
+    for (int n = 0; n <= 60; ++n)
+        for (const int R : {1, 2, 3, 5, 7, 16, 40}) {
+            const std::vector<long long> st = CellParallel::block_starts(std::vector<long long>(static_cast<size_t>(n), 1), R);
+            bool ok = st.size() == static_cast<size_t>(R) + 1 && st[static_cast<size_t>(R)] == n;
+            for (int r = 0; r < R; ++r) ok = ok && st[static_cast<size_t>(r)] == static_cast<long long>(n) * r / R;
+            CHECK(ok);
+            for (unsigned seed = 0; seed < 4; ++seed) {
+                std::vector<long long> w(static_cast<size_t>(n));
+                long long W = 0;
+                for (int c = 0; c < n; ++c) {
+                    const unsigned h = leaf_weight_hash(0, c, n, seed + 7u * static_cast<unsigned>(R));
+                    w[static_cast<size_t>(c)] = seed == 3 ? (h % 13u == 0u ? 100000 : 1) : 1 + static_cast<long long>(h % (seed == 0 ? 3u : 50u));
+                    W += w[static_cast<size_t>(c)];
+                }
+                const std::vector<long long> s = CellParallel::block_starts(w, R);
+                bool good = s[static_cast<size_t>(R)] == n;
+                long long before = 0;
+                int p = 0;
+                for (int r = 0; r < R; ++r) {
+                    good = good && (r == 0 || s[static_cast<size_t>(r)] >= s[static_cast<size_t>(r) - 1]);
+                    if (n == 0) {
+                        good = good && s[static_cast<size_t>(r)] == 0;
+                        continue;
+                    }
+                    const long long T = W * r / R;
+                    while (p < s[static_cast<size_t>(r)]) before += w[static_cast<size_t>(p++)];
+                    good = good && before <= T && T < before + w[static_cast<size_t>(p)];
+                }
+                CHECK(good);
+            }
+        }
+}
+
 TEST(global_facts_by_bisection_equal_the_splitters_of_partition) {
-    // The splitters and the counts of the levels from the leaves as they happen to be spread over the ranks (not the owners' blocks),
-    // found without any rank holding the order of a level, are the ones partition() cuts on the whole mesh: same keys, same empty ranks.
+    // The splitters, the counts and the blocks' positions of the levels from the leaves as they happen to be spread over the ranks (not
+    // the owners' blocks), found without any rank holding the order of a level, are the ones partition() cuts on the whole mesh: same
+    // keys, same positions, same empty ranks, with weights 1 (floor(n r / R)), random weights and leaves heavier than a block.
     const BCType per = BCType::Periodic;
     int levels_compared = 0;
     for (int pp = 0; pp < 4; ++pp)
@@ -641,9 +720,14 @@ TEST(global_facts_by_bisection_equal_the_splitters_of_partition) {
             const bool px = pp & 1, py = pp & 2;
             CellMesh m = random_adapted_mesh(px, py, 80u + seed + 10u * static_cast<unsigned>(pp), 6);
             const int M = m.max_level;
-            for (const int R : {1, 2, 3, 5, 7, 16, 40}) {
+            for (const int R : {1, 2, 3, 5, 7, 16, 40})
+            for (const int mode : {0, 1, 2}) {   // weights 1 (the equal-count blocks), random 1-9, a few leaves heavier than a block
                 FakeHub hub(R);
                 std::vector<std::string> error(static_cast<size_t>(R));
+                const auto weight = [&](int l, int i, int j, int) {
+                    const unsigned h = leaf_weight_hash(l, i, j, seed);
+                    return mode == 1 ? 1 + static_cast<int>(h % 9u) : (h % 97u == 0u ? 1000000 : 1);
+                };
                 const auto body = [&](int rank) {
                     try {
                         const BCType wall = BCType::Wall;
@@ -654,6 +738,7 @@ TEST(global_facts_by_bisection_equal_the_splitters_of_partition) {
                         CellFluxEngine eng(env.eos, env.rs, &env.mu, env.bm);
                         eng.build(mine);
                         CellParallel par(mine, eng, hub.comm(rank));
+                        if (mode > 0) par.weight_override = weight;
                         par.partition();   // the oracle: the splitters on the whole mesh
                         std::vector<std::vector<uint64_t>> keys(static_cast<size_t>(M) + 1);
                         for (int c = 0; c < m.num_leaves(); ++c)   // the leaves spread over the ranks by a hash
@@ -663,7 +748,16 @@ TEST(global_facts_by_bisection_equal_the_splitters_of_partition) {
                         for (std::vector<uint64_t>& k : keys) std::sort(k.begin(), k.end());
                         const GlobalFacts gf = par.global_facts(keys);
                         bool ok = gf.split == par.splitters();
-                        for (int l = 0; l <= M; ++l) ok = ok && gf.count[static_cast<size_t>(l)] == m.level_begin[l + 1] - m.level_begin[l];
+                        for (int l = 0; l <= M; ++l) {
+                            const long long n = m.level_begin[l + 1] - m.level_begin[l];
+                            ok = ok && gf.count[static_cast<size_t>(l)] == n;
+                            for (int r = 0; r < R; ++r) {   // the blocks' positions: those of partition(); with weights 1, floor(n r / R)
+                                const long long p = gf.pos[static_cast<size_t>(l)][static_cast<size_t>(r)];
+                                ok = ok && m.level_begin[l] + p == par.owned_begin(r, l) &&
+                                     m.level_begin[l] + gf.pos[static_cast<size_t>(l)][static_cast<size_t>(r) + 1] == par.owned_end(r, l);
+                                if (mode == 0) ok = ok && p == n * r / R;
+                            }
+                        }
                         CHECK(ok);
                         if (rank == 0) levels_compared += M + 1;
                     } catch (const std::exception& e) {

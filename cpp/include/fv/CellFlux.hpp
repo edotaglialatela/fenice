@@ -219,6 +219,11 @@ public:
     // finest level's flux pass (and residual()) takes the faces of the band cells from the wall's fits, the band leaves' residuals from the
     // wall (gather_level and residual() use them, and make a sliver's residual its control volume's), and the small cells' time-step speed.
     bool cut_wall() const { return has_body(); }
+    // The cost weight of the leaf (level, i, j, k) in the partition of the ranks (CellParallel): a finest-level leaf of the wall's band
+    // (its centre within half a cell diagonal of the body's surface, or on the fluid side within two finest cells of it) costs
+    // kCutBandWeight2 / kCutBandWeight3 ordinary leaves, every other leaf 1. Geometry only (the body at its current pose, else at the
+    // pose of the factory), so every rank gives the same number for a leaf, with or without the wall built.
+    int partition_weight(const CellMesh& mesh, int level, int i, int j, int k);
     bool cut_ready() const { return cut_ready_; }
     // The cut cells as cells of the finest level (j NX + i): the body band of the remesh starts from them and the solid leaves.
     std::vector<int> cut_fine_cells(const CellMesh& mesh);

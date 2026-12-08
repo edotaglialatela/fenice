@@ -11,9 +11,34 @@
 #include "fv/CellFlux.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace fv {
+
+int CellFluxEngine::partition_weight(const CellMesh& m, int level, int i, int j, int k) {
+    if (!has_body() || level != m.max_level) return 1;
+    const ImmersedBoundary& b = cut_body_ ? *cut_body_ : moving_geometry(m);
+    const double dx = m.dx(level), dy = m.dy(level), dz = m.dz(level);
+    const double h = m.dim == 3 ? std::max({dx, dy, dz}) : std::max(dx, dy);
+    const double reach = 2.0 * h, cut = 0.5 * (m.dim == 3 ? std::sqrt(dx * dx + dy * dy + dz * dz) : std::sqrt(dx * dx + dy * dy));
+    const double x = (i + 0.5) * dx + m.x0, y = (j + 0.5) * dy + m.y0;
+    double wx, wy, wz = 0.0, nx, ny, nz = 0.0, d, out;
+    if (m.dim == 3) {
+        const double z = (k + 0.5) * dz + m.z0;
+        b.closest_wall_point3(x, y, z, wx, wy, wz, nx, ny, nz);
+        d = std::sqrt((x - wx) * (x - wx) + (y - wy) * (y - wy) + (z - wz) * (z - wz));
+        out = (x - wx) * nx + (y - wy) * ny + (z - wz) * nz;
+    } else {
+        double x0, x1, y0, y1;   // (far from the bounding box: an ordinary leaf, without the closest point of a polygon)
+        if (b.bounds(x0, x1, y0, y1) && (x < x0 - reach || x > x1 + reach || y < y0 - reach || y > y1 + reach)) return 1;
+        b.closest_wall_point(x, y, wx, wy, nx, ny);
+        d = std::sqrt((x - wx) * (x - wx) + (y - wy) * (y - wy));
+        out = (x - wx) * nx + (y - wy) * ny;
+    }
+    const bool band = d <= cut || (out > 0.0 && d <= reach);
+    return band ? (m.dim == 3 ? kCutBandWeight3 : kCutBandWeight2) : 1;
+}
 
 void CellFluxEngine::cut_setup(const CellMesh& m) {
     if (cut_wall_ || cut_wall3_ || !cut_wall()) return;
