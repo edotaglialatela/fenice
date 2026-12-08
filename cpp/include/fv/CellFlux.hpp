@@ -268,6 +268,9 @@ public:
     std::function<void(const std::vector<double>& mine, std::vector<double>& all)> cut_allgather;
     // this rank and the rank count of cut_allgather (a moving wall's ranks share the swept apertures of a move)
     int cut_rank = 0, cut_ranks = 1;
+    // Several ranks: the sparse exchange of CellComm (send[r] to rank r, recv[r] pre-sized). With it the octree wall's zone states come
+    // only from the ranks that hold what this rank's share reads (CutWall3::needed_slots), not from every rank.
+    std::function<void(const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv)> cut_exchange;
 
     // --- distributed runs (see CellParallel) ---
     // What this rank does: without a partition the engine computes every face and advances every leaf.
@@ -513,6 +516,15 @@ private:
     // so that a rank's leaf fluxes and its share of the wall are one piece of work between the collectives; cut_pass then takes them.
     void cut_gather_inputs(double half_dt);
     bool cut_inputs_ = false;   // cut_gather_inputs ran for the coming cut_pass
+    // the octree wall's zone exchange (cut3_zone_plan): the wall and share it was made for, the slots this rank reads, the slots it
+    // sends to each rank and the count it receives from each
+    const void* zplan_wall_ = nullptr;
+    long long zplan_epoch_ = -1;
+    std::vector<char> zplan_need_;
+    std::vector<std::vector<int>> zplan_send_;
+    std::vector<size_t> zplan_recv_;
+    bool zplan_poison_ = false;
+    bool cut3_zone_plan();
     Field cut_srcz_;            // its sources of the zone (MUSCL-Hancock with sources), by zone cell (2-D) or slot (3-D)
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
     // after the finest level's fluxes; half_dt > 0 (MUSCL-Hancock, the finest level predicted): the band's sides predicted by the wall, the

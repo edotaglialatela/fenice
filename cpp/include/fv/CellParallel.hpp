@@ -74,6 +74,7 @@ public:
             engine_.cut_allgather = [this](const std::vector<double>& mine, std::vector<double>& all) { allgather_records(mine, all); };
             engine_.cut_rank = comm_.rank;
             engine_.cut_ranks = comm_.size;
+            if (comm_.exchange) engine_.cut_exchange = comm_.exchange;
         }
     }
     // Every rank's doubles gathered on every rank, in rank order (collective).

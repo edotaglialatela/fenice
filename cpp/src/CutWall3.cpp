@@ -1289,14 +1289,15 @@ void CutWall3::link_states() {
     }
 }
 
-void CutWall3::post_stage(const Held& keep) {
-    Cut3& C = *c_;
-    const double V = m_.cell_volume();
+void CutWall3::srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    const Cut3& C = *c_;
     const int ns = static_cast<int>(C.srd.size());
     const size_t nt = C.touched.size();
-    // what is computed: every touched cell and neighbourhood, or with `keep` the touched cells kept (and the masters of kept slivers), the
-    // neighbourhoods they take a share of (`grad_on`), and those whose averages these neighbourhoods' gradients read (`avg_on`)
-    std::vector<char> cell_on(nt, keep ? 0 : 1), grad_on(static_cast<size_t>(ns), keep ? 0 : 1), avg_on(static_cast<size_t>(ns), keep ? 0 : 1);
+    // every touched cell and neighbourhood, or with `keep` the touched cells kept (and the masters of kept slivers), the neighbourhoods
+    // they take a share of (`grad_on`), and those whose averages these neighbourhoods' gradients read (`avg_on`)
+    cell_on.assign(nt, keep ? 0 : 1);
+    grad_on.assign(static_cast<size_t>(ns), keep ? 0 : 1);
+    avg_on.assign(static_cast<size_t>(ns), keep ? 0 : 1);
     if (keep && ns > 0) {
         for (size_t t = 0; t < nt; ++t)
             if (keep(C.zone[static_cast<size_t>(C.touched[t])])) cell_on[t] = 1;
@@ -1329,6 +1330,58 @@ void CutWall3::post_stage(const Held& keep) {
             }
         }
     }
+}
+
+std::vector<char> CutWall3::needed_slots(const Held& held) const {
+    const Cut3& C = *c_;
+    if (active_.empty()) return {};
+    std::vector<char> need(C.zone.size(), 0);
+    const auto mark = [&](int sn) {
+        if (sn >= 0) need[static_cast<size_t>(sn)] = 1;
+    };
+    // the fits of the active band cells (the cell, its fit's neighbours, the cells across its wetted faces: the first-order fallback and
+    // the shock sensor, and a sliver's master: the Hancock source)
+    for (size_t kb = 0; kb < C.band.size(); ++kb) {
+        const Band3& b = C.band[kb];
+        if (!active_[kb] && !held(b.cell)) continue;
+        mark(b.slot);
+        for (int e = 0; e < b.n; ++e) mark(b.nb[e]);
+        for (int sd = 0; sd < 6; ++sd)
+            if (b.fn[sd] >= 0) mark(C.s(b.fn[sd]));
+        mark(C.link[static_cast<size_t>(b.slot)]);
+    }
+    // the redistribution of the held cells (post_stage(held)): the averages it takes and the touched cells it writes
+    std::vector<char> cell_on, grad_on, avg_on;
+    srd_closure(held, cell_on, grad_on, avg_on);
+    for (size_t t = 0; t < C.touched.size(); ++t)
+        if (cell_on[t]) mark(C.touched[t]);
+    for (size_t si = 0; si < C.srd.size(); ++si) {
+        const Srd3& e = C.srd[si];
+        if (avg_on[si]) {
+            mark(e.slot);
+            for (int t = 0; t < e.nm; ++t) mark(e.mem[t]);
+        }
+        if (grad_on[si] && e.grad)
+            for (int t = 0; t < e.nk; ++t) mark(e.k[t]);
+    }
+    // the link groups with a held cell (link_states, and a held sliver's master after the redistribution)
+    for (const std::vector<int>& grp : C.groups) {
+        bool any = false;
+        for (const int c : grp) any = any || held(c);
+        if (any)
+            for (const int c : grp) mark(C.s(c));
+    }
+    for (size_t t = 0; t < C.zone.size(); ++t)
+        if (held(C.zone[t])) need[t] = 1;
+    return need;
+}
+
+void CutWall3::post_stage(const Held& keep) {
+    Cut3& C = *c_;
+    const double V = m_.cell_volume();
+    const int ns = static_cast<int>(C.srd.size());
+    std::vector<char> cell_on, grad_on, avg_on;
+    srd_closure(keep, cell_on, grad_on, avg_on);
     if (ns > 0) {
         // the neighbourhood averages, from the states before the redistribution
         C.Q.resize(C.srd.size());
@@ -1760,6 +1813,7 @@ void CutWall3::set_share(std::vector<char> active, CutGather gather) {
     active_ = std::move(active);
     gather_ = active_.empty() ? CutGather() : std::move(gather);
     poison_ = !active_.empty() && switch_on("FENICE_CHECK_HALO");
+    ++share_epoch_;
 }
 
 CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& a, const CutGeometry3& b, Field& U, const std::vector<std::pair<int, State>>* extra) {

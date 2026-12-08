@@ -7,9 +7,11 @@
 // loads and the wave speed are still the serial ones on every rank. The redistribution and the move run on the whole zone on every rank.
 #include "fv/CellFlux.hpp"
 #include "fv/Profile.hpp"
+#include "fv/Switches.hpp"
 
 #include <algorithm>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 
 namespace fv {
@@ -493,12 +495,91 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
     cut_filter_faces(m);
 }
 
+bool CellFluxEngine::cut3_zone_plan() {
+    CutWall3& wl = *cut_wall3_;
+    if (!cut_allgather || !cut_exchange || cut_ranks < 2) return false;
+    if (zplan_wall_ == cut_wall3_.get() && zplan_epoch_ == wl.share_epoch()) return !zplan_need_.empty();
+    // (collective: every rank's wall and share change at the same points)
+    zplan_wall_ = cut_wall3_.get();
+    zplan_epoch_ = wl.share_epoch();
+    zplan_need_ = wl.needed_slots([&](int c) { return cut_owns(c); });
+    zplan_send_.assign(static_cast<size_t>(cut_ranks), {});
+    zplan_recv_.assign(static_cast<size_t>(cut_ranks), 0);
+    zplan_poison_ = switch_on("FENICE_CHECK_HALO");
+    const std::vector<int>& zone = wl.zone();
+    // the requests: (rank, count, slots) of every rank; a rank sends the requested slots it holds
+    std::vector<double> mine{static_cast<double>(cut_rank), 0.0}, all;
+    for (size_t t = 0; t < zplan_need_.size(); ++t)
+        if (zplan_need_[t] && !cut_owns(zone[t])) mine.push_back(static_cast<double>(t));
+    mine[1] = static_cast<double>(mine.size() - 2);
+    cut_allgather(mine, all);
+    std::vector<double> counts;
+    for (size_t k = 0; k + 2 <= all.size();) {
+        const int r = static_cast<int>(all[k]);
+        const size_t n = static_cast<size_t>(all[k + 1]);
+        if (r != cut_rank)
+            for (size_t q = 0; q < n; ++q) {
+                const int t = static_cast<int>(all[k + 2 + q]);
+                if (cut_owns(zone[static_cast<size_t>(t)])) zplan_send_[static_cast<size_t>(r)].push_back(t);
+            }
+        k += 2 + n;
+    }
+    for (int r = 0; r < cut_ranks; ++r)
+        if (!zplan_send_[static_cast<size_t>(r)].empty())
+            counts.insert(counts.end(), {static_cast<double>(cut_rank), static_cast<double>(r), static_cast<double>(zplan_send_[static_cast<size_t>(r)].size())});
+    all.clear();
+    cut_allgather(counts, all);
+    size_t got = 0;
+    for (size_t k = 0; k + 3 <= all.size(); k += 3)
+        if (static_cast<int>(all[k + 1]) == cut_rank) {
+            zplan_recv_[static_cast<size_t>(all[k])] = static_cast<size_t>(all[k + 2]);
+            got += static_cast<size_t>(all[k + 2]);
+        }
+    if (got != mine.size() - 2) throw std::logic_error("cut-cell wall: a zone state this rank reads has no owner");
+    return !zplan_need_.empty();
+}
+
 void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e, Field* into) {
     ProfileScope profile(Section::CutGather);
     CutWall3& wl = *cut_wall3_;
     const std::vector<int>& zone = wl.zone();
     if (into && into->size() != zone.size()) into->assign(zone.size(), State{});
     Field& Uz = into ? *into : wl.states();
+    if (cut3_zone_plan()) {   // a rank's share: the states it reads, from their owners
+        std::vector<std::vector<double>> send(static_cast<size_t>(cut_ranks)), recv(static_cast<size_t>(cut_ranks));
+        const auto state_of = [&](int t) -> const State& {
+            const int l = cut_leaf_[static_cast<size_t>(zone[static_cast<size_t>(t)])];
+            if (l < b || l >= e) throw std::logic_error("cut-cell wall: a zone cell this rank holds is outside the gathered range");
+            return src[static_cast<size_t>(l - b)];
+        };
+        for (int r = 0; r < cut_ranks; ++r) {
+            for (const int t : zplan_send_[static_cast<size_t>(r)]) {
+                const State& u = state_of(t);
+                send[static_cast<size_t>(r)].push_back(static_cast<double>(t));
+                send[static_cast<size_t>(r)].insert(send[static_cast<size_t>(r)].end(), u.begin(), u.end());
+            }
+            recv[static_cast<size_t>(r)].resize(zplan_recv_[static_cast<size_t>(r)] * 6);
+        }
+        cut_exchange(send, recv);
+        std::vector<char> filled(zone.size(), 0);
+        for (size_t t = 0; t < zone.size(); ++t)
+            if (cut_owns(zone[t])) {
+                Uz[t] = state_of(static_cast<int>(t));
+                filled[t] = 1;
+            }
+        for (const std::vector<double>& in : recv)
+            for (size_t k = 0; k + 6 <= in.size(); k += 6) {
+                const size_t t = static_cast<size_t>(in[k]);
+                for (int q = 0; q < kNVar; ++q) Uz[t][static_cast<size_t>(q)] = in[k + 1 + static_cast<size_t>(q)];
+                filled[t] = 1;
+            }
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        for (size_t t = 0; t < zone.size(); ++t) {
+            if (zplan_need_[t] && !filled[t]) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
+            if (!zplan_need_[t] && !filled[t] && zplan_poison_) Uz[t].fill(nan);   // FENICE_CHECK_HALO: a read of a state not fetched shows
+        }
+        return;
+    }
     std::vector<double> mine;
     std::vector<char> filled(zone.size(), 0);
     for (size_t t = 0; t < zone.size(); ++t) {

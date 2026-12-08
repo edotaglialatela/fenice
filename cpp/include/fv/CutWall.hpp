@@ -345,6 +345,12 @@ public:
     // `keep` (a rank's share): only the cells it holds (window cells) are wanted; then only the neighbourhoods they need are computed (theirs,
     // and those whose averages their gradients read), each as without `keep`: the same bits for the kept cells, the others left as they were.
     void post_stage(const Held& keep = nullptr);
+    // A rank's share (set_share): per zone slot, whether its state is read by what this rank computes with the share: the fits of the
+    // active band cells and their wetted faces, the cut cells `held` holds, post_stage(`held`), and link_states() of the link groups
+    // with a held cell. Every other slot's state may be anything (a rank fetches only these). Empty without a share.
+    std::vector<char> needed_slots(const Held& held) const;
+    // Counts set_share() calls: a plan made from needed_slots holds while it is unchanged.
+    long long share_epoch() const { return share_epoch_; }
     void link_states();
 
     const std::array<double, 3>& loads() const { return loads_; }
@@ -383,6 +389,10 @@ private:
     CutGather gather_;
     bool poison_ = false;        // FENICE_CHECK_HALO: the inactive band cells' fits NaN
     bool on(int kb) const { return active_.empty() || active_[static_cast<size_t>(kb)]; }
+    long long share_epoch_ = 0;
+    // post_stage's work for `keep` (null: all): the touched cells (index in touched), the neighbourhoods whose gradients it takes and
+    // those whose averages it takes
+    void srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
     State point_state(int kb, const State& W);
     State point_state(int kb, const State& W, long long& reverted) const;   // (the count of reverts into `reverted`)
     void setup();

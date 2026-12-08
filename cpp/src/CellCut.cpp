@@ -6,7 +6,8 @@
 // their owners (each rank sends those of the zone leaves it owns), and writes only what it owns: the residuals of its band leaves, and the
 // faces of the band it computes (a face shared by two ranks is computed by both, from the same fits). The sliver links gather the group
 // members' residuals, the redistribution the zone's stage states. So the wall's operations, its loads and its wave speed are the serial
-// ones on every rank, for any number of ranks. (The octree's wall shares the band out among the ranks: CellCut3.cpp.)
+// ones on every rank, for any number of ranks. (The octree's wall shares the band out among the ranks, redistributes only what a
+// rank's cells need and fetches only the zone states its share reads: CellCut3.cpp.)
 #include "fv/Profile.hpp"
 #include "fv/CellFlux.hpp"
 
