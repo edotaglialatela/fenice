@@ -2,19 +2,22 @@
 // keeps every cell the wall reads at the finest level, so the wall's cells are leaves of one size, its faces are faces between two of them,
 // and the subcycling never meets it (no coarse-fine face in the band).
 //
-// Several ranks (cut_allgather set): every rank holds the states of the whole zone, gathered from their owners (each rank sends those of
-// the zone leaves it owns), and the wall's share of the rank (CutWall2::share_of): it fits the band cells its leaves and faces read,
-// balances its own cut cells, and writes only what it owns: the residuals of its band leaves and the faces of the band it computes (a face
-// shared by two ranks is computed by both, from the same fits). The per-cut-cell wall pressures and tractions are gathered and summed in
-// the serial order, the sliver links gather the group members' residuals, the redistribution runs on the zone's stage states. So the
-// wall's operations, its loads and its wave speed are the serial ones on every rank, for any number of ranks. (The octree's wall also
-// redistributes only what a rank's cells need and fetches only the zone states its share reads: CellCut3.cpp.)
+// Several ranks (cut_allgather set): the wall's share of the rank (CutWall2::share_of): it fits the band cells its leaves and faces read,
+// balances its own cut cells, redistributes the small cells its own cells need (post_stage with `keep`), and writes only what it owns:
+// the residuals of its band leaves and the faces of the band it computes (a face shared by two ranks is computed by both, from the same
+// fits). Its zone states come from their owners: only those its share reads (CutWall2::needed_slots, the zone plan cut_zone_plan, shared
+// with the octree's wall), or before a partition the whole zone from every rank. The per-cut-cell wall pressures and tractions are
+// gathered and summed in the serial order, the sliver links gather the group members' residuals. So the wall's operations, its loads and
+// its wave speed are the serial ones on every rank, for any number of ranks.
 #include "fv/Profile.hpp"
 #include "fv/CellFlux.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+
+#include "fv/Switches.hpp"
 
 namespace fv {
 
@@ -545,11 +548,116 @@ void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
     }
 }
 
+bool CellFluxEngine::cut_zone_plan() {
+    if (!cut_allgather || !cut_exchange || cut_ranks < 2 || (!cut_wall_ && !cut_wall3_)) return false;
+    const long long epoch = cut_wall3_ ? cut_wall3_->share_epoch() : cut_wall_->share_epoch();
+    if (zplan_epoch_ == epoch) return !zplan_need_.empty();
+    // (collective: every rank's wall and share change at the same points)
+    zplan_epoch_ = epoch;
+    const auto held = [&](int c) { return cut_owns(c); };
+    zplan_need_ = cut_wall3_ ? cut_wall3_->needed_slots(held) : cut_wall_->needed_slots(held);
+    zplan_send_.assign(static_cast<size_t>(cut_ranks), {});
+    zplan_recv_.assign(static_cast<size_t>(cut_ranks), 0);
+    zplan_poison_ = switch_on("FENICE_CHECK_HALO");
+    if (zplan_need_.empty()) return false;   // (no share: the same on every rank)
+    const std::vector<int>& zone = cut_wall3_ ? cut_wall3_->zone() : cut_wall_->zone();
+    // the link groups with a member this rank holds a leaf of (owned or halo): the fallback flags flag such a group as a whole on every
+    // rank that holds one of its leaves
+    {
+        std::vector<int> pos;   // 2-D: window cell -> zone position
+        if (!cut_wall3_) {
+            pos.assign(static_cast<size_t>(cut_wall_->mesh().num_cells()), -1);
+            for (size_t t = 0; t < zone.size(); ++t) pos[static_cast<size_t>(zone[t])] = static_cast<int>(t);
+        }
+        const auto at = [&](int c) { return static_cast<size_t>(cut_wall3_ ? cut_wall3_->slot(c) : pos[static_cast<size_t>(c)]); };
+        for (const std::vector<int>& grp : cut_wall3_ ? cut_wall3_->link_groups() : cut_wall_->link_groups()) {
+            bool here = false;
+            for (const int c : grp) {
+                const int l = cut_leaf_[static_cast<size_t>(c)];
+                here = here || (l >= 0 && l < nleaf_);
+            }
+            if (here)
+                for (const int c : grp) zplan_need_[at(c)] = 1;
+        }
+    }
+    // the requests: (rank, count, positions) of every rank; a rank sends the requested positions it holds
+    std::vector<double> mine{static_cast<double>(cut_rank), 0.0}, all;
+    for (size_t t = 0; t < zplan_need_.size(); ++t)
+        if (zplan_need_[t] && !cut_owns(zone[t])) mine.push_back(static_cast<double>(t));
+    mine[1] = static_cast<double>(mine.size() - 2);
+    cut_allgather(mine, all);
+    std::vector<double> counts;
+    for (size_t k = 0; k + 2 <= all.size();) {
+        const int r = static_cast<int>(all[k]);
+        const size_t n = static_cast<size_t>(all[k + 1]);
+        if (r != cut_rank)
+            for (size_t q = 0; q < n; ++q) {
+                const int t = static_cast<int>(all[k + 2 + q]);
+                if (cut_owns(zone[static_cast<size_t>(t)])) zplan_send_[static_cast<size_t>(r)].push_back(t);
+            }
+        k += 2 + n;
+    }
+    for (int r = 0; r < cut_ranks; ++r)
+        if (!zplan_send_[static_cast<size_t>(r)].empty())
+            counts.insert(counts.end(), {static_cast<double>(cut_rank), static_cast<double>(r), static_cast<double>(zplan_send_[static_cast<size_t>(r)].size())});
+    all.clear();
+    cut_allgather(counts, all);
+    size_t got = 0;
+    for (size_t k = 0; k + 3 <= all.size(); k += 3)
+        if (static_cast<int>(all[k + 1]) == cut_rank) {
+            zplan_recv_[static_cast<size_t>(all[k])] = static_cast<size_t>(all[k + 2]);
+            got += static_cast<size_t>(all[k + 2]);
+        }
+    if (got != mine.size() - 2) throw std::logic_error("cut-cell wall: a zone state this rank reads has no owner");
+    return true;
+}
+
+void CellFluxEngine::cut_zone_exchange(const Field& src, int b, int e, Field& dst, bool by_cell) {
+    const std::vector<int>& zone = cut_wall3_ ? cut_wall3_->zone() : cut_wall_->zone();
+    const auto idx = [&](size_t t) { return by_cell ? static_cast<size_t>(zone[t]) : t; };
+    std::vector<std::vector<double>> send(static_cast<size_t>(cut_ranks)), recv(static_cast<size_t>(cut_ranks));
+    const auto state_of = [&](size_t t) -> const State& {
+        const int l = cut_leaf_[static_cast<size_t>(zone[t])];
+        if (l < b || l >= e) throw std::logic_error("cut-cell wall: a zone cell this rank holds is outside the gathered range");
+        return src[static_cast<size_t>(l - b)];
+    };
+    for (int r = 0; r < cut_ranks; ++r) {
+        for (const int t : zplan_send_[static_cast<size_t>(r)]) {
+            const State& u = state_of(static_cast<size_t>(t));
+            send[static_cast<size_t>(r)].push_back(static_cast<double>(t));
+            send[static_cast<size_t>(r)].insert(send[static_cast<size_t>(r)].end(), u.begin(), u.end());
+        }
+        recv[static_cast<size_t>(r)].resize(zplan_recv_[static_cast<size_t>(r)] * 6);
+    }
+    cut_exchange(send, recv);
+    std::vector<char> filled(zone.size(), 0);
+    for (size_t t = 0; t < zone.size(); ++t)
+        if (cut_owns(zone[t])) {
+            dst[idx(t)] = state_of(t);
+            filled[t] = 1;
+        }
+    for (const std::vector<double>& in : recv)
+        for (size_t k = 0; k + 6 <= in.size(); k += 6) {
+            const size_t t = static_cast<size_t>(in[k]);
+            for (int q = 0; q < kNVar; ++q) dst[idx(t)][static_cast<size_t>(q)] = in[k + 1 + static_cast<size_t>(q)];
+            filled[t] = 1;
+        }
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (size_t t = 0; t < zone.size(); ++t) {
+        if (zplan_need_[t] && !filled[t]) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
+        if (!zplan_need_[t] && !filled[t] && zplan_poison_) dst[idx(t)].fill(nan);   // FENICE_CHECK_HALO: a read of a state not fetched shows
+    }
+}
+
 void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into) {
     ProfileScope profile(Section::CutGather);
     CutWall2& w = *cut_wall_;
     if (into && into->size() != w.states().size()) into->assign(w.states().size(), State{});
     Field& Ug = into ? *into : w.states();
+    if (cut_zone_plan()) {   // a rank's share: the states it reads, from their owners
+        cut_zone_exchange(src, b, e, Ug, true);
+        return;
+    }
     std::vector<double> mine;
     std::vector<char> filled(Ug.size(), 0);   // (before a partition every rank sends the whole zone: the same states several times)
     for (const int c : w.zone()) {
@@ -693,6 +801,11 @@ void CellFluxEngine::cut_fallback_flags() {
     else cut_gather_zone(cut_fo_leaf_, 0, nleaf_, &cut_fo_zone_);
     cut_fo_.assign(cut_fo_zone_.size(), 0);
     for (size_t t = 0; t < cut_fo_zone_.size(); ++t) cut_fo_[t] = cut_fo_zone_[t][0] != 0.0 ? 1 : 0;
+    if (cut_zone_plan()) {   // a rank's share: a flag it did not fetch (stale, or NaN with FENICE_CHECK_HALO) is no flag
+        const std::vector<int>& zone = cut_wall3_ ? cut_wall3_->zone() : cut_wall_->zone();
+        for (size_t t = 0; t < zone.size(); ++t)
+            if (!zplan_need_[t]) cut_fo_[cut_wall3_ ? t : static_cast<size_t>(zone[t])] = 0;
+    }
     const auto at = [this](int c) -> char& { return cut_fo_[static_cast<size_t>(cut_wall3_ ? cut_wall3_->slot(c) : c)]; };
     for (const std::vector<int>& grp : cut_wall3_ ? cut_wall3_->link_groups() : cut_wall_->link_groups()) {
         if (std::none_of(grp.begin(), grp.end(), [&](int c) { return at(c) != 0; })) continue;
@@ -749,7 +862,11 @@ void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {
     CutWall2& w = *cut_wall_;
     const int e = b + static_cast<int>(Ul.size());
     cut_gather_zone(Ul, b, e);
-    w.post_stage();
+    // (a rank's share: only the redistribution of the cells it writes back)
+    w.post_stage(cut_allgather ? CutWall2::Held([&](int c) {
+        const int l = cut_leaf_[static_cast<size_t>(c)];
+        return cut_owns(c) && l >= b && l < e;
+    }) : CutWall2::Held());
     const Field& Ug = w.states();
     const auto put = [&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];

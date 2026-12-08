@@ -1813,7 +1813,7 @@ void CutWall3::set_share(std::vector<char> active, CutGather gather) {
     active_ = std::move(active);
     gather_ = active_.empty() ? CutGather() : std::move(gather);
     poison_ = !active_.empty() && switch_on("FENICE_CHECK_HALO");
-    ++share_epoch_;
+    share_epoch_ = cut_next_share_epoch();
 }
 
 CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& a, const CutGeometry3& b, Field& U, const std::vector<std::pair<int, State>>* extra) {

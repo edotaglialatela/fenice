@@ -2,6 +2,7 @@
 #include "fv/CutWall.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -790,7 +791,7 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pre
     if (first_order) {
         fo_.resize(band_.size());
         for (int k = 0; k < nb; ++k) fo_[static_cast<size_t>(k)] = (*first_order)[static_cast<size_t>(band_[k].cell)];
-        for (const char f : fo_) first_order_ += f ? 1 : 0;
+        for (int k = 0; k < nb; ++k) first_order_ += fo_[static_cast<size_t>(k)] && on(k) ? 1 : 0;   // (a rank's share: its active cells)
     }
     for (int k = 0; k < nb; ++k) {
         if (!on(k)) continue;
@@ -892,9 +893,103 @@ void CutWall2::zone_setup() {
     Ug_.assign(static_cast<size_t>(n), State{nan, nan, nan, nan, nan});
 }
 
-void CutWall2::post_stage() {
-    redistribute(Ug_);
+void CutWall2::post_stage(const Held& keep) {
+    redistribute(Ug_, keep);
     link_states(Ug_, true);
+}
+
+void CutWall2::srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    const int ns = static_cast<int>(srd_.size());
+    const size_t nt = srd_touched_.size();
+    // every touched cell and neighbourhood, or with `keep` the touched cells kept (and the masters of kept slivers), the neighbourhoods
+    // they take a share of (`grad_on`), and those whose averages these neighbourhoods' gradients read (`avg_on`)
+    cell_on.assign(nt, keep ? 0 : 1);
+    grad_on.assign(static_cast<size_t>(ns), keep ? 0 : 1);
+    avg_on.assign(static_cast<size_t>(ns), keep ? 0 : 1);
+    if (!keep || ns == 0) return;
+    for (size_t t = 0; t < nt; ++t)
+        if (keep(srd_touched_[t])) cell_on[t] = 1;
+    for (const std::vector<int>& grp : link_groups_) {
+        bool kept = false;
+        for (size_t t = 1; t < grp.size(); ++t) kept = kept || keep(grp[t]);
+        const int tm = srd_slot_[static_cast<size_t>(grp[0])];
+        if (kept && tm >= 0) cell_on[static_cast<size_t>(tm)] = 1;
+    }
+    for (size_t t = 0; t < nt; ++t) {
+        if (!cell_on[t]) continue;
+        const int sc = srd_of_[static_cast<size_t>(srd_touched_[t])];
+        if (sc >= 0) grad_on[static_cast<size_t>(sc)] = 1;
+    }
+    for (int s = 0; s < ns; ++s) {
+        const Srd& e = srd_[static_cast<size_t>(s)];
+        for (int t = 0; t < e.nm && !grad_on[static_cast<size_t>(s)]; ++t) {
+            const int tm = srd_slot_[static_cast<size_t>(e.mem[t])];
+            if (tm >= 0 && cell_on[static_cast<size_t>(tm)]) grad_on[static_cast<size_t>(s)] = 1;
+        }
+    }
+    for (int s = 0; s < ns; ++s) {
+        if (!grad_on[static_cast<size_t>(s)]) continue;
+        avg_on[static_cast<size_t>(s)] = 1;
+        const Srd& e = srd_[static_cast<size_t>(s)];
+        if (!e.grad) continue;
+        for (int t = 0; t < e.nk; ++t) {
+            const int sk = srd_of_[static_cast<size_t>(e.k[t])];
+            if (sk >= 0) avg_on[static_cast<size_t>(sk)] = 1;
+        }
+    }
+}
+
+std::vector<char> CutWall2::needed_slots(const Held& held) const {
+    if (active_.empty()) return {};
+    const Mesh& m = m_;
+    const int nx = m.nx, ny = m.ny;
+    std::vector<int> pos(static_cast<size_t>(m.num_cells()), -1);   // window cell -> zone position
+    for (size_t t = 0; t < zone_.size(); ++t) pos[static_cast<size_t>(zone_[t])] = static_cast<int>(t);
+    std::vector<char> need(zone_.size(), 0);
+    const auto mark = [&](int c) {
+        if (c < 0) return;
+        const int t = pos[static_cast<size_t>(c)];
+        if (t < 0) throw std::logic_error("cut-cell wall: a cell its share reads lies outside its zone");
+        need[static_cast<size_t>(t)] = 1;
+    };
+    // the fits of the active band cells and the cut cells held here (the cell, its fit's neighbours, the cells across its wetted faces: the
+    // first-order fallback and the shock sensor, and a sliver's master: the Hancock source)
+    for (size_t k = 0; k < band_.size(); ++k) {
+        const BandCell& b = band_[k];
+        if (!active_[k] && !held(b.cell)) continue;
+        mark(b.cell);
+        for (int e = 0; e < b.n; ++e) mark(b.nb[e]);
+        const int c = b.cell, i = c % nx, j = c / nx;
+        const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
+        const int nbs[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
+        for (int s = 0; s < 4; ++s)
+            if (nbs[s] >= 0 && g_->beta[static_cast<size_t>(fs[s])] > 0.0) mark(nbs[s]);
+        mark(link_[static_cast<size_t>(c)]);
+    }
+    // the redistribution of the held cells (post_stage(held)): the averages it takes and the touched cells it writes
+    std::vector<char> cell_on, grad_on, avg_on;
+    srd_closure(held, cell_on, grad_on, avg_on);
+    for (size_t t = 0; t < srd_touched_.size(); ++t)
+        if (cell_on[t]) mark(srd_touched_[t]);
+    for (size_t s = 0; s < srd_.size(); ++s) {
+        const Srd& e = srd_[s];
+        if (avg_on[s]) {
+            mark(e.cell);
+            for (int t = 0; t < e.nm; ++t) mark(e.mem[t]);
+        }
+        if (grad_on[s] && e.grad)
+            for (int t = 0; t < e.nk; ++t) mark(e.k[t]);
+    }
+    // the link groups with a held cell (link_states, and a held sliver's master after the redistribution)
+    for (const std::vector<int>& grp : link_groups_) {
+        bool any = false;
+        for (const int c : grp) any = any || held(c);
+        if (any)
+            for (const int c : grp) mark(c);
+    }
+    for (size_t t = 0; t < zone_.size(); ++t)
+        if (held(zone_[t])) need[t] = 1;
+    return need;
 }
 
 void CutWall2::link_states(Field& U, bool from_master) const {
@@ -1055,7 +1150,7 @@ void CutWall2::srd_setup() {
     }
 }
 
-void CutWall2::redistribute(Field& U) {
+void CutWall2::redistribute(Field& U, const Held& keep) {
     if (srd_.empty()) return;
     const CutGeometry& g = *g_;
     const Mesh& m = m_;
@@ -1066,11 +1161,14 @@ void CutWall2::redistribute(Field& U) {
         x = k >= 0 ? g.centroid[k][0] : m.xc(c % nx + g.i0);
         y = k >= 0 ? g.centroid[k][1] : m.yc(c / nx + g.j0);
     };
+    std::vector<char> cell_on, grad_on, avg_on;
+    srd_closure(keep, cell_on, grad_on, avg_on);
     // the neighbourhood averages, from the states before the redistribution
     srd_Q_.resize(srd_.size());
     srd_gx_.resize(srd_.size());
     srd_gy_.resize(srd_.size());
     for (int s = 0; s < ns; ++s) {
+        if (!avg_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
         const double vc = srd_alpha_[e.cell] * link_alpha_[e.cell] * area;
         State sum;
@@ -1087,6 +1185,7 @@ void CutWall2::redistribute(Field& U) {
     };
     // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
     for (int s = 0; s < ns; ++s) {
+        if (!grad_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
         const State& Q = srd_Q_[s];
         State gx{}, gy{}, lo = Q, hi = Q;
@@ -1124,6 +1223,7 @@ void CutWall2::redistribute(Field& U) {
     // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
     srd_acc_.resize(srd_touched_.size());
     for (size_t t = 0; t < srd_touched_.size(); ++t) {
+        if (!cell_on[t]) continue;
         const int c = srd_touched_[t];
         const int sc = srd_of_[c];
         State own = U[c];
@@ -1136,9 +1236,11 @@ void CutWall2::redistribute(Field& U) {
         for (int q = 0; q < kNVar; ++q) srd_acc_[t][q] = srd_alpha_[c] * own[q];
     }
     for (int s = 0; s < ns; ++s) {
+        if (!grad_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
         for (int t = 0; t < e.nm; ++t) {
             const int c = e.mem[t];
+            if (!cell_on[static_cast<size_t>(srd_slot_[c])]) continue;
             double x, y;
             pos(c, x, y);
             const double wgt = e.beta / srd_count_[c];
@@ -1146,7 +1248,8 @@ void CutWall2::redistribute(Field& U) {
             for (int q = 0; q < kNVar; ++q) acc[q] += wgt * (srd_Q_[s][q] + srd_gx_[s][q] * (x - e.x) + srd_gy_[s][q] * (y - e.y));
         }
     }
-    for (size_t t = 0; t < srd_touched_.size(); ++t) U[srd_touched_[t]] = srd_acc_[t];
+    for (size_t t = 0; t < srd_touched_.size(); ++t)
+        if (cell_on[t]) U[srd_touched_[t]] = srd_acc_[t];
 }
 
 void CutWall2::keep_residuals(const Held& held, const CellRead& R_of) {
@@ -1534,6 +1637,12 @@ void CutWall2::set_share(std::vector<char> active, CutGather gather) {
     active_ = std::move(active);
     gather_ = active_.empty() ? CutGather() : std::move(gather);
     poison_ = !active_.empty() && switch_on("FENICE_CHECK_HALO");
+    share_epoch_ = cut_next_share_epoch();
+}
+
+long long cut_next_share_epoch() {
+    static std::atomic<long long> next{0};
+    return ++next;
 }
 
 std::vector<int> CutWall2::band_cells() const {

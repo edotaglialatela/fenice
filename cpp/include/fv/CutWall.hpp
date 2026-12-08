@@ -47,6 +47,9 @@ State cut_primitive_rate(const EOS& eos, const State& W, const State& gx, const 
 // or pressure + p_inf not positive), prim_to_cons(W) and `reverted` counts it.
 State cut_predicted_state(const EOS& eos, const State& W, const State& Wt, const State* src, double half_dt, long long& reverted);
 
+// A new number at every call (in the whole process): the walls' share epochs, so that no two shares of any walls have the same one.
+long long cut_next_share_epoch();
+
 class CutWall2 {
 public:
     struct Options {
@@ -121,12 +124,14 @@ public:
     void link_residuals(const Held& held, const CellRead& residual_of, const CellWrite& set_R) const;
     // After every stage, on states(): the small cells' states redistributed, a sliver's state its master's; the host writes back touched()
     // and every sliver (the link groups' members after the first).
-    void post_stage();
+    // `keep` (a rank's share): only the cells it holds (window cells) are wanted; then only the neighbourhoods they need are computed (theirs,
+    // and those whose averages their gradients read), each as without `keep`: the same bits for the kept cells, the others left as they were.
+    void post_stage(const Held& keep = nullptr);
     // U indexed by window cells (the hosts copy the window's states in and out): a linked sliver's control volume one state (the volume
     // average), or with from_master the master's state.
     void link_states(Field& U, bool from_master = false) const;
-    // The redistribution of the small cells alone, on U indexed by window cells (post_stage's first half; a test hook).
-    void redistribute(Field& U);
+    // The redistribution of the small cells alone, on U indexed by window cells (post_stage's first half; a test hook); `keep` as post_stage's.
+    void redistribute(Field& U, const Held& keep = nullptr);
     // The master a cell is linked to as a sliver, or -1.
     int link_of(int c) const { return link_[static_cast<size_t>(c)]; }
     // Several ranks: the band cells a rank needs (per band cell, band_cells() order): those `held` holds, those with a wetted face that
@@ -138,6 +143,14 @@ public:
     // rank the others' per-cut-cell results (wall pressure, transpiration, traction, speed bounds), then summed in the cut cells' order:
     // the same loads on every rank. With FENICE_CHECK_HALO the fits of the inactive band cells are NaN.
     void set_share(std::vector<char> active, CutGather gather);
+    // A rank's share (set_share): per zone position (zone() order), whether its state is read by what this rank computes with the share:
+    // the fits of the active band cells (their fit neighbours, the cells across their wetted faces, a sliver's master), the cut cells `held`
+    // holds, post_stage(`held`), and link_states() of the link groups with a held cell. Every other zone state may be anything (a rank
+    // fetches only these). The viscous pass is taken to get the faces shared with ordinary cells from the host (`ordinary` not null): its
+    // central differences are not counted. Empty without a share.
+    std::vector<char> needed_slots(const Held& held) const;
+    // Changes with every set_share() of any wall (CutWall2 or CutWall3): a plan made from needed_slots holds while it is unchanged.
+    long long share_epoch() const { return share_epoch_; }
 
     // The force (x, y) and moment of the fluid on the body from the last fluxes (+ viscous) pass.
     const std::array<double, 3>& loads() const { return loads_; }
@@ -234,6 +247,10 @@ private:
     CutGather gather_;
     bool poison_ = false;        // FENICE_CHECK_HALO: the inactive band cells' fits NaN
     bool on(int k) const { return active_.empty() || active_[static_cast<size_t>(k)]; }
+    long long share_epoch_ = cut_next_share_epoch();
+    // post_stage's work for `keep` (null: all): the touched cells (index in touched()), the neighbourhoods whose gradients it takes and
+    // those whose averages it takes
+    void srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
     long long first_order_ = 0;
     long long reverted_ = 0;
     State point_state(int k, const State& W);   // the conservative state of band cell k at a point where its primitive value is W
@@ -362,7 +379,7 @@ public:
     // active band cells and their wetted faces, the cut cells `held` holds, post_stage(`held`), and link_states() of the link groups
     // with a held cell. Every other slot's state may be anything (a rank fetches only these). Empty without a share.
     std::vector<char> needed_slots(const Held& held) const;
-    // Counts set_share() calls: a plan made from needed_slots holds while it is unchanged.
+    // Changes with every set_share() of any wall (as CutWall2::share_epoch): a plan made from needed_slots holds while it is unchanged.
     long long share_epoch() const { return share_epoch_; }
     void link_states();
 
@@ -402,7 +419,7 @@ private:
     CutGather gather_;
     bool poison_ = false;        // FENICE_CHECK_HALO: the inactive band cells' fits NaN
     bool on(int kb) const { return active_.empty() || active_[static_cast<size_t>(kb)]; }
-    long long share_epoch_ = 0;
+    long long share_epoch_ = cut_next_share_epoch();
     // post_stage's work for `keep` (null: all): the touched cells (index in touched), the neighbourhoods whose gradients it takes and
     // those whose averages it takes
     void srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;

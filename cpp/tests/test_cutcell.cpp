@@ -429,6 +429,7 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
             for (int q = 0; q < 4; ++q) U[c][q] *= jit(rng);
         }
         for (int c = 0; c < w.num_cells(); ++c) Uw[c] = U[global(c)];
+        const Field Uw0 = Uw;
         wh.redistribute(U);
         ww.redistribute(Uw);
         double worst_u = 0.0;
@@ -440,6 +441,30 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
         CHECK(same_counts);
         CHECK(worst == 0.0);
         CHECK(worst_u == 0.0);
+        // a rank's share of a stage's redistribution and links (post_stage with `keep`): the kept cells are the whole pass's, bit for bit, for
+        // a half of the window, a scatter of cells and a single cell
+        CutWall2 full(w, gw, *s.ibm, s.fluid, s.riemann, opt);
+        full.states() = Uw0;
+        full.post_stage();
+        int kept_total = 0;
+        for (int pattern = 0; pattern < 3; ++pattern) {
+            CutWall2 part(w, gw, *s.ibm, s.fluid, s.riemann, opt);
+            part.states() = Uw0;
+            const int one = full.touched().empty() ? -1 : full.touched()[full.touched().size() / 2];
+            const auto keep = [&](int c) { return pattern == 0 ? c % w.nx < w.nx / 2 : pattern == 1 ? c % 3 == 0 : c == one; };
+            part.post_stage(keep);
+            bool same_kept = true;
+            int kept = 0;
+            for (int c = 0; c < w.num_cells(); ++c) {
+                if (!keep(c)) continue;
+                ++kept;
+                same_kept = same_kept && std::memcmp(part.states()[c].data(), full.states()[c].data(), sizeof(State)) == 0;
+            }
+            CHECK(same_kept);
+            kept_total += kept;
+        }
+        CHECK(kept_total > 0);
+        CHECK(!full.touched().empty());
     }
 }
 

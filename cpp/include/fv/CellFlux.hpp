@@ -271,8 +271,8 @@ public:
     // The wall's share of this rank set again from this engine's lists (a copy of the engine shares the wall object: after a copy set
     // its own partition, the wall must take this engine's share and gather back).
     void cut_refresh_share(const CellMesh& m);
-    // Several ranks: the sparse exchange of CellComm (send[r] to rank r, recv[r] pre-sized). With it the octree wall's zone states come
-    // only from the ranks that hold what this rank's share reads (CutWall3::needed_slots), not from every rank.
+    // Several ranks: the sparse exchange of CellComm (send[r] to rank r, recv[r] pre-sized). With it the wall's zone states come only from
+    // the ranks that hold what this rank's share reads (CutWall2 / CutWall3::needed_slots), not from every rank.
     std::function<void(const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv)> cut_exchange;
 
     // --- distributed runs (see CellParallel) ---
@@ -513,21 +513,24 @@ private:
     void map_cut_cells(const CellMesh& m, const CellMesh* whole, int known);
     void cut_filter_faces(const CellMesh& m);                 // the band faces this rank computes (after every change of the lists)
     bool cut_owns(int c) const;                               // window cell c is a leaf this rank owns
-    // the zone's states into the wall from src[k] = leaf b + k (owners: gathered); `into`: into that field instead (window cells)
+    // the zone's states into the wall from src[k] = leaf b + k (owners: gathered, or with a zone plan exchanged); `into`: into that field
+    // instead (window cells)
     void cut_gather_zone(const Field& src, int b, int e, Field* into = nullptr);
     // The finest level's pass: the zone's states (and MUSCL-Hancock's sources) gathered right after prepare(), before the ordinary fluxes,
     // so that a rank's leaf fluxes and its share of the wall are one piece of work between the collectives; cut_pass then takes them.
     void cut_gather_inputs(double half_dt);
     bool cut_inputs_ = false;   // cut_gather_inputs ran for the coming cut_pass
-    // the octree wall's zone exchange (cut3_zone_plan): the wall and share it was made for, the slots this rank reads, the slots it
-    // sends to each rank and the count it receives from each
-    const void* zplan_wall_ = nullptr;
+    // the wall's zone exchange (cut_zone_plan, either wall): the share it was made for (the wall's share epoch), the zone positions this
+    // rank reads (the wall's needed_slots, and every member of a link group with a leaf here: the fallback flags), the positions it sends
+    // to each rank and the count it receives from each
     long long zplan_epoch_ = -1;
     std::vector<char> zplan_need_;
     std::vector<std::vector<int>> zplan_send_;
     std::vector<size_t> zplan_recv_;
     bool zplan_poison_ = false;
-    bool cut3_zone_plan();
+    bool cut_zone_plan();   // (collective) true: a plan is in force
+    // the plan's exchange of src (leaves b..e) into dst: by zone position (3-D), or by window cell (2-D: `by_cell`)
+    void cut_zone_exchange(const Field& src, int b, int e, Field& dst, bool by_cell);
     CutGather cut_gather_hook();   // the walls' gather: cut_allgather as it is at the call
     Field cut_srcz_;            // its sources of the zone (MUSCL-Hancock with sources), by zone cell (2-D) or slot (3-D)
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
