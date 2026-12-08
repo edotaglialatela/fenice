@@ -2,12 +2,13 @@
 // keeps every cell the wall reads at the finest level, so the wall's cells are leaves of one size, its faces are faces between two of them,
 // and the subcycling never meets it (no coarse-fine face in the band).
 //
-// Several ranks (cut_allgather set): every rank runs the whole wall in the serial order from the states of the whole zone, gathered from
-// their owners (each rank sends those of the zone leaves it owns), and writes only what it owns: the residuals of its band leaves, and the
-// faces of the band it computes (a face shared by two ranks is computed by both, from the same fits). The sliver links gather the group
-// members' residuals, the redistribution the zone's stage states. So the wall's operations, its loads and its wave speed are the serial
-// ones on every rank, for any number of ranks. (The octree's wall shares the band out among the ranks, redistributes only what a
-// rank's cells need and fetches only the zone states its share reads: CellCut3.cpp.)
+// Several ranks (cut_allgather set): every rank holds the states of the whole zone, gathered from their owners (each rank sends those of
+// the zone leaves it owns), and the wall's share of the rank (CutWall2::share_of): it fits the band cells its leaves and faces read,
+// balances its own cut cells, and writes only what it owns: the residuals of its band leaves and the faces of the band it computes (a face
+// shared by two ranks is computed by both, from the same fits). The per-cut-cell wall pressures and tractions are gathered and summed in
+// the serial order, the sliver links gather the group members' residuals, the redistribution runs on the zone's stage states. So the
+// wall's operations, its loads and its wave speed are the serial ones on every rank, for any number of ranks. (The octree's wall also
+// redistributes only what a rank's cells need and fetches only the zone states its share reads: CellCut3.cpp.)
 #include "fv/Profile.hpp"
 #include "fv/CellFlux.hpp"
 

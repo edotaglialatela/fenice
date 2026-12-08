@@ -276,8 +276,10 @@ substep's first stage.
 
 On a 2-D uniform mesh every rank holds the wall's tables and fetches the states of the cells within three cells of a cut cell (each residual and each stage) and the
 residuals of the linked slivers' partners on other strips; it then runs the band fits, wall pressures and shear, redistribution and links of the whole wall in the serial
-order and writes only its own cells and faces. On a 3-D mesh, uniform or octree, the ranks share the wall out instead: each fits only the band cells its own cells and
-faces read and balances only its own cut cells, and the wall pressure, transpiration and traction of every cut cell are gathered and summed in the serial order. A moving
+order and writes only its own cells and faces. On a 3-D uniform mesh and on the adaptive meshes (2-D and octree) the ranks share the wall out instead: each fits only
+the band cells its own cells and faces read and balances only its own cut cells, and the wall pressure, transpiration and traction of every cut cell are gathered and
+summed in the serial order. On the octree a rank also redistributes only the small-cell neighbourhoods its own cells take part in (and those their gradients read), and
+receives only the states of the wall's zone that its share reads, from the ranks that own them. A moving
 wall is moved by every rank on a view of the mesh into which the cells the move reads are fetched. The ghost values' image points are fetched from the ranks that own
 them. The states and the loads are those of the serial run bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks
 (`features/ibm_wall.py --check`).
