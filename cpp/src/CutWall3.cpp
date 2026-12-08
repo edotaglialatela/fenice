@@ -1289,15 +1289,52 @@ void CutWall3::link_states() {
     }
 }
 
-void CutWall3::post_stage() {
+void CutWall3::post_stage(const Held& keep) {
     Cut3& C = *c_;
     const double V = m_.cell_volume();
     const int ns = static_cast<int>(C.srd.size());
+    const size_t nt = C.touched.size();
+    // what is computed: every touched cell and neighbourhood, or with `keep` the touched cells kept (and the masters of kept slivers), the
+    // neighbourhoods they take a share of (`grad_on`), and those whose averages these neighbourhoods' gradients read (`avg_on`)
+    std::vector<char> cell_on(nt, keep ? 0 : 1), grad_on(static_cast<size_t>(ns), keep ? 0 : 1), avg_on(static_cast<size_t>(ns), keep ? 0 : 1);
+    if (keep && ns > 0) {
+        for (size_t t = 0; t < nt; ++t)
+            if (keep(C.zone[static_cast<size_t>(C.touched[t])])) cell_on[t] = 1;
+        for (const std::vector<int>& grp : C.groups) {
+            bool kept = false;
+            for (size_t t = 1; t < grp.size(); ++t) kept = kept || keep(grp[t]);
+            const int tm = C.touched_slot[static_cast<size_t>(C.s(grp[0]))];
+            if (kept && tm >= 0) cell_on[static_cast<size_t>(tm)] = 1;
+        }
+        for (size_t t = 0; t < nt; ++t) {
+            if (!cell_on[t]) continue;
+            const int sc = C.srd_of[static_cast<size_t>(C.touched[t])];
+            if (sc >= 0) grad_on[static_cast<size_t>(sc)] = 1;
+        }
+        for (int si = 0; si < ns; ++si) {
+            const Srd3& e = C.srd[static_cast<size_t>(si)];
+            for (int t = 0; t < e.nm && !grad_on[static_cast<size_t>(si)]; ++t) {
+                const int tm = C.touched_slot[static_cast<size_t>(e.mem[t])];
+                if (tm >= 0 && cell_on[static_cast<size_t>(tm)]) grad_on[static_cast<size_t>(si)] = 1;
+            }
+        }
+        for (int si = 0; si < ns; ++si) {
+            if (!grad_on[static_cast<size_t>(si)]) continue;
+            avg_on[static_cast<size_t>(si)] = 1;
+            const Srd3& e = C.srd[static_cast<size_t>(si)];
+            if (!e.grad) continue;
+            for (int t = 0; t < e.nk; ++t) {
+                const int sk = C.srd_of[static_cast<size_t>(e.k[t])];
+                if (sk >= 0) avg_on[static_cast<size_t>(sk)] = 1;
+            }
+        }
+    }
     if (ns > 0) {
         // the neighbourhood averages, from the states before the redistribution
         C.Q.resize(C.srd.size());
         C.qg.resize(C.srd.size());
         for (int si = 0; si < ns; ++si) {
+            if (!avg_on[static_cast<size_t>(si)]) continue;
             const Srd3& e = C.srd[static_cast<size_t>(si)];
             const double vc = C.srd_alpha[static_cast<size_t>(e.slot)] * C.lalpha[static_cast<size_t>(e.slot)] * V;
             State sum;
@@ -1314,6 +1351,7 @@ void CutWall3::post_stage() {
         };
         // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
         for (int si = 0; si < ns; ++si) {
+            if (!grad_on[static_cast<size_t>(si)]) continue;
             const Srd3& e = C.srd[static_cast<size_t>(si)];
             const State& Qs = C.Q[static_cast<size_t>(si)];
             std::array<State, 3> gr{};
@@ -1357,20 +1395,24 @@ void CutWall3::post_stage() {
         };
         C.acc.resize(C.touched.size());
         for (size_t t = 0; t < C.touched.size(); ++t) {
+            if (!cell_on[t]) continue;
             const int sn = C.touched[t], sc = C.srd_of[static_cast<size_t>(sn)];
             for (int q = 0; q < kNVar; ++q)
                 C.acc[t][q] = C.srd_alpha[static_cast<size_t>(sn)] * (sc >= 0 ? at(sc, C.srd[static_cast<size_t>(sc)].d0, q) : C.Uz[static_cast<size_t>(sn)][q]);
         }
         for (int si = 0; si < ns; ++si) {
+            if (!grad_on[static_cast<size_t>(si)]) continue;
             const Srd3& e = C.srd[static_cast<size_t>(si)];
             for (int t = 0; t < e.nm; ++t) {
                 const int sn = e.mem[t];
+                if (!cell_on[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])]) continue;
                 const double wgt = e.beta / C.srd_count[static_cast<size_t>(sn)];
                 State& a = C.acc[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])];
                 for (int q = 0; q < kNVar; ++q) a[q] += wgt * at(si, e.dm[t], q);
             }
         }
-        for (size_t t = 0; t < C.touched.size(); ++t) C.Uz[static_cast<size_t>(C.touched[t])] = C.acc[t];
+        for (size_t t = 0; t < C.touched.size(); ++t)
+            if (cell_on[t]) C.Uz[static_cast<size_t>(C.touched[t])] = C.acc[t];
     }
     // a sliver's state: its master's (after the redistribution, which gave the master the volume of the whole control volume)
     for (const std::vector<int>& grp : C.groups)

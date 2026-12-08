@@ -342,7 +342,9 @@ public:
     void link_residuals(const Held& held, const CellRead& residual_of, const CellWrite& set_R) const;
     // On states(): the small cells redistributed and a sliver's state its master's (post_stage), or every link group one state (the
     // volume average: a fresh start).
-    void post_stage();
+    // `keep` (a rank's share): only the cells it holds (window cells) are wanted; then only the neighbourhoods they need are computed (theirs,
+    // and those whose averages their gradients read), each as without `keep`: the same bits for the kept cells, the others left as they were.
+    void post_stage(const Held& keep = nullptr);
     void link_states();
 
     const std::array<double, 3>& loads() const { return loads_; }

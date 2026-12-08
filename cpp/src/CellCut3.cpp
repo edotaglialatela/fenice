@@ -649,7 +649,11 @@ void CellFluxEngine::cut3_post_stage(Field& Ul, int b) {
     CutWall3& wl = *cut_wall3_;
     const int e = b + static_cast<int>(Ul.size());
     cut3_gather_zone(Ul, b, e);
-    wl.post_stage();
+    // (a rank's share: only the redistribution of the cells it writes back)
+    wl.post_stage(cut_allgather ? CutWall3::Held([&](int c) {
+        const int l = cut_leaf_[static_cast<size_t>(c)];
+        return cut_owns(c) && l >= b && l < e;
+    }) : CutWall3::Held());
     const Field& Uz = wl.states();
     const auto put = [&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];

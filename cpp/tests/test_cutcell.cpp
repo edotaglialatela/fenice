@@ -6,6 +6,7 @@
 #include "fv/CutWall.hpp"
 
 #include <map>
+#include <cstring>
 #include <set>
 #ifdef _OPENMP
 #include <omp.h>
@@ -1803,6 +1804,29 @@ TEST(cutcell3d_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
         std::printf("    %s: window %d x %d x %d of %d x %d x %d, %zu cut cells, %zu small, redistributed states differ by %.1e\n",
                     sphere ? "sphere" : "extruded cylinder", w.nx, w.ny, w.nz, m.nx, m.ny, m.nz, win.num_cut(), win.num_small(), worst);
         CHECK(worst == 0.0);
+        // a rank's share of the redistribution (post_stage with `keep`): the kept cells are the whole pass's, bit for bit, for a slab, a
+        // scatter of cells and a single cell
+        int kept_total = 0;
+        for (int pattern = 0; pattern < 3; ++pattern) {
+            CutWall3 part(m, g, body, eos, rs, o);
+            for (size_t t = 0; t < part.zone().size(); ++t) part.states()[t] = state_of(part.zone()[t]);
+            const int one = whole.touched_cells().empty() ? -1 : whole.touched_cells()[whole.touched_cells().size() / 2];
+            const auto keep = [&](int c) {
+                return pattern == 0 ? m.xc(c % m.nx) < cx : pattern == 1 ? c % 3 == 0 : c == one;
+            };
+            part.post_stage(keep);
+            bool same_kept = true;
+            int kept = 0;
+            for (size_t t = 0; t < part.zone().size(); ++t) {
+                const int c = part.zone()[t];
+                if (!keep(c)) continue;
+                ++kept;
+                same_kept = same_kept && std::memcmp(part.states()[t].data(), whole.states()[static_cast<size_t>(whole.slot(c))].data(), sizeof(State)) == 0;
+            }
+            CHECK(same_kept);
+            kept_total += kept;
+        }
+        CHECK(kept_total > 0);
     }
 }
 
