@@ -90,7 +90,7 @@ struct Spec3 {
     KV kv;   // parameters (viscosity, body force, sources, IBM, boundary order)
     unsigned seed;
     bool remesh;
-    int band = 0;   // > 0: the ghost-cell wall, the tree refined around the body to that many finest cells (else a random tree)
+    int band = 0;   // > 0: the cut-cell wall, the tree refined around the body to that many finest cells (else a random tree)
     bool hancock = false;   // the MUSCL-Hancock time scheme: the predicted side states cross the rank interfaces
 };
 
@@ -138,7 +138,7 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
             }
             eng.set_physics(ph);
             eng.build(m);
-            if (sp.band > 0) CHECK(eng.ghost_ready());
+            if (sp.band > 0) CHECK(eng.cut_ready());
             CellIndicator ind;
             ind.criterion = 0.02;
             CellAdaptor ad(m, eng, sim.fluid, ind);
@@ -182,7 +182,7 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
                     if (par && local) par->localize();
                 }
             }
-            if (sp.band > 0 && !(par && local)) CHECK(eng.ghost_ready());   // (the wall stayed active through the remeshes)
+            if (sp.band > 0) CHECK(eng.cut_ready());   // (the wall stayed active through the remeshes: else the test proves nothing)
             if (par && retries && rank == 0) *retries = par->region_retries;
             if (par) {
                 held[static_cast<size_t>(rank)] = par->held_count();
@@ -234,6 +234,23 @@ const Spec3 kHancockSpecs[] = {
      12u, true, 0, true},
     {"hancock walls, nrbc, mass flow, viscous, boundary_order 2", {"massflow_inlet", "nonreflecting", "no_slip", "moving_wall", "wall", "outlet"},
      {{"time_scheme", "MUSCL-Hancock"}, {"use_viscous", "true"}, {"mu", "0.03"}, {"boundary_order", "2"}, {"rho_in", "1.1"}}, 13u, true, 0, true},
+};
+
+// The octree's cut-cell wall: a sphere, its band seven finest cells (the solver's width), the tree refined round it; slip (Euler) and
+// no-slip (viscous: a finer base and a smaller sphere, as the viscous wall keeps its band three cells from the domain sides of the
+// uniform setup), MUSCL and MUSCL-Hancock
+const KV kSphere = {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.2"}, {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.45"}};
+KV with_sphere(KV kv) {
+    kv.insert(kv.begin(), kSphere.begin(), kSphere.end());
+    return kv;
+}
+const Spec3 kCutSpecs[] = {
+    {"cut sphere, euler", {"transmissive", "outlet", "wall", "wall", "wall", "wall"}, with_sphere({}), 21u, true, 7},
+    {"cut sphere, viscous", {"transmissive", "outlet", "wall", "wall", "wall", "wall"}, {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.13"}, {"ibm_cx", "0.85"}, {"ibm_cy", "0.55"}, {"ibm_cz", "0.55"},
+      {"nx", "10"}, {"ny", "8"}, {"nz", "8"}, {"Lz", "1.1"}, {"use_viscous", "true"}, {"mu", "0.03"}},
+     22u, true, 7},
+    {"cut sphere, hancock euler", {"transmissive", "outlet", "wall", "wall", "wall", "wall"}, with_sphere({{"time_scheme", "MUSCL-Hancock"}}), 23u,
+     true, 7, true},
 };
 
 }   // namespace
@@ -459,4 +476,23 @@ TEST(cellparallel3d_ring_and_collect) {
         });
     for (std::thread& t : th) t.join();
     for (int r = 0; r < R; ++r) CHECK(ok[static_cast<size_t>(r)] == 1);
+}
+
+TEST(cellparallel3d_cut_wall_equals_serial_bitwise_for_any_rank_count) {
+    // The octree's cut-cell wall on ranks: each rank fits the band cells its leaves and faces read and balances its own cut cells (the
+    // per-cut-cell wall terms gathered and summed in the serial order), redistributes only the neighbourhoods its cells need and receives
+    // only the zone states its share reads. Replicated, localized, and localized with the distributed remesh (the shadow check at every
+    // remesh), halos poisoned: the serial bits on 1 - 7 ranks.
+    for (const Spec3& sp : kCutSpecs) {
+        const Field serial = run3(sp, 0, 4, false);
+        for (const int mode : {0, 1, 2})
+            for (const int ranks : {1, 2, 3, 5, 7}) {
+                const Field dist = run3(sp, ranks, 4, mode >= 1, nullptr, mode == 2);
+                const bool same = bits_equal(serial, dist);
+                CHECK(same);
+                if (!same)
+                    std::printf("    %s on %d ranks%s differs from the serial run\n", sp.name, ranks,
+                                mode == 0 ? "" : mode == 1 ? " (localized)" : " (localized, distributed remesh)");
+            }
+    }
 }
