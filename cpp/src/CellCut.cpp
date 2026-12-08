@@ -558,6 +558,19 @@ void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into
         if (!filled[static_cast<size_t>(c)]) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
 }
 
+void CellFluxEngine::cut_gather_inputs(double half_dt) {
+    ProfileScope profile(Section::CutResidual);
+    const bool src = half_dt > 0.0 && (phys_.body || phys_.source || phys_.rhs_sources);
+    if (cut_wall3_) {
+        cut3_gather_zone(*us_, 0, nleaf_);
+        if (src) cut3_gather_zone(hsrc_, 0, nleaf_, &cut_srcz_);
+    } else {
+        cut_gather_zone(*us_, 0, nleaf_);
+        if (src) cut_gather_zone(hsrc_, 0, nleaf_, &cut_srcz_);
+    }
+    cut_inputs_ = true;
+}
+
 void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double& s, double half_dt) {
     ProfileScope profile(Section::CutResidual);
     if (cut_wall3_) {
@@ -566,7 +579,9 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
     }
     CutWall2& w = *cut_wall_;
     const Mesh& wm = w.mesh();
-    cut_gather_zone(*us_, 0, nleaf_);
+    const bool gathered = cut_inputs_;   // (compute_level_fluxes gathered the zone before the ordinary fluxes)
+    cut_inputs_ = false;
+    if (!gathered) cut_gather_zone(*us_, 0, nleaf_);
     const auto held = [&](int c) { return cut_owns(c); };
     const auto face_of = [&](int wf) {
         const auto it = cut_wface_.find(wf);
@@ -578,11 +593,11 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
         // replaced by its fit's value at the face's wetted midpoint, then the Riemann problems. MUSCL-Hancock: the states predict_cells left
         // (the other sides predicted), the band's sides predicted from its fits, with the sources of the zone's leaves (gathered)
         CutWall2::Predictor pred;
-        Field srcz;
         if (half_dt > 0.0) {
             pred.half_dt = half_dt;
             if (phys_.body || phys_.source || phys_.rhs_sources) {
-                cut_gather_zone(hsrc_, 0, nleaf_, &srcz);
+                if (!gathered) cut_gather_zone(hsrc_, 0, nleaf_, &cut_srcz_);
+                const Field& srcz = cut_srcz_;
                 pred.source = [&srcz](int c) { return &srcz[static_cast<size_t>(c)]; };
             }
         } else {

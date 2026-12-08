@@ -509,6 +509,11 @@ private:
     bool cut_owns(int c) const;                               // window cell c is a leaf this rank owns
     // the zone's states into the wall from src[k] = leaf b + k (owners: gathered); `into`: into that field instead (window cells)
     void cut_gather_zone(const Field& src, int b, int e, Field* into = nullptr);
+    // The finest level's pass: the zone's states (and MUSCL-Hancock's sources) gathered right after prepare(), before the ordinary fluxes,
+    // so that a rank's leaf fluxes and its share of the wall are one piece of work between the collectives; cut_pass then takes them.
+    void cut_gather_inputs(double half_dt);
+    bool cut_inputs_ = false;   // cut_gather_inputs ran for the coming cut_pass
+    Field cut_srcz_;            // its sources of the zone (MUSCL-Hancock with sources), by zone cell (2-D) or slot (3-D)
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
     // after the finest level's fluxes; half_dt > 0 (MUSCL-Hancock, the finest level predicted): the band's sides predicted by the wall, the
     // others kept as predict_cells left them

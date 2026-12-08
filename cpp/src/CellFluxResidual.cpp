@@ -1123,6 +1123,7 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
     ProfileScope ps_prep(Section::AmrPrepare);
     prepare(m, U, l, nullptr, !predicted);
     ps_prep.stop();
+    if (cut_ready_ && l == m.max_level) cut_gather_inputs(predicted ? cut_half_dt_ : 0.0);
     double u_target[6];
     mass_flow_targets(m, u_target);
     if (cut_ready_ && fallback_on && l == m.max_level) cut_fallback_flags();   // (before the faces: a flagged link group's faces are first order)

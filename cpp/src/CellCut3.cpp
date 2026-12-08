@@ -529,7 +529,9 @@ void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e, Field* int
 void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double& s, double half_dt) {
     CutWall3& wl = *cut_wall3_;
     const Mesh& wm = wl.mesh();
-    cut3_gather_zone(*us_, 0, nleaf_);
+    const bool gathered = cut_inputs_;   // (compute_level_fluxes gathered the zone before the ordinary fluxes)
+    cut_inputs_ = false;
+    if (!gathered) cut3_gather_zone(*us_, 0, nleaf_);
     const auto held = [&](int c) { return cut_owns(c); };
     const auto face_of = [&](int wf) {
         const auto it = cut_wface_.find(wf);
@@ -538,11 +540,11 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     };
     if (muscl_) {
         CutWall2::Predictor pred;   // MUSCL-Hancock: as in 2-D (cut_pass)
-        Field srcz;
         if (half_dt > 0.0) {
             pred.half_dt = half_dt;
             if (phys_.body || phys_.source || phys_.rhs_sources) {
-                cut3_gather_zone(hsrc_, 0, nleaf_, &srcz);
+                if (!gathered) cut3_gather_zone(hsrc_, 0, nleaf_, &cut_srcz_);
+                const Field& srcz = cut_srcz_;
                 pred.source = [&srcz, &wl](int c) { return &srcz[static_cast<size_t>(wl.slot(c))]; };
             }
         } else {
