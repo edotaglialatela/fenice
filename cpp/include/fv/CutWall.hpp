@@ -29,8 +29,9 @@ constexpr int kCutWindowMargin = 8;
 // for several cells before the window is taken again (and the band remeshed) (fixed constant).
 constexpr int kCutMoveSlack = 4;
 // The cost of a finest leaf of the wall's band against an ordinary leaf of its level, in the partition of the ranks of an adaptive mesh
-// (CellFluxEngine::partition_weight; fixed constants, measured): in 2-D every rank fits the whole band, so a band leaf costs only its share
-// of the face states and balances; on the octree each rank fits the band cells its own leaves read.
+// (CellFluxEngine::partition_weight; fixed constants): each rank fits the band cells its own leaves read, in 2-D and on the octree. A fit of
+// the ranks' busy times puts an octree band leaf at about 5.6 ordinary ones (the 2-D fit is not good enough to say), but no timing of
+// other values beats these by more than the run-to-run noise.
 constexpr int kCutBandWeight2 = 2;
 constexpr int kCutBandWeight3 = 4;
 
