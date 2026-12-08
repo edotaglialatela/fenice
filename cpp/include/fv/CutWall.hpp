@@ -129,6 +129,15 @@ public:
     void redistribute(Field& U);
     // The master a cell is linked to as a sliver, or -1.
     int link_of(int c) const { return link_[static_cast<size_t>(c)]; }
+    // Several ranks: the band cells a rank needs (per band cell, band_cells() order): those `held` holds, those with a wetted face that
+    // `needed` asks for (reconstruct writes its states), the partners across a viscous face between two band cells of a held one, and the
+    // masters of the slivers among them.
+    std::vector<char> share_of(const Held& held, const std::function<bool(int face)>& needed) const;
+    // A rank's share of the wall (empty `active`: the whole wall). fit() and reconstruct() then fit, limit and write only the active band
+    // cells, and fluxes() / viscous() compute only the cut cells `held` holds (and the band faces next to a held cell); `gather` gives every
+    // rank the others' per-cut-cell results (wall pressure, transpiration, traction, speed bounds), then summed in the cut cells' order:
+    // the same loads on every rank. With FENICE_CHECK_HALO the fits of the inactive band cells are NaN.
+    void set_share(std::vector<char> active, CutGather gather);
 
     // The force (x, y) and moment of the fluid on the body from the last fluxes (+ viscous) pass.
     const std::array<double, 3>& loads() const { return loads_; }
@@ -221,6 +230,10 @@ private:
     double half_dt_ = 0.0;
     std::vector<State> Wt_, Sp_;
     std::vector<char> fo_;   // positivity_fallback: per band cell, its states are its cell value (empty: none)
+    std::vector<char> active_;   // a rank's share: the band cells it fits (empty: all)
+    CutGather gather_;
+    bool poison_ = false;        // FENICE_CHECK_HALO: the inactive band cells' fits NaN
+    bool on(int k) const { return active_.empty() || active_[static_cast<size_t>(k)]; }
     long long first_order_ = 0;
     long long reverted_ = 0;
     State point_state(int k, const State& W);   // the conservative state of band cell k at a point where its primitive value is W

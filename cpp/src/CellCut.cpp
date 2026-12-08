@@ -503,9 +503,19 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int
     cut_filter_faces(m);
 }
 
+void CellFluxEngine::cut_refresh_share(const CellMesh& m) {
+    if (cut_wall_ || cut_wall3_) cut_filter_faces(m);
+}
+
+CutGather CellFluxEngine::cut_gather_hook() {
+    // (through this engine: CellParallel may set cut_allgather again, and the wall must not keep an old copy)
+    return [this](const std::vector<double>& mine, std::vector<double>& all) { cut_allgather(mine, all); };
+}
+
 void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
     cut_bface_.clear();
     if (cut_wall3_) cut_wall3_->set_share({}, {});   // (the whole wall until this rank's faces are known)
+    if (cut_wall_) cut_wall_->set_share({}, {});
     // (a build of a rank's share has no lists yet: set_partition makes them, and filters again)
     if (!cut_ready_ || lface_.size() <= static_cast<size_t>(m.max_level)) return;
     // the band faces this rank computes (every one without a partition)
@@ -523,7 +533,14 @@ void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
                                               const auto it = cut_wface_.find(wf);
                                               return it != cut_wface_.end() && std::binary_search(sorted.begin(), sorted.end(), it->second);
                                           });
-        cut_wall3_->set_share(std::move(active), cut_allgather);
+        cut_wall3_->set_share(std::move(active), cut_gather_hook());
+    } else if (cut_wall_ && cut_allgather && !owned_mask_.empty()) {   // the 2-D wall: the same share
+        cut_wall_->set_share(cut_wall_->share_of([&](int c) { return cut_owns(c); },
+                                                 [&](int wf) {
+                                                     const auto it = cut_wface_.find(wf);
+                                                     return it != cut_wface_.end() && std::binary_search(sorted.begin(), sorted.end(), it->second);
+                                                 }),
+                             cut_gather_hook());
     }
 }
 

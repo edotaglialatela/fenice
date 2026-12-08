@@ -331,6 +331,7 @@ void CellParallel::check_against_whole_build() {
     ref.localize();
     for (int l = 0; l <= mesh_.max_level; ++l) ref.exchange_final(l);
     const bool sm = mesh_.same_arrays(whole), se = engine_.same_tables(eng, &mesh_), sl = same_lists(ref);
+    engine_.cut_refresh_share(mesh_);   // (the copy shares the cut-cell wall, and its partition set the wall's share)
     if (!sm || !se || !sl) std::fprintf(stderr, "shadow rank %d: mesh %d engine %d lists %d\n", comm_.rank, sm, se, sl);
     // every rank throws together (a rank that threw alone would leave the others waiting in a collective)
     if (reduce_max(sm && se && sl ? 0.0 : 1.0) != 0.0)

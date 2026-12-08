@@ -9,6 +9,7 @@
 
 #include "fv/Physics.hpp"
 #include "fv/Schemes.hpp"
+#include "fv/Switches.hpp"
 #include "fv/ViscousBound.hpp"
 
 namespace fv {
@@ -156,8 +157,13 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
     const double dx = m.dx, dy = m.dy, area = m.cell_area();
     double fx = 0.0, fy = 0.0, mz = 0.0, power = 0.0;
     if (opt_.moving) conv_.assign(g.cut.size(), State{});
+    // per cut cell: its wall pressure, its wall's volume rate and its speed bound (a rank's share: those of the cut cells it holds, the
+    // others gathered), then the loads, the power and the speed bound summed in the cut cells' order
+    const bool share = !active_.empty();
+    std::vector<double> pws(g.cut.size(), 0.0), qws(g.cut.size(), 0.0), sms(g.cut.size(), 0.0);
     for (size_t k = 0; k < g.cut.size(); ++k) {
         const int c = g.cut[k], i = c % nx, j = c / nx;
+        if (share && !held(c)) continue;
         const int xl = m.xface(i, j), xr = m.xface(i + 1, j), yb = m.yface(i, j), yt = m.yface(i, j + 1);
         const double bl = g.beta[xl] * dy, br = g.beta[xr] * dy, bb = g.beta[yb] * dx, bt = g.beta[yt] * dx;
         // the state at the wall: the cell's primitive state, with a reconstruction its limited slopes to the midpoint of the wall
@@ -192,7 +198,7 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             const State in = fluid_.prim_to_cons({Ww[0], un, ut, Ww[3], 0.0}), mirror = fluid_.prim_to_cons({Ww[0], -un, ut, Ww[3], 0.0});
             double smax = 0.0;
             const double pstar = riemann_.face_flux(in, mirror, 0, smax)[1];
-            S = std::max(S, smax);
+            sms[k] = std::max(sms[k], smax);
             // the wall pressure: the star pressure of the reflective problem where a shock reaches the wall, the reconstructed wall
             // pressure elsewhere (the star pressure's acoustic term rho c u_n turns the small normal velocity of a smooth flow at the wall
             // into entropy). The sensor and its threshold are the shock-face blend's: the largest relative pressure jump across the cell's
@@ -243,17 +249,42 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             for (int q = 0; q < kNVar; ++q) r[q] = -out[q] / vol;
             set_R(c, r);
         }
-        // the force of the fluid on the body (into the body along the wall vector) and its moment about the body's centre
-        fx += pw * wx;
-        fy += pw * wy;
-        mz += (xm - opt_.cx) * pw * wy - (ym - opt_.cy) * pw * wx;
-        if (opt_.moving) power -= pw * qw;
+        pws[k] = pw;
+        qws[k] = qw;
         // the time step: a cut cell that is not redistributed has a smaller area (at least half a cell); a small one takes the step of
         // its neighbourhood (state redistribution)
         if (g_->root[c] == c && g.alpha[c] < 1.0) {
             const double a = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2]) + fluid_.sound_speed(Wc[3], Wc[0]);
-            S = std::max(S, a / g.alpha[c]);
+            sms[k] = std::max(sms[k], a / g.alpha[c]);
         }
+    }
+    if (share) {   // every cut cell's results from the rank that holds it
+        const size_t w = opt_.moving ? 4 + kNVar : 4;
+        std::vector<double> mine, all;
+        for (size_t k = 0; k < g.cut.size(); ++k) {
+            if (!held(g.cut[k])) continue;
+            mine.insert(mine.end(), {static_cast<double>(k), pws[k], qws[k], sms[k]});
+            if (opt_.moving) mine.insert(mine.end(), conv_[k].begin(), conv_[k].end());
+        }
+        gather_(mine, all);
+        if (all.size() != w * g.cut.size()) throw std::logic_error("cut-cell wall: the ranks do not hold every cut cell once");
+        for (size_t r = 0; r < all.size(); r += w) {
+            const size_t k = static_cast<size_t>(all[r]);
+            pws[k] = all[r + 1];
+            qws[k] = all[r + 2];
+            sms[k] = all[r + 3];
+            if (opt_.moving)
+                for (int q = 0; q < kNVar; ++q) conv_[k][q] = all[r + 4 + static_cast<size_t>(q)];
+        }
+    }
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        // the force of the fluid on the body (into the body along the wall vector) and its moment about the body's centre
+        const double pw = pws[k], wx = g.wall_vec[k][0], wy = g.wall_vec[k][1], xm = g.wall_mid[k][0], ym = g.wall_mid[k][1];
+        fx += pw * wx;
+        fy += pw * wy;
+        mz += (xm - opt_.cx) * pw * wy - (ym - opt_.cy) * pw * wx;
+        if (opt_.moving) power -= pw * qws[k];
+        S = std::max(S, sms[k]);
     }
     loads_ = {fx, fy, mz};
     power_ = power;
@@ -506,7 +537,18 @@ void CutWall2::fit() {
     ugx_.resize(band_.size());
     ugy_.resize(band_.size());
     H_.assign(band_.size(), std::array<double, 6>{});
+    if (!active_.empty() && active_.size() != band_.size()) throw std::logic_error("cut-cell wall: its share is not of this band");
     for (int k = 0; k < nb; ++k) {
+        if (!on(k)) {   // another rank's band cell (FENICE_CHECK_HALO: NaN, so a read of it shows)
+            if (poison_) {
+                const double nan = std::numeric_limits<double>::quiet_NaN();
+                W_[k].fill(nan);
+                ugx_[k].fill(nan);
+                ugy_[k].fill(nan);
+                H_[k].fill(nan);
+            }
+            continue;
+        }
         const BandCell& b = band_[k];
         const State W = fluid_.cons_to_prim(U[b.cell]);
         // a moving wall: a walled fit works on the velocity relative to the body's rigid motion u_b + omega x (x - pivot), which is zero at
@@ -639,7 +681,7 @@ void CutWall2::fit() {
     // a linked sliver: its master's fit (one control volume, one fit)
     for (int k = 0; k < nb; ++k) {
         const int r = link_[band_[k].cell];
-        if (r < 0) continue;
+        if (r < 0 || !on(k)) continue;
         const int km = band_of_[r];
         W_[k] = W_[km];
         ugx_[k] = ugx_[km];
@@ -669,6 +711,13 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pre
         }
     };
     for (int k = 0; k < nb; ++k) {
+        if (!on(k)) {
+            if (poison_) {
+                gx_[k].fill(std::numeric_limits<double>::quiet_NaN());
+                gy_[k].fill(std::numeric_limits<double>::quiet_NaN());
+            }
+            continue;
+        }
         const BandCell& b = band_[k];
         const State& W = W_[k];
         State gx = ugx_[k], gy = ugy_[k], lo = W, hi = W;
@@ -710,7 +759,7 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pre
     }
     for (int k = 0; k < nb; ++k) {   // a linked sliver: its master's limited gradient
         const int r = link_[band_[k].cell];
-        if (r < 0) continue;
+        if (r < 0 || !on(k)) continue;
         gx_[k] = gx_[band_of_[r]];
         gy_[k] = gy_[band_of_[r]];
     }
@@ -719,7 +768,8 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pre
     Sp_.clear();
     if (half_dt_ > 0.0) {
         Wt_.resize(band_.size());
-        for (int k = 0; k < nb; ++k) Wt_[k] = cut_primitive_rate(fluid_, W_[k], gx_[k], gy_[k], nullptr);
+        for (int k = 0; k < nb; ++k)
+            if (on(k)) Wt_[k] = cut_primitive_rate(fluid_, W_[k], gx_[k], gy_[k], nullptr);
         if (pred->source) {
             Sp_.assign(band_.size(), State{});
             for (int k = 0; k < nb; ++k) {
@@ -743,6 +793,7 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const Predictor* pre
         for (const char f : fo_) first_order_ += f ? 1 : 0;
     }
     for (int k = 0; k < nb; ++k) {
+        if (!on(k)) continue;
         const int c = band_[k].cell, i = c % nx, j = c / nx;
         const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
         const int across[4] = {c - 1, c + 1, c - nx, c + nx};
@@ -1205,9 +1256,12 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
         return {0.0, tau_yx, tau_yy, u_f * tau_yx + v_f * tau_yy + k_cond * Ty, 0.0};
     };
     // every face of a band cell: a band-band face once (from the cell on its left / bottom), a face shared with an ordinary cell with
-    // the sweep's flux (which the ordinary cell received); each flux enters with + on the left / bottom cell, - on the other
+    // the sweep's flux (which the ordinary cell received); each flux enters with + on the left / bottom cell, - on the other (a rank's
+    // share: the faces of the cells it holds, in the same order, so each of its cells sums the same terms in the same order)
+    const bool share = !active_.empty();
     for (int k = 0; k < nb; ++k) {
         const int c = band_[k].cell, i = c % nx, j = c / nx;
+        const bool mine = !share || held(c);
         const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
         const int ns4[4] = {c - 1, c + 1, c - nx, c + nx};
         for (int s = 0; s < 4; ++s) {
@@ -1218,12 +1272,14 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
             const int kn = band_of_[n];
             const double sign = upper ? 1.0 : -1.0;
             if (kn < 0) {
+                if (!mine) continue;
                 const State F = ordinary ? (upper ? ordinary(c, n, xface) : ordinary(n, c, xface))
                                          : (upper ? sweep_flux(c, n, xface) : sweep_flux(n, c, xface));
                 for (int q = 0; q < kNVar; ++q) Rv_[k][q] += sign * F[q];
                 continue;
             }
             if (!upper) continue;   // computed from the other cell
+            if (!mine && !held(n)) continue;
             double x, y;
             if (xface) {
                 x = m.x0 + (i + g.i0 + 1) * dx;
@@ -1245,8 +1301,11 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     // force of the fluid on the body is minus it.
     double fx = 0.0, fy = 0.0, mz = 0.0, S = 0.0;
     const double L = step_length_2d(dx, dy), inv_h2 = inv_h2_2d(dx, dy);
+    // per cut cell its wall traction and speed bound (a rank's share: those it holds, the others gathered), then the sums in their order
+    std::vector<double> txs(g.cut.size(), 0.0), tys(g.cut.size(), 0.0), vss(g.cut.size(), 0.0);
     for (size_t kc = 0; kc < g.cut.size(); ++kc) {
         const int c = g.cut[kc], k = band_of_[c];
+        if (share && !held(c)) continue;
         double ux, uy, vx, vy;   // the fit's velocity gradient at the wall midpoint
         gradient(k, 0, g.wall_mid[kc][0], g.wall_mid[kc][1], ux, uy);
         gradient(k, 1, g.wall_mid[kc][0], g.wall_mid[kc][1], vx, vy);
@@ -1259,11 +1318,9 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
             double uw, vw, ww;
             body_.rigid_velocity(g.wall_mid[kc][0], g.wall_mid[kc][1], 0.0, uw, vw, ww);
             Rv_[k][3] += tx * uw + ty * vw;
-            power_ += tx * uw + ty * vw;
         }
-        fx -= tx;
-        fy -= ty;
-        mz -= (g.wall_mid[kc][0] - opt_.cx) * ty - (g.wall_mid[kc][1] - opt_.cy) * tx;
+        txs[kc] = tx;
+        tys[kc] = ty;
         // the time step: a cut cell that is not redistributed has a smaller area, its viscous eigenvalue grows as 1 / alpha; a small one
         // takes the step of a whole cell (the weighted state redistribution holds it), a linked sliver that of its control volume (its master's,
         // with the sliver's fluid)
@@ -1271,8 +1328,33 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
             const State& W = W_[k];
             const double s = viscous_speed_bound(std::max(std::abs(W[1]), std::abs(W[2])), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
                                                  viscous_nu_eff(mu, k_cond, fluid_.gamma, W[0]));
-            S = std::max(S, s / link_alpha_[c]);
+            vss[kc] = s / link_alpha_[c];
         }
+    }
+    if (share) {
+        std::vector<double> mine, all;
+        for (size_t kc = 0; kc < g.cut.size(); ++kc)
+            if (held(g.cut[kc])) mine.insert(mine.end(), {static_cast<double>(kc), txs[kc], tys[kc], vss[kc]});
+        gather_(mine, all);
+        if (all.size() != 4 * g.cut.size()) throw std::logic_error("cut-cell wall: the ranks do not hold every cut cell once");
+        for (size_t r = 0; r < all.size(); r += 4) {
+            const size_t kc = static_cast<size_t>(all[r]);
+            txs[kc] = all[r + 1];
+            tys[kc] = all[r + 2];
+            vss[kc] = all[r + 3];
+        }
+    }
+    for (size_t kc = 0; kc < g.cut.size(); ++kc) {
+        const double tx = txs[kc], ty = tys[kc];
+        if (opt_.moving) {
+            double uw, vw, ww;
+            body_.rigid_velocity(g.wall_mid[kc][0], g.wall_mid[kc][1], 0.0, uw, vw, ww);
+            power_ += tx * uw + ty * vw;
+        }
+        fx -= tx;
+        fy -= ty;
+        mz -= (g.wall_mid[kc][0] - opt_.cx) * ty - (g.wall_mid[kc][1] - opt_.cy) * tx;
+        S = std::max(S, vss[kc]);
     }
     for (int k = 0; k < nb; ++k) {
         const int c = band_[k].cell;
@@ -1420,6 +1502,38 @@ CutWall2::CutWall2(const Mesh& wm, std::shared_ptr<const CutGeometry> g, const I
     band_setup();
     srd_setup();
     zone_setup();
+}
+
+std::vector<char> CutWall2::share_of(const Held& held, const std::function<bool(int face)>& needed) const {
+    const CutGeometry& g = *g_;
+    const Mesh& m = m_;
+    const int nx = m.nx, ny = m.ny, nb = static_cast<int>(band_.size());
+    std::vector<char> on(band_.size(), 0);
+    for (int k = 0; k < nb; ++k) {
+        const int c = band_[k].cell, i = c % nx, j = c / nx;
+        if (held(c)) on[static_cast<size_t>(k)] = 1;
+        const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
+        const int nbs[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
+        for (int s = 0; s < 4; ++s) {
+            if (!(g.beta[fs[s]] > 0.0) || nbs[s] < 0) continue;
+            if (needed(fs[s])) on[static_cast<size_t>(k)] = 1;   // reconstruct writes its side of a face this rank computes
+            // the viscous faces between two band cells: a held cell's partner
+            const int kn = band_of_[nbs[s]];
+            if (kn >= 0 && held(band_[kn].cell)) on[static_cast<size_t>(k)] = 1;
+        }
+    }
+    for (int k = 0; k < nb; ++k) {   // a sliver takes its master's fit
+        const int r = link_[band_[k].cell];
+        if (on[static_cast<size_t>(k)] && r >= 0) on[static_cast<size_t>(band_of_[r])] = 1;
+    }
+    return on;
+}
+
+void CutWall2::set_share(std::vector<char> active, CutGather gather) {
+    if (!active.empty() && active.size() != band_.size()) throw std::invalid_argument("CutWall2::set_share: one flag per band cell");
+    active_ = std::move(active);
+    gather_ = active_.empty() ? CutGather() : std::move(gather);
+    poison_ = !active_.empty() && switch_on("FENICE_CHECK_HALO");
 }
 
 std::vector<int> CutWall2::band_cells() const {

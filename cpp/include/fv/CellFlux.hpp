@@ -268,6 +268,9 @@ public:
     std::function<void(const std::vector<double>& mine, std::vector<double>& all)> cut_allgather;
     // this rank and the rank count of cut_allgather (a moving wall's ranks share the swept apertures of a move)
     int cut_rank = 0, cut_ranks = 1;
+    // The wall's share of this rank set again from this engine's lists (a copy of the engine shares the wall object: after a copy set
+    // its own partition, the wall must take this engine's share and gather back).
+    void cut_refresh_share(const CellMesh& m);
     // Several ranks: the sparse exchange of CellComm (send[r] to rank r, recv[r] pre-sized). With it the octree wall's zone states come
     // only from the ranks that hold what this rank's share reads (CutWall3::needed_slots), not from every rank.
     std::function<void(const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv)> cut_exchange;
@@ -525,6 +528,7 @@ private:
     std::vector<size_t> zplan_recv_;
     bool zplan_poison_ = false;
     bool cut3_zone_plan();
+    CutGather cut_gather_hook();   // the walls' gather: cut_allgather as it is at the call
     Field cut_srcz_;            // its sources of the zone (MUSCL-Hancock with sources), by zone cell (2-D) or slot (3-D)
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
     // after the finest level's fluxes; half_dt > 0 (MUSCL-Hancock, the finest level predicted): the band's sides predicted by the wall, the
