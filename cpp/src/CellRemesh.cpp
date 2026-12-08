@@ -401,6 +401,35 @@ void mark_cell(const CellMesh& m, int t, int i, int j, std::vector<char>& need) 
     for (int q = 0; q < 4; ++q) mark_cell(m, t + 1, 2 * i + (q & 1), 2 * j + (q >> 1), need);
 }
 
+// One line of a box (n cells, `st` apart) dilated by r: out = 1 where a set cell of `in` lies within r (around the line when it wraps),
+// by the distances to the nearest set cell before and after each cell (two passes, whatever r)
+void dilate_line(const char* in, char* out, int n, size_t st, int r, bool wrap, std::vector<long long>& before) {
+    constexpr long long kFar = 1LL << 40;
+    before.resize(static_cast<size_t>(n));
+    long long last = -kFar;
+    if (wrap)
+        for (int i = n - 1; i >= 0; --i)
+            if (in[static_cast<size_t>(i) * st]) {
+                last = static_cast<long long>(i) - n;
+                break;
+            }
+    for (int i = 0; i < n; ++i) {
+        if (in[static_cast<size_t>(i) * st]) last = i;
+        before[static_cast<size_t>(i)] = i - last;
+    }
+    long long next = kFar;
+    if (wrap)
+        for (int i = 0; i < n; ++i)
+            if (in[static_cast<size_t>(i) * st]) {
+                next = static_cast<long long>(i) + n;
+                break;
+            }
+    for (int i = n - 1; i >= 0; --i) {
+        if (in[static_cast<size_t>(i) * st]) next = i;
+        out[static_cast<size_t>(i) * st] = std::min(before[static_cast<size_t>(i)], next - i) <= r ? 1 : 0;
+    }
+}
+
 }   // namespace
 
 CellBox dilate_cells(const std::vector<std::array<int, 2>>& seeds, int NX, int NY, int r, bool px, bool py) {
@@ -432,32 +461,10 @@ CellBox dilate_cells(const std::vector<std::array<int, 2>>& seeds, int NX, int N
     std::vector<char> tmp(static_cast<size_t>(w) * h, 0);
     b.g.assign(tmp.size(), 0);
     for (const std::array<int, 2>& s : seeds) b.g[static_cast<size_t>(s[1] - b.j0) * w + (s[0] - b.i0)] = 1;
-    // dilate along x (shifted copies of every row), then along y
-    for (int j = 0; j < h; ++j) {
-        const char* in = &b.g[static_cast<size_t>(j) * w];
-        char* out = &tmp[static_cast<size_t>(j) * w];
-        for (int d = -r; d <= r; ++d)
-            for (int i = 0; i < w; ++i) {
-                int k = i + d;
-                if (k < 0 || k >= w) {
-                    if (!wrap_x) continue;
-                    k = (k % w + w) % w;
-                }
-                if (in[k]) out[i] = 1;
-            }
-    }
-    std::fill(b.g.begin(), b.g.end(), 0);
-    for (int j = 0; j < h; ++j)
-        for (int d = -r; d <= r; ++d) {
-            int k = j + d;
-            if (k < 0 || k >= h) {
-                if (!wrap_y) continue;
-                k = (k % h + h) % h;
-            }
-            const char* in = &tmp[static_cast<size_t>(k) * w];
-            char* out = &b.g[static_cast<size_t>(j) * w];
-            for (int i = 0; i < w; ++i) out[i] = out[i] | in[i];
-        }
+    // dilate along x (every row), then along y (every column)
+    std::vector<long long> scratch;
+    for (int j = 0; j < h; ++j) dilate_line(&b.g[static_cast<size_t>(j) * w], &tmp[static_cast<size_t>(j) * w], w, 1, r, wrap_x, scratch);
+    for (int i = 0; i < w; ++i) dilate_line(&tmp[static_cast<size_t>(i)], &b.g[static_cast<size_t>(i)], h, static_cast<size_t>(w), r, wrap_y, scratch);
     return b;
 }
 
@@ -493,26 +500,17 @@ CellBox dilate_cells3(const std::vector<std::array<int, 3>>& seeds, int NX, int 
     b.g.assign(n, 0);
     const auto at = [&](int i, int j, int k) { return (static_cast<size_t>(k) * b.h + j) * b.w + i; };
     for (const std::array<int, 3>& s : seeds) b.g[at(s[0] - b.i0, s[1] - b.j0, s[2] - b.k0)] = 1;
-    // a separable dilation (the box of half-width r around every seed): along x, then y, then z
+    // a separable dilation (the box of half-width r around every seed): along x, then y, then z, line by line
     std::vector<char> tmp(n, 0);
+    std::vector<long long> scratch;
+    const size_t stride[3] = {1, static_cast<size_t>(b.w), static_cast<size_t>(b.w) * b.h};
     for (int a = 0; a < 3; ++a) {
-        std::fill(tmp.begin(), tmp.end(), 0);
-        for (int k = 0; k < b.d; ++k)
-            for (int j = 0; j < b.h; ++j)
-                for (int i = 0; i < b.w; ++i) {
-                    if (!b.g[at(i, j, k)]) continue;
-                    int x[3] = {i, j, k};
-                    const int c0 = x[a];
-                    for (int dd = -r; dd <= r; ++dd) {
-                        int q = c0 + dd;
-                        if (q < 0 || q >= ext[a]) {
-                            if (!wrap[a]) continue;
-                            q = (q % ext[a] + ext[a]) % ext[a];
-                        }
-                        x[a] = q;
-                        tmp[at(x[0], x[1], x[2])] = 1;
-                    }
-                }
+        const int u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;   // the two other axes
+        for (int y = 0; y < ext[v]; ++y)
+            for (int x = 0; x < ext[u]; ++x) {
+                const size_t s0 = static_cast<size_t>(x) * stride[u] + static_cast<size_t>(y) * stride[v];
+                dilate_line(&b.g[s0], &tmp[s0], ext[a], stride[a], r, wrap[a], scratch);
+            }
         b.g.swap(tmp);
     }
     return b;

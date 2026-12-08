@@ -702,7 +702,7 @@ TEST(dilate_cells_equals_a_brute_force_dilation) {
     long long compared = 0;
     for (int trial = 0; trial < 400; ++trial) {
         const bool px = trial & 1, py = trial & 2;
-        const int r = 1 + static_cast<int>(rng() % 3);
+        const int r = trial < 200 ? 1 + static_cast<int>(rng() % 3) : static_cast<int>(rng() % 13);   // (also radii past the mesh)
         std::vector<std::array<int, 2>> seeds;
         if (trial < 4) {   // seeds at both edges of x on different rows
             seeds = {{0, 2}, {NX - 1, 6}};
@@ -727,4 +727,36 @@ TEST(dilate_cells_equals_a_brute_force_dilation) {
             }
     }
     CHECK(compared == 400LL * NX * NY);
+}
+
+TEST(dilate_cells3_equals_a_brute_force_dilation) {
+    // The 3-D twin: the box of cells within r (Chebyshev distance, wrapping on a periodic axis) of the seeds, radii up to past the mesh.
+    std::mt19937 rng(11);
+    const int N[3] = {7, 6, 5};
+    long long compared = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        const bool per[3] = {(trial & 1) != 0, (trial & 2) != 0, (trial & 4) != 0};
+        const int r = static_cast<int>(rng() % 8);
+        std::vector<std::array<int, 3>> seeds;
+        const int ns = 1 + static_cast<int>(rng() % 4);
+        for (int q = 0; q < ns; ++q)
+            seeds.push_back({static_cast<int>(rng() % N[0]), static_cast<int>(rng() % N[1]), static_cast<int>(rng() % N[2])});
+        const CellBox b = dilate_cells3(seeds, N[0], N[1], N[2], r, per[0], per[1], per[2]);
+        const auto near = [&](int a, int s, int n, bool p) {
+            int d = std::abs(a - s);
+            if (p) d = std::min(d, n - d);
+            return d <= r;
+        };
+        for (int k = 0; k < N[2]; ++k)
+            for (int j = 0; j < N[1]; ++j)
+                for (int i = 0; i < N[0]; ++i) {
+                    bool want = false;
+                    for (const auto& sd : seeds) want = want || (near(i, sd[0], N[0], per[0]) && near(j, sd[1], N[1], per[1]) && near(k, sd[2], N[2], per[2]));
+                    const bool inside = i >= b.i0 && i < b.i0 + b.w && j >= b.j0 && j < b.j0 + b.h && k >= b.k0 && k < b.k0 + b.d;
+                    const bool got = inside && b.g[(static_cast<size_t>(k - b.k0) * b.h + (j - b.j0)) * b.w + (i - b.i0)];
+                    CHECK(got == want);
+                    ++compared;
+                }
+    }
+    CHECK(compared == 300LL * 7 * 6 * 5);
 }
