@@ -1475,8 +1475,9 @@ void CutWall3::post_stage(const Held& keep) {
 void CutWall3::keep_residuals(const Held& held, const CellRead& R_of) {
     Cut3& C = *c_;
     C.Rpre.resize(C.band.size());
-    for (size_t kb = 0; kb < C.band.size(); ++kb)
-        if (held(C.band[kb].cell)) C.Rpre[kb] = R_of(C.band[kb].cell);
+    check_share(held);
+    for (const int kb : share_band())
+        if (held(C.band[static_cast<size_t>(kb)].cell)) C.Rpre[static_cast<size_t>(kb)] = R_of(C.band[static_cast<size_t>(kb)].cell);
 }
 
 std::vector<int> CutWall3::skipped_faces() const {
@@ -1506,7 +1507,6 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     const Mesh& m = m_;
     const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
     const double mu = ns.mu(), k_cond = fluid_.transport_law().thermal_conductivity(mu, ns.prandtl());
-    const int nb = static_cast<int>(C.band.size());
     C.Rvx.assign(C.band.size(), State{});
     // a band cell's fit of u, v, w (0, 1, 2: quadratic where the cell has one) and T = p / rho (3: linear), at offset r from its position
     const auto value = [&](int kb, int q, const double* r) {
@@ -1595,7 +1595,8 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         int ka, kb, d, sd;
     };
     std::vector<VFace> vfaces;
-    for (int ka = 0; ka < nb; ++ka) {
+    check_share(held);
+    for (const int ka : share_band()) {   // (a pair with a held cell has its lower cell in the share: share_of)
         const Band3& b = C.band[static_cast<size_t>(ka)];
         for (int d = 0; d < 3; ++d) {
             const int sd = 2 * d + 1;
@@ -1695,8 +1696,11 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         S = std::max(S, vsp[kc]);
     }
     // the band's viscous residual: the sweep's part (its faces kept, on the cell's own fluid volume), the fits' faces and the wall
-#pragma omp parallel for schedule(static) if (nb >= kOmpMinWork)
-    for (int kb = 0; kb < nb; ++kb) {
+    const std::vector<int>& sb = share_band();
+    const int nsb = static_cast<int>(sb.size());
+#pragma omp parallel for schedule(static) if (nsb >= kOmpMinWork)
+    for (int t = 0; t < nsb; ++t) {
+        const int kb = sb[static_cast<size_t>(t)];
         const Band3& b = C.band[static_cast<size_t>(kb)];
         if (!held(b.cell)) continue;
         const State& rv = sweep(b.cell);
@@ -1814,6 +1818,30 @@ void CutWall3::set_share(std::vector<char> active, CutGather gather) {
     gather_ = active_.empty() ? CutGather() : std::move(gather);
     poison_ = !active_.empty() && switch_on("FENICE_CHECK_HALO");
     share_epoch_ = cut_next_share_epoch();
+    share_kb_.clear();
+    for (size_t kb = 0; kb < active_.size(); ++kb)
+        if (active_[kb]) share_kb_.push_back(static_cast<int>(kb));
+}
+
+const std::vector<int>& CutWall3::share_band() const {
+    if (!active_.empty()) return share_kb_;
+    if (all_kb_.size() != c_->band.size()) {
+        all_kb_.resize(c_->band.size());
+        for (size_t kb = 0; kb < all_kb_.size(); ++kb) all_kb_[kb] = static_cast<int>(kb);
+    }
+    return all_kb_;
+}
+
+std::vector<int> CutWall3::share_band_cells() const {
+    std::vector<int> out;
+    for (const int kb : share_band()) out.push_back(c_->band[static_cast<size_t>(kb)].cell);
+    return out;
+}
+
+void CutWall3::check_share(const Held& held) const {
+    if (!poison_) return;
+    for (size_t kb = 0; kb < c_->band.size(); ++kb)
+        if (!active_[kb] && held(c_->band[kb].cell)) throw std::logic_error("cut-cell wall: a held band cell outside the rank's share");
 }
 
 CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& a, const CutGeometry3& b, Field& U, const std::vector<std::pair<int, State>>* extra) {

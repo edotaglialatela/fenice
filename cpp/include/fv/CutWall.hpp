@@ -354,6 +354,10 @@ public:
     // pressure, transpiration, traction, speed bounds), which are then summed in the cut cells' order: the same loads on every rank.
     // With FENICE_CHECK_HALO the fits of the inactive band cells are NaN.
     void set_share(std::vector<char> active, CutGather gather);
+    // The band cells (band_cells() positions) of this rank's share, ascending (every one without a share), and their window cells: every
+    // cell a `held` of fluxes() / viscous() / keep_residuals() holds is among them (share_of; checked with FENICE_CHECK_HALO).
+    const std::vector<int>& share_band() const;
+    std::vector<int> share_band_cells() const;
     void fit();
     // fit(), the limited gradients and the states of each band cell's sides of its wetted faces (window faces); a face on a z side of the
     // domain takes the fit's value too, with periodic z also its twin across the seam, otherwise the side's ghost on the outer side.
@@ -420,6 +424,9 @@ private:
     CutGather gather_;
     bool poison_ = false;        // FENICE_CHECK_HALO: the inactive band cells' fits NaN
     bool on(int kb) const { return active_.empty() || active_[static_cast<size_t>(kb)]; }
+    std::vector<int> share_kb_;           // share_band() with a share
+    mutable std::vector<int> all_kb_;     // share_band() without: 0 .. band size - 1
+    void check_share(const Held& held) const;   // FENICE_CHECK_HALO: throws if `held` holds a band cell outside the share
     long long share_epoch_ = cut_next_share_epoch();
     // post_stage's work for `keep` (null: all): the touched cells (index in touched), the neighbourhoods whose gradients it takes and
     // those whose averages it takes

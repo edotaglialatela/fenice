@@ -593,7 +593,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         for (int q = 0; q < 6; ++q) f[q] = face_of(wf[q]);
     };
     // (each band cell its own residual: the cells in parallel)
-    const std::vector<int>& bcells = wl.band_cells();
+    const std::vector<int> bcells = wl.share_band_cells();   // (every cell `held` holds: share_of)
     const int nbc = static_cast<int>(bcells.size());
     std::vector<std::exception_ptr> error(bcells.size());
     const auto rethrow = [&error] {
