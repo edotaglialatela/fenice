@@ -826,7 +826,17 @@ template <class Wall>
 void CellFluxEngine::cut_links_of(const Wall& wall, Field& R, int cb, int ce) const {
     const auto leaf_of = [&](int c) { return cut_leaf_[static_cast<size_t>(c)]; };
     const auto mine = [&](int c) { return cut_owns(c) && leaf_of(c) >= cb && leaf_of(c) < ce; };
-    std::vector<State> got;   // several ranks: every member's residual, by window cell
+    // several ranks: every member's residual, by window cell (zero where none came; kept between the calls and only the written entries
+    // cleared after each, so a call costs what it receives, not the window)
+    Field& got = cut_links_got_;
+    std::vector<int> wrote;
+    struct Clear {
+        Field& g;
+        const std::vector<int>& w;
+        ~Clear() {
+            for (const int c : w) g[static_cast<size_t>(c)] = State{};
+        }
+    } clear{got, wrote};
     if (cut_allgather) {
         std::vector<double> send, all;
         for (const std::vector<int>& grp : wall.link_groups())
@@ -837,9 +847,13 @@ void CellFluxEngine::cut_links_of(const Wall& wall, Field& R, int cb, int ce) co
                     send.insert(send.end(), r.begin(), r.end());
                 }
         cut_allgather(send, all);
-        got.assign(static_cast<size_t>(wall.mesh().num_cells()), State{});
-        for (size_t k = 0; k + 6 <= all.size(); k += 6)
-            for (int q = 0; q < kNVar; ++q) got[static_cast<size_t>(all[k])][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+        if (got.size() != static_cast<size_t>(wall.mesh().num_cells())) got.assign(static_cast<size_t>(wall.mesh().num_cells()), State{});
+        wrote.reserve(all.size() / 6);
+        for (size_t k = 0; k + 6 <= all.size(); k += 6) {
+            const int c = static_cast<int>(all[k]);
+            wrote.push_back(c);
+            for (int q = 0; q < kNVar; ++q) got[static_cast<size_t>(c)][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+        }
     }
     wall.link_residuals(mine,
                               [&](int c) -> const State& {

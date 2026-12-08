@@ -552,6 +552,8 @@ private:
     void cut_record(const std::array<double, 6>& sub_loads, double power, const std::vector<State>& convected);
     void cut_links(Field& R, int cb, int ce) const;
     template <class Wall> void cut_links_of(const Wall& wall, Field& R, int cb, int ce) const;
+    // cut_links' received residuals by window cell: zero between the calls (each call clears only the entries it wrote)
+    mutable Field cut_links_got_;
     void cut3_setup(const CellMesh& m);
     bool cut3_solid(const CellMesh& m, int leaf, bool fallback) const;   // a finest leaf in the window: no fluid; else `fallback`
     void map_cut_cells3(const CellMesh& m, const CellMesh* whole, int known);
