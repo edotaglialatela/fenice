@@ -32,12 +32,12 @@ validation scripts and full documentation.
   (Minmod, Van Leer, MC, Koren) or WENO3-Z / WENO5-Z reconstruction, with `boundary_order = 2` for second-order walls and outflows;
   Explicit Euler, SSP-RK2, SSP-RK3 and MUSCL-Hancock (the default with MUSCL for inviscid flow; SSP-RK2 with viscosity).
 - **Physics:** ideal and stiffened-gas equations of state, Navier-Stokes viscous and heat fluxes, body forces, source terms, and an
-  immersed boundary method (cylinder, sphere, or an airfoil from the NACA 4-digit formulas or a coordinate file; a sharp ghost-cell
-  wall) with lift / drag / moment monitoring. Slip and no-slip walls, moving walls, velocity and mass-flow
+  immersed boundary method (cylinder, sphere, or an airfoil from the NACA 4-digit formulas or a coordinate file; a sharp cut-cell
+  wall that conserves mass and energy to roundoff) with lift / drag / moment monitoring. Slip and no-slip walls, moving walls, velocity and mass-flow
   inlets, pressure outlets, transmissive and periodic boundaries.
 - **Moving bodies:** the immersed wall can translate and rotate on a prescribed schedule (a rotation that rests, turns and holds) or be driven
   by the flow (mass, spring, damper, gravity), on uniform and adaptive meshes and in MPI runs: cylinders and airfoils in 2-D, spheres in 3-D
-  (translation). MPI runs reproduce the serial run bit for bit.
+  (translation and spin). MPI runs reproduce the serial run bit for bit.
 - **Adaptive meshes in 2-D and 3-D:** cell-based AMR, a quadtree in 2-D and an octree in 3-D (`use_amr`, one engine for both), with
   subcycling, conservative flux replacement, 2:1 balance, immersed bodies (also moving ones), bitwise restart and distributed MPI runs. On a 3-D sphere
   the octree takes 0.1-0.2 of the uniform solver's time at the same finest resolution, with the drag within 1 %.
@@ -155,8 +155,8 @@ conditions, so adding a case needs no C++ and no recompilation. The shipped case
 | Poiseuille Flow | Viscous fluxes, inlet / outlet BCs |
 | Lid Driven Cavity | 2-D Navier-Stokes at Re = 400 vs Ghia et al. (1982) |
 | IBM Flow over Cylinder | IBM, vortex shedding at Re = 100, hot start |
-| IBM Cylinder Low Blockage AMR | Re = 100 in a 1.7 % blockage box with AMR and the ghost-cell wall: St = 0.166 |
-| IBM Sphere | 3-D sphere in a channel, Re = 100, octree AMR with the ghost-cell wall |
+| IBM Cylinder Low Blockage AMR | Re = 100 in a 1.7 % blockage box with AMR: St = 0.166 |
+| IBM Sphere | 3-D sphere in a channel, Re = 100, octree AMR with the cut-cell wall |
 | IBM Airfoil | NACA 4-digit or any coordinate file, Re = 1000, lift / drag / moment |
 | IBM Airfoil AMR | the same airfoil on an adaptive mesh |
 | IBM Airfoil Pitch | NACA 0012 at Re = 1000 pitched nose-up from 0 to 15° (moving wall, AMR): after the hold the loads agree with the static airfoil's (0.2 %) |
@@ -168,7 +168,7 @@ conditions, so adding a case needs no C++ and no recompilation. The shipped case
 | Taylor-Green Vortex | Viscous decay vs the exact solution |
 | Isentropic Vortex | 2nd-order accuracy on smooth advection |
 | Taylor-Green Vortex 3D | 3-D transition to turbulence at Re = 1600 |
-| Manufactured Solution (and its Euler, 3D, Walls, Outflow, Unsteady Euler and Box variants) | Code verification by manufactured solutions: source terms, observed orders |
+| Manufactured Solution (and its Euler, 3D, Walls, Outflow, Unsteady, Unsteady Euler and Box variants) | Code verification by manufactured solutions: source terms, observed orders |
 
 <p align="center">
   <img src="docs/img/taylor_green_3d_vorticity_weno5.png" width="90%"
@@ -212,7 +212,7 @@ build/release/fenice_tests                   # unit tests (fenice_tests.exe on W
 python cpp/tests/regression.py --mpi 4   # compare against the stored reference states
 ```
 
-`cpp/tests/reference/` holds the final states of 86 reference configurations; every change to the code must reproduce them (serial and on MPI
+`cpp/tests/reference/` holds the final states of 87 reference configurations; every change to the code must reproduce them (serial and on MPI
 ranks).
 
 > **Tested platforms:** Windows 11 (MSVC 19.50, MS-MPI 10.1), Ubuntu 26.04 (GCC 15.2,
