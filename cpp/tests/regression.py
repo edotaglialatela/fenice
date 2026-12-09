@@ -33,11 +33,12 @@ import fenice
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REF = os.path.join(HERE, "reference")
-# Solver executable: build/release/fenice ($FENICE_EXE overrides; see fenice.exe)
+# Solver executable: $FENICE_EXE, else build/release/fenice of the checkout the current folder is in (see fenice.exe)
 try:
     EXE = fenice.exe()
 except FileNotFoundError as e:
     sys.exit(str(e))
+print(f"solver: {EXE}", flush=True)   # which build is checked (a worktree's own, or $FENICE_EXE)
 
 # name: (test case, overrides on top of the case defaults)
 CASES = {

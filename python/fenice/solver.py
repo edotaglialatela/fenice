@@ -9,21 +9,31 @@ RESULTS = ROOT / "results"
 _NAME = "fenice.exe" if os.name == "nt" else "fenice"
 
 
+def _checkout_of(path: Path):
+    """The source checkout (a folder holding cpp/apps/main.cpp) that contains path, or None."""
+    for d in (path, *path.parents):
+        if (d / "cpp" / "apps" / "main.cpp").is_file():
+            return d
+    return None
+
+
 def exe():
-    """Path of the solver: $FENICE_EXE if set, else build/release/fenice, else the most
-    recently built build/*/fenice. Raises FileNotFoundError with the build command."""
+    """Path of the solver: $FENICE_EXE if set, else the build of the checkout the current directory is in (a worktree runs
+    its own solver, never the one next to the installed package), else the build next to this package; in that checkout
+    build/release/fenice, else the most recently built build/*/fenice. Raises FileNotFoundError with the build command."""
     env = os.environ.get("FENICE_EXE")
     if env:
         if not Path(env).is_file():
             raise FileNotFoundError(f"FENICE_EXE points to a missing file: {env}")
         return str(env)
-    release = ROOT / "build" / "release" / _NAME
+    root = _checkout_of(Path.cwd().resolve()) or ROOT   # inside a checkout only its own build counts
+    release = root / "build" / "release" / _NAME
     if release.is_file():
         return str(release)
-    built = sorted((ROOT / "build").glob(f"*/{_NAME}"), key=lambda p: p.stat().st_mtime, reverse=True)
+    built = sorted((root / "build").glob(f"*/{_NAME}"), key=lambda p: p.stat().st_mtime, reverse=True)
     if built:
         return str(built[0])
-    raise FileNotFoundError("fenice is not built: run .\\cpp\\build.ps1 (Windows) or "
+    raise FileNotFoundError(f"fenice is not built in {root}: run .\\cpp\\build.ps1 (Windows) or "
                             "cmake --preset release && cmake --build --preset release (Linux / macOS)")
 
 

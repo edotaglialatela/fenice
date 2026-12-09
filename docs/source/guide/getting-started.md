@@ -164,8 +164,8 @@ no OpenMP runtime: `brew install libomp open-mpi` provides both, and CMake finds
 Every build goes to `build/release/` (`fenice`, `fenice_tests`), or `build/debug/` with the
 `debug` preset; on Windows `build.ps1` uses the same `release` preset. The Python tools
 (GUI, validation scripts, docs, regression) share the package in `python/`, which
-`python prerequisites.py` installs in editable mode; it finds the solver in `build/release/`,
-or wherever `FENICE_EXE` points.
+`python prerequisites.py` installs in editable mode; it runs the solver wherever `FENICE_EXE` points, else
+the `build/release/` of the checkout the current folder is in (a second checkout or worktree runs its own build), else the one next to the package.
 
 Tested: Windows 11 (MSVC 19.50, MS-MPI 10.1), Ubuntu 26.04 (GCC 15.2, Open MPI 5.0) and
 macOS 27 on Apple M4 (Apple clang 21.0, Open MPI 5.0.9). The regression references are
