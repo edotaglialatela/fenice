@@ -387,8 +387,10 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
         wetted(c, nb);
         int best = -1;
         double bw = -1.0;
+        // a wetted length within roundoff of the best is a tie, kept by the first face (left, right, bottom, top): a body symmetric
+        // about a diagonal through grid nodes has equal lengths there, and roundoff alone must not pick a cell and its mirror differently
         for (const auto& [n, w] : nb)
-            if (!small(n) && w > bw) {
+            if (!small(n) && w > bw * (1.0 + kCutTie)) {
                 best = n;
                 bw = w;
             }

@@ -2575,3 +2575,32 @@ TEST(cellcut_partition_weight_covers_the_wall_band) {
         }
     }
 }
+
+TEST(cutcell_circle_on_a_grid_node_is_mirror_symmetric) {
+    // A circle centred on a grid node of a 160 x 80 mesh (radius 4 cells): fluid fractions, apertures and merge roots of a cell and its
+    // mirror about the horizontal axis through the centre agree (fractions to roundoff, choices exactly).
+    const Mesh m = generate_cartesian_mesh(4.0, 2.0, 160, 80);
+    const CutGeometry g = build_cut_geometry(m, circle_polygon(1.0, 1.0, 0.1));
+    const int nx = m.nx, ny = m.ny;
+    int bad = 0;
+    const auto mirror = [&](int c) { return m.cell(c % nx, ny - 1 - c / nx); };
+    for (int c = 0; c < m.num_cells(); ++c) {
+        const int d = mirror(c);
+        const bool frac = std::abs(g.alpha[c] - g.alpha[d]) > 1e-12;
+        const int rc = g.root[c], rd = g.root[d];
+        const bool root = (rc == c) != (rd == d) || (rc != c && mirror(rc) != rd);
+        if ((frac || root) && bad++ < 12)
+            std::printf("    cell (%d, %d): alpha %.17g vs %.17g, root %d vs mirror %d\n", c % nx, c / nx, g.alpha[c], g.alpha[d], rc, rd);
+    }
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i <= nx; ++i) {
+            const double a = g.beta[m.xface(i, j)], b = g.beta[m.xface(i, ny - 1 - j)];
+            if (std::abs(a - b) > 1e-12 && bad++ < 24) std::printf("    x-face (%d, %d): beta %.17g vs %.17g\n", i, j, a, b);
+        }
+    for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const double a = g.beta[m.yface(i, j)], b = g.beta[m.yface(i, ny - j)];
+            if (std::abs(a - b) > 1e-12 && bad++ < 24) std::printf("    y-face (%d, %d): beta %.17g vs %.17g\n", i, j, a, b);
+        }
+    CHECK(bad == 0);
+}

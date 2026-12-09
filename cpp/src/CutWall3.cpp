@@ -657,7 +657,8 @@ void CutWall3::setup() {
             double nf[3];
             for (int a = 0; a < 3; ++a) nf[a] = L > 0.0 ? -wvk[static_cast<size_t>(a)] / L : 0.0;
             int order[3] = {0, 1, 2};
-            std::stable_sort(order, order + 3, [&](int a, int bb) { return std::abs(nf[a]) > std::abs(nf[bb]); });
+            // (components within roundoff of each other tie and keep the order x, y, z: a cell and its mirror about an axis choose alike)
+            std::stable_sort(order, order + 3, [&](int a, int bb) { return std::abs(nf[a]) > std::abs(nf[bb]) * (1.0 + kCutTie); });
             int sg[3];
             for (int a = 0; a < 3; ++a) sg[a] = nf[a] >= 0.0 ? 1 : -1;
             double vol = C.lalpha[static_cast<size_t>(sc)] * V;

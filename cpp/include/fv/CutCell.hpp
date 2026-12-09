@@ -19,6 +19,9 @@ constexpr double kCutMergeFraction = 0.5;
 // A crossed cell with less fluid than this fraction counts as solid (an edge through a corner leaves no fluid area); its wetted faces
 // become the wall of the fluid cells beyond them; fixed.
 constexpr double kCutMinFraction = 1e-9;
+// Two apertures or wetted lengths that differ by less than this relative amount tie when a cell picks a neighbour (the first in the
+// fixed order left, right, bottom, top wins): a choice symmetric under mirrors about the axes; fixed.
+constexpr double kCutTie = 1e-12;
 // A cut cell with less fluid than this fraction is a sliver (under a wall that runs nearly along a grid line): it is linked to its
 // partner (root) as one control volume, one state and one fit, its own faces and wall kept; fixed.
 constexpr double kCutLinkFraction = 0.05;

@@ -272,22 +272,25 @@ TEST(reynolds_and_ibm_loads) {
     const SimParams sp = params_for("IBM Flow over Cylinder", {{"reynolds", "250"}, {"use_mpi", "false"}});
     CHECK_NEAR(sp.mu, 1.0 * 1.0 * 0.2 / 250.0, 1e-15);
     // Loads: the cylinder in its free stream feels a drag along +x and, symmetric, no lift. 81 rows: the channel's middle y = 1 is a cell
-    // centre, so no vertex of the body's polygon lies on a grid line (where the wall's side rule for a point on the line is not mirror symmetric)
-    Simulation sim;
-    const std::string out = tmp_dir().string();
-    sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "160"}, {"ny", "81"}, {"use_mpi", "false"}, {"max_steps", "200"},
-                                                    {"save_interval", "1000000000"}, {"monitor_interval", "0"},
-                                                    {"output_root", out.c_str()}}),
-              false);
-    sim.initialize_field();
-    sim.solve();
-    Field R;
-    sim.residual(sim.U, R);
-    const auto loads = sim.ibm_loads();
-    std::printf("    cylinder after 200 steps: Fx %.4f, Fy %.2e, Mz %.2e\n", loads[0], loads[1], loads[2]);
-    CHECK(loads[0] > 0.0);
-    CHECK(std::abs(loads[1]) < 1e-3 * loads[0]);
-    CHECK(std::abs(loads[2]) < 1e-3 * loads[0]);
+    // centre; 80 rows: a grid node, where the circle is symmetric about the diagonals through grid nodes and the small cells' choices
+    // (neighbourhood direction, merge root) tie: they must still pick a cell and its mirror alike, so the lift stays at roundoff
+    for (const char* ny : {"81", "80"}) {
+        Simulation sim;
+        const std::string out = tmp_dir().string();
+        sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "160"}, {"ny", ny}, {"use_mpi", "false"}, {"max_steps", "200"},
+                                                        {"save_interval", "1000000000"}, {"monitor_interval", "0"},
+                                                        {"output_root", out.c_str()}}),
+                  false);
+        sim.initialize_field();
+        sim.solve();
+        Field R;
+        sim.residual(sim.U, R);
+        const auto loads = sim.ibm_loads();
+        std::printf("    cylinder after 200 steps, %s rows: Fx %.4f, Fy %.2e, Mz %.2e\n", ny, loads[0], loads[1], loads[2]);
+        CHECK(loads[0] > 0.0);
+        CHECK(std::abs(loads[1]) < 1e-9 * loads[0]);
+        CHECK(std::abs(loads[2]) < 1e-9 * loads[0]);
+    }
 }
 
 TEST(body_update_is_second_order_on_a_spring) {

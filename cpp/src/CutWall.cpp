@@ -989,7 +989,8 @@ void CutWall2::srd_setup() {
         const double L = std::hypot(g.wall_vec[kc][0], g.wall_vec[kc][1]);
         const double nfx = L > 0.0 ? -g.wall_vec[kc][0] / L : 0.0, nfy = L > 0.0 ? -g.wall_vec[kc][1] / L : 0.0;
         const int sx = nfx >= 0.0 ? 1 : -1, sy = nfy >= 0.0 ? 1 : -1;
-        const bool xfirst = std::abs(nfx) >= std::abs(nfy);
+        // (a normal within roundoff of a diagonal ties: x first, so a cell and its mirror about an axis choose alike)
+        const bool xfirst = std::abs(nfx) >= std::abs(nfy) * (1.0 - kCutTie);
         double vol = link_alpha_[c] * area;
         const auto add = [&](int ii, int jj) {
             const int k = m.cell(ii, jj);
