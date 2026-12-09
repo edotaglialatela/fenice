@@ -94,7 +94,7 @@ def run_one(c, force=False):
     t0 = time.time()
     r = fenice.run(case, *sets, "monitor_interval=50", out_root=d, threads=THREADS, dump=d / "final.npz")
     total = time.time() - t0
-    marker = "Ghost-cell wall active" if octree else "Ghost-cell wall ("   # (the uniform solver prints the wall, the octree whether it is active)
+    marker = "Cut-cell wall active" if octree else "Cut-cell wall (3-D)"   # (the uniform solver prints the wall, the octree whether it is active)
     if marker not in r.stdout:
         raise RuntimeError(f"{c['tag']}: the immersed wall is not active")
     got = fenice.parse_summary(r.stdout, require=("amr",) if octree else ())

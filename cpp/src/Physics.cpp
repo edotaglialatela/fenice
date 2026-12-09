@@ -969,14 +969,14 @@ void ImmersedBoundary::set_mask(const std::vector<char>& mask) {
 
 void ImmersedBoundary::rebuild_with_mask(const Mesh& m, const std::vector<char>& mask) {
     if (!ghost_on_ || sparse_ || mask.size() != mask_.size())
-        throw std::logic_error("ImmersedBoundary::rebuild_with_mask: a dense ghost-cell wall of the same mesh");
+        throw std::logic_error("ImmersedBoundary::rebuild_with_mask: a dense ghost table of the same mesh");
     mask_ = mask;
     build_ghosts(m, slip_, curvature_, nullptr);
 }
 
 void ImmersedBoundary::rebuild_with_solid_cells(const Mesh& m, const std::vector<int>& clear, const std::vector<int>& solid) {
     if (!ghost_on_ || sparse_ || mask_.size() != static_cast<size_t>(m.num_cells()))
-        throw std::logic_error("ImmersedBoundary::rebuild_with_solid_cells: a dense ghost-cell wall of the same mesh");
+        throw std::logic_error("ImmersedBoundary::rebuild_with_solid_cells: a dense ghost table of the same mesh");
     for (const int c : clear) mask_[static_cast<size_t>(c)] = 0;
     for (const int c : solid) mask_[static_cast<size_t>(c)] = 1;
     // the dense table visits the cells in ascending order and only solid cells become ghost cells: the same table from the solid cells alone
@@ -1030,7 +1030,7 @@ void ImmersedBoundary::closest_wall_point(double x, double y, double& wx, double
         wy = cy_ + r_ * ny;
         return;
     }
-    if (shape_ != Shape::Polygon) throw std::logic_error("ImmersedBoundary: no 2-D geometry for the ghost-cell wall");
+    if (shape_ != Shape::Polygon) throw std::logic_error("ImmersedBoundary: no 2-D geometry for the ghost table");
     const auto& pts = poly_.pts;
     const size_t n = pts.size();
     double best = 1e300;
@@ -1178,7 +1178,7 @@ void ImmersedBoundary::refresh_wall_velocity() {
 }
 
 void ImmersedBoundary::enable_motion(double px, double py) {
-    if (sparse_) throw std::logic_error("ImmersedBoundary::enable_motion: needs the dense ghost-cell wall");
+    if (sparse_) throw std::logic_error("ImmersedBoundary::enable_motion: needs the dense ghost table");
     if (shape_ == Shape::None) throw std::invalid_argument("a moving body is built from its geometry");
     if (curvature_) throw std::invalid_argument("the curved-wall ghost values are not available for a moving body");
     moving_ = true;
@@ -1270,7 +1270,7 @@ void ImmersedBoundary::enable_ghost_cells(const Mesh& m, bool slip, bool curvatu
 }
 
 void ImmersedBoundary::enable_ghost_cells_sparse(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates) {
-    if (shape_ == Shape::None) throw std::invalid_argument("ImmersedBoundary: a sparse ghost-cell wall needs the body's geometry");
+    if (shape_ == Shape::None) throw std::invalid_argument("ImmersedBoundary: a sparse ghost table needs the body's geometry");
     if (static_cast<long long>(fine.nx) * fine.ny * fine.nz > 2147483647LL)
         throw std::invalid_argument("the immersed body: the finest level of the adaptive mesh has more than 2^31 cells");
     sparse_ = true;
@@ -1300,7 +1300,7 @@ void ImmersedBoundary::enable_ghost_cells_sparse(const Mesh& fine, bool slip, bo
 
 void ImmersedBoundary::enable_ghost_cells_sparse_box(const Mesh& fine, bool slip, bool curvature, const std::vector<int>& candidates, int i0,
                                                      int j0, int w, int h, const std::vector<char>& solid) {
-    if (shape_ == Shape::None || fine.is3d()) throw std::invalid_argument("ImmersedBoundary: a sparse ghost-cell wall with a solidity box needs a 2-D body's geometry");
+    if (shape_ == Shape::None || fine.is3d()) throw std::invalid_argument("ImmersedBoundary: a sparse ghost table with a solidity box needs a 2-D body's geometry");
     if (static_cast<long long>(fine.nx) * fine.ny > 2147483647LL)
         throw std::invalid_argument("the immersed body: the finest level of the adaptive mesh has more than 2^31 cells");
     if (solid.size() != static_cast<size_t>(w) * static_cast<size_t>(h)) throw std::invalid_argument("enable_ghost_cells_sparse_box: the box's solidity has the wrong size");

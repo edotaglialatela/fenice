@@ -1104,7 +1104,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     if (root && cut_ && start == 0) cut_link_states(U_global);
     if (root && cut3_ && start == 0) cut3_link_states(U_global);   // a linked sliver starts from its control volume's average (as serially)
     Field U_local = decomp.scatter(U_global);
-    // Ghost-cell wall: the ghost table of the whole mesh (same on every rank); each rank fills its own ghost cells and fetches
+    // The ghost values of the solid cells: the ghost table of the whole mesh (same on every rank); each rank fills its own ghost cells and fetches
     // the few cells of other strips their image points read (they may lie several strips away), so MPI gives the serial bits
     const bool ghost = p.use_ibm;
     const auto local_of = [&decomp](int c) { return decomp.local_index(c); };

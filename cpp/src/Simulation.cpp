@@ -298,7 +298,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         // (a moving cut wall takes the plain rule, as the ghost-cell wall of a moving body does: the curved-wall rule assumes a wall at rest)
         ibm->enable_ghost_cells(mesh, !p.use_viscous, !mesh.is3d() && !p.ibm_moving());
         if (verbose)
-            std::printf("[IBM] Ghost-cell wall (%s): %d ghost cells, loads on the true surface\n", p.use_viscous ? "no-slip" : "slip",
+            std::printf("[IBM] Ghost values (%s) in %d solid cells: the states the stencils read inside the body\n", p.use_viscous ? "no-slip" : "slip",
                         ibm->ghost_count());
         if (ibm->ghost_fallback_count() > 0)
             std::printf("[WARNING] %d ghost cells have no fluid around their image point (a part of the body thinner than the "
@@ -643,12 +643,12 @@ void Simulation::setup(const SimParams& params, bool verbose) {
 // The wall of an immersed body on the adaptive mesh: its ghost cells and the cells they read are leaves of the finest level.
 static void require_ghost_wall(const CellFluxEngine& engine) {
     if (!engine.ghost_ready())
-        throw std::runtime_error("The ghost-cell wall of the immersed body could not be set up on the adaptive mesh: the cells around "
+        throw std::runtime_error("The ghost values of the immersed body could not be set up on the adaptive mesh: the cells around "
                                  "the body are not all at the finest level, or that level has more than 2^31 cells");
     if (engine.cut_wall() && !engine.cut_ready())
         throw std::runtime_error("The cut-cell wall of the immersed body could not be set up on the adaptive mesh: the cells it reads are "
                                  "not all at the finest level");
-    std::printf(engine.cut_wall() ? "[IBM] Cut-cell wall active on the finest-level band\n" : "[IBM] Ghost-cell wall active on the finest-level band\n");
+    std::printf("[IBM] Cut-cell wall active on the finest-level band\n");
 }
 
 static void mem_trace(const char* where) {
