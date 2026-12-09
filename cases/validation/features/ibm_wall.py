@@ -182,8 +182,8 @@ CHECK_CASES = {   # name: (case, overrides)
     "cut3_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
                                                              "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "amr_refine_every=10", "max_steps=24", "ibm_mass=0.0032",
                                                              "ibm_stiff_x=0.8", "ibm_stiff_y=0.8", "ibm_damp_x=0.008", "ibm_vx=0.5"]),
-    # AMR: the ghost table on the finest level, the image leaves in the MPI halo
-    # AMR with a prescribed motion: the body is built again every quarter finest cell (engine, band, leaf classification, shares)
+    # AMR: the cut-cell wall on the finest level, the ghost values of the solid leaves and their image leaves in the MPI halo
+    # AMR with a prescribed motion: the wall follows the body after every finest substep (swept volumes, leaf classification, band, shares)
     "amr_moving_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=16",
                                                        "ibm_vx=2.0", "ibm_vy=0.7"]),
     "amr_moving_slow_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=16",
@@ -192,16 +192,15 @@ CHECK_CASES = {   # name: (case, overrides)
                                                             "nx=100", "ny=50", "max_steps=16", "ibm_vx=2.0", "ibm_vy=-0.5"]),
     "amr_moving_airfoil": ("IBM Airfoil AMR", ["max_steps=12", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_omega=2.0"]),
     "amr_moving_airfoil_hold": ("IBM Airfoil AMR", ["max_steps=12", "ibm_vx=1.0", "ibm_omega=-2.0", "ibm_omega_from=0.005", "ibm_omega_until=0.02"]),
-    # AMR with a body driven by the flow: one residual of the whole mesh at the start of each step, the loads of the solid leaves summed in
-    # (level, ci, cj) order whatever the partition, the wall velocity of the ghost table refreshed every step, the geometry every quarter finest cell
+    # AMR with a body driven by the flow: the wall's loads of the first stage of every finest substep, summed over the whole wall in the
+    # serial order whatever the partition; the wall follows the body after every finest substep
     "amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=40",
                                                         "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5", "ibm_damp_x=0.05", "ibm_vx=0.5"]),
     "amr_dynamic_gravity_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=40",
                                                                 "use_bodyforce=true", "gx=0.0", "gy=-3.0", "ibm_mass=0.02", "ibm_stiff_y=5", "ibm_damp_y=0.05"]),
     "amr_dynamic_slip_cylinder": ("IBM Flow over Cylinder", ["use_viscous=false", "use_amr=true", "amr_max_level=2", "amr_refine_every=4",
                                                              "nx=100", "ny=50", "max_steps=40", "ibm_mass=0.02", "ibm_stiff_y=5", "ibm_vx=0.5"]),
-    # AMR, rotation driven by the flow: the moment of the solid leaves about the pivot is part of the sorted sum; the wall's angular velocity is refreshed every step,
-    # the airfoil is built again when its angle times its reach has moved a quarter finest cell
+    # AMR, rotation driven by the flow: the wall's moment about the pivot is part of the same serial sum; the wall turns with the body after every finest substep
     "amr_dynamic_spin_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=100", "ny=50", "max_steps=40",
                                                              "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_vx=0.5", "ibm_inertia=0.002", "ibm_omega=5",
                                                              "ibm_stiff_theta=1", "ibm_damp_theta=0.01"]),
@@ -211,7 +210,7 @@ CHECK_CASES = {   # name: (case, overrides)
     "amr_dynamic_plunge_airfoil": ("IBM Airfoil", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=96", "ny=48", "max_steps=40", "ibm_inertia=0.5",
                                                   "ibm_omega=1", "ibm_stiff_theta=2", "ibm_damp_theta=0.01", "ibm_mass=2", "ibm_stiff_y=5", "ibm_stiff_x=50",
                                                   "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
-    # a sphere on an octree: the body is built again every quarter finest cell (leaf classification, ghost table, band, fresh leaves), prescribed and driven by the flow
+    # a sphere on an octree: the wall follows the body after every finest substep (swept volumes, leaf classification, ghost table, band), prescribed and driven by the flow
     "amr3d_moving_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=24", "ny=12", "nz=6", "Lz=1.0",
                                                        "bc_zmin=wall", "bc_zmax=wall", "use_amr=true", "amr_max_level=2", "amr_refine_every=4",
                                                        "max_steps=24", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.2"]),

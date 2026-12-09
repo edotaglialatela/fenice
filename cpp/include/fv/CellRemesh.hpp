@@ -82,7 +82,7 @@ public:
     // level: `factory` gives the body mask on any uniform mesh. Call before remesh / init_adapt.
     // 3-D: no mask of the finest level; a leaf is in the band when a finest cell inside it has its centre within `margin` finest widths
     // (the largest of dx, dy, dz) of the body's surface (near_body_surface): a shell of `margin` cells on both sides of the surface (the
-    // deep interior of the body is not kept at the finest level). The ghost-cell wall is ready with margin 6 (its own rule).
+    // deep interior of the body is not kept at the finest level). The ghost table is ready with margin 6 (its own rule).
     void set_body(std::function<ImmersedBoundary(const Mesh&)> factory, int margin = 2);
     // Keep every leaf that overlaps the box [x0, x1] x [y0, y1] at the finest level, whatever the indicator says (a static refined
     // region: a test hook for orders of accuracy across a level jump, `amr_force_box`). Call before remesh / init_adapt.
@@ -116,6 +116,7 @@ public:
     // indicator + adapt until nothing changes (at most max_level + 1 passes), then fill once more. Returns the passes made.
     int init_adapt(const std::function<void(CellMesh&)>& initial);
 
+    // The refinement indicator (its values of the last remesh).
     const CellIndicator& indicator() const { return ind_; }
 
     // True if the leaf lies in the finest-level band of the body.

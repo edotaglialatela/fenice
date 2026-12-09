@@ -162,6 +162,8 @@ struct Halos {
     const Field* fallback_b = nullptr;
     const Field* fallback_t = nullptr;
 };
+
+// Face states by MUSCL (limited slopes) or WENO3-Z / WENO5-Z, and the fused residuals built on them.
 class MusclReconstruction {
 public:
     // Reconstruction with limiter `lim`.

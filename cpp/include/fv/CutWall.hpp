@@ -45,8 +45,10 @@ Mesh cut_move_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0);
 // A new number at every call (in the whole process): the walls' share epochs, so that no two shares of any walls have the same one.
 long long cut_next_share_epoch();
 
+// The 2-D cut-cell wall described in the file header.
 class CutWall2 {
 public:
+    // The wall's options, fixed for the life of the wall.
     struct Options {
         bool viscous = false;        // no-slip adiabatic wall (use_viscous), else slip
         double shock_blend = 0.2;    // the wall pressure's shock sensor (0: always the star pressure)
@@ -64,6 +66,7 @@ public:
     CutWall2(const Mesh& wm, std::shared_ptr<const CutGeometry> g, const ImmersedBoundary& body, const EOS& fluid,
              const RiemannSolver& riemann, const Options& opt);
 
+    // The window mesh and the geometry on it.
     const Mesh& mesh() const { return m_; }
     const CutGeometry& geometry() const { return *g_; }
     // The zone: every cell the operations read (window cells, ascending); states() holds the states of the window's cells, valid on the
@@ -261,6 +264,7 @@ private:
 struct CutRemapCount {
     int changed = 0, covered = 0, uncovered = 0;
 };
+// Returns the numbers of cells whose fluid changed, of covered and of uncovered cells.
 CutRemapCount cut_remap(const Mesh& m, const CutGeometry& from, const CutGeometry& to, Field& U,
                         const std::vector<std::pair<int, State>>* extra = nullptr);
 struct CutGeometry3;
@@ -281,6 +285,7 @@ Mesh cut_window3(const Mesh& m, const double* lo, const double* hi, bool extrude
 struct Band3;
 class CutWall3 {
 public:
+    // The wall's options, fixed for the life of the wall (as CutWall2::Options).
     struct Options {
         bool viscous = false;        // no-slip adiabatic wall (use_viscous), else slip
         double shock_blend = 0.2;    // the wall pressure's shock sensor
@@ -304,6 +309,7 @@ public:
     CutWall3(const CutWall3&) = delete;
     CutWall3& operator=(const CutWall3&) = delete;
 
+    // The window mesh and the geometry on it.
     const Mesh& mesh() const { return m_; }
     const CutGeometry3& geometry() const;
     // The zone (window cells, ascending) and its states (states()[t] is the state of zone()[t]), loaded by the host.
@@ -317,6 +323,7 @@ public:
     // The position of window cell c in zone() (throws outside it).
     int slot(int c) const;
 
+    // The callback types of CutWall2.
     using Held = CutWall2::Held;
     using FaceState = CutWall2::FaceState;
     using FaceFlux = CutWall2::FaceFlux;
@@ -366,6 +373,7 @@ public:
     long long share_epoch() const { return share_epoch_; }
     void link_states();
 
+    // The force (x, y) and moment of the last pass, as CutWall2::loads.
     const std::array<double, 3>& loads() const { return loads_; }
     // A moving sphere: the force and moment of the fluid on the body (Fx, Fy, Fz, Mx, My, Mz about (cx, cy, cz)) from the last fluxes
     // (+ viscous) pass, the wall's power, and per cut cell (order of geometry().cut) the convected part of its transpiration (as CutWall2).

@@ -1617,7 +1617,7 @@ TEST(ibm_ghost_cells_of_a_sphere_reproduce_a_linear_field) {
             if (!ib.mask()[c]) { CHECK(U[c][0] == U0[c][0]); continue; }
         }
     }
-    // a sphere in a 2-D mesh is a circle: the ghost wall of a 2-D "Sphere" works and has no z-component
+    // a sphere in a 2-D mesh is a circle: the wall of a 2-D "Sphere" works and has no z-component
     const Mesh m2 = generate_cartesian_mesh(1.0, 1.0, 40, 40);
     ImmersedBoundary circ(m2, "Sphere", 0.2, 0.5, 0.5, 1.0, 1.0);
     circ.enable_ghost_cells(m2, true);

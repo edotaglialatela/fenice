@@ -171,6 +171,7 @@ constexpr double kEosEps = 1e-10;
 // Equation of state: calorically perfect gas, p = (gamma-1) rho e, or stiffened
 // gas, p + p_inf = (gamma-1) rho e (p_inf = 0 recovers the ideal gas).
 struct EOS {
+    // The family of the equation of state.
     enum class Type { IdealGas, StiffenedGas };
     Type type = Type::IdealGas;
     double gamma = 1.4;   // heat capacity ratio
@@ -184,6 +185,7 @@ struct EOS {
             return type == Type::IdealGas ? (gamma - 1.0) * rho_e : (gamma - 1.0) * rho_e - gamma * p_inf;
         }
     };
+    // Internal energy density from pressure and density.
     struct InternalEnergyLaw {
         Type type;
         double gamma, p_inf;
@@ -191,11 +193,13 @@ struct EOS {
             return type == Type::IdealGas ? p / (gamma - 1.0) : (p + gamma * p_inf) / (gamma - 1.0);
         }
     };
+    // Thermal conductivity from viscosity and Prandtl number.
     struct TransportLaw {
         double gamma;
         double thermal_conductivity(double mu, double Pr) const { return mu * gamma / (Pr * (gamma - 1.0)); }
     };
 
+    // The laws above with this EOS's parameters.
     PressureLaw pressure_law() const { return {type, gamma, p_inf}; }
     InternalEnergyLaw internal_energy_law() const { return {type, gamma, p_inf}; }
     TransportLaw transport_law() const { return {gamma}; }
@@ -247,6 +251,7 @@ void prim_to_cons(const EOS& eos, const Field& W, Field& U);
 struct MemoryUsage {
     double current = 0.0, peak = 0.0;
 };
+// The resident memory of this process now (see MemoryUsage).
 MemoryUsage memory_usage();
 
 }   // namespace fv

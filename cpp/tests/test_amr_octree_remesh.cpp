@@ -249,7 +249,7 @@ TEST(cellremesh3d_forced_box_refines_the_leaves_it_overlaps_and_only_those) {
 TEST(cellremesh3d_keeps_the_body_band_on_the_finest_level) {
     // A sphere and an extruded NACA section in a uniform flow: after init_adapt every leaf within the band (the distance of its centre
     // to the wall within its half diagonal plus `margin` finest widths) is at the finest level and nothing else is refined; with
-    // margin 6 the ghost-cell wall of the engine is ready (the band and its readiness rule agree), and a remesh keeps all of it.
+    // margin 6 the ghost table of the engine is ready (the band and its readiness rule agree), and a remesh keeps all of it.
     for (const char* shape : {"Sphere", "NACA0012"})
         for (const int margin : {2, 6}) {
             Rig3 r({"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"},
@@ -310,7 +310,7 @@ TEST(cellremesh3d_keeps_the_body_band_on_the_finest_level) {
             CHECK(!ad.remesh());
             check();
             std::printf("    %s, margin %d: %d leaves, %d in the band%s\n", shape, margin, m.num_leaves(), band,
-                        margin == 6 ? (r.eng->ghost_ready() ? ", ghost wall ready" : ", ghost wall NOT ready") : "");
+                        margin == 6 ? (r.eng->ghost_ready() ? ", ghost table ready" : ", ghost table NOT ready") : "");
         }
 }
 

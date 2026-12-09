@@ -49,6 +49,7 @@ public:
         std::vector<int> send_local;                 // local indices of the cells this rank sends, grouped by destination
         std::vector<int> scount, sdispl, rcount, rdispl;
     };
+    // The plan for the cells `want` (collective).
     CellFetch plan_fetch(std::vector<int> want) const;
     // Collective: out[k] = state of plan.want[k] from its owner's U_local.
     void fetch(const CellFetch& plan, const Field& U_local, std::vector<State>& out) const;

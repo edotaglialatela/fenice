@@ -843,7 +843,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
             f = face_map[static_cast<size_t>(f)];
             if (f < 0) throw std::logic_error("CellFluxEngine::localize: a mass-flow face is not kept");
         }
-    // the ghost-cell wall: finest-level cells -> kept leaves (the table of the cells stays whole, like the IBM mask of each level)
+    // the ghost table: finest-level cells -> kept leaves (the table of the cells stays whole, like the IBM mask of each level)
     std::unordered_map<int, int> nfine;
     for (const auto& e : fine_leaf_)
         if (leaf_map[static_cast<size_t>(e.second)] >= 0) nfine[e.first] = leaf_map[static_cast<size_t>(e.second)];
@@ -1167,7 +1167,7 @@ bool CellFluxEngine::ghost_band_violated(const CellMesh& m) {
 }
 
 void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole) {
-    // The ghost-cell wall on octree leaves: the table of the uniform finest level built sparsely
+    // The ghost table on octree leaves: the table of the uniform finest level built sparsely
     // from the solid finest leaves, active when it is that table bit for bit and every cell it reads is a finest leaf.
     const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M), NZ = m.nz_at(M);
     const double hf[3] = {m.dx(M), m.dy(M), m.dz(M)};

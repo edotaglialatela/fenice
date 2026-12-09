@@ -10,7 +10,7 @@
 // against the mean of the fine leaves (coarse_side_second_order), so a uniform flow is preserved exactly across level jumps.
 // On a 3-D mesh (CellMesh::make_3d) the residual runs on six sides (a side towards finer leaves has four faces) with the convective
 // and viscous terms (the expressions of NavierStokes::viscous_residual_3d, scalar), the body force, the sources, mass-flow inlets,
-// non-reflecting outlets and the immersed body (a leaf is solid by ImmersedBoundary::solid_at of its centre; the ghost-cell wall from a
+// non-reflecting outlets and the immersed body (a leaf is solid by ImmersedBoundary::solid_at of its centre; the ghost values of its solid leaves from a
 // sparse table of the finest level).
 // The viscous terms use the same neighbour codes: the cell-centre gradients (central differences of the four
 // neighbouring values, virtual cells across a jump, the diffusive ghost at a physical edge) feed the cross
@@ -45,7 +45,7 @@ struct CellPhysics {
     const Mesh* source_mesh = nullptr;         // base mesh the expression variables (Lx, nx, ...) come from
     // Immersed body: the body on a uniform mesh; the solid leaves of each level are cut from it (empty: no body)
     std::function<ImmersedBoundary(const Mesh&)> ibm_factory;
-    // Its ghost-cell wall lives on the finest level (ImmersedBoundary::enable_ghost_cells), slip or no-slip; it needs the cells around
+    // The ghost values of its solid cells live on the finest level (ImmersedBoundary::enable_ghost_cells), slip or no-slip; they need the cells around
     // the body at the finest level (a body band at least ImmersedBoundary::ghost_reach wide). Until then (ghost_ready false) the
     // solid leaves are only kept at rest at the reference state, with no wall condition: a run requires the wall.
     bool ibm_slip = false;
@@ -87,7 +87,7 @@ double viscous_speed_range(const EOS& eos, double mu, double k_cond, const State
 // 3-D immersed body: true if a cell of the finest level of `m` inside the cell (level, i, j, k) has its centre within `reach` of the
 // body's surface (the distance to ImmersedBoundary::closest_wall_point3). A parent is near iff one of its children is, so the rule is
 // consistent across levels; the recursion is pruned with the distance's Lipschitz bound (only cells near the surface are visited).
-// The body band of the remesh (CellAdaptor) and the readiness of the ghost-cell wall use it with the same reach.
+// The body band of the remesh (CellAdaptor) and the readiness of the ghost table use it with the same reach.
 bool near_body_surface(const ImmersedBoundary& body, const CellMesh& m, int level, int i, int j, int k, double reach);
 
 // Stencils, boundary closure and face fluxes of a CellMesh; see the file header.
@@ -109,16 +109,16 @@ public:
     //
     // A rank's partial mesh (CellMesh::build_from, `whole` = the whole mesh): the tables are computed for the leaves and faces it
     // has; a code that leads to a leaf it does not have is kOutside, a virtual cell with a leaf missing is dropped, and the facts about
-    // the whole mesh (the ghost-cell wall) are taken from `whole`. The lists of a partition are not made (set_partition does).
+    // the whole mesh (the ghost table) are taken from `whole`. The lists of a partition are not made (set_partition does).
     void build(const CellMesh& mesh, const CellMesh* whole = nullptr);
-    // The ghost-cell wall of a partial mesh when the whole mesh is not at hand (CellParallel with fetched shares): the cells the wall
+    // The ghost table of a partial mesh when the whole mesh is not at hand (CellParallel with fetched shares): the cells the table
     // reads, and whether all of them are finest-level leaves of the whole mesh (set before build: 1 yes, 0 no, -1 look in `whole`).
     bool ghost_enabled() const { return has_body(); }
     std::vector<int> ghost_referenced_cells(const CellMesh& mesh);
     // A moving body's geometry (made once per pose, on a two-by-two mesh): the centre test of the leaf classification and the ghost table.
     const ImmersedBoundary& moving_geometry(const CellMesh& mesh);
     void set_ghost_whole_ready(int v) { ghost_whole_ready_ = v; }
-    // A moving body between two body_changed calls: its translational velocity changed (a body driven by the flow); the ghost wall follows.
+    // A moving body between two body_changed calls: its translational velocity changed (a body driven by the flow); the wall velocity of the ghost values follows.
     void set_body_velocity(double u, double v, double w = 0.0);
     // The same for the angular velocity of a body whose rotation is driven by the flow (about z; omega_x, omega_y of a sphere).
     void set_body_angular_velocity(double omega, double omega_x = 0.0, double omega_y = 0.0);
@@ -185,7 +185,7 @@ public:
     void stop_solid(const CellMesh& m, int c, State& W) const;
     // Solid flag of every leaf (valid after build; empty without a body).
     const std::vector<char>& solid() const { return solid_; }
-    // Ghost-cell wall active on this mesh (every ghost cell and the cells it reads are finest-level leaves).
+    // Ghost table active on this mesh (every ghost cell and the cells it reads are finest-level leaves).
     bool ghost_ready() const { return ghost_ready_; }
     // Partial mesh: the ghost leaf has an image leaf that is not in the mesh (its fill would read a missing cell).
     bool ghost_incomplete(int leaf) const { return !ghost_incomplete_.empty() && ghost_incomplete_[static_cast<size_t>(leaf)] != 0; }
@@ -319,6 +319,7 @@ public:
         int axis = 0;                // normal axis `axis` (of `side`) and the first transverse one (transverse1(axis))
         double dt2 = 0.0;            // 3-D: the offset along the second transverse axis (transverse2(axis)); 0 in 2-D
     };
+    // The interpolated virtual cells of the last build.
     const std::vector<InterpVirtual>& interpolated() const { return interp_; }
     // Primitive state of interpolated virtual cell k as of the last residual / level pass.
     const State& interpolated_state(int k) const { return Wint_[static_cast<size_t>(k)]; }
@@ -435,7 +436,7 @@ private:
     std::vector<double> sw_, dudz_, dvdz_, dwdx_, dwdy_, dwdz_;
     std::vector<char> solid_;
     double ibm_rho_ref_ = 1.0, ibm_p_ref_ = 1.0;   // deep-solid reset state
-    // ghost-cell wall: the table on the finest level, its cells -> leaves, ready when all of them are finest-level leaves
+    // ghost values of the solid cells: the table on the finest level, its cells -> leaves, ready when all of them are finest-level leaves
     std::shared_ptr<ImmersedBoundary> ghost_ib_;
     std::unordered_map<int, int> fine_leaf_;
     std::vector<std::pair<int, int>> ghost_reads_leaf_;

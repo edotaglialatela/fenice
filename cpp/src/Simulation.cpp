@@ -295,7 +295,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         }
         // the cut-cell wall always fills its ghost cells (the values its reconstruction reads inside the body) with the curved-wall rule:
         // with a zero normal pressure gradient the band gradients are biased at every curved wall (supersonic vortex: order 1.6 -> 2)
-        // (a moving cut wall takes the plain rule, as the ghost-cell wall of a moving body does: the curved-wall rule assumes a wall at rest)
+        // (a moving cut wall takes the plain rule: the curved-wall rule assumes a wall at rest)
         ibm->enable_ghost_cells(mesh, !p.use_viscous, !mesh.is3d() && !p.ibm_moving());
         if (verbose)
             std::printf("[IBM] Ghost values (%s) in %d solid cells: the states the stencils read inside the body\n", p.use_viscous ? "no-slip" : "slip",

@@ -21,6 +21,7 @@ std::string param_origin(const ParamLayers& layers, const std::string& key);
 
 // One remark about a run.
 struct CaseFinding {
+    // How serious the remark is: a note, an unused key, a warning or an error (described below).
     enum Level { Note, Unused, Warning, Error };
     Level level;
     std::string key;       // the parameter concerned

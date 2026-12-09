@@ -45,6 +45,7 @@ struct ProbeSpec {
     int interval = 1;
 };
 
+// [[sample]]: the state at `points` evenly spaced points on the segment from `from` to `to`.
 struct SampleSpec {
     std::string name;
     std::vector<double> from, to;   // 2 entries in 2-D, 3 in 3-D
@@ -52,6 +53,7 @@ struct SampleSpec {
     int interval = 1;
 };
 
+// [[force]]: the loads on the immersed body, as coefficients with the reference length and velocity.
 struct ForceSpec {
     std::string name;
     int interval = 1;
@@ -60,6 +62,7 @@ struct ForceSpec {
     double reference_velocity = 1.0;
 };
 
+// [[average]]: volume means of the listed variables over the domain.
 struct AverageSpec {
     std::string name;
     std::vector<std::string> variables;   // volume means of rho, u, v, w and/or p

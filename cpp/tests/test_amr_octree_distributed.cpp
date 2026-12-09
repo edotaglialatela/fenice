@@ -93,7 +93,7 @@ struct Spec3 {
     int band = 0;   // > 0: the cut-cell wall, the tree refined around the body to that many finest cells (else a random tree)
 };
 
-// Refine `rounds` times every leaf within `margin` finest widths of the surface (the readiness rule of the ghost wall)
+// Refine `rounds` times every leaf within `margin` finest widths of the surface (the readiness rule of the ghost table)
 void refine_around_body(CellMesh& m, const ImmersedBoundary& geo, int margin, int rounds) {
     const int M = m.max_level;
     const double reach = margin * std::max({m.dx(M), m.dy(M), m.dz(M)});

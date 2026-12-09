@@ -131,6 +131,7 @@ NpzArchive read_npz(const std::string& path);
 // entry, are read when asked (a restart of a distributed run reads the rows of its own leaves, not the whole state).
 class NpzFile {
 public:
+    // Opens the archive and reads its directory; throws if it cannot be read as an npz file.
     explicit NpzFile(const std::string& path);
     bool has(const std::string& key) const { return entries_.count(key) > 0; }
     // The whole entry.

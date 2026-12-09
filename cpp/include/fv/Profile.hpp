@@ -9,6 +9,7 @@
 
 namespace fv {
 
+// The timed sections of a run (FENICE_PROFILE=1).
 enum class Section {
     Step,               // one uniform time step or one time step of all AMR levels (the recursion with subcycling)
     Output,             // the snapshot and checkpoint written at a save interval

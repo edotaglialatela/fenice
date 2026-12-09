@@ -65,6 +65,7 @@ struct FetchPlan {
     std::vector<std::vector<int>> served;
 };
 
+// The distributed run of a CellMesh described in the file header.
 class CellParallel {
 public:
     // The mesh (with its state U) and the engine (built for the mesh) must outlive the object.
@@ -177,6 +178,7 @@ public:
     // cell cannot go unnoticed.
     bool poison = false;
 
+    // This rank and the number of ranks.
     int rank() const { return comm_.rank; }
     int size() const { return comm_.size; }
     // Rank that owns a leaf.
@@ -217,6 +219,7 @@ public:
         int max(int kind) const;        // largest ring of a kind (0 if none)
         int max() const;                // of all kinds
     };
+    // The reach of every read the engine's faces make on `mesh`, measured over all of its leaves.
     static HaloReach halo_reach(const CellMesh& mesh, const CellFluxEngine& engine);
     // Ring of leaf b seen from leaf a: 0 if b == a, else the smallest k >= 1 such that b overlaps the square of a dilated by k
     // cells of a's level (1: b touches a, even at a corner only); periodic axes wrap.

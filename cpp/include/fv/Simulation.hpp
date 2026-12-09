@@ -44,7 +44,6 @@ struct StripHalos {
 };
 
 // Owns every solver object of a run and drives the time loop (serial, AMR or MPI).
-
 class Simulation {
 public:
     // Build mesh, EOS, BCs, schemes and optional physics from `params`.
@@ -168,7 +167,7 @@ public:
     void load_boundary_functions();
     void update_boundary_values(double stage_time, BoundaryManager& manager) const;
     std::unique_ptr<ImmersedBoundary> ibm;                      // optional obstacle
-    // The cut-cell wall in 2-D: the cut-cell geometry of the body (null for the ghost-cell wall) and the wall's operations (CutWall2), both on
+    // The cut-cell wall in 2-D: the cut-cell geometry of the body (null without a body) and the wall's operations (CutWall2), both on
     // a window of the mesh round the body (cut_window: every cell the wall reads, numbered in the window; the cells outside it are whole fluid
     // cells), and the force and moment of the wall on the body from the last residual.
     std::shared_ptr<const CutGeometry> cut_;
@@ -212,6 +211,7 @@ public:
         std::function<void(const std::vector<int>& cells, Field& view)> load;
         std::function<void(const std::vector<int>& cells, const Field& view)> store;
     };
+    // Builds the 3-D cut-cell wall of the body (a triangulated sphere, or a body extruded along z); `verbose` prints its summary.
     void cut3_setup(bool verbose);
     CutWall3::Options cut3_options() const;   // the 3-D wall's options at the body's current pose
     // A moving sphere on the 3-D uniform mesh: cut_move's operations (the wall rebuilt at the pose, the conservative remap with the step's

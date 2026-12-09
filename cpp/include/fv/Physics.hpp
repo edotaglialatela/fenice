@@ -26,12 +26,14 @@ struct RhsSourceTerm {
     AdaptiveApply adaptive;
 };
 
+// The ordered source terms of a run; each apply call adds every term's contribution in turn.
 class RhsSourceTerms {
 public:
     void add(RhsSourceTerm term) { terms_.push_back(std::move(term)); }
     void clear() { terms_.clear(); }
     bool empty() const { return terms_.empty(); }
 
+    // Adds every term on a uniform mesh at `stage_time`.
     void apply_uniform(const Mesh& mesh, const Field& U, Field& R, double stage_time) const {
         for (const RhsSourceTerm& term : terms_)
             if (term.uniform) term.uniform(mesh, U, R, stage_time);
@@ -130,7 +132,7 @@ struct ConstantBodyForce {
     void add_to(const Field& U, Field& R) const;
 };
 
-// Immersed body with a sharp ghost-cell wall: a cell is solid when its centre lies inside the body, and the solid cells the fluid
+// Immersed body: a cell is solid when its centre lies inside the body, and the solid cells the fluid
 // stencils read are ghost cells that carry the wall condition of the true surface (enable_ghost_cells).
 class ImmersedBoundary {
 public:
@@ -204,7 +206,7 @@ public:
     // Ghost cells with no fluid cell around any image point (a slot, or a part of the body thinner than the stencil): they take the
     // density and pressure of the nearest fluid cell and stay at rest (no-slip) or keep its tangential velocity (slip).
     int ghost_fallback_count() const { return fallback_; }
-    // Ghost-cell wall on a part of the mesh (MPI strips), on an object built for the whole mesh. local(c): index of global
+    // Ghost values on a part of the mesh (MPI strips), on an object built for the whole mesh. local(c): index of global
     // cell c in the part's field, -1 outside it; in(c): input state of global cell c (any cell an owned ghost reads, see
     // ghost_inputs). Fills the ghost cells of the part and stops (reset = false) or resets (reset = true) its deeper solid
     // cells, as apply_forcing / apply_solid_reset do on the whole mesh, with the same bits.
@@ -267,12 +269,12 @@ public:
     const BodyPose& built_pose() const { return built_; }
     void restore_geometry(const Mesh& mesh, const BodyPose& built);
     // Place the body (the mask only, no ghost table) at the pose: for a body made by a factory at the pose of the moment, before
-    // its ghost wall is built (the adaptive mesh); the ghost cells then carry the wall velocity of the pose. Without `mask` only the geometry
+    // its ghost table is built (the adaptive mesh); the ghost cells then carry the wall velocity of the pose. Without `mask` only the geometry
     // moves (the mask is the caller's: rebuild_with_solid_cells).
     void set_pose(const Mesh& mesh, const BodyPose& pose, bool mask = true);
     // The pose of the last placement (the identity before it).
     const BodyPose& pose() const { return pose_; }
-    // A dense ghost-cell wall: replace the mask (a body whose solid cells are not the centre test's: the cut-cell wall of a moving body) and
+    // A dense ghost table: replace the mask (a body whose solid cells are not the centre test's: the cut-cell wall of a moving body) and
     // build the ghost table on it again, with the slip and curvature rule it was enabled with.
     void rebuild_with_mask(const Mesh& mesh, const std::vector<char>& mask);
     // The same without a pass over the mesh: the mask cleared at `clear` (the previous solid cells) and set at `solid` (every solid cell now,
@@ -307,7 +309,7 @@ private:
     double cx_ = 0.0, cy_ = 0.0, cz_ = 0.0, r_ = 0.0;
     Polygon2D poly_;
     double px0_ = 0.0, px1_ = 0.0, py0_ = 0.0, py1_ = 0.0;   // bounding box of the polygon (the far cells skip the inside test)
-    // ghost-cell wall: interpolation of the primitive state at a point from up to four fluid cells
+    // ghost values: interpolation of the primitive state at a point from up to four fluid cells
     struct Probe {
         int cell[8] = {0, 0, 0, 0, 0, 0, 0, 0};       // 2-D (and bodies extruded along z): the first four, bilinear in the layer
         double w[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // sphere: all eight, trilinear
@@ -324,7 +326,7 @@ private:
     };
     BodyPose built_;                 // the pose of the last geometry build
     double reach_ = 0.0;             // largest distance of the body from the pivot (rotation moves the polygon by angle * reach_)
-    void refresh_wall_velocity();   // the ghost wall velocities from the current pose on the built geometry
+    void refresh_wall_velocity();   // the ghost cells' wall velocities from the current pose on the built geometry
     void place_geometry(const Mesh& m, const BodyPose& pose, bool mask = true);   // the shape and (with mask) the mask at the pose
     // motion (enable_motion, set_pose): the reference geometry, the pivot, the current pose and the mesh of the last placement
     bool moving_ = false;
@@ -339,12 +341,12 @@ private:
     std::vector<char> sbox_;
     int sb_i0_ = 0, sb_j0_ = 0, sb_w_ = 0, sb_h_ = 0, sb_k0_ = 0, sb_d_ = 1;
     bool sbox_on_ = false;
-    bool sparse_ = false;   // the ghost wall of enable_ghost_cells_sparse: solidity from solid_at, no arrays over the mesh
+    bool sparse_ = false;   // the ghost table of enable_ghost_cells_sparse: solidity from solid_at, no arrays over the mesh
     bool is_solid(const Mesh& m, int i, int j, int k) const;   // mask_ (dense) or solid_at of the centre (sparse)
     void build_ghosts(const Mesh& m, bool slip, bool curvature, const std::vector<int>* candidates);
     std::vector<Ghost> ghost_;
     std::vector<char> ghost_mask_;
-    mutable std::vector<int> forced_cells_;   // the cells apply_forcing writes with the ghost wall (built on first use)
+    mutable std::vector<int> forced_cells_;   // the cells apply_forcing writes with the ghost table (built on first use)
     mutable bool forced_built_ = false;
     bool make_probe(const Mesh& m, double x, double y, Probe& pr, int layer = 0) const;   // bilinear in the layer `layer`
     bool make_probe3(const Mesh& m, double x, double y, double z, Probe& pr) const;       // trilinear (sphere)

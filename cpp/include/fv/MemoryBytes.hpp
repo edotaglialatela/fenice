@@ -7,11 +7,13 @@
 
 namespace fv {
 
+// The bytes a vector holds (its capacity).
 template <class T>
 double container_bytes(const std::vector<T>& v) {
     return static_cast<double>(v.capacity() * sizeof(T));
 }
 
+// The same for a vector of vectors, the inner ones included.
 template <class T>
 double container_bytes(const std::vector<std::vector<T>>& v) {
     double b = static_cast<double>(v.capacity() * sizeof(std::vector<T>));

@@ -14,7 +14,7 @@ What it does, in order:
 2. Replot. Each study script of the list STUDIES below whose results are present is run with --docs under a time limit (--timeout,
    default 20 min: a study that would have to simulate is stopped, not left to run for hours). The figures go to results/ and docs/img/;
    the output of each script (its tables and band checks) is kept in results/validation/workstation_report/<study>.txt.
-3. Report. results/validation/workstation_report/report.md gathers the Trixi.jl comparison (table, figure copied to docs/img/
+3. Report. results/validation/workstation_report/report.md gathers the high-order DG comparison (table, figure copied to docs/img/
    compare_trixi.png), variants.md, recent.md, the status of every study (band met / missed / not replotted), the images of docs/img
    and of the README that changed, and the docs page each table most likely belongs to. The tables are NOT written into the pages:
    the pages are prose around the numbers, and a missed band or a changed order is something to read before it is pasted.
@@ -60,7 +60,7 @@ STUDIES = {
 }
 # tables written by the workstation's own helpers (not scripts of the repository: nothing to replot, only to read)
 TABLES = {
-    "compare_trixi/table.md": "no page yet: a comparison section (Trixi.jl DG degree 3 against MUSCL / WENO3-Z / WENO5-Z)",
+    "compare_trixi/table.md": "no page yet: a comparison section (a DG method of degree 3 against MUSCL / WENO3-Z / WENO5-Z)",
     "variants/variants.md": "cases/sod.md, cases/shu-osher.md, cases/cavity.md (MUSCL against WENO, boundary_order 1 / 2)",
     "recent/recent.md": "cases/manufactured-solution.md (MUSCL at the outflow), cases/cylinder.md (probe loads), "
                         "cases/cylinder.md (large box, 80 cells per diameter)",

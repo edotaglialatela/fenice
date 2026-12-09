@@ -139,7 +139,7 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
                 if (mesh_.level[static_cast<size_t>(c)] == face.level) stage[static_cast<size_t>(c)] = 1;
             }
         }
-        // the ghost-cell wall: a rank filling a ghost leaf (finest level) reads the fluid leaves of its image point
+        // the ghost values: a rank filling a ghost leaf (finest level) reads the fluid leaves of its image point
         for (const auto& gr : engine_.ghost_reads())
             if (stage[static_cast<size_t>(gr.first)]) stage[static_cast<size_t>(gr.second)] = held[static_cast<size_t>(gr.second)] = 1;
         for (int c = 0; c < N; ++c)   // (a ghost leaf with an image leaf this rank does not keep: the images are not complete)
@@ -149,7 +149,7 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
         engine_.mass_flow_dependencies(mesh_, mf);
         for (int c = 0; c < N; ++c)
             if (mf[static_cast<size_t>(c)]) stage[static_cast<size_t>(c)] = held[static_cast<size_t>(c)] = 1;
-        // the solid reset reads the neighbours of the solid leaves it updates (ghost-cell wall: the image leaves of the ghost leaves)
+        // the solid reset reads the neighbours of the solid leaves it updates (ghost values: the image leaves of the ghost leaves)
         for (const auto& gr : engine_.ghost_reads())
             if (owner_[static_cast<size_t>(gr.first)] == me) held[static_cast<size_t>(gr.second)] = 1;
         if (engine_.has_body())

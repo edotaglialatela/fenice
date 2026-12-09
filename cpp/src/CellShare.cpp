@@ -113,7 +113,7 @@ void CellParallel::build_share_fetched(const std::vector<int>& lv, const std::ve
     for (int c = 0; c < own.num_leaves(); ++c)
         seeds[static_cast<size_t>(own.level[static_cast<size_t>(c)])].push_back(
             {own.ci[static_cast<size_t>(c)], own.cj[static_cast<size_t>(c)], own.ck[static_cast<size_t>(c)]});
-    // the ghost-cell wall is active if the cells it reads are all finest-level leaves of the whole mesh (a collective fact: 2-D a count
+    // the ghost table is active if the cells it reads are all finest-level leaves of the whole mesh (a collective fact: 2-D a count
     // of the cells found, 3-D that no leaf coarser than the finest level lies near the surface, tested on the owned leaves)
     int ghost_hint = -1;
     if (engine_.ghost_enabled() && dim == 3) {
