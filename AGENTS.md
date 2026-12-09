@@ -85,7 +85,7 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
   work. The solid cells a stencil reads hold ghost values (`apply_forcing` inside every residual, all stages); `apply_solid_reset` once per complete step only; the
   small cells are redistributed inside every stage. With AMR the wall lives at the finest level (its band six finest cells round the solid and cut cells in 2-D,
   seven on the octree, four more for a moving body) and a run stops if the wall is not ready. `cases/validation/features/ibm_wall.py --check` must keep passing
-  (serial vs 2-7 ranks, uniform and AMR, fixed, prescribed and driven bodies, resumes; CI runs 2-4 ranks on every push, `benchmarks.yml` 2-7 weekly).
+  (serial vs 2-7 ranks, uniform and AMR, fixed, prescribed and driven bodies, resumes; CI runs `--per-push` on every push: each case against one of 2-4 ranks, one resume per family; `benchmarks.yml` all of it on 2-7 ranks weekly).
 - **Body driven by the flow** (`ibm_mass > 0` for its translation, `ibm_inertia > 0` for its rotation): the loads that advance it (forces and the moments about the pivot of the current pose; a centre of mass off the pivot, `ibm_cm_x` / `ibm_cm_y`, only changes the local law `coupled_accelerations`) are the wall's terms of the first stage of each step, summed over the
   whole wall in the serial order on every rank, never per-rank partial sums; every rank advances its own copy of `body_` from the same bits. With AMR the same loads come from the first stage of every finest substep.
   The move of the wall (swept volumes, covered and uncovered cells) runs on every rank from the states it reads, fetched, in the serial order. The `dynamic_*` and `cut_*` moving rows of `ibm_wall.py --check` guard it.
@@ -113,7 +113,7 @@ Numerics for the analysis tools (spectra, modal decomposition, sensitivity, load
 - Unit tests: `TEST(name)` / `CHECK` / `CHECK_NEAR`; temporary files under `tmp_dir()`. Add a case to `CASES` in `regression.py` only together with a validated reference
   (`--create-missing` adds references without touching existing ones).
 - For a change that must not move the bits, dump final states (`dump_state`) before and after and compare hashes (also with `FENICE_NO_SIMD=1` and `FENICE_FULL_REBUILD=1`).
-- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check --ranks 4`, `ibm_wall.py --check --ranks 4`, MMS quick study; the 5-7 rank runs of both are in `benchmarks.yml` (weekly). Keep every job under its 45-minute limit.
+- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check --ranks 4`, `ibm_wall.py --check --per-push`, MMS quick study; the 5-7 rank runs of both are in `benchmarks.yml` (weekly). Keep every job under its 45-minute limit.
   Warnings are errors there (`-DFV_WERROR=ON`, `build.ps1 -Werror`); a Linux job runs the unit tests under the address and undefined-behaviour checks (`cmake --preset sanitize`).
 - Documentation: public C++ declarations carry a `//` comment directly above them (that is the API reference). Images live in `docs/img/`, prefixed by case.
   Validation figures come from `cases/validation/<group>/<study>.py --docs`. Never commit generated HTML.

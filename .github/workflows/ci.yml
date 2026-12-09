@@ -1,5 +1,5 @@
-# Build, unit tests, regression (serial and 4 MPI ranks), the AMR MPI check (1-4 ranks on every push, 5-7 weekly in benchmarks.yml) and the ghost-cell IBM MPI check (2-7
-# ranks, both bitwise against serial) on Linux x64 / ARM64, macOS and Windows.
+# Build, unit tests, regression (serial and 4 MPI ranks), the AMR MPI check (1-4 ranks on every push, 5-7 weekly in benchmarks.yml) and the immersed-wall MPI check (one of
+# 2-4 ranks per case on every push, 2-7 weekly; both bitwise against serial) on Linux x64 / ARM64, macOS and Windows.
 # Every platform must reproduce the reference states in cpp/tests/reference/ (tolerance 1e-8).
 name: CI
 
@@ -77,8 +77,8 @@ jobs:
         run: python cpp/tests/regression.py --mpi 4
       - name: AMR on 1-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
         run: python cases/validation/amr/amr_mpi.py --check --ranks 4
-      - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
-        run: python cases/validation/features/ibm_wall.py --check --ranks 4
+      - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (one rank count per case, one resume per family; all of it weekly in benchmarks.yml)
+        run: python cases/validation/features/ibm_wall.py --check --per-push
       - name: positivity_fallback on 2-4 MPI ranks bitwise equal to serial
         run: python cases/validation/features/positivity_mpi.py --check
       - name: Post-processing outputs on 2-7 MPI ranks bitwise equal to serial
@@ -133,8 +133,8 @@ jobs:
         run: python cpp/tests/regression.py --mpi 4
       - name: AMR on 1-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
         run: python cases/validation/amr/amr_mpi.py --check --ranks 4
-      - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
-        run: python cases/validation/features/ibm_wall.py --check --ranks 4
+      - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (one rank count per case, one resume per family; all of it weekly in benchmarks.yml)
+        run: python cases/validation/features/ibm_wall.py --check --per-push
       - name: Post-processing outputs on 2-7 MPI ranks bitwise equal to serial
         run: python cases/validation/features/postprocess.py --check
       - name: Environment switches (table, code and documentation agree)

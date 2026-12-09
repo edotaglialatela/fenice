@@ -56,7 +56,8 @@ jobs:
 
   ibm_ranks:
     name: Immersed bodies bitwise equality on 2-7 MPI ranks (Linux x64)
-    # CI checks 2-4 ranks on every push (ibm_wall.py --check --ranks 4); the larger rank counts (the strips cut along x of the thin meshes) run here.
+    # CI runs ibm_wall.py --check --per-push on every push (each case against one of 2-4 ranks, one resume per family); every case on 2-7 ranks
+    # (the strips cut along x of the thin meshes need 5), every resume and the adaptive-vs-uniform bands run here.
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

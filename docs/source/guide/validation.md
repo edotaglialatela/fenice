@@ -103,7 +103,7 @@ uncertainty of the reference too.
 |---|---|
 | `cylinder_mesh_transition.py` | cylinder loads across a 400×200 → 800×400 hot start (animation) |
 | `ibm_free_stream.py` | a cylinder or sphere carried by a uniform stream leaves it uniform to roundoff: the wall and solid states of a moving body (slip and no-slip, uniform and adaptive mesh, 2-D and 3-D), with a body at rest as the negative control; it cannot see a wrongly moved cell (`ibm_wall.py --check` covers those) |
-| `ibm_wall.py --check` | the immersed wall, serial against 2 to 7 MPI ranks bit for bit (`--ranks 4` on every push, all seven weekly): 2-D cylinder, thin strips, Mach 2, airfoil, AMR, fixed, prescribed and driven bodies, and in 3-D a no-slip sphere, a slip sphere and bodies extruded along z; resumes on another rank count |
+| `ibm_wall.py --check` | the immersed wall, serial against 2 to 7 MPI ranks bit for bit (`--per-push` on every push: each case against one of 2, 3, 4 ranks and one resume per family; every case on 2 to 7 ranks weekly): 2-D cylinder, thin strips, Mach 2, airfoil, AMR, fixed, prescribed and driven bodies, and in 3-D a no-slip sphere, a slip sphere and bodies extruded along z; resumes on another rank count |
 
 ### Order of accuracy at a shock (`verification/shock_order.py`)
 
