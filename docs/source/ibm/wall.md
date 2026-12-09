@@ -94,7 +94,7 @@ then rebuilt from its wetted faces and its wall:
 $$\alpha_c V\,\mathbf R_c = -\sum_{f\in\partial c}\beta_f A_f\,\mathbf F_f - \bigl[0,\ p_w\mathbf L_c,\ 0\bigr]^\top + \bigl[0,\ \boldsymbol\tau_w\mathbf L_c,\ 0\bigr]^\top .$$
 
 The mass and energy rows have no wall term: a fixed wall lets no gas through and does no work. On a uniform 2-D mesh the one-pass residual takes the wall's
-face fluxes directly; MUSCL-Hancock, the fourth-order flux, the positivity repairs, 3-D and the adaptive mesh store every face flux in two passes, with the same bits.
+face fluxes directly; the fourth-order flux, the positivity repairs, 3-D and the adaptive mesh store every face flux in two passes, with the same bits.
 
 **Reconstruction next to the wall.** The cut cells and their neighbours are reconstructed from where their averages sit, the fluid centroids, by least squares over
 the fluid cells of the $3\times3$ block ($3\times3\times3$ in 3-D), with the wall in the fit: on a slip wall zero normal velocity at each wall midpoint and the normal
@@ -115,12 +115,6 @@ second moments, as equations; zero velocity at the wall midpoints of the block),
 density and pressure keep zero normal gradients (adiabatic wall). On a face between two such cells the viscous flux is taken at the wetted midpoint, with the
 mean of the two fits' gradients corrected along the line between the two centroids; on a face shared with an ordinary cell it is the flux of the regular viscous
 sweep, bit for bit, so both cells receive the same flux. The wall shear $\boldsymbol\tau_w$ is the stress of the fit at the wall midpoint.
-
-**MUSCL-Hancock.** With `time_scheme = MUSCL-Hancock` every point state of a cell next to the wall (its wetted face midpoints and its wall midpoint) is advanced by half a
-step with the cell's own rate, the primitive form of the Euler equations at its centroid from its limited gradients,
-$\mathbf W_t = -(\mathbf u\cdot\nabla)\mathbf W - \bigl(\rho\,\nabla\cdot\mathbf u,\ \nabla p/\rho,\ \rho c^2\,\nabla\cdot\mathbf u\bigr)$, plus half a step of its body force and
-sources; a state that would lose positive density or pressure keeps its limited value. The other cells take the regular predictor. The wall pressure is then that
-of the middle of the step. On the supersonic vortex the wall's pressure error with MUSCL-Hancock is 0.9 times that of SSP-RK2 at 160 cells per radius, observed order 2.0.
 
 **Positivity fallback.** With `positivity_fallback = true` a stage that leaves a fluid cell with no density or pressure is repeated with first-order faces round it, as
 elsewhere in the mesh. A band cell's side of a face next to a flagged cell is its cell value, and a flagged cut cell's wall state is its own state; a sliver and its master
@@ -229,8 +223,7 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 * the linked slivers' control volumes take one state and the small cells are redistributed.
 
 Each of these moves amounts between cells, so mass and momentum are kept to roundoff and the energy changes by exactly the work of the wall. A body
-driven by the flow takes the wall's force and moment of the first stage of the step (with MUSCL-Hancock those of its one residual, of the states predicted
-to the middle of the step). In 2-D the move works on the body's window, four cells wider than a fixed body's and kept until the body's own window leaves it
+driven by the flow takes the wall's force and moment of the first stage of the step. In 2-D the move works on the body's window, four cells wider than a fixed body's and kept until the body's own window leaves it
 (a new window gives the same numbers); the solid cells and their ghost values change only where the body was or is.
 
 ## In 3-D
@@ -288,7 +281,7 @@ them. The states and the loads are those of the serial run bit for bit for any n
 
 A fixed body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving one (a cylinder or polygon in 2-D or extruded along z, moving in x and y and
 turning about z; a sphere in 3-D; prescribed or driven by the flow), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
-SSP Runge-Kutta or MUSCL-Hancock; any reconstruction (`weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six);
+SSP Runge-Kutta; any reconstruction (`weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six);
 `flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with
 a fixed or prescribed body. Not available (the run stops with a message): `flux_quadrature = fourth`, and an octree whose finest level would have more than $2^{31}$ cells.
 

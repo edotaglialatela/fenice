@@ -107,49 +107,6 @@ TEST(celladvance3d_level0_steps_match_uniform_steps_bitwise) {
     }
 }
 
-TEST(celladvance3d_level0_hancock_steps_match_uniform_steps_bitwise) {
-    // MUSCL-Hancock on a level-0 octree (max_level 0, and 2: the recursion with nothing to recurse into) against the 3-D uniform solver's own
-    // predictor-corrector, bit for bit (state and returned speed): walls and open sides, boundary_order 1 / 2, viscous.
-    const BCs sets[] = {{"wall", "outlet", "no_slip", "moving_wall", "transmissive", "wall"},
-                        {"periodic", "periodic", "wall", "wall", "transmissive", "no_slip"},
-                        {"vel_inlet", "transmissive", "periodic", "periodic", "periodic", "periodic"}};
-    int n_cases = 0;
-    for (const BCs& bc : sets)
-        for (const char* bo : {"1", "2"})
-            for (const char* visc : {"false", "true"})
-                for (int max_level : {0, 2}) {
-                    Simulation sim;
-                    setup_3d(sim, bc, {{"reconstruction", "muscl"}, {"boundary_order", bo}, {"time_scheme", "MUSCL-Hancock"}, {"use_viscous", visc},
-                                       {"mu", "0.02"}});
-                    Field Uu;
-                    CellMesh cm = octree_of(sim, 0);
-                    level0_pair(sim, max_level, Uu, cm);
-                    CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
-                    eng.set_physics(physics_of(sim));
-                    eng.build(cm);
-                    std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme("MUSCL-Hancock"), 0.4);
-                    CellAdvance adv(cm, eng, *ts);
-                    const double dt = 2e-3;
-                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-                    double Su = 0.0, Sc = 0.0;
-                    for (int k = 0; k < 3; ++k) {
-                        sim.scheme->predictor_half_dt = 0.5 * dt;
-                        sim.scheme->stage_time = k * dt + 0.5 * dt;
-                        Su = sim.scheme->advance_fixed_dt(Uu, res, dt);
-                        sim.scheme->predictor_half_dt = 0.0;
-                        Sc = adv.step(dt, k * dt);
-                    }
-                    const Mesh& u = sim.mesh;
-                    bool same = Su == Sc;
-                    for (int c = 0; c < cm.num_leaves(); ++c)
-                        for (int q = 0; q < kNVar; ++q) same = same && cm.U[c][q] == Uu[u.cell(cm.ci[c], cm.cj[c], cm.ck[c])][q];
-                    CHECK(same);
-                    if (!same) std::printf("    bc %s/%s/%s/%s/%s/%s bo %s visc %s max_level %d\n", bc[0], bc[1], bc[2], bc[3], bc[4], bc[5], bo, visc, max_level);
-                    ++n_cases;
-                }
-    CHECK(n_cases == 24);
-}
-
 TEST(celladvance3d_fully_refined_mesh_equals_the_finer_uniform_mesh) {
     // Every leaf at level 1 (level 0 empty): the same arithmetic as the level-0 octree of 2n^3 stepped with two substeps of dt / 2.
     struct Cfg {
@@ -201,8 +158,8 @@ TEST(celladvance3d_conserves_across_level_jumps_and_the_control_fails) {
         const char* recon;
         int sc;
     };
-    const Cfg cfgs[] = {{"none", 0}, {"muscl", 0}, {"muscl", 1}, {"muscl", 2}, {"weno3", 2}, {"muscl", 3}};   // 3: MUSCL-Hancock
-    const auto sname = [](int sc) { return sc == 3 ? "MUSCL-Hancock" : kSchemeNames[sc]; };
+    const Cfg cfgs[] = {{"none", 0}, {"muscl", 0}, {"muscl", 1}, {"muscl", 2}, {"weno3", 2}};
+    const auto sname = [](int sc) { return kSchemeNames[sc]; };
     for (const Cfg& cf : cfgs) {
         Simulation sim;
         const CellMesh m = periodic_octree(sim, cf.recon, sname(cf.sc), 41u + static_cast<unsigned>(cf.sc));
@@ -585,7 +542,7 @@ struct WaveErrors {
     double all, near, far;
     int leaves;
 };
-WaveErrors wave_errors(int dim, int n, bool refine, double t_end, bool hancock = false) {
+WaveErrors wave_errors(int dim, int n, bool refine, double t_end) {
     const std::string ns = std::to_string(n);
     Simulation sim;
     if (dim == 2)
@@ -625,7 +582,7 @@ WaveErrors wave_errors(int dim, int n, bool refine, double t_end, bool hancock =
     }
     CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
     eng.build(m);
-    std::unique_ptr<TimeScheme> ts = make_time_scheme(hancock ? TimeSchemeType::MusclHancock : TimeSchemeType::SSPRK2, 0.4);
+    std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.4);
     CellAdvance adv(m, eng, *ts);
     double S = eng.wave_speed(m, m.U), t = 0.0;
     while (t < t_end) {
@@ -687,28 +644,4 @@ TEST(celladvance3d_near_jump_time_study) {
     CHECK(order(amr[1][1].all, amr[1][2].all) >= order(amr[0][1].all, amr[0][2].all) - 0.3);
     CHECK(order(amr[1][1].near, amr[1][2].near) >= order(amr[0][1].near, amr[0][2].near) - 0.3);
     CHECK(amr[1][2].all / uni[1][2].all <= 1.2 * amr[0][2].all / uni[0][2].all);
-}
-
-TEST(celladvance_hancock_near_jump_time_study) {
-    // The same advected density wave through a box refined one level (2-D), run with MUSCL-Hancock: the coarse leaf's prediction by half of its own
-    // step serves both sub-steps of the fine leaves across a jump. Bands fixed before the first run (the SSP-RK2 run of the test above gives
-    // orders 1.74 / 1.75 / 1.83 and an adaptive / uniform ratio of 0.87): the uniform order (16 -> 32) >= 1.5, the adaptive order of the whole domain
-    // >= 1.5, near the jump >= 1.3, and the adaptive error at n = 32 no larger than the uniform one (it has finer leaves in the box).
-    const int ns[3] = {8, 16, 32};
-    double uni[3], all[3], near[3];
-    for (int k = 0; k < 3; ++k) {
-        uni[k] = wave_errors(2, ns[k], false, 0.25, true).all;
-        const WaveErrors a = wave_errors(2, ns[k], true, 0.25, true);
-        all[k] = a.all;
-        near[k] = a.near;
-    }
-    const auto order = [](double a, double b) { return std::log2(a / b); };
-    std::printf("    Hancock, 2-D wave: uniform %.3e %.3e %.3e (orders %.2f %.2f); adaptive %.3e %.3e %.3e (orders %.2f %.2f), near %.3e %.3e %.3e "
-                "(orders %.2f %.2f); adaptive / uniform at 32: %.3f\n",
-                uni[0], uni[1], uni[2], order(uni[0], uni[1]), order(uni[1], uni[2]), all[0], all[1], all[2], order(all[0], all[1]),
-                order(all[1], all[2]), near[0], near[1], near[2], order(near[0], near[1]), order(near[1], near[2]), all[2] / uni[2]);
-    CHECK(order(uni[1], uni[2]) >= 1.5);
-    CHECK(order(all[1], all[2]) >= 1.5);
-    CHECK(order(near[1], near[2]) >= 1.3);
-    CHECK(all[2] <= uni[2]);
 }

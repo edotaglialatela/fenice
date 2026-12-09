@@ -41,10 +41,6 @@ struct StripHalos {
     // positivity_fallback: the flags of the cells of those two halos (slot 0 of each State), exchanged like the states; nullptr when off
     const Field* flag_lo = nullptr;
     const Field* flag_hi = nullptr;
-    // MUSCL-Hancock: the cells of an immersed body of the strip (not predicted) and the exchange of the predicted states of the edge rows
-    const std::vector<char>* solid = nullptr;
-    const std::vector<unsigned char>* solid_sides = nullptr;   // ... and the sides that face one (solid_side_mask), not predicted either
-    FaceExchange exchange_faces{};
 };
 
 // Owns every solver object of a run and drives the time loop (serial, AMR or MPI).
@@ -125,9 +121,6 @@ public:
     std::array<double, 3> coupled_accelerations() const { return coupled_accelerations(body_); }
     // The same for the body state `b` (its loads, pose and velocities).
     std::array<double, 3> coupled_accelerations(const BodyDynamics& b) const;
-    // The accelerations of the body state `b` from the loads it holds: {x, y, z, omega (about z), omega_x, omega_y}, the expressions of
-    // advance_body (springs and dampers on the state of `b`, the weight with a body force, Newton-Euler about the centre of mass when it is off the pivot).
-    std::array<double, 6> body_accelerations(const BodyDynamics& b) const;
     // The moving body in a checkpoint ("body_pose": the pose the geometry was built at, and for a body driven by the flow its state): written with
     // every checkpoint, read at setup of a resumed run on every rank, before anything is built from the body.
     std::vector<double> body_checkpoint() const;
@@ -138,15 +131,10 @@ public:
     std::array<double, 3> body_velocity() const;
     // Advance body_ by dt from the loads it holds (explicit, second order: Adams-Bashforth for the velocity, trapezoid for the position;
     // a first step is Euler). Springs and dampers act on the state at the start of the step; the weight m g acts with a body force.
-    // `mid_step`: the loads are those of the middle of the step (MUSCL-Hancock's one residual, of the predicted states): the explicit midpoint
-    // rule with the loads held (the accelerations at the state of the middle of the step, reached by a half Euler step from the loads), the
-    // trapezoid for the position and the angle; no previous step is used.
-    void advance_body(double dt, bool mid_step = false);
+    void advance_body(double dt);
     // A body with six degrees of freedom (a sphere in 3-D: z and three rotation components); a 2-D body or one extruded along z moves in x, y
     // and turns about z (the 2-D law, z and the other components stay 0).
     bool body_3d() const;
-    // Whether this run's body loads come from the middle of the step (MUSCL-Hancock).
-    bool body_loads_mid_step() const;
 
     // Shared residual assembly for a (sub)domain, optionally with MPI halos.
     double assemble(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib, const MusclReconstruction* mu,
@@ -231,8 +219,8 @@ public:
     void cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, const CutView* io = nullptr);
     void cut3_load_zone(const Field& U);               // the zone's states (as cut_load_zone)
     void cut3_zone_values(const Field& U, Field& out);   // the zone's values of any cell field (by zone slot), as cut3_load_zone
-    // the band fit and the face states of the band's faces (MUSCL-Hancock: half_dt > 0, predicted, with the sources hsrc or none)
-    void cut3_reconstruct(const BoundaryManager& bm, double half_dt = 0.0, const Field* hsrc = nullptr);
+    // the band fit and the face states of the band's faces
+    void cut3_reconstruct(const BoundaryManager& bm);
     void cut3_fit();
     // the fused 3-D residual with the wall's face states (as cut_face_override): the band's face states into UL_ / UR_, the bits (cut_ovr_)
     FaceOverride cut3_face_override(const Mesh& m, const BoundaryManager& bm);
@@ -257,9 +245,6 @@ public:
     int cut_lface(int f) const;
     void cut_zone_setup();
     void cut_load_zone(const Field& U);   // the zone's states from U (this strip's cells, and with MPI the other strips')
-    // MUSCL-Hancock's first step evaluates a plain residual for the wave speed before its predicted one: a moving cut wall's records of
-    // that one (the first of one more than the stages) are no stage of the update
-    void drop_wave_speed_residual();
     // A moving cut wall's records of the residual just evaluated (its power and convected parts); positivity_fallback: a repeated stage's
     // replace the stage's first ones
     void cut_record_stage(double power, const std::vector<State>& convected);
@@ -272,7 +257,6 @@ public:
     std::function<const std::vector<char>*()> fb_solid_;   // positivity_fallback: the solid cells of the field it checks (MPI: the strip's)
     Field cut_fo_local_, cut_fo_zone_;
     void cut_zone_values(const Field& U, Field& out);   // the zone's values of any cell field U into `out` (indexed by window cells), as cut_load_zone
-    Field cut_hsrc_;   // MUSCL-Hancock: the zone's source terms (window cells), for the band's predictor
     // 2-D: the fused residual with the wall's face states (FaceOverride): per face of the (strip) mesh its bits, and the faces set in them
     std::vector<unsigned char> cut_ovr_;
     std::vector<int> cut_ovr_set_;
@@ -400,9 +384,6 @@ private:
     StageGuard fb_guard_;
     std::function<bool(bool)> fb_reduce_;   // MPI: the OR of the ranks' "the set grew" (every rank repeats the stage together); empty: serial
     long long fb_repairs_ = 0, fb_flagged_ = 0;
-    std::vector<unsigned char> hancock_sides_;   // MUSCL-Hancock with an immersed body: the sides of the cells that face a solid cell
-    Field hsrc_;   // MUSCL-Hancock: body-force + source terms of the stage, computed before the predictor
-    long long hancock_reverted_ = 0;   // MUSCL-Hancock: predicted face states left unpredicted because they were inadmissible (total of the run)
 };
 
 // "12.3s" or "m:ss".

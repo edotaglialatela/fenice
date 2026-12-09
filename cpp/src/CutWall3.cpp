@@ -982,14 +982,7 @@ State CutWall3::value(int kb, const double* off) const {
     return W;
 }
 
-State CutWall3::point_state(int kb, const State& W) { return point_state(kb, W, reverted_); }
-
-State CutWall3::point_state(int kb, const State& W, long long& reverted) const {
-    if (!(half_dt_ > 0.0)) return fluid_.prim_to_cons(W);
-    return cut_predicted_state(fluid_, W, Wt_[static_cast<size_t>(kb)], Sp_.empty() ? nullptr : &Sp_[static_cast<size_t>(kb)], half_dt_, reverted);
-}
-
-void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, const CutWall2::Predictor* pred, const std::vector<char>* first_order) {
+void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, const std::vector<char>* first_order) {
     Cut3& C = *c_;
     fit();
     const int nb = static_cast<int>(C.band.size());
@@ -1041,30 +1034,6 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
         if (r < 0 || !on(kb)) continue;
         C.lg[static_cast<size_t>(kb)] = C.lg[static_cast<size_t>(C.band_of[static_cast<size_t>(r)])];
     }
-    // MUSCL-Hancock: each band cell's primitive rate from its limited gradients, and its source (a sliver: its master's)
-    half_dt_ = pred ? pred->half_dt : 0.0;
-    Sp_.clear();
-    if (half_dt_ > 0.0) {
-        Wt_.resize(C.band.size());
-#pragma omp parallel for schedule(static) if (nb >= kOmpMinWork)
-        for (int kb = 0; kb < nb; ++kb) {
-            if (!on(kb)) {
-                if (poison_) Wt_[static_cast<size_t>(kb)].fill(std::numeric_limits<double>::quiet_NaN());
-                continue;
-            }
-            const std::array<State, 3>& lg = C.lg[static_cast<size_t>(kb)];
-            Wt_[static_cast<size_t>(kb)] = cut_primitive_rate(fluid_, C.W[static_cast<size_t>(kb)], lg[0], lg[1], &lg[2]);
-        }
-        if (pred->source) {
-            Sp_.assign(C.band.size(), State{});
-            for (int kb = 0; kb < nb; ++kb) {
-                if (!on(kb)) continue;
-                const Band3& b = C.band[static_cast<size_t>(kb)];
-                const int r = C.link[static_cast<size_t>(b.slot)];
-                if (const State* sp = pred->source(r >= 0 ? C.zone[static_cast<size_t>(r)] : b.cell)) Sp_[static_cast<size_t>(kb)] = *sp;
-            }
-        }
-    }
     // the face states of the band's faces (each side that is a band cell, at the wetted point). The x and y sides of the domain keep theirs;
     // a face on a z side takes the fit's value too (an extruded body reaches them), with periodic z also its twin across the seam, otherwise
     // the side's ghost of it on the outer side, so that every layer sees the same face states
@@ -1075,10 +1044,9 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
         for (int kb = 0; kb < nb; ++kb) fo_[static_cast<size_t>(kb)] = (*first_order)[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
         for (const char f : fo_) first_order_ += f ? 1 : 0;
     }
-    // (each side of a face is written by one band cell: the cells in parallel, the MUSCL-Hancock reverts summed)
-    long long rev = 0;
+    // (each side of a face is written by one band cell: the cells in parallel)
     std::vector<std::exception_ptr> error(C.band.size());
-#pragma omp parallel for schedule(dynamic, 8) reduction(+ : rev)
+#pragma omp parallel for schedule(dynamic, 8)
     for (int kb = 0; kb < nb; ++kb) {
         if (!on(kb)) continue;
         try {
@@ -1087,7 +1055,7 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
             if (!(b.fb[sd] > 0.0) || (b.fn[sd] < 0 && sd < 4)) continue;
             // positivity_fallback: a face next to a flagged cell is first order (the cell value)
             const bool fo = first_order && (fo_[static_cast<size_t>(kb)] || (b.fn[sd] >= 0 && (*first_order)[static_cast<size_t>(C.s(b.fn[sd]))]));
-            const State V = fo ? C.Uz[static_cast<size_t>(b.slot)] : point_state(kb, value(kb, b.fd[sd]), rev);
+            const State V = fo ? C.Uz[static_cast<size_t>(b.slot)] : point_state(value(kb, b.fd[sd]));
             set_face_state(b.fg[sd], sd % 2 == 0, V);
             if (b.fn[sd] >= 0) continue;
             if (zper) {   // the same face seen from the other end of the mesh
@@ -1103,7 +1071,6 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
     }
     for (const std::exception_ptr& e : error)
         if (e) std::rethrow_exception(e);
-    reverted_ += rev;
     C.grad = true;
 }
 
@@ -1121,9 +1088,8 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
     // (each cut cell's wall in parallel; the loads, the power and the speed bound summed after it in the cells' order: the same bits)
     const int ncut = static_cast<int>(g.cut.size());
     std::vector<double> pws(g.cut.size(), 0.0), qws(g.cut.size(), 0.0), sms(g.cut.size(), 0.0);
-    long long rev = 0;
     std::vector<std::exception_ptr> error(g.cut.size());
-#pragma omp parallel for schedule(dynamic, 8) reduction(+ : rev)
+#pragma omp parallel for schedule(dynamic, 8)
     for (int ic = 0; ic < ncut; ++ic) {
         try {
         const size_t kc = static_cast<size_t>(ic);
@@ -1135,7 +1101,6 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         const State Wc = fluid_.cons_to_prim(C.Uz[static_cast<size_t>(sc)]);
         State Ww = Wc;
         if (reconstructed && C.grad) Ww = value(kb, b.wdo);
-        if (reconstructed && C.grad && half_dt_ > 0.0) Ww = fluid_.cons_to_prim(point_state(kb, Ww, rev));   // MUSCL-Hancock: the middle of the step
         if (reconstructed && C.grad && !fo_.empty() && fo_[static_cast<size_t>(kb)]) Ww = Wc;   // positivity_fallback: a flagged cell's own state
         const auto& wv = g.wall_vec[kc];
         const double L = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
@@ -1210,7 +1175,6 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
     }
     for (const std::exception_ptr& e : error)
         if (e) std::rethrow_exception(e);
-    reverted_ += rev;
     if (!active_.empty()) {   // a rank's share: every cut cell's results from the rank that holds it, then the sums in the serial order
         const size_t w = opt_.moving ? 4 + kNVar : 4;
         std::vector<double> mine, all;
@@ -1340,7 +1304,7 @@ std::vector<char> CutWall3::needed_slots(const Held& held) const {
         if (sn >= 0) need[static_cast<size_t>(sn)] = 1;
     };
     // the fits of the active band cells (the cell, its fit's neighbours, the cells across its wetted faces: the first-order fallback and
-    // the shock sensor, and a sliver's master: the Hancock source)
+    // the shock sensor, and a sliver's master)
     for (size_t kb = 0; kb < C.band.size(); ++kb) {
         const Band3& b = C.band[kb];
         if (!active_[kb] && !held(b.cell)) continue;

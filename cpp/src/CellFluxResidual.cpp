@@ -298,7 +298,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                     wface4[nw4] = f;
                     if (++nw4 == kChunk) flush_weno(false);
                     continue;
-                } else if (wall || collect) {   // a face with a ghost layer (or the predictor's states): the same four cells, scalar
+                } else if (wall || collect) {   // a face with a ghost layer (or the collected states): the same four cells, scalar
                     recon4(w0, w1, w2, w3, wl, wr);
                 } else {
                     for (int k = 0; k < 4; ++k) mst[4 * nm + k] = s[k];
@@ -310,7 +310,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                 UL = eos.prim_to_cons(wl);
                 UR = eos.prim_to_cons(wr);
             }
-            if (collect) {   // the states of the leaves of the level being predicted, and the ghost side of a boundary face
+            if (collect) {   // the states of the leaves of the level asked for, and the ghost side of a boundary face
                 if (face.left < 0 || m.level[static_cast<size_t>(face.left)] == collect_level_) PL_[static_cast<size_t>(f)] = UL;
                 if (face.right < 0 || m.level[static_cast<size_t>(face.right)] == collect_level_) PR_[static_cast<size_t>(f)] = UR;
                 continue;
@@ -329,138 +329,6 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         if (local > smax_all) smax_all = local;
     }
     return smax_all;
-}
-
-double CellFluxEngine::predicted_fluxes(const CellMesh& m, const std::vector<int>& faces) {
-    const int nlist = static_cast<int>(faces.size());
-    if (F_.size() != m.faces.size()) F_.resize(m.faces.size());
-    double smax_all = 0.0;
-#pragma omp parallel if (nlist >= kOmpMinWork)
-    {
-        double local = 0.0;
-        constexpr int kChunk = 256;
-        State bUL[kChunk] = {}, bUR[kChunk] = {}, bF[kChunk];
-        int bax[kChunk] = {}, bface[kChunk];
-        double bsm[kChunk];
-        int nb = 0;
-        const auto flush = [&]() {
-            riemann_.face_flux_batch(bUL, bUR, bax, nb, bF, bsm);
-            for (int k = 0; k < nb; ++k) {
-                F_[static_cast<size_t>(bface[k])] = bF[k];
-                if (bsm[k] > local) local = bsm[k];
-            }
-            nb = 0;
-        };
-#pragma omp for schedule(static) nowait
-        for (int fi = 0; fi < nlist; ++fi) {
-            const int f = faces[static_cast<size_t>(fi)];
-            bUL[nb] = PL_[static_cast<size_t>(f)];
-            bUR[nb] = PR_[static_cast<size_t>(f)];
-            bax[nb] = m.faces[static_cast<size_t>(f)].axis;
-            bface[nb] = f;
-            if (++nb == kChunk) flush();
-        }
-        flush();
-#pragma omp critical(fv_cellflux_max)
-        if (local > smax_all) smax_all = local;
-    }
-    return smax_all;
-}
-
-void CellFluxEngine::predict_level(const CellMesh& m, const Field& U, int l, double half_dt) {
-    predict_limit(m, U, l);
-    predict_cells(m, l, half_dt);
-}
-
-void CellFluxEngine::predict_limit(const CellMesh& m, const Field& U, int l) {
-    if (!muscl_) throw std::logic_error("CellFluxEngine::predict_level: the predictor needs a reconstruction");
-    if (m.num_leaves() != nleaf_ || static_cast<int>(stencil_.size()) != static_cast<int>(m.faces.size()))
-        throw std::logic_error("CellFluxEngine: build() was not called for this mesh");
-    if (!hlists_ok_) make_hancock_lists(m);
-    const size_t sl = static_cast<size_t>(l);
-    prepare(m, U, l, &hneed_[sl]);
-    double u_target[6];
-    mass_flow_targets(m, u_target);
-    collect_ = true;
-    collect_level_ = l;
-    fluxes(m, lface_[sl], u_target);
-    fluxes(m, cfup_[sl], u_target);
-    collect_ = false;
-    // the body force and the sources of the owned leaves at the middle of the step (the terms in the order of the uniform solver, from zero)
-    const bool has_src = phys_.body || phys_.source || phys_.rhs_sources;
-    if (has_src) {
-        const int sb = lown_b_[sl], se = lown_e_[sl];
-        if (hsrc_.size() != static_cast<size_t>(nleaf_)) hsrc_.assign(static_cast<size_t>(nleaf_), State{});
-        if (phys_.source && phys_.source_unsteady) update_source(m, sb, se);
-        Field Rt(static_cast<size_t>(se - sb), State{});
-        const Field& Us = *us_;
-        if (phys_.rhs_sources) {
-            phys_.rhs_sources->apply_adaptive(m, Us, Rt, sb, se, stage_time, phys_.source ? &src_ : nullptr);
-        } else {
-            for (int c = sb; c < se; ++c) {
-                State& r = Rt[static_cast<size_t>(c - sb)];
-                if (phys_.body) {
-                    const ConstantBodyForce& bf = *phys_.body;
-                    r[1] += Us[c][0] * bf.gx;
-                    r[2] += Us[c][0] * bf.gy;
-                    r[3] += Us[c][1] * bf.gx + Us[c][2] * bf.gy;
-                    if (bf.gz != 0.0) {
-                        r[3] += Us[c][4] * bf.gz;
-                        r[4] += Us[c][0] * bf.gz;
-                    }
-                }
-                if (phys_.source)
-                    for (int q = 0; q < kNVar; ++q) r[q] += src_[static_cast<size_t>(c)][q];
-            }
-        }
-        for (int c = sb; c < se; ++c) hsrc_[static_cast<size_t>(c)] = Rt[static_cast<size_t>(c - sb)];
-    }
-}
-
-void CellFluxEngine::predict_cells(const CellMesh& m, int l, double half_dt) {
-    const size_t sl = static_cast<size_t>(l);
-    const bool has_src = phys_.body || phys_.source || phys_.rhs_sources;
-    // each owned leaf takes its four side states from its faces, predicts them and puts them back on all the faces of the side
-    // (hx = half_dt / dx as the uniform solver's predictor, so a level-0 mesh gets its bits)
-    const double hx = half_dt / m.dx(l), hy = half_dt / m.dy(l), hz = dim_ == 3 ? half_dt / m.dz(l) : 0.0;
-    const int ns = ns_, cb = lown_b_[sl], ce = lown_e_[sl];
-    if (l == m.max_level) cut_half_dt_ = half_dt;   // the cut-cell wall predicts its band with the finest level's half step (cut_pass)
-    long long reverted = 0;
-#pragma omp parallel for schedule(static) reduction(+ : reverted) if (ce - cb >= kOmpMinWork)
-    for (int c = cb; c < ce; ++c) {
-        if (!solid_.empty() && solid_[static_cast<size_t>(c)]) continue;
-        State st[6];
-        for (int s = 0; s < ns; ++s) {
-            const int fi = m.side_face[static_cast<size_t>(m.side_ptr[static_cast<size_t>(ns * c + s)])];
-            st[s] = (s & 1) ? PL_[static_cast<size_t>(fi)] : PR_[static_cast<size_t>(fi)];   // the high side of a leaf is the left of its face
-        }
-        const State* src = has_src ? &hsrc_[static_cast<size_t>(c)] : nullptr;
-        // a side that faces a solid leaf keeps the limited state (the time level of the ghost leaves, which are filled from the state at the start
-        // of the step): both states of a wall face are then of one time level
-        bool keep[6] = {false, false, false, false, false, false};
-        if (!solid_.empty())
-            for (int s = 0; s < ns; ++s) {
-                const CellNeighbour nb = m.neighbour(c, static_cast<Face>(s));
-                for (const int n : {nb.a, nb.b, nb.c, nb.d})
-                    if (n >= 0 && solid_[static_cast<size_t>(n)]) keep[s] = true;
-            }
-        reverted += dim_ == 2 ? MusclReconstruction::hancock_cell_2d(eos_, hx, hy, half_dt, src, st[0], st[1], st[2], st[3])
-                              : MusclReconstruction::hancock_cell_3d(eos_, hx, hy, hz, half_dt, src, st[0], st[1], st[2], st[3], st[4], st[5]);
-        for (int s = 0; s < ns; ++s)
-            for (int k = m.side_ptr[static_cast<size_t>(ns * c + s)]; k < m.side_ptr[static_cast<size_t>(ns * c + s + 1)]; ++k) {
-                const size_t fi = static_cast<size_t>(m.side_face[static_cast<size_t>(k)]);
-                if (keep[s]) continue;
-                ((s & 1) ? PL_[fi] : PR_[fi]) = st[s];
-                // a reflecting wall: its ghost is the mirror of the predicted state (the flux through the wall is the pressure alone)
-                const CellFace& cf = m.faces[fi];
-                if (cf.kind == CellFaceKind::Boundary) {
-                    const BCType bt = bc_.type(cf.side);
-                    if (bt == BCType::Wall || bt == BCType::NoSlip || bt == BCType::MovingWall)
-                        ((s & 1) ? PR_[fi] : PL_[fi]) = bc_.ghost_state(cf.side, st[s], 0.0);
-                }
-            }
-    }
-    hancock_reverted_ += reverted;
 }
 
 void viscous_cell_quantities(const EOS& eos, const State& Ui, const State& n0, const State& n1, const State& n2, const State& n3,
@@ -972,14 +840,11 @@ double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce) const
     return s_max;
 }
 
-void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, bool predicted) {
+void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R) {
     R.resize(static_cast<size_t>(ce - cb));
     const bool visc = phys_.ns != nullptr;
     const Field& U = *us_;
-    const bool has_src = phys_.body || phys_.source || phys_.rhs_sources;
-    if (predicted && has_src && hsrc_.size() != static_cast<size_t>(nleaf_))
-        throw std::logic_error("CellFluxEngine::gather: the sources of the predictor were not evaluated");
-    if (!predicted && phys_.source && phys_.source_unsteady) update_source(m, cb, ce);
+    if (phys_.source && phys_.source_unsteady) update_source(m, cb, ce);
     if (dim_ == 3) {   // convective, viscous, body force, sources (the 2-D order of the terms)
 #pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
         for (int c = cb; c < ce; ++c) {
@@ -1014,11 +879,6 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
                 for (int q = 0; q < kNVar; ++q)
                     r[q] += (((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) + (H[5][q] - H[4][q])) * inv_vol;
             if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
-            if (predicted) {
-                if (has_src)
-                    for (int q = 0; q < kNVar; ++q) r[q] = r[q] + hsrc_[static_cast<size_t>(c)][q];
-                continue;
-            }
             if (!phys_.rhs_sources && phys_.body) {
                 const ConstantBodyForce& bf = *phys_.body;
                 r[1] += U[c][0] * bf.gx;
@@ -1032,7 +892,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             if (!phys_.rhs_sources && phys_.source)
                 for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
         }
-        if (phys_.rhs_sources && !predicted) phys_.rhs_sources->apply_adaptive(m, U, R, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
+        if (phys_.rhs_sources) phys_.rhs_sources->apply_adaptive(m, U, R, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
         return;
     }
 #pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
@@ -1066,11 +926,6 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
         if (visc)
             for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;
         if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
-        if (predicted) {
-            if (has_src)
-                for (int q = 0; q < kNVar; ++q) r[q] = r[q] + hsrc_[static_cast<size_t>(c)][q];
-            continue;
-        }
         if (!phys_.rhs_sources && phys_.body) {
             const ConstantBodyForce& bf = *phys_.body;
             r[1] += U[c][0] * bf.gx;
@@ -1084,7 +939,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
         if (!phys_.rhs_sources && phys_.source)
             for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
     }
-    if (phys_.rhs_sources && !predicted)
+    if (phys_.rhs_sources)
         phys_.rhs_sources->apply_adaptive(m, U, R, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
 }
 
@@ -1117,18 +972,18 @@ double CellFluxEngine::wave_speed(const CellMesh& m, const Field& U) {
     return s;
 }
 
-double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, int l, bool predicted) {
+double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, int l) {
     if (m.num_leaves() != nleaf_ || static_cast<int>(stencil_.size()) != static_cast<int>(m.faces.size()))
         throw std::logic_error("CellFluxEngine: build() was not called for this mesh");
     ProfileScope ps_prep(Section::AmrPrepare);
-    prepare(m, U, l, nullptr, !predicted);
+    prepare(m, U, l);
     ps_prep.stop();
-    if (cut_ready_ && l == m.max_level) cut_gather_inputs(predicted ? cut_half_dt_ : 0.0);
+    if (cut_ready_ && l == m.max_level) cut_gather_inputs();
     double u_target[6];
     mass_flow_targets(m, u_target);
     if (cut_ready_ && fallback_on && l == m.max_level) cut_fallback_flags();   // (before the faces: a flagged link group's faces are first order)
     ProfileScope ps_conv(Section::AmrConvective);
-    double s = predicted ? predicted_fluxes(m, lface_[static_cast<size_t>(l)]) : fluxes(m, lface_[static_cast<size_t>(l)], u_target);
+    double s = fluxes(m, lface_[static_cast<size_t>(l)], u_target);
     ps_conv.stop();
     if (phys_.ns) {
         ProfileScope ps_cells(Section::AmrViscousCells);
@@ -1138,12 +993,12 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
         viscous_fluxes(m, lface_[static_cast<size_t>(l)]);
         s = std::max(s, viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
     }
-    if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s, predicted ? cut_half_dt_ : 0.0);   // the cut-cell wall: its band's faces and residuals
+    if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
     return s;
 }
 
-void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field& Rl, bool predicted) {
-    gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, predicted);
+void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field& Rl) {
+    gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl);
     if (cut_ready_ && l == m.max_level) cut_links(Rl, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]);
 }
 

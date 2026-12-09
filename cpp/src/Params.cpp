@@ -368,10 +368,8 @@ SimParams SimParams::from(const Params& p) {
             s.reconstruction = "muscl";
         }
     }
-    // auto: with the MUSCL reconstruction MUSCL-Hancock for inviscid flow and SSP-RK2 with viscosity (Hancock takes the viscous term in its
-    // corrector only, which is first order in time); Explicit Euler otherwise (the first-order default)
-    if (lower(s.time_scheme) == "auto")
-        s.time_scheme = s.reconstruction != "muscl" ? "Explicit Euler" : s.use_viscous ? "SSP Runge-Kutta 2" : "MUSCL-Hancock";
+    // auto: SSP-RK2 with the MUSCL reconstruction, Explicit Euler otherwise (the first-order default)
+    if (lower(s.time_scheme) == "auto") s.time_scheme = s.reconstruction != "muscl" ? "Explicit Euler" : "SSP Runge-Kutta 2";
     s.weno_epsilon = p.num("weno_epsilon", 1e-6);
     s.positivity_fallback = p.flag("positivity_fallback");
     s.boundary_order = p.integer("boundary_order", 2);
@@ -465,12 +463,10 @@ SimParams SimParams::from(const Params& p) {
         if (s.use_mpi) throw std::invalid_argument("flux_quadrature = fourth is serial yet (its corrections read faces two cells across a rank interface)");
         if (s.use_ibm) throw std::invalid_argument("flux_quadrature = fourth is not available with an immersed body yet");
     }
-    if (const std::string ts = lower(s.time_scheme); ts == "muscl-hancock" || ts == "hancock") {
-        const char* why = s.reconstruction != "muscl" ? "needs reconstruction = muscl"
-                          : s.use_amr && s.positivity_fallback ? "is not available with positivity_fallback"
-                                                      : nullptr;
-        if (why) throw std::invalid_argument(std::string("time_scheme = MUSCL-Hancock ") + why);
-    }
+    // a retired value: the second-order default is MUSCL with SSP-RK2
+    if (const std::string ts = lower(s.time_scheme); ts == "muscl-hancock" || ts == "hancock")
+        throw std::invalid_argument("time_scheme = " + s.time_scheme + ": the scheme is retired, use SSP Runge-Kutta 2 (the second-order "
+                                    "default with reconstruction = muscl)");
     if (s.boundary_order != 1 && s.boundary_order != 2) throw std::invalid_argument("boundary_order must be 1 or 2");
     if (s.positivity_fallback) {
         if (s.reconstruction != "weno3" && s.reconstruction != "weno5")

@@ -154,33 +154,11 @@ public:
     // --- per-level pieces for the subcycled advance (CellAdvance) ---
     // Fluxes of the faces of level l (all of them: interior, coarse-fine whose fine side is level l, boundary), read
     // from U, the state of every leaf (the other levels as they are); returns their largest wave speed.
-    // With `predicted` (MUSCL-Hancock) the Riemann problems are solved on the face states predict_level left, with no reconstruction.
-    double compute_level_fluxes(const CellMesh& mesh, const Field& U, int l, bool predicted = false);
-    // MUSCL-Hancock predictor of the leaves of level l (quadtree or octree): the limited states of each owned leaf on its sides (the reconstruction of the face
-    // kernels, so the special faces, the ghost layers of boundary_order = 2 and the coarse sides of a level jump are as in a plain residual) are
-    // advanced by half_dt times the leaf's own flux difference and kept per face side; the leaves of the level above it that touch a coarse-fine
-    // face read the coarse side from here, at the time the coarse level predicted it (the coarse leaf's prediction serves both fine sub-steps).
-    // The body force and the sources (at engine.stage_time, the middle of the step) also advance the predicted states.
-    // A leaf of the body is not predicted. Call it for a level before that level or a finer one computes its fluxes `predicted`.
-    void predict_level(const CellMesh& mesh, const Field& U, int l, double half_dt);
-    // predict_level in two halves, for ranks that exchange states in between (CellParallel::exchange_limited): the limited side states of
-    // the faces of level l (and the sources of its owned leaves) ...
-    void predict_limit(const CellMesh& mesh, const Field& U, int l);
-    // ... then the prediction of its owned leaves from them, by half_dt.
-    void predict_cells(const CellMesh& mesh, int l, double half_dt);
-    // The state a face keeps for one of its sides (right: the right leaf's), as the predictor left it (a rank hands these over to the ranks that
-    // compute the face without owning the leaf).
-    const State& side_state(int face, bool right) const { return right ? PR_[static_cast<size_t>(face)] : PL_[static_cast<size_t>(face)]; }
-    // Replace the state a face keeps for one of its sides (what a rank received for a leaf it does not own).
-    void set_side_state(int face, bool right, const State& s) { (right ? PR_ : PL_)[static_cast<size_t>(face)] = s; }
-    // Predicted states left as they were (not admissible) since the engine was built, on this rank.
-    long long hancock_reverted() const { return hancock_reverted_; }
+    double compute_level_fluxes(const CellMesh& mesh, const Field& U, int l);
     // R of the leaves of level l (Rl[k] is leaf level_begin[l] + k).  A face of level l + 1 on a side of such a leaf
     // is a coarse-fine face seen from its coarse side: with `replace` it contributes the time-averaged flux of the
     // register, without it the flux of the last compute_level_fluxes (test hook: breaks conservation).
-    // With `predicted` (MUSCL-Hancock) the body force and the sources are the ones predict_level evaluated at the middle of the step (and used in
-    // the predictor), added after the viscous term; nothing is evaluated again.
-    void gather_level(const CellMesh& mesh, int l, bool replace, Field& Rl, bool predicted = false);
+    void gather_level(const CellMesh& mesh, int l, bool replace, Field& Rl);
     // Zero the registers of the faces of level l.
     void clear_registers(const CellMesh& mesh, int l);
     // reg += w * F for the coarse-fine faces of level l (call after compute_level_fluxes of that level).
@@ -348,15 +326,12 @@ public:
 private:
     State eval(const Field& U, int code) const;
     State cell_state(int code) const;   // conservative state of a leaf or virtual cell (of the forced state)
-    // level < 0: everything. `need` replaces the list of W_ entries refreshed for a level, `refresh` false leaves W_ alone (the predicted
-    // fluxes read none)
-    void prepare(const CellMesh& m, const Field& U, int level, const std::vector<int>* need = nullptr, bool refresh = true);
+    // level < 0: everything
+    void prepare(const CellMesh& m, const Field& U, int level);
     void refresh_all(int N);
     void refresh_some(int N, const std::vector<int>& idx);
     void mass_flow_targets(const CellMesh& m, double* u_target) const;
     double fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target);
-    double predicted_fluxes(const CellMesh& m, const std::vector<int>& faces);   // the Riemann problems on PL_ / PR_
-    void make_hancock_lists(const CellMesh& m);
     void cell_quantities(const CellMesh& m, const std::vector<int>& cells);
     void viscous_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double viscous_speed(const CellMesh& m, int cb, int ce) const;
@@ -364,7 +339,7 @@ private:
     void cell_quantities_3d(const CellMesh& m, const std::vector<int>& cells);
     void viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces);
     double viscous_speed_3d(const CellMesh& m, int cb, int ce) const;
-    void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, bool predicted = false);
+    void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R);
     void update_source(const CellMesh& m, int cb, int ce);
 
     EOS eos_;
@@ -442,18 +417,12 @@ private:
     Field Vc_;                    // conservative state of the virtual cells
     // primitive state of leaves + virtual cells; face fluxes (convective per unit length, viscous times length);
     // coarse-fine time-averaged fluxes (convective, viscous)
-    // MUSCL-Hancock: the predicted state of each face's two sides (left / right leaf; the ghost side of a boundary face is the unpredicted
-    // ghost state). Work arrays: sized by predict_level, never persisted. fluxes() with collect_ stores the states of the leaves of level
-    // collect_level_ (and the ghost sides) instead of solving the Riemann problems.
+    // The face states of each face's two sides (left / right leaf; the ghost side of a boundary face is the ghost state): fluxes() with collect_
+    // stores the states of the leaves of level collect_level_ (and the ghost sides) instead of solving the Riemann problems (the cut-cell
+    // wall's band faces). Work arrays, never persisted.
     Field PL_, PR_;
-    Field hsrc_;   // per leaf: the body force and sources (dU/dt) of the predictor, the owned leaves of the levels predicted
     bool collect_ = false;
     int collect_level_ = 0;
-    long long hancock_reverted_ = 0;
-    // per level l: the coarse-fine faces of level l + 1 (their coarse leaf is of level l) and the W_ entries the predictor of level l reads (the
-    // stencils of its own faces and of those); rebuilt lazily after every build / partition (hlists_ok_)
-    std::vector<std::vector<int>> cfup_, hneed_;
-    bool hlists_ok_ = false;
     Field W_, F_, Fv_, reg_, regv_;   // Fv_ only with viscous terms; reg_ / regv_ one entry per coarse-fine face (reg_slot_)
     std::vector<int> reg_slot_;          // per face: its register entry (-1 unless coarse-fine)
     std::vector<int> reg_level_begin_;   // register entries of the coarse-fine faces of level l: [l], [l + 1]
@@ -516,9 +485,9 @@ private:
     // the zone's states into the wall from src[k] = leaf b + k (owners: gathered, or with a zone plan exchanged); `into`: into that field
     // instead (window cells)
     void cut_gather_zone(const Field& src, int b, int e, Field* into = nullptr);
-    // The finest level's pass: the zone's states (and MUSCL-Hancock's sources) gathered right after prepare(), before the ordinary fluxes,
-    // so that a rank's leaf fluxes and its share of the wall are one piece of work between the collectives; cut_pass then takes them.
-    void cut_gather_inputs(double half_dt);
+    // The finest level's pass: the zone's states gathered right after prepare(), before the ordinary fluxes, so that a rank's leaf fluxes
+    // and its share of the wall are one piece of work between the collectives; cut_pass then takes them.
+    void cut_gather_inputs();
     bool cut_inputs_ = false;   // cut_gather_inputs ran for the coming cut_pass
     // the wall's zone exchange (cut_zone_plan, either wall): the share it was made for (the wall's share epoch), the zone positions this
     // rank reads (the wall's needed_slots, and every member of a link group with a leaf here: the fallback flags), the positions it sends
@@ -532,12 +501,9 @@ private:
     // the plan's exchange of src (leaves b..e) into dst: by zone position (3-D), or by window cell (2-D: `by_cell`)
     void cut_zone_exchange(const Field& src, int b, int e, Field& dst, bool by_cell);
     CutGather cut_gather_hook();   // the walls' gather: cut_allgather as it is at the call
-    Field cut_srcz_;            // its sources of the zone (MUSCL-Hancock with sources), by zone cell (2-D) or slot (3-D)
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
-    // after the finest level's fluxes; half_dt > 0 (MUSCL-Hancock, the finest level predicted): the band's sides predicted by the wall, the
-    // others kept as predict_cells left them
-    void cut_pass(const CellMesh& m, const double* u_target, double& s, double half_dt = 0.0);
-    double cut_half_dt_ = 0.0;   // MUSCL-Hancock: the half step predict_cells last used on the finest level
+    // after the finest level's fluxes
+    void cut_pass(const CellMesh& m, const double* u_target, double& s);
     // positivity_fallback (before the finest level's fluxes, collective): the flags of the zone's leaves gathered into cut_fo_ (2-D per window
     // cell, 3-D per zone slot), a link group flagged as a whole, its members' leaves flagged on every rank that holds them
     void cut_fallback_flags();
@@ -558,7 +524,7 @@ private:
     bool cut3_solid(const CellMesh& m, int leaf, bool fallback) const;   // a finest leaf in the window: no fluid; else `fallback`
     void map_cut_cells3(const CellMesh& m, const CellMesh* whole, int known);
     void cut3_gather_zone(const Field& src, int b, int e, Field* into = nullptr);   // (into: by zone slot)
-    void cut3_pass(const CellMesh& m, const double* u_target, double& s, double half_dt = 0.0);
+    void cut3_pass(const CellMesh& m, const double* u_target, double& s);
     void cut3_post_stage(Field& Ul, int b);
     void cut3_link_states(Field& U);
     CutWall3::Options cut3_wall_options(const CellMesh& m) const;   // the options, with a moving sphere's pose

@@ -339,10 +339,9 @@ TEST(body_rotation_update_is_second_order_on_a_torsional_spring) {
 TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
     // No fluid loads. (a) Free fall with the centre of mass off the pivot: it falls with g (x_cm = x0 + u t, y_cm = y0 + v t - g t^2 / 2) and the body
     // turns at the constant rate, so the pivot is the centre of mass minus the turned offset. (b) The two linear degrees of freedom of a sprung
-    // section (plunge y and angle, the centre of mass behind the pivot at S = m r_x): second order against the normal-mode solution. Both laws: the
-    // Adams-Bashforth one and the midpoint one of MUSCL-Hancock's loads.
+    // section (plunge y and angle, the centre of mass behind the pivot at S = m r_x): second order against the normal-mode solution.
     const double m = 2.0, rx = 0.3, ip = 0.5;
-    for (const bool mid : {false, true}) {
+    {
         const auto run = [&](int steps) {
             Simulation sim;
             sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_mass", "2.0"}, {"ibm_inertia", "0.5"}, {"ibm_cm_x", "0.3"}, {"ibm_cm_y", "0.0"},
@@ -352,7 +351,7 @@ TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
             const double dt = 1.0 / steps;
             for (int k = 0; k < steps; ++k) {
                 sim.body_.captured = true;
-                sim.advance_body(dt, mid);
+                sim.advance_body(dt);
             }
             CHECK_NEAR(sim.body_.om, 2.0, 1e-12);
             CHECK_NEAR(sim.body_.th, 2.0, 1e-12);
@@ -362,11 +361,11 @@ TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
             return std::hypot(sim.body_.x - xp, sim.body_.y - yp);
         };
         const double e1 = run(400), e2 = run(800);
-        std::printf("    free fall, offset centre of mass: pivot error %.3e at 400 steps, %.3e at 800 (ratio %.2f)%s\n", e1, e2, e1 / e2, mid ? ", midpoint" : "");
+        std::printf("    free fall, offset centre of mass: pivot error %.3e at 400 steps, %.3e at 800 (ratio %.2f)\n", e1, e2, e1 / e2);
         CHECK(e1 < 2e-3);
         CHECK(e1 / e2 > 3.2);
     }
-    for (const bool mid : {false, true}) {
+    {
         // M q'' + K q = 0, q = (y, theta), M = [[m, S], [S, I_P]], S = m r_x, K = diag(ky, kt): released from y = a, theta = 0 at rest (small a).
         const double ky = 3.0, kt = 1.0, S = m * rx, a = 1e-9, T = 3.0;
         const double A = m * ip - S * S, B = -(m * kt + ip * ky), C = ky * kt;
@@ -384,53 +383,16 @@ TEST(body_with_an_off_centre_mass_follows_rigid_body_motion) {
             double worst = 0.0;   // over the whole record: at one instant the errors of the two modes can cancel
             for (int k = 1; k <= steps; ++k) {
                 sim.body_.captured = true;
-                sim.advance_body(dt, mid);
+                sim.advance_body(dt);
                 const double y = c1 * std::cos(w1 * k * dt) + c2 * std::cos(w2 * k * dt), th = c1 * r1 * std::cos(w1 * k * dt) + c2 * r2 * std::cos(w2 * k * dt);
                 worst = std::max(worst, (std::abs(sim.body_.y - y) + std::abs(sim.body_.th - th)) / a);
             }
             return worst;
         };
         const double e1 = run(600), e2 = run(1200);
-        std::printf("    two degrees of freedom (w = %.3f, %.3f): relative error %.3e at 600 steps, %.3e at 1200 (ratio %.2f)%s\n", w1, w2, e1, e2, e1 / e2,
-                    mid ? ", midpoint" : "");
+        std::printf("    two degrees of freedom (w = %.3f, %.3f): relative error %.3e at 600 steps, %.3e at 1200 (ratio %.2f)\n", w1, w2, e1, e2, e1 / e2);
         CHECK(e1 < 5e-3);
         CHECK(e1 / e2 > 3.2);
-    }
-}
-
-TEST(body_update_with_loads_of_the_middle_of_the_step_is_second_order) {
-    // MUSCL-Hancock's loads are those of the middle of the step. A forced spring, m = 1, k = 4, x'' + 4 x = sin t, x(0) = 0, x'(0) = 1:
-    // x = sin(t) / 3 + sin(2 t) / 3, the load handed over at t + dt / 2 of each step; the same for the angle (I = 1, k_theta = 4, the torque sin t).
-    // The midpoint rule is second order (error ratio at least 3.2 when the step is halved, below 2e-3 at 300 steps); the Adams-Bashforth law given
-    // the same loads is not (it reads them as those of the start of the step: ratio below 2.5).
-    const auto run = [](int steps, bool rotation, bool mid) {
-        Simulation sim;
-        if (rotation)
-            sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_inertia", "1.0"}, {"ibm_stiff_theta", "4.0"}, {"ibm_omega", "1.0"},
-                                                            {"use_mpi", "false"}}),
-                      false);
-        else
-            sim.setup(params_for("IBM Flow over Cylinder", {{"nx", "40"}, {"ny", "20"}, {"ibm_mass", "1.0"}, {"ibm_stiff_x", "4.0"}, {"ibm_vx", "1.0"},
-                                                            {"use_mpi", "false"}}),
-                      false);
-        const double dt = 3.0 / steps;
-        for (int k = 0; k < steps; ++k) {
-            const double f = std::sin((k + 0.5) * dt);
-            (rotation ? sim.body_.mz : sim.body_.fx) = f;
-            sim.body_.captured = true;
-            sim.advance_body(dt, mid);
-        }
-        const double exact = (std::sin(3.0) + std::sin(6.0)) / 3.0;
-        return std::abs((rotation ? sim.body_.th : sim.body_.x) - exact);
-    };
-    for (const bool rotation : {false, true}) {
-        const double e1 = run(300, rotation, true), e2 = run(600, rotation, true);
-        const double a1 = run(300, rotation, false), a2 = run(600, rotation, false);
-        std::printf("    forced %s spring, loads of the middle of the step: midpoint error %.3e / %.3e (ratio %.2f), Adams-Bashforth %.3e / %.3e (ratio %.2f)\n",
-                    rotation ? "torsional" : "linear", e1, e2, e1 / e2, a1, a2, a1 / a2);
-        CHECK(e1 < 2e-3);
-        CHECK(e1 / e2 > 3.2);
-        CHECK(a1 / a2 < 2.5);
     }
 }
 
@@ -704,305 +666,6 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
         }
     }
     std::printf("    %lld face fluxes compared\n", compared);
-}
-
-// The MUSCL-Hancock residual in one pass over rows gives, bit for bit, what the arrays of face states, the predictor, the Riemann solver
-// and the divergence give (the path of FENICE_NO_FUSED = 1): physical sides with and without ghost layers, wrap-around halos, every
-// limiter and Riemann solver, ideal and stiffened gas, a step small enough to keep every state and one that does not, and meshes
-// whose rows are not a multiple of four, one row high, and large enough for the threads.
-TEST(fused_hancock_residual_equals_the_two_pass_residual_bit_for_bit) {
-    unsigned seed = 777u;
-    const auto rnd = [&]() {
-        seed = seed * 1664525u + 1013904223u;
-        return static_cast<double>(seed >> 8) / 16777216.0;
-    };
-    long long compared = 0, stayed_total = 0;
-    struct Dim { int nx, ny; };
-    for (const EOS eos : {EOS::ideal(1.4), EOS::stiffened(4.4, 100.0)})
-        for (const Dim d : {Dim{19, 11}, Dim{6, 1}, Dim{5, 7}, Dim{72, 66}}) {
-            const Mesh m = generate_cartesian_mesh(1.0, 0.8, d.nx, d.ny);
-            Field U(m.num_cells());
-            const double ps = eos.type == EOS::Type::IdealGas ? 1.0 : 200.0;
-            for (auto& u : U) u = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), 0.0});
-            // 0: walls and transmissive sides; 1: periodic in y; 2: periodic in both; 3: ghost layers on every side
-            for (int cfg = 0; cfg < 4; ++cfg) {
-                BoundaryManager bm(m, eos);
-                if (cfg == 0) bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Transmissive, BCType::Wall);
-                if (cfg == 1) bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Periodic, BCType::Periodic);
-                if (cfg == 2) bm.set_boundary_types(BCType::Periodic, BCType::Periodic, BCType::Periodic, BCType::Periodic);
-                if (cfg == 3) bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Wall, BCType::Transmissive);
-                const int D = kHaloDepth;
-                Field perL, perR, perB, perT, ghL, ghR, ghB, ghT;
-                Halos h;
-                const bool wrap_x = cfg == 2, wrap_y = cfg == 1 || cfg == 2;
-                if (wrap_x && m.nx >= D) {
-                    perL.resize(static_cast<size_t>(m.ny) * D);
-                    perR.resize(static_cast<size_t>(m.ny) * D);
-                    for (int j = 0; j < m.ny; ++j)
-                        for (int k = 0; k < D; ++k) {
-                            perL[j * D + k] = U[j * m.nx + m.nx - D + k];
-                            perR[j * D + k] = U[j * m.nx + k];
-                        }
-                    h.l = &perL;
-                    h.r = &perR;
-                }
-                if (wrap_y && m.ny >= D) {
-                    perB.assign(U.end() - static_cast<std::ptrdiff_t>(D) * m.nx, U.end());
-                    perT.assign(U.begin(), U.begin() + static_cast<std::ptrdiff_t>(D) * m.nx);
-                    h.b = &perB;
-                    h.t = &perT;
-                }
-                if (cfg == 3) {
-                    if (bm.fill_ghost_slab(U, Face::Left, D, ghL)) h.l = &ghL;
-                    if (bm.fill_ghost_slab(U, Face::Right, D, ghR)) h.r = &ghR;
-                    if (bm.fill_ghost_slab(U, Face::Bottom, D, ghB)) h.b = &ghB;
-                    if (bm.fill_ghost_slab(U, Face::Top, D, ghT)) h.t = &ghT;
-                }
-                const bool px = h.l == &perL && h.r == &perR, py = h.b == &perB && h.t == &perT;
-                // 0: plain; 1: some cells of a body are not predicted; 2: a cell source moves the states; 3: both
-                std::vector<char> body(m.num_cells(), 0);
-                Field src(m.num_cells());
-                for (int c = 0; c < m.num_cells(); ++c) {
-                    body[c] = rnd() < 0.1 ? 1 : 0;
-                    for (int q = 0; q < kNVar; ++q) src[c][q] = (rnd() - 0.5) * (q == 3 ? 4.0 : 1.0);
-                }
-                // bit 4: an MPI neighbour on both sides supplies the predicted states across the interfaces (ghost-layer halos only)
-                Field from_lo(m.nx), from_hi(m.nx), sent_lo, sent_hi;
-                for (int i = 0; i < m.nx; ++i) {
-                    from_lo[i] = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), 0.0});
-                    from_hi[i] = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), 0.0});
-                }
-                // bit 8: the same along x (strips cut along x: one state per row)
-                Field xfrom_lo(m.ny), xfrom_hi(m.ny);
-                for (int j = 0; j < m.ny; ++j) {
-                    xfrom_lo[j] = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), 0.0});
-                    xfrom_hi[j] = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), 0.0});
-                }
-                for (int extra = 0; extra < 16; ++extra) {
-                if ((extra & 12) == 12) continue;
-                if ((extra & 4) && (cfg != 3 || m.ny < 2)) continue;
-                if ((extra & 8) && (cfg != 3 || m.nx < 2)) continue;
-                const bool xs = (extra & 8) != 0;
-                const char axis = xs ? 'x' : 'y';
-                h.solid = (extra & 1) ? &body : nullptr;
-                const Field* source = (extra & 2) ? &src : nullptr;
-                h.exchange_axis = axis;
-                h.exchange_faces = (extra & 12) ? FaceExchange([&](const Field& to_lo, const Field& to_hi, Field& lo, Field& hi) {
-                                                      sent_lo = to_lo;
-                                                      sent_hi = to_hi;
-                                                      lo = xs ? xfrom_lo : from_lo;
-                                                      hi = xs ? xfrom_hi : from_hi;
-                                                  })
-                                                : FaceExchange();
-                for (const RiemannType rt : {RiemannType::HLLC, RiemannType::LowMachHLLC}) {
-                    const RiemannSolver rs(eos, rt, 0.2);
-                    for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren})
-                        for (const double half : {0.002, 0.06}) {
-                            const MusclReconstruction mu(eos, lim);
-                            Field ULs, URs;
-                            bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
-                            // two passes
-                            Field UL = ULs, UR = URs, F2;
-                            mu.reconstruct(UL, UR, U, m.nx, m.ny, h);
-                            const int stayed2 = mu.hancock_predict(UL, UR, m, half, px, py, h.solid, source, (extra & 12) ? &h.exchange_faces : nullptr,
-                                                                   nullptr, axis);
-                            const Field two_lo = sent_lo, two_hi = sent_hi;
-                            const double s2 = rs.compute_flux(UL, UR, m, F2);
-                            // one pass
-                            Field R1;
-                            long long stayed1 = -1;
-                            const double s1 = mu.hancock_residual_2d(rs, ULs, URs, U, m, h, half, px, py, R1, &stayed1, source);
-                            CHECK(s1 == s2);
-                            if (extra & 12) CHECK(sent_lo == two_lo && sent_hi == two_hi);
-                            CHECK(stayed1 == stayed2);
-                            stayed_total += stayed2;
-                            const double inv_area = 1.0 / m.cell_area();
-                            const int nxf = m.num_xfaces();
-                            bool same = R1.size() == U.size();
-                            for (int j = 0; same && j < m.ny; ++j)
-                                for (int i = 0; i < m.nx; ++i)
-                                    for (int q = 0; q < kNVar; ++q) {
-                                        const double fl = F2[j * (m.nx + 1) + i][q], fr = F2[j * (m.nx + 1) + i + 1][q];
-                                        const double fb = F2[nxf + j * m.nx + i][q], ft = F2[nxf + (j + 1) * m.nx + i][q];
-                                        same = same && R1[j * m.nx + i][q] == ((0.0 - (fr * m.dy - fl * m.dy)) - (ft * m.dx - fb * m.dx)) * inv_area;
-                                    }
-                            CHECK(same);
-                            compared += static_cast<long long>(U.size());
-                        }
-                }
-                }
-            }
-        }
-    std::printf("    %lld cells compared, %lld states left unpredicted in the large steps\n", compared, stayed_total);
-    CHECK(stayed_total > 0);   // the fallback is exercised
-}
-
-// The 3-D MUSCL-Hancock residual in one pass over planes gives, bit for bit, what the arrays of face states, the predictor, the wall ghosts,
-// the Riemann solver and the divergence give (FENICE_NO_FUSED = 1): reflecting walls, transmissive sides, wrap-around halos on every axis, ghost
-// layers on every side, a body with its wall sides, a cell source, the states of a neighbour across a y interface, ideal and stiffened gas, a step
-// that keeps every state and one that does not, and meshes whose rows are not a multiple of four, two planes thick, and large enough for threads.
-TEST(fused_hancock_3d_residual_equals_the_two_pass_residual_bit_for_bit) {
-    unsigned seed = 4711u;
-    const auto rnd = [&]() {
-        seed = seed * 1664525u + 1013904223u;
-        return static_cast<double>(seed >> 8) / 16777216.0;
-    };
-    long long compared = 0, stayed_total = 0;
-    struct Dim { int nx, ny, nz; };
-    for (const EOS eos : {EOS::ideal(1.4), EOS::stiffened(4.4, 100.0)})
-        for (const Dim d : {Dim{9, 6, 3}, Dim{5, 4, 2}, Dim{4, 3, 5}, Dim{22, 18, 17}}) {
-            const Mesh m = generate_cartesian_mesh_3d(1.0, 0.8, 0.6, d.nx, d.ny, d.nz);
-            Field U(m.num_cells());
-            const double ps = eos.type == EOS::Type::IdealGas ? 1.0 : 200.0;
-            for (auto& u : U) u = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), rnd() - 0.5});
-            // 0: walls and transmissive sides; 1: periodic on every axis; 2: ghost layers on every side (walls on x and z)
-            for (int cfg = 0; cfg < 3; ++cfg) {
-                BoundaryManager bm(m, eos);
-                if (cfg == 0) {
-                    bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Transmissive, BCType::Wall);
-                    bm.set_type(Face::Front, BCType::Wall);
-                    bm.set_type(Face::Back, BCType::Transmissive);
-                }
-                if (cfg == 1) {
-                    bm.set_boundary_types(BCType::Periodic, BCType::Periodic, BCType::Periodic, BCType::Periodic);
-                    bm.set_type(Face::Front, BCType::Periodic);
-                    bm.set_type(Face::Back, BCType::Periodic);
-                }
-                if (cfg == 2) {
-                    bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Transmissive, BCType::Transmissive);
-                    bm.set_type(Face::Front, BCType::Wall);
-                    bm.set_type(Face::Back, BCType::Transmissive);
-                }
-                const int D = kHaloDepth;
-                Field perL, perR, perB, perT, perF, perK, ghs[6];
-                Halos h;
-                const auto cell = [&](int i, int j, int k) -> const State& { return U[m.cell(i, j, k)]; };
-                if (cfg == 1) {
-                    if (m.nx >= D) {
-                        perL.resize(static_cast<size_t>(m.ny) * m.nz * D);
-                        perR.resize(perL.size());
-                        for (int k = 0; k < m.nz; ++k)
-                            for (int j = 0; j < m.ny; ++j)
-                                for (int e = 0; e < D; ++e) {
-                                    perL[(static_cast<size_t>(k) * m.ny + j) * D + e] = cell(m.nx - D + e, j, k);
-                                    perR[(static_cast<size_t>(k) * m.ny + j) * D + e] = cell(e, j, k);
-                                }
-                        h.l = &perL;
-                        h.r = &perR;
-                    }
-                    if (m.ny >= D) {
-                        perB.resize(static_cast<size_t>(m.nx) * m.nz * D);
-                        perT.resize(perB.size());
-                        for (int e = 0; e < D; ++e)
-                            for (int k = 0; k < m.nz; ++k)
-                                for (int i = 0; i < m.nx; ++i) {
-                                    perB[(static_cast<size_t>(e) * m.nz + k) * m.nx + i] = cell(i, m.ny - D + e, k);
-                                    perT[(static_cast<size_t>(e) * m.nz + k) * m.nx + i] = cell(i, e, k);
-                                }
-                        h.b = &perB;
-                        h.t = &perT;
-                    }
-                    if (m.nz >= D) {
-                        perF.resize(static_cast<size_t>(m.nx) * m.ny * D);
-                        perK.resize(perF.size());
-                        for (int e = 0; e < D; ++e)
-                            for (int j = 0; j < m.ny; ++j)
-                                for (int i = 0; i < m.nx; ++i) {
-                                    perF[(static_cast<size_t>(e) * m.ny + j) * m.nx + i] = cell(i, j, m.nz - D + e);
-                                    perK[(static_cast<size_t>(e) * m.ny + j) * m.nx + i] = cell(i, j, e);
-                                }
-                        h.f = &perF;
-                        h.bk = &perK;
-                    }
-                }
-                if (cfg == 2) {
-                    const Field* Halos::*slot[6] = {&Halos::l, &Halos::r, &Halos::b, &Halos::t, &Halos::f, &Halos::bk};
-                    for (int s = 0; s < 6; ++s)
-                        if (bm.fill_ghost_slab(U, static_cast<Face>(s), D, ghs[s])) h.*slot[s] = &ghs[s];
-                }
-                const bool per[3] = {cfg == 1 && h.l == &perL && h.r == &perR, cfg == 1 && h.b == &perB && h.t == &perT,
-                                     cfg == 1 && h.f == &perF && h.bk == &perK};
-                // bit 1: some cells of a body (and the sides that face them) are not predicted; 2: a cell source; 4: a neighbour across y
-                std::vector<char> body(m.num_cells(), 0);
-                Field src(m.num_cells());
-                for (int c = 0; c < m.num_cells(); ++c) {
-                    body[c] = rnd() < 0.1 ? 1 : 0;
-                    for (int q = 0; q < kNVar; ++q) src[c][q] = (rnd() - 0.5) * (q == 3 ? 4.0 : 1.0);
-                }
-                const std::vector<unsigned char> sides = solid_side_mask(m, body);
-                Field from_lo(static_cast<size_t>(m.nx) * m.nz), from_hi(from_lo.size()), sent_lo, sent_hi;
-                for (auto* f : {&from_lo, &from_hi})
-                    for (auto& u : *f) u = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), rnd() - 0.5});
-                h.wall_ghost = [&bm](int side, const State& inner) { return bm.ghost_state(static_cast<Face>(side), inner, 0.0); };
-                // bit 8: the same across an x interface (strips cut along x: one state per row of every plane, index k * ny + j)
-                Field xfrom_lo(static_cast<size_t>(m.ny) * m.nz), xfrom_hi(xfrom_lo.size());
-                for (auto* f : {&xfrom_lo, &xfrom_hi})
-                    for (auto& u : *f) u = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, ps * (0.4 + rnd()), rnd() - 0.5});
-                for (int extra = 0; extra < 16; ++extra) {
-                    if ((extra & 12) == 12) continue;
-                    if ((extra & 4) && (cfg != 2 || m.ny < 2)) continue;
-                    if ((extra & 8) && (cfg != 2 || m.nx < 2)) continue;
-                    const bool xs = (extra & 8) != 0;
-                    const char axis = xs ? 'x' : 'y';
-                    h.exchange_axis = axis;
-                    h.solid = (extra & 1) ? &body : nullptr;
-                    h.solid_sides = (extra & 1) ? &sides : nullptr;
-                    const Field* source = (extra & 2) ? &src : nullptr;
-                    // the reflecting sides of the box; a y interface is not a wall
-                    for (int s = 0; s < 6; ++s) h.wall_side[s] = bm.type(static_cast<Face>(s)) == BCType::Wall;
-                    if (extra & 4) h.wall_side[2] = h.wall_side[3] = false;
-                    if (extra & 8) h.wall_side[0] = h.wall_side[1] = false;
-                    h.exchange_faces = (extra & 12) ? FaceExchange([&](const Field& to_lo, const Field& to_hi, Field& lo, Field& hi) {
-                                                          sent_lo = to_lo;
-                                                          sent_hi = to_hi;
-                                                          lo = xs ? xfrom_lo : from_lo;
-                                                          hi = xs ? xfrom_hi : from_hi;
-                                                      })
-                                                    : FaceExchange();
-                    for (const RiemannType rt : {RiemannType::HLLC, RiemannType::LowMachHLLC}) {
-                        const RiemannSolver rs(eos, rt, 0.2);
-                        for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren})
-                            for (const double half : {0.002, 0.06}) {
-                                const MusclReconstruction mu(eos, lim);
-                                Field ULs, URs;
-                                bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
-                                // two passes
-                                Field UL = ULs, UR = URs, F2;
-                                mu.reconstruct_3d(UL, UR, U, m, h);
-                                const int stayed2 = mu.hancock_predict_3d(UL, UR, m, half, per, h.solid, source,
-                                                                          (extra & 12) ? &h.exchange_faces : nullptr, h.solid_sides, axis);
-                                const Field two_lo = sent_lo, two_hi = sent_hi;
-                                mu.hancock_wall_ghosts(UL, UR, m, h);
-                                const double s2 = rs.compute_flux(UL, UR, m, F2);
-                                // one pass
-                                Field R1;
-                                long long stayed1 = -1;
-                                const double s1 = mu.hancock_residual_3d(rs, ULs, URs, U, m, h, half, per, R1, &stayed1, source);
-                                CHECK(s1 == s2);
-                                if (extra & 12) CHECK(sent_lo == two_lo && sent_hi == two_hi);
-                                CHECK(stayed1 == stayed2);
-                                stayed_total += stayed2;
-                                const double Ax = m.face_area(0), Ay = m.face_area(1), Az = m.face_area(2), inv_vol = 1.0 / m.cell_volume();
-                                bool same = R1.size() == U.size();
-                                for (int k = 0; same && k < m.nz; ++k)
-                                    for (int j = 0; j < m.ny; ++j)
-                                        for (int i = 0; i < m.nx; ++i)
-                                            for (int q = 0; q < kNVar; ++q) {
-                                                const double fl = F2[m.xface(i, j, k)][q], fr = F2[m.xface(i + 1, j, k)][q];
-                                                const double fb = F2[m.yface(i, j, k)][q], ft = F2[m.yface(i, j + 1, k)][q];
-                                                const double ff = F2[m.zface(i, j, k)][q], fk = F2[m.zface(i, j, k + 1)][q];
-                                                same = same && R1[m.cell(i, j, k)][q] ==
-                                                                   (((0.0 - (fr * Ax - fl * Ax)) - (ft * Ay - fb * Ay)) - (fk * Az - ff * Az)) * inv_vol;
-                                            }
-                                CHECK(same);
-                                compared += static_cast<long long>(U.size());
-                            }
-                    }
-                }
-            }
-        }
-    std::printf("    %lld cells compared, %lld states left unpredicted in the large steps\n", compared, stayed_total);
-    CHECK(stayed_total > 0);
 }
 
 TEST(fused_weno_fluxes_equal_the_two_pass_fluxes_bit_for_bit) {
@@ -2249,7 +1912,8 @@ TEST(ibm_mask_shapes) {
     CHECK(other == 0);
 }
 
-TEST(time_scheme_auto_takes_ssp_rk2_for_viscous_muscl) {
+TEST(time_scheme_auto_takes_ssp_rk2_with_muscl_and_refuses_the_retired_scheme) {
+    // auto: SSP-RK2 with the MUSCL reconstruction (the second-order default), Explicit Euler without it; MUSCL-Hancock is a retired value
     const auto resolved = [](const char* scheme, const char* reconstruction, const char* viscous) {
         Params p = baseline_defaults();
         p.merge(get_test_case("Sod Shock Tube").defaults);
@@ -2259,11 +1923,17 @@ TEST(time_scheme_auto_takes_ssp_rk2_for_viscous_muscl) {
         p.set("use_viscous", viscous);
         return SimParams::from(p).time_scheme;
     };
-    CHECK(resolved("auto", "muscl", "false") == "MUSCL-Hancock");
+    CHECK(resolved("auto", "muscl", "false") == "SSP Runge-Kutta 2");
     CHECK(resolved("auto", "muscl", "true") == "SSP Runge-Kutta 2");
     CHECK(resolved("auto", "none", "false") == "Explicit Euler");
     CHECK(resolved("auto", "none", "true") == "Explicit Euler");
-    CHECK(resolved("MUSCL-Hancock", "muscl", "true") == "MUSCL-Hancock");   // by name it stays available
+    for (const char* retired : {"MUSCL-Hancock", "muscl-hancock", "Hancock"}) {
+        bool threw = false;
+        try {
+            resolved(retired, "muscl", "false");
+        } catch (const std::invalid_argument& e) { threw = std::string(e.what()).find("SSP Runge-Kutta 2") != std::string::npos; }
+        CHECK(threw);   // an error that names the replacement
+    }
 }
 
 TEST(time_scheme_stages) {

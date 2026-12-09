@@ -124,45 +124,18 @@ CASES = {
     "mms_walls":           ("Manufactured Solution Walls", dict(nx=24, ny=24, t_end=0.1)),
     "mms_unsteady_rk3":    ("Manufactured Solution Unsteady Euler", dict(nx=16, ny=16, t_end=0.1, time_scheme="SSP Runge-Kutta 3")),
     "mms_unsteady_rk2":    ("Manufactured Solution Unsteady Euler", dict(nx=16, ny=16, t_end=0.1, time_scheme="SSP Runge-Kutta 2")),
-    "mms_unsteady_hancock": ("Manufactured Solution Unsteady Euler", dict(nx=16, ny=16, t_end=0.1, time_scheme="MUSCL-Hancock")),
     "mms_outflow_xdecomp": ("Manufactured Solution Outflow", dict(nx=32, ny=6, t_end=0.1)),
     # Added 2026-10-20 (C++ references, validated against the exact solutions)
     "taylor_green_visc":   ("Taylor-Green Vortex", dict(nx=32, ny=32, t_end=0.5, mu=0.05)),
     "isentropic_vortex":   ("Isentropic Vortex", dict(nx=40, ny=40, t_end=1.0)),
-    # MUSCL-Hancock (added 2026-11-19; validated by the vortex convergence test and against the exact Taylor-Green decay, the body by the cylinder loads)
-    "hancock_taylor_green": ("Taylor-Green Vortex", dict(nx=32, ny=32, t_end=0.5, mu=0.05, reconstruction="muscl", time_scheme="MUSCL-Hancock")),
-    "hancock_sod":         ("Sod Shock Tube", dict(nx=100, ny=8, t_end=0.05, reconstruction="muscl", time_scheme="MUSCL-Hancock")),
-    "hancock_cylinder":    ("IBM Flow over Cylinder", dict(nx=80, ny=40, t_end=0.05, use_mpi=False, time_scheme="MUSCL-Hancock")),
-    "hancock_tgv3d":       ("Taylor-Green Vortex 3D", dict(nx=16, ny=24, nz=16, t_end=0.5, mu=0.01, reconstruction="muscl", time_scheme="MUSCL-Hancock")),
-    # MUSCL-Hancock on MPI strips cut along x (ny too small for y strips on 4 ranks): walls, periodic wrap, viscous walls with a lid, 3-D
-    "hancock_sod_xdecomp": ("Sod Shock Tube", dict(nx=100, ny=4, t_end=0.05, reconstruction="muscl", time_scheme="MUSCL-Hancock")),
-    "hancock_vortex_xdecomp": ("Isentropic Vortex", dict(nx=64, ny=6, t_end=0.5, reconstruction="muscl", time_scheme="MUSCL-Hancock")),
-    "hancock_cavity_xdecomp": ("Lid Driven Cavity", dict(nx=40, ny=6, t_end=0.1, reconstruction="muscl", boundary_order=2, time_scheme="MUSCL-Hancock")),
-    "hancock_tgv3d_xdecomp": ("Taylor-Green Vortex 3D", dict(nx=16, ny=6, nz=8, t_end=0.3, mu=0.01, reconstruction="muscl", time_scheme="MUSCL-Hancock")),
-    # MUSCL-Hancock on the adaptive mesh (serial yet): a closed box with walls (the coarse leaf's prediction serves both fine sub-steps of a jump)
-    # and viscous walls with a moving lid
-    "amr_hancock_walls":   ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.4, use_amr=True, bc_xmin="wall", bc_xmax="wall",
-                                                   bc_ymin="wall", bc_ymax="wall", amr_max_level=3, amr_refine_every=2,
-                                                   amr_init_levels=1, reconstruction="muscl", boundary_order=2,
-                                                   time_scheme="MUSCL-Hancock", use_mpi=False)),
-    "amr_hancock_cavity":  ("Lid Driven Cavity", dict(nx=16, ny=16, t_end=0.3, use_amr=True, amr_max_level=2, amr_refine_every=3,
-                                                   amr_init_levels=1, reconstruction="muscl", boundary_order=1,
-                                                   time_scheme="MUSCL-Hancock", use_mpi=False)),
-    "amr_hancock_forced":  ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.3, use_amr=True, bc_xmin="wall", bc_xmax="wall",
+    # AMR with a body force and a time-dependent energy source in a closed box (walls, MUSCL, second-order boundary faces), SSP-RK2
+    # (added 2026-12-09; the same configuration ran with the retired predictor-corrector scheme before; conservation and the stage times of
+    # the source on the adaptive mesh are checked by the celladvance unit tests)
+    "amr_forced_rk2":      ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.3, use_amr=True, bc_xmin="wall", bc_xmax="wall",
                                                    bc_ymin="wall", bc_ymax="wall", amr_max_level=2, amr_refine_every=2,
                                                    amr_init_levels=1, reconstruction="muscl", boundary_order=2, use_bodyforce=True,
-                                                   gx=0.0, gy=-0.5, source_E="0.1*sin(3*x + t)", time_scheme="MUSCL-Hancock",
+                                                   gx=0.0, gy=-0.5, source_E="0.1*sin(3*x + t)", time_scheme="SSP Runge-Kutta 2",
                                                    use_mpi=False)),
-    "amr_hancock_cylinder": ("IBM Flow over Cylinder", dict(nx=80, ny=40, t_end=0.05, use_mpi=False, use_amr=True, amr_max_level=1,
-                                                           amr_refine_every=5, time_scheme="MUSCL-Hancock")),
-    "amr3d_hancock_sod":   ("Sod Shock Tube", dict(nx=40, ny=2, nz=2, Ly=0.05, Lz=0.05, t_end=0.05, use_amr=True, amr_max_level=2,
-                                                  amr_refine_every=4, reconstruction="muscl", bc_ymin="periodic", bc_ymax="periodic",
-                                                  bc_zmin="periodic", bc_zmax="periodic", time_scheme="MUSCL-Hancock", use_mpi=False)),
-    "amr3d_hancock_sphere": ("IBM Flow over Cylinder", dict(nx=24, ny=12, nz=6, Lz=1.0, use_mpi=False, ibm_shape="Sphere", ibm_cz=0.5,
-                                                           ibm_radius=0.22, bc_zmin="wall", bc_zmax="wall", use_amr=True,
-                                                           amr_max_level=1, amr_refine_every=3, max_steps=6, time_scheme="MUSCL-Hancock")),
-    "hancock_sphere3d":    ("IBM Flow over Cylinder", dict(nx=48, ny=24, nz=12, Lz=1.0, t_end=0.03, use_mpi=False, ibm_shape="Sphere", ibm_cz=0.5,
-                                                         ibm_radius=0.22, bc_zmin="wall", bc_zmax="wall", time_scheme="MUSCL-Hancock")),
     "vortex_thin_xdecomp": ("Isentropic Vortex", dict(nx=64, ny=6, t_end=0.5)),
     # 3-D (added 2026-10-20; C++ references validated by the fenice_tests 3-D checks)
     "tgv3d_16":            ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, t_end=0.5, mu=0.01)),
@@ -241,14 +214,11 @@ MPI_CASES = ["sod_muscl_vl_rk2", "shu_osher", "cavity_rk3_visc", "cavity_periodi
              "cylinder_ibm_source", "amr_cylinder_source", "taylor_green_visc", "isentropic_vortex", "vortex_thin_xdecomp",
              "tgv3d_16", "tgv3d_xdecomp", "cavity3d_noslip_z", "sod3d_walls_z",
              "vortex_nrbc", "vortex_nrbc_xdecomp", "tgv3d_nrbc",
-             "hancock_taylor_green", "hancock_sod", "hancock_cylinder", "hancock_tgv3d", "hancock_sphere3d",
-             "hancock_sod_xdecomp", "hancock_vortex_xdecomp", "hancock_cavity_xdecomp", "hancock_tgv3d_xdecomp",
              "cylinder_ibm", "supersonic_ibm", "naca0012_ibm", "sphere3d_ibm",
              "amr_sod_1st", "amr_sod_muscl_init", "amr_square_rk2", "amr_square_rk3", "amr_weno3_rk3", "amr_bo2_walls", "amr_bo2_weno3", "amr_weno5_rk3", "amr_bo2_weno5", "amr_cavity_b2", "amr_naca0012", "amr_sod_few_roots", "amr_hot_start", "amr_hot_start_from_amr", "hot_start_from_amr", "mms_ns_2d", "mms_euler_xdecomp", "mms_ns_3d", "mms_walls", "mms_outflow_xdecomp", "mms_unsteady_rk3", "mms_unsteady_rk2",
              "blast_waves_100", "kelvin_helmholtz_32", "noh_40", "riemann2d_c3_32", "riemann2d_c6_32",
              "vortex_weno3_rk3", "tgv3d_weno3_rk3", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity_weno3_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
-             "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere",
-             "amr_hancock_walls", "amr_hancock_cavity", "amr_hancock_forced", "amr_hancock_cylinder", "amr3d_hancock_sod", "amr3d_hancock_sphere"]
+             "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere", "amr_forced_rk2"]
 
 
 def riemann_case_file(k, tmp):

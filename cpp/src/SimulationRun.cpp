@@ -249,85 +249,8 @@ std::array<double, 3> Simulation::coupled_accelerations(const BodyDynamics& b) c
 
 bool Simulation::body_3d() const { return p.nz > 1 && lower(p.ibm_shape) == "sphere"; }
 
-bool Simulation::body_loads_mid_step() const { return dynamic_cast<const MusclHancock*>(scheme.get()) != nullptr; }
-
-std::array<double, 6> Simulation::body_accelerations(const BodyDynamics& b) const {
-    std::array<double, 6> a{};
-    const bool coupled = p.ibm_cm_offset();
-    const std::array<double, 3> acc = coupled ? coupled_accelerations(b) : std::array<double, 3>{0.0, 0.0, 0.0};
-    if (p.ibm_drives_rotation()) {
-        a[3] = coupled ? acc[2] : (b.mz - p.ibm_stiff_theta * b.th - p.ibm_damp_theta * b.om) / p.ibm_inertia;
-        if (body_3d()) {
-            a[4] = (b.mx - p.ibm_damp_theta * b.omx) / p.ibm_inertia;
-            a[5] = (b.my - p.ibm_damp_theta * b.omy) / p.ibm_inertia;
-        }
-    }
-    if (p.ibm_drives_translation()) {
-        const double gx = body_force ? body_force->gx : 0.0, gy = body_force ? body_force->gy : 0.0;
-        a[0] = coupled ? acc[0] : (b.fx - p.ibm_stiff_x * b.x - p.ibm_damp_x * b.u) / p.ibm_mass + gx;
-        a[1] = coupled ? acc[1] : (b.fy - p.ibm_stiff_y * b.y - p.ibm_damp_y * b.v) / p.ibm_mass + gy;
-        if (body_3d()) a[2] = (b.fz - p.ibm_stiff_z * b.z - p.ibm_damp_z * b.w) / p.ibm_mass + (body_force ? body_force->gz : 0.0);
-    }
-    return a;
-}
-
-void Simulation::advance_body(double dt, bool mid_step) {
+void Simulation::advance_body(double dt) {
     BodyDynamics& b = body_;
-    if (mid_step) {   // the loads of the middle of the step, held: the explicit midpoint rule
-        const bool d3 = body_3d(), rot = p.ibm_drives_rotation(), tr = p.ibm_drives_translation();
-        const std::array<double, 6> a0 = body_accelerations(b);
-        BodyDynamics h = b;   // the state at the middle of the step: half an Euler step
-        if (rot) {
-            if (!d3) h.th += 0.5 * dt * b.om;
-            h.om += 0.5 * dt * a0[3];
-            if (d3) {
-                h.omx += 0.5 * dt * a0[4];
-                h.omy += 0.5 * dt * a0[5];
-            }
-        }
-        if (tr) {
-            h.x += 0.5 * dt * b.u;
-            h.y += 0.5 * dt * b.v;
-            h.u += 0.5 * dt * a0[0];
-            h.v += 0.5 * dt * a0[1];
-            if (d3) {
-                h.z += 0.5 * dt * b.w;
-                h.w += 0.5 * dt * a0[2];
-            }
-        }
-        const std::array<double, 6> a = body_accelerations(h);
-        if (rot) {
-            const double om1 = b.om + dt * a[3];
-            if (d3) {
-                b.omx += dt * a[4];
-                b.omy += dt * a[5];
-                b.aomx = a[4];
-                b.aomy = a[5];
-            } else {
-                b.th += 0.5 * dt * (b.om + om1);
-            }
-            b.om = om1;
-            b.aom = a[3];
-        }
-        if (tr) {
-            const double u1 = b.u + dt * a[0], v1 = b.v + dt * a[1];
-            b.x += 0.5 * dt * (b.u + u1);
-            b.y += 0.5 * dt * (b.v + v1);
-            b.u = u1;
-            b.v = v1;
-            b.ax = a[0];
-            b.ay = a[1];
-            if (d3) {
-                const double w1 = b.w + dt * a[2];
-                b.z += 0.5 * dt * (b.w + w1);
-                b.w = w1;
-                b.az = a[2];
-            }
-        }
-        b.dt = dt;
-        b.captured = false;
-        return;
-    }
     const bool coupled = p.ibm_cm_offset();   // (taken here: the rotation below moves th and om on)
     const std::array<double, 3> acc = coupled ? coupled_accelerations() : std::array<double, 3>{0.0, 0.0, 0.0};
     if (p.ibm_drives_rotation()) {   // the same second-order law: Adams-Bashforth for the angular velocity, trapezoid for the angle
@@ -420,18 +343,13 @@ void Simulation::solve() {
     const auto place_body = [&](double tt) {
         if (cut_) cut_move(body_pose(tt), &U);
         else cut3_move(body_pose(tt), &U);
-        hancock_sides_.clear();   // (the solid cells follow the wall)
     };
     // A body driven by the flow: the wall's loads of the first stage of each step, R of U^n at the pose and velocity of the step. The same
     // evaluation the step needs anyway: no residual is added.
     const bool dynamic = moving && p.ibm_dynamic();
     bool stage1_done = false;
-    // MUSCL-Hancock (the cut-cell wall): the loads of its one residual, of the states predicted to the middle of the step (advance_body's midpoint
-    // rule); the plain residual a run starts with (its wave speed) is not a step's
-    const bool mid_loads = dynamic && body_loads_mid_step();
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = residual(Uin, R);
-        if (mid_loads && !(scheme->predictor_half_dt > 0.0)) return s;
         if (!stage1_done) {   // the wall's own loads (pressure and shear on the true surface, moment about the pivot now)
             stage1_done = true;
             if (cut3_) {   // 3-D: the whole force and moment (a sphere about its centre)
@@ -494,7 +412,6 @@ void Simulation::solve() {
         check_progress(t, r.dt, r.s_max, st, p.time_scheme.c_str());
         if (cut_on() && moving) {   // the work of the wall in this step: its stage powers with the scheme's stage weights
             const std::vector<double> wgt = scheme->stage_weights();
-            drop_wave_speed_residual();
             if (cut_powers_.size() != wgt.size()) throw std::logic_error("cut-cell wall: the stage powers do not match the time scheme's stages");
             double w = 0.0;
             for (size_t s = 0; s < wgt.size(); ++s) w += wgt[s] * cut_powers_[s];
@@ -524,7 +441,7 @@ void Simulation::solve() {
         if (p.use_ibm) ibm->apply_solid_reset(U, fluid);
         if (dynamic) {
             if (!body_.captured) throw std::logic_error("the loads of the body were not taken from the first stage of the step");
-            advance_body(r.dt, mid_loads);
+            advance_body(r.dt);
         }
         t += r.dt;
         scheme->stage_time = t;
@@ -813,7 +730,7 @@ void Simulation::solve_amr() {
                     body_.mz = l[2];
                 }
                 body_.captured = true;
-                advance_body(dt_sub, body_loads_mid_step());   // (MUSCL-Hancock: the loads of the predicted states)
+                advance_body(dt_sub);
                 ++cut_sub;
             }
             amr_body_->geo = body_pose(t_end);
@@ -1183,11 +1100,6 @@ void Simulation::run_mpi(MPI_Comm comm) {
     }
     MPI_Bcast(&t, 1, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&start, 1, MPI_INT, 0, comm);
-    {   // a resumed MUSCL-Hancock run: the lagged wave speed read by rank 0 is the step of every rank
-        double lagged = scheme->lagged_speed();
-        MPI_Bcast(&lagged, 1, MPI_DOUBLE, 0, comm);
-        scheme->set_lagged_speed(lagged);
-    }
 
     if (root && cut_ && start == 0) cut_link_states(U_global);
     if (root && cut3_ && start == 0) cut3_link_states(U_global);   // a linked sliver starts from its control volume's average (as serially)
@@ -1326,15 +1238,6 @@ void Simulation::run_mpi(MPI_Comm comm) {
     };
 
     Field halo_lo, halo_hi, flag_field, flag_lo, flag_hi;
-    // MUSCL-Hancock with an immersed body: the sides of the strip's cells that face a solid cell, from the mask of the whole mesh (a cell next to
-    // the interface sees the solid cells of the neighbouring strip, as in the serial run)
-    std::vector<unsigned char> strip_sides;
-    const auto build_strip_sides = [&] {
-        if (p.use_ibm && dir == 'y') strip_sides = solid_side_mask(mesh, ibm->mask(), decomp.j_start, decomp.j_start + lm.ny);
-        if (p.use_ibm && dir == 'x') strip_sides = solid_side_mask(mesh, ibm->mask(), 0, -1, decomp.i_start, decomp.i_start + lm.nx);
-    };
-    build_strip_sides();
-    const bool hancock = dynamic_cast<const MusclHancock*>(scheme.get()) != nullptr;
     const ResidualFn res = [&](const Field& Uin, Field& R) {
         StripOn on(cut_strip_, cut_on() ? &cut_strip : nullptr);
         const Field* Uc = &Uin;
@@ -1347,16 +1250,6 @@ void Simulation::run_mpi(MPI_Comm comm) {
         bool has_lo, has_hi;
         decomp.exchange_halos(*Uc, periodic, halo_lo, halo_hi, has_lo, has_hi);
         StripHalos h{dir, has_lo ? &halo_lo : nullptr, has_hi ? &halo_hi : nullptr};
-        if (hancock) {
-            h.solid = p.use_ibm ? &local_ibm->mask() : nullptr;
-            h.solid_sides = p.use_ibm ? &strip_sides : nullptr;
-            h.exchange_faces = [&](const Field& to_lo, const Field& to_hi, Field& from_lo, Field& from_hi) {
-                bool a = false, b = false;
-                decomp.exchange_rows(to_lo, to_hi, periodic, from_lo, from_hi, a, b);
-                if (!a) from_lo.clear();
-                if (!b) from_hi.clear();
-            };
-        }
         if (fb_active_) {
             if (cut_on()) cut_zone_flags();   // (the cut wall's link groups first: their members' flags cross the interface too)
             // positivity_fallback: the flags of the strip's border cells go to the neighbours the way the states do (slot 0 of a State)
@@ -1440,14 +1333,13 @@ void Simulation::run_mpi(MPI_Comm comm) {
         };
     }
     // Every rank moves the whole wall at the same time with the same bits (the pose is a function of t), the states remapped conservatively;
-    // what depends on the wall is made again: the strip's solid cells, the ghost fetch plan (collective), the list of forced cells, the Hancock sides
+    // what depends on the wall is made again: the strip's solid cells, the ghost fetch plan (collective), the list of forced cells
     const auto place_body = [&](double tt) {
         if (cut_) cut_move(body_pose(tt), &cut_view, &cut_io);
         else cut3_move(body_pose(tt), &cut_view, &cut_io);
         build_local_ibm();
         plan_ghost_fetch();
         list_forced();
-        build_strip_sides();
         plan_cut_fetch();
     };
     const auto offer_residual = [&] {
@@ -1461,10 +1353,8 @@ void Simulation::run_mpi(MPI_Comm comm) {
     // (each sums the whole wall in the serial order), so every rank advances the same body.
     const bool dynamic = moving && p.ibm_dynamic();
     bool stage1_done = false;
-    const bool mid_loads = dynamic && body_loads_mid_step();   // MUSCL-Hancock: as in the serial loop
     const ResidualFn res_body = [&](const Field& Uin, Field& R) {
         const double s = res(Uin, R);
-        if (mid_loads && !(scheme->predictor_half_dt > 0.0)) return s;
         if (!stage1_done) {
             stage1_done = true;
             if (cut3_) {   // 3-D: the whole force and moment (a sphere about its centre)
@@ -1495,7 +1385,6 @@ void Simulation::run_mpi(MPI_Comm comm) {
         check_progress(t, sr.dt, sr.s_max, st, p.time_scheme.c_str());
         if (cut_on() && moving) {   // as in the serial loop: the wall's work and the transpiration's convected parts of the step
             const std::vector<double> wgt = scheme->stage_weights();
-            drop_wave_speed_residual();
             if (cut_powers_.size() != wgt.size()) throw std::logic_error("cut-cell wall: the stage powers do not match the time scheme's stages");
             double w = 0.0;
             for (size_t s = 0; s < wgt.size(); ++s) w += wgt[s] * cut_powers_[s];
@@ -1524,7 +1413,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         if (p.use_ibm) solid_reset(U_local);
         if (dynamic) {
             if (!body_.captured) throw std::logic_error("the loads of the body were not taken from the first stage of the step");
-            advance_body(sr.dt, mid_loads);
+            advance_body(sr.dt);
         }
         t += sr.dt;
         scheme->stage_time = t;

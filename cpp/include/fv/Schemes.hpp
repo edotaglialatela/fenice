@@ -139,11 +139,6 @@ constexpr int kHaloDepth = 2;
 //   f / bk : front / back   [ (d*ny + j)*nx + i ]          (3-D only)
 // With nz = 1 these reduce to the 2-D layouts [d*nx + i] and [j*kHaloDepth + d]. `depth` is the number of slices of
 // every halo supplied (kHaloDepth for MUSCL and WENO3-Z, 3 for WENO5-Z, which reads its ghost cells from them).
-// MUSCL-Hancock under MPI (strips along y or x): the two ranks of an interface each predict their own cells, so the rank hands the predicted
-// states of its two edge rows (columns) to the neighbours: `to_lo` = the states on the low side of the faces of its first row (one State per
-// column; along x, of its first column, one per row), `to_hi` = those on the high side of the faces of its last row (column); `from_lo` / `from_hi` receive the neighbours' states across its lower /
-// upper interface (empty where there is no neighbour). Called once per residual by every rank.
-using FaceExchange = std::function<void(const Field& to_lo, const Field& to_hi, Field& from_lo, Field& from_hi)>;
 struct Halos {
     int depth = kHaloDepth;
     const Field* b = nullptr;    // below
@@ -155,22 +150,6 @@ struct Halos {
     // WENO5-Z only: cells (row-major, 1 = solid cell of an immersed body). A face with such a cell among its six takes the
     // four-cell WENO3-Z stencil: the wall's ghost cells are two deep, the third cell would be a cell at rest inside the body.
     const std::vector<char>* narrow = nullptr;
-    // MUSCL-Hancock only: cells (row-major, 1 = solid cell of an immersed body, ghost cells included) whose face states are not predicted: the
-    // flux difference of a cell inside the body says nothing about the flow, so its states stay as reconstructed. Null: every cell is predicted.
-    const std::vector<char>* solid = nullptr;
-    // MUSCL-Hancock only: per cell, the sides (bit s of Face order: left, right, bottom, top, front, back) whose neighbour is a solid cell
-    // (solid_side_mask). A state of a cell on such a side is not predicted: the flux through a wall face is then made of two states of the
-    // time level of the ghost cells (which are filled from the state at the start of the step). Null: none.
-    const std::vector<unsigned char>* solid_sides = nullptr;
-    // MUSCL-Hancock only, MPI strips: the exchange of the predicted states across the interfaces (empty: none) and the axis the strips are cut
-    // along: 'y' swaps the edge rows (index i, or k * nx + i in 3-D), 'x' the edge columns (index j, or k * ny + j)
-    FaceExchange exchange_faces{};
-    char exchange_axis = 'y';
-    // MUSCL-Hancock only: the sides (Face order: left, right, bottom, top, front, back) that are a reflecting wall of this (sub)domain, and the ghost
-    // state the wall condition makes of a cell state. The cell next to such a side is predicted, so its ghost is built from the predicted state: the
-    // flux through the wall is then the wall's pressure alone, and a closed box keeps its mass and energy.
-    bool wall_side[6] = {false, false, false, false, false, false};
-    std::function<State(int side, const State& inner)> wall_ghost;
     // WENO only, two-pass path (positivity_fallback): cells (row-major, 1 = flagged) whose update left the admissible set. Every face with
     // a flagged cell on one side takes the two cell values as its states (first order). Null: nothing is overridden.
     const std::vector<char>* fallback = nullptr;
@@ -217,53 +196,6 @@ public:
     // same pass, a plane of cells at a time (the face fluxes of a plane are kept, not the whole face array). `ov`: as in 2-D.
     double muscl_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
                              const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
-
-    // MUSCL-Hancock predictor of a 2-D mesh (nz = 1) on the face states that `reconstruct` left in UL / UR: the four states of every cell
-    // (its side of the two x faces and the two y faces) are advanced by `half_dt` with the cell's own flux difference,
-    // U -= half_dt * ((F(right) - F(left)) / dx + (F(top) - F(bottom)) / dy). A state that would leave the admissible set (density or pressure
-    // not positive) stays as it was. The ghost side of a boundary face is not predicted; `periodic_x` / `periodic_y` (wrap-around halos in
-    // use) copy the predicted state to the second copy of the seam face. The cells of `solid` (Halos::solid; null: none) are not predicted.
-    // `source` (null: none) is the cell field dU/dt of the body force and the sources (not the viscous term, which only the corrector sees): the states
-    // also move by half_dt * source, so a steady balance of flux divergence and source leaves them where they were. Returns the number of
-    // states left as they were.
-    // `exchange` (null: none) swaps the predicted states of the edge rows ('y' strips) or columns ('x' strips, `exchange_axis`) with the
-    // neighbours (Halos::exchange_faces) and puts the received ones on the faces of the interfaces.
-    int hancock_predict(Field& UL, Field& UR, const Mesh& m, double half_dt, bool periodic_x, bool periodic_y,
-                        const std::vector<char>* solid = nullptr, const Field* source = nullptr, const FaceExchange* exchange = nullptr,
-                        const std::vector<unsigned char>* solid_sides = nullptr, char exchange_axis = 'y') const;
-    // After hancock_predict / hancock_predict_3d: the ghost side of the faces on the sides h.wall_side marks is made again from the predicted state of
-    // the cell next to it (h.wall_ghost).
-    void hancock_wall_ghosts(Field& UL, Field& UR, const Mesh& m, const Halos& h) const;
-    // The same for a cell of a 3-D mesh: the six limited states (low / high side along x, y, z) and the flux differences added as (x + y) + z.
-    static int hancock_cell_3d(const EOS& eos, double hx, double hy, double hz, double half_dt, const State* src, State& xl, State& xr, State& yb,
-                               State& yt, State& zf, State& zk);
-    // The predictor of one cell of a 2-D mesh: its limited states on the low / high side along x and along y (conservative), each advanced by
-    // half_dt times the cell's own flux difference (the expression hancock_predict uses, with hx = half_dt / dx, hy = half_dt / dy) and by
-    // half_dt * src (the cell's body force and sources dU/dt; null: none). A state that would leave the admissible set stays as it was.
-    // Returns how many stayed. The cell-based AMR calls it per leaf, so a level-0 mesh gets the bits of the uniform solver.
-    static int hancock_cell_2d(const EOS& eos, double hx, double hy, double half_dt, const State* src, State& xl, State& xr, State& yb, State& yt);
-    // The same on a 3-D mesh (a flux difference per axis, the sum taken as (x + y) + z); `periodic` per axis x, y, z. The exchange swaps planes
-    // of nx * nz states (index k * nx + i) across the interfaces of strips along y, or of ny * nz states (index k * ny + j) along x.
-    int hancock_predict_3d(Field& UL, Field& UR, const Mesh& m, double half_dt, const bool periodic[3], const std::vector<char>* solid = nullptr,
-                           const Field* source = nullptr, const FaceExchange* exchange = nullptr,
-                           const std::vector<unsigned char>* solid_sides = nullptr, char exchange_axis = 'y') const;
-
-    // MUSCL-Hancock residual of a 2-D mesh in one pass over rows (a block of rows per thread), the face states and fluxes kept for a few
-    // rows only: R gets what reconstruct, hancock_predict, RiemannSolver::compute_flux and the divergence of the face fluxes give, bit for
-    // bit (the face states of a cell come from the vector kernels where the CPU has them). UL / UR must hold the faces of the sides
-    // (BoundaryManager::apply_boundary_conditions) and `h` the halos as for muscl_residual_2d; `periodic_x` / `periodic_y` as for
-    // hancock_predict, with the same `source`. `reverted` (if not null) receives the number of states hancock_predict would have left
-    // unpredicted. Returns the maximum wave speed.
-    double hancock_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
-                               double half_dt, bool periodic_x, bool periodic_y, Field& R, long long* reverted = nullptr,
-                               const Field* source = nullptr) const;
-
-    // The 3-D twin of hancock_residual_2d (plane-pipelined; `periodic` as for hancock_predict_3d, `source` the cell source dU/dt): bit for bit
-    // what reconstruct_3d, hancock_predict_3d, hancock_wall_ghosts, the Riemann solver and the divergence give. With `h.exchange_faces`
-    // the interface y faces take the neighbours' predicted states (index k * nx + i).
-    double hancock_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
-                               double half_dt, const bool periodic[3], Field& R, long long* reverted = nullptr,
-                               const Field* source = nullptr) const;
 
     // WENO3-Z / WENO5-Z of the CONSERVED cell averages (not the primitives) on the faces with a full stencil of a uniform mesh (2-D when nz = 1): the
     // face-averaged states of the fourth-order flux (flux_quadrature = fourth). The other faces keep what UL / UR hold. Halos as for the other
@@ -319,10 +251,5 @@ private:
 // speed. `h` tells which sides have a halo (their boundary faces are reconstructed).
 double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const Field& UL, const Field& UR, const Mesh& m, const Halos& h,
                            const bool periodic[3], Field& F);
-
-// MUSCL-Hancock with an immersed body: for the cells of the rows [j0, j1) and columns [i0, i1) (all by default; a strip of a decomposition along
-// y or x) of the mesh `m`, laid out (k, j, i) over that range,
-// the sides whose neighbour is a solid cell of `solid` (the mask of the whole mesh; no wrap-around), as the bits of Halos::solid_sides.
-std::vector<unsigned char> solid_side_mask(const Mesh& m, const std::vector<char>& solid, int j0 = 0, int j1 = -1, int i0 = 0, int i1 = -1);
 
 }   // namespace fv

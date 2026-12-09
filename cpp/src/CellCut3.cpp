@@ -532,7 +532,7 @@ void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e, Field* int
         if (!f) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
 }
 
-void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double& s, double half_dt) {
+void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double& s) {
     CutWall3& wl = *cut_wall3_;
     const Mesh& wm = wl.mesh();
     const bool gathered = cut_inputs_;   // (compute_level_fluxes gathered the zone before the ordinary fluxes)
@@ -545,29 +545,18 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         return it->second;
     };
     if (muscl_) {
-        CutWall2::Predictor pred;   // MUSCL-Hancock: as in 2-D (cut_pass)
-        if (half_dt > 0.0) {
-            pred.half_dt = half_dt;
-            if (phys_.body || phys_.source || phys_.rhs_sources) {
-                if (!gathered) cut3_gather_zone(hsrc_, 0, nleaf_, &cut_srcz_);
-                const Field& srcz = cut_srcz_;
-                pred.source = [&srcz, &wl](int c) { return &srcz[static_cast<size_t>(wl.slot(c))]; };
-            }
-        } else {
-            collect_ = true;
-            collect_level_ = m.max_level;
-            fluxes(m, cut_bface_, u_target);
-            collect_ = false;
-        }
-        const long long r0 = wl.num_reverted(), f0 = wl.num_first_order();
+        collect_ = true;   // the reconstruction's states of the band's faces (as in 2-D, cut_pass)
+        collect_level_ = m.max_level;
+        fluxes(m, cut_bface_, u_target);
+        collect_ = false;
+        const long long f0 = wl.num_first_order();
         wl.reconstruct(
             [&](int wf, bool right, const State& st) {
                 const auto it = cut_wface_.find(wf);
                 if (it != cut_wface_.end()) (right ? PR_ : PL_)[static_cast<size_t>(it->second)] = st;
             },
-            [&](int side, const State& inner) { return bc_.ghost_state(static_cast<Face>(side), inner, 0.0); }, half_dt > 0.0 ? &pred : nullptr,
+            [&](int side, const State& inner) { return bc_.ghost_state(static_cast<Face>(side), inner, 0.0); },
             fallback_on ? &cut_fo_ : nullptr);
-        hancock_reverted_ += wl.num_reverted() - r0;
         cut_first_order_ += wl.num_first_order() - f0;
         const int nbf = static_cast<int>(cut_bface_.size());
 #pragma omp parallel if (nbf >= kOmpMinWork)

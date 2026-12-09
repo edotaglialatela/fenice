@@ -876,10 +876,9 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     }
     if (cut_) cut_load_zone(*Uc);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nxf = m.num_xfaces();
-    // the cut-cell wall: the fused pass takes its face states and keeps the fluxes it reads (cut_face_override); MUSCL-Hancock, the fourth-order
-    // flux and the positivity repairs keep the two passes (the same bits)
-    const bool cut_fused = cut_ && cut_fused_ && fused_enabled() && !(mu && scheme && scheme->predictor_half_dt > 0.0) &&
-                           !(mu && p.fourth_flux()) && !fb_active_;
+    // the cut-cell wall: the fused pass takes its face states and keeps the fluxes it reads (cut_face_override); the fourth-order flux and
+    // the positivity repairs keep the two passes (the same bits)
+    const bool cut_fused = cut_ && cut_fused_ && fused_enabled() && !(mu && p.fourth_flux()) && !fb_active_;
     const bool fused = fused_enabled() && (!cut_ || cut_fused);
     constexpr int D = kHaloDepth;
 
@@ -967,29 +966,6 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     }
     double S;
     const bool fourth = mu && p.fourth_flux();   // flux_quadrature = fourth: the two-pass path with the transverse correction
-    // MUSCL-Hancock: the face states are advanced by half a step between the reconstruction and the Riemann solves (two-pass path)
-    const double predictor_dt = (mu && scheme) ? scheme->predictor_half_dt : 0.0;
-    const bool wrap_x = mh.l == &perL_ && mh.r == &perR_, wrap_y = mh.b == &perB_ && mh.t == &perT_;
-    if (ib && predictor_dt > 0.0) {   // MUSCL-Hancock: the cells of the body are not predicted, nor the sides that face them
-        mh.solid = &ib->mask();
-        if (hancock_sides_.size() != ib->mask().size()) hancock_sides_ = solid_side_mask(m, ib->mask());
-        mh.solid_sides = &hancock_sides_;
-    }
-    if (halos && predictor_dt > 0.0) {                      // MPI strips: the body of the strip, and the neighbours' predicted states
-        if (halos->solid) mh.solid = halos->solid;
-        if (halos->solid_sides) mh.solid_sides = halos->solid_sides;
-        mh.exchange_faces = halos->exchange_faces;
-        mh.exchange_axis = halos->dir;
-    }
-    if (mu && predictor_dt > 0.0) {   // the walls of this (sub)domain: their ghost is made of the predicted state of the cell next to them
-        const bool iface[4] = {halos && halos->dir == 'x' && halos->lo, halos && halos->dir == 'x' && halos->hi,
-                               halos && halos->dir == 'y' && halos->lo, halos && halos->dir == 'y' && halos->hi};
-        for (int s = 0; s < 4; ++s) {
-            const BCType bt = bm.type(static_cast<Face>(s));
-            mh.wall_side[s] = !iface[s] && (bt == BCType::Wall || bt == BCType::NoSlip || bt == BCType::MovingWall);
-        }
-        mh.wall_ghost = [&bm](int side, const State& inner) { return bm.ghost_state(static_cast<Face>(side), inner, 0.0); };
-    }
     // the viscous residual, added to `Rt` (it is the 2-D solver's: rows, padded ring, strip halos)
     const auto viscous_into = [&](Field& Rt) -> double {
         ProfileScope ps(Section::Viscous);
@@ -1033,20 +1009,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         }
         return ns->viscous_residual_rows(*Uc, frame_, m, Rt, &cg, true);
     };
-    // MUSCL-Hancock: the predictor advances the face states also by the body force and the sources (not the viscous term), so they are computed first
-    const Field* hsrc = nullptr;
-    if (predictor_dt > 0.0 && !rhs_sources.empty()) {
-        hsrc_.assign(Uc->size(), State{});
-        rhs_sources.apply_uniform(m, *Uc, hsrc_, scheme->stage_time);
-        hsrc = &hsrc_;
-    }
-    if (mu && predictor_dt > 0.0 && fused && fused_recon(*mu, fourth, fb_active_)) {
-        // MUSCL-Hancock in one pass over rows: states, predictor, Riemann solves and flux balance (the two-pass path below gives the same bits)
-        ProfileScope ps(Section::Flux);
-        long long stayed = 0;
-        S = mu->hancock_residual_2d(riemann, UL_, UR_, *Uc, m, mh, predictor_dt, wrap_x, wrap_y, R, &stayed, hsrc);
-        hancock_reverted_ += stayed;
-    } else if (mu && predictor_dt == 0.0 && fused && fused_recon(*mu, fourth, fb_active_)) {
+    if (mu && fused && fused_recon(*mu, fourth, fb_active_)) {
         // reconstruction, Riemann solver and flux balance in one pass over rows of faces: the face fluxes are not stored
         FaceOverride ov;
         if (cut_) ov = cut_face_override(m, true);
@@ -1076,31 +1039,17 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             ProfileScope ps(Section::Reconstruct);
             mu->reconstruct(UL_, UR_, *Uc, nx, ny, mh);
         }
-        if (predictor_dt > 0.0) {
-            ProfileScope ps(Section::Reconstruct);
-            hancock_reverted_ += static_cast<long long>(mu->hancock_predict(UL_, UR_, m, predictor_dt, wrap_x, wrap_y, mh.solid, hsrc, &mh.exchange_faces, mh.solid_sides, mh.exchange_axis));
-            mu->hancock_wall_ghosts(UL_, UR_, m, mh);
-        }
-        if (mu && cut_) {
-            // the cut band: from where the averages sit. MUSCL-Hancock: after the predictor (and its MPI exchange), the band's sides of its
-            // faces predicted from its own gradients (the sides on the domain's boundary keep the predictor's states)
+        if (mu && cut_) {   // the cut band: from where the averages sit
             ProfileScope ps(Section::Reconstruct);
             ProfileScope pc(Section::CutResidual);
             {
-                CutWall2::Predictor pred;
-                pred.half_dt = predictor_dt;
-                if (hsrc) {   // the zone's sources, every rank the same (the wall states of the whole wall give the loads)
-                    cut_zone_values(*hsrc, cut_hsrc_);
-                    pred.source = [this](int c) { return &cut_hsrc_[static_cast<size_t>(c)]; };
-                }
-                const long long r0 = cut_wall_->num_reverted(), f0 = cut_wall_->num_first_order();
+                const long long f0 = cut_wall_->num_first_order();
                 cut_wall_->reconstruct(
                     [this](int f, bool right, const State& st) {
                         const int lf = cut_wlface(f);
                         if (lf >= 0) (right ? UR_ : UL_)[static_cast<size_t>(lf)] = st;
                     },
-                    predictor_dt > 0.0 ? &pred : nullptr, fb_active_ ? &cut_fo_ : nullptr);
-                hancock_reverted_ += cut_wall_->num_reverted() - r0;
+                    fb_active_ ? &cut_fo_ : nullptr);
                 cut_first_order_ += cut_wall_->num_first_order() - f0;
             }
         }
@@ -1126,11 +1075,9 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     }
     if (cut_) {   // the cells the wall crosses: their wetted faces and the wall
         ProfileScope pc(Section::CutResidual);
-        const long long r0 = cut_wall_->num_reverted();
         cut_wall_->fluxes(
             mu != nullptr, [this](int c) { return cut_wlcell(c) >= 0; }, [this](int f) { return &F_[static_cast<size_t>(cut_wlface(f))]; },
             [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_wlcell(c))] = r; }, S);
-        hancock_reverted_ += cut_wall_->num_reverted() - r0;
     }
     if (ns) {
         if (cut_) {   // the band's residual before the viscous term (the wall's viscous pass rebuilds the band's viscous part), and its fit
@@ -1148,13 +1095,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         }
     }
 
-    if (hsrc) {
-        // MUSCL-Hancock: the body-force and source terms were computed before the predictor; they join the balance after the viscous term
-#pragma omp parallel for schedule(static) if (nx * ny >= kOmpMinWork)
-        for (int c = 0; c < nx * ny; ++c)
-            for (int q = 0; q < kNVar; ++q) R[c][q] = R[c][q] + (*hsrc)[c][q];
-    } else if (!rhs_sources.empty())
-        rhs_sources.apply_uniform(m, *Uc, R, scheme ? scheme->stage_time : 0.0);
+    if (!rhs_sources.empty()) rhs_sources.apply_uniform(m, *Uc, R, scheme ? scheme->stage_time : 0.0);
     if (cut_) {
         cut_link_residuals(R);   // a sliver and its master move as one control volume
         cut_loads_ = cut_wall_->loads();
@@ -1215,7 +1156,7 @@ FaceOverride Simulation::cut_face_override(const Mesh& m, bool reconstructed) {
     }
     // with a reconstruction, the band's face states (as the two passes write them after the reconstruction)
     if (reconstructed) {
-        const long long r0 = cut_wall_->num_reverted(), f0 = cut_wall_->num_first_order();
+        const long long f0 = cut_wall_->num_first_order();
         cut_wall_->reconstruct(
             [this, &mark](int f, bool right, const State& st) {
                 const int lf = cut_wlface(f);
@@ -1223,8 +1164,7 @@ FaceOverride Simulation::cut_face_override(const Mesh& m, bool reconstructed) {
                 (right ? UR_ : UL_)[static_cast<size_t>(lf)] = st;
                 mark(lf, right ? 2 : 1);
             },
-            nullptr, nullptr);
-        hancock_reverted_ += cut_wall_->num_reverted() - r0;
+            nullptr);
         cut_first_order_ += cut_wall_->num_first_order() - f0;
     }
     FaceOverride ov;
@@ -1323,12 +1263,6 @@ std::vector<std::vector<int>> Simulation::cut_groups_mesh_cells() const {
         for (const int c : grp) out.back().push_back(cut_mcell(c));
     }
     return out;
-}
-
-void Simulation::drop_wave_speed_residual() {
-    if (dynamic_cast<const MusclHancock*>(scheme.get()) == nullptr || cut_powers_.size() != scheme->stage_weights().size() + 1) return;
-    cut_powers_.erase(cut_powers_.begin());
-    if (!cut_convs_.empty()) cut_convs_.erase(cut_convs_.begin());
 }
 
 void Simulation::cut_record_stage(double power, const std::vector<State>& convected) {
@@ -1736,29 +1670,6 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         }
     }
 
-    // MUSCL-Hancock: the face states are advanced by half a step between the reconstruction and the Riemann solves
-    const double predictor_dt = (mu && scheme) ? scheme->predictor_half_dt : 0.0;
-    if (ib && predictor_dt > 0.0) {   // the cells of the body are not predicted, nor the sides that face them
-        mh.solid = &ib->mask();
-        if (hancock_sides_.size() != ib->mask().size()) hancock_sides_ = solid_side_mask(m, ib->mask());
-        mh.solid_sides = &hancock_sides_;
-    }
-    if (halos && predictor_dt > 0.0) {                      // MPI strips: the body of the strip, and the neighbours' predicted states
-        if (halos->solid) mh.solid = halos->solid;
-        if (halos->solid_sides) mh.solid_sides = halos->solid_sides;
-        mh.exchange_faces = halos->exchange_faces;
-        mh.exchange_axis = halos->dir;
-    }
-    if (mu && predictor_dt > 0.0) {   // the walls of this (sub)domain: their ghost is made of the predicted state of the cell next to them
-        const bool iface[6] = {halos && halos->dir == 'x' && halos->lo, halos && halos->dir == 'x' && halos->hi,
-                               halos && halos->dir == 'y' && halos->lo, halos && halos->dir == 'y' && halos->hi, false, false};
-        for (int s = 0; s < 6; ++s) {
-            const BCType bt = bm.type(static_cast<Face>(s));
-            mh.wall_side[s] = !iface[s] && (bt == BCType::Wall || bt == BCType::NoSlip || bt == BCType::MovingWall);
-        }
-        mh.wall_ghost = [&bm](int side, const State& inner) { return bm.ghost_state(static_cast<Face>(side), inner, 0.0); };
-    }
-    const bool wrap[3] = {mh.l == &perL_ && mh.r == &perR_, mh.b == &perB_ && mh.t == &perT_, mh.f == &perF_ && mh.bk == &perK_};
     // the viscous residual, added to `Rt`
     const auto viscous_into = [&](Field& Rt) -> double {
         ProfileScope ps(Section::Viscous);
@@ -1814,27 +1725,12 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         }
         return ns->viscous_residual_3d(Uv, m, Upad_, Rt, &cg, dt_length, true);
     };
-    const Field* hsrc = nullptr;
-    if (predictor_dt > 0.0 && !rhs_sources.empty()) {
-        hsrc_.assign(Uv.size(), State{});
-        rhs_sources.apply_uniform(m, Uv, hsrc_, scheme->stage_time);
-        hsrc = &hsrc_;
-    }
     double S;
     const bool fourth = mu && p.fourth_flux();
-    // the cut-cell wall: the fused pass takes its face states and keeps the fluxes it reads (cut3_face_override); MUSCL-Hancock keeps the
-    // two passes (the same bits)
-    const bool fused_hancock = mu && predictor_dt > 0.0 && fused_recon(*mu, fourth, fb_active_) && !cut3_;
-    const bool fused_balance =
-        fused_hancock || (mu && predictor_dt == 0.0 && fused_recon(*mu, fourth, fb_active_) && (!cut3_ || cut_fused_));
+    // the cut-cell wall: the fused pass takes its face states and keeps the fluxes it reads (cut3_face_override)
+    const bool fused_balance = mu && fused_recon(*mu, fourth, fb_active_) && (!cut3_ || cut_fused_);
     bool fused_balance_4 = false;
-    if (fused_hancock) {
-        // MUSCL-Hancock in one pass over planes: states, predictor, Riemann solves and flux balance (the two-pass path below gives the same bits)
-        ProfileScope ps(Section::Flux);
-        long long stayed = 0;
-        S = mu->hancock_residual_3d(riemann, UL_, UR_, Uv, m, mh, predictor_dt, wrap, R, &stayed, hsrc);
-        hancock_reverted_ += stayed;
-    } else if (fused_balance) {
+    if (fused_balance) {
         FaceOverride ov;
         if (cut3_) ov = cut3_face_override(m, bm);
         ProfileScope ps(Section::Flux);   // reconstruction, Riemann solver and flux balance in one pass over planes
@@ -1855,14 +1751,9 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
             ProfileScope ps(Section::Reconstruct);
             mu->reconstruct_3d(UL_, UR_, Uv, m, mh);
         }
-        if (predictor_dt > 0.0) {
+        if (mu && cut3_) {   // the cut band: from where the averages sit
             ProfileScope ps(Section::Reconstruct);
-            hancock_reverted_ += static_cast<long long>(mu->hancock_predict_3d(UL_, UR_, m, predictor_dt, wrap, mh.solid, hsrc, &mh.exchange_faces, mh.solid_sides, mh.exchange_axis));
-            mu->hancock_wall_ghosts(UL_, UR_, m, mh);
-        }
-        if (mu && cut3_) {   // the cut band: from where the averages sit (MUSCL-Hancock: after the predictor, as in 2-D)
-            ProfileScope ps(Section::Reconstruct);
-            cut3_reconstruct(bm, predictor_dt, hsrc);
+            cut3_reconstruct(bm);
         }
         ProfileScope ps(Section::Flux);
         S = riemann.compute_flux(UL_, UR_, m, F_);
@@ -1902,13 +1793,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         if (cut3_) S = std::max(S, cut3_viscous(cut3_sweep_field(), R));
     }
 
-    if (hsrc) {
-        // MUSCL-Hancock: the body-force and source terms were computed before the predictor; they join the balance after the viscous term
-#pragma omp parallel for schedule(static) if (nx * ny * nz >= kOmpMinWork)
-        for (int c = 0; c < nx * ny * nz; ++c)
-            for (int q = 0; q < kNVar; ++q) R[c][q] = R[c][q] + (*hsrc)[c][q];
-    } else if (!rhs_sources.empty())
-        rhs_sources.apply_uniform(m, Uv, R, scheme ? scheme->stage_time : 0.0);
+    if (!rhs_sources.empty()) rhs_sources.apply_uniform(m, Uv, R, scheme ? scheme->stage_time : 0.0);
     if (cut3_) {
         cut3_link_residuals(R);   // a sliver and its master move as one control volume
         if (p.ibm_moving()) cut_record_stage(cut3_->wall_power(), cut3_->wall_convected());

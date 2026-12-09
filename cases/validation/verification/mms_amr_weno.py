@@ -51,27 +51,23 @@ error of WENO5-Z is smaller, so the seam error dominates the maximum one grid ea
 below 1.5) and Linf 0.72 (Navier-Stokes) and 0.59 (Euler); where the maxima sit: below. The finest L2 density error is 6.3e-4 against 8.1e-4 (WENO3-Z) on the same mesh, and about 3 times the uniform WENO5-Z error on n
 cells. After the result this row was given a floor (KNOWN, 0.5): it is printed as BELOW and fails the study only under the floor. The
 band of 1.0 was not moved.
-MUSCL-Hancock (row added later; its predictor exchanges side states and limited coarse sides at the level jumps): the
-bands 1 of MUSCL, fixed before its first run. The quick mode meets them (L2 1.86, 1.90; Linf 1.21, 1.30, Navier-Stokes and Euler);
-with --full the Linf order of the Navier-Stokes solution is 0.66 (below 1.0, like MUSCL's 0.61), the others are inside (L2 1.62,
-2.00; Linf of Euler 1.15). L2 ratio to the uniform base mesh at n = 128: 1.24 and 1.28.
 
 Where the maxima sit (2026-11-28; the worst Linf variable of each row at n = 128, fine-leaf centre, distances to the two seam
-lines in base cells). Navier-Stokes (density in every row): WENO3-Z at a corner (0.75, 0.25), WENO5-Z, MUSCL and MUSCL-Hancock on
+lines in base cells). Navier-Stokes (density in every row): WENO3-Z at a corner (0.75, 0.25), WENO5-Z and MUSCL on
 a seam 1.75 base cells from a corner (0.25, 1.75); the same places at n = 64. All within 2 base cells of a corner. Euler: the
 rows below their band have the maximum away from the corner, WENO3-Z (pressure) on a seam at (0.25, 4.25) and WENO5-Z
-(velocity v) inside the refined square at (4.75, 13.75); the rows inside it, MUSCL and MUSCL-Hancock (pressure), at a corner
+(velocity v) inside the refined square at (4.75, 13.75); the row inside it, MUSCL (pressure), at a corner
 (0.75, 0.25). Whether the Euler maxima away from the corner are seam error carried by the flow is not established.
 
 Viscous closure of the seam (2026-11-28, results/validation/amr_corner): the Navier-Stokes numbers above are those of a closure whose
 coarse-fine viscous faces differenced the fine leaf against the coarse leaf itself (centre offset along the face); the whole
 Navier-Stokes solution converged at first order (L2 orders 1.0 in every region at n = 256). The faces now difference against the
 interpolated virtual cell, and the Euler rows are unchanged. Navier-Stokes with --full, finest pair: L2 2.13 (WENO3-Z), 1.77
-(WENO5-Z), 1.92 (MUSCL and MUSCL-Hancock), inside band 1; Linf 0.85, 0.92, 0.99, 1.03 (WENO5-Z on the quick grids 0.79, under its
-floor of 0.5 still). L2 ratio to the uniform base mesh at n = 128: 1.48, 2.65, 0.98, 0.84 (band 2 met by MUSCL and MUSCL-Hancock at
+(WENO5-Z), 1.92 (MUSCL), inside band 1; Linf 0.85, 0.92, 0.99 (WENO5-Z on the quick grids 0.79, under its
+floor of 0.5 still). L2 ratio to the uniform base mesh at n = 128: 1.48, 2.65, 0.98 (band 2 met by MUSCL at
 every n); inside the refined square 3.1 (WENO3-Z) and 1.8 (MUSCL) times the uniform 2n mesh, far from the seam 1.05 and 0.97 times
 the uniform base mesh. The Navier-Stokes maxima sit in the first fine leaf next to a seam (WENO3-Z at a corner, WENO5-Z 1.75 base
-cells from one, MUSCL and MUSCL-Hancock about 10): the seam stays first order in Linf. It is made from the first step and does not
+cells from one, MUSCL about 10): the seam stays first order in Linf. It is made from the first step and does not
 depend on the time step; a quadratic coarse value for the viscous normal derivatives did not change it. Its source is not established.
 Table: results/validation/mms_amr_weno/mms_amr_weno.md.
 """
@@ -90,7 +86,6 @@ SCHEMES = {
     "WENO3-Z": ["reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3"],
     "WENO5-Z": ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"],
     "MUSCL": ["reconstruction=muscl", "muscl_limiter=Van Leer", "time_scheme=SSP Runge-Kutta 2"],
-    "MUSCL-Hancock": ["reconstruction=muscl", "muscl_limiter=Van Leer", "time_scheme=MUSCL-Hancock"],
 }
 BOX = "0.25 0.75 0.25 0.75"
 FROZEN = ["use_amr=true", "amr_max_level=1", "amr_refine_threshold=1e9", "amr_derefine_threshold=1e9", "amr_refine_every=1000000",

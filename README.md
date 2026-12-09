@@ -30,7 +30,7 @@ validation scripts and full documentation.
 
 - **Numerics:** HLLC and Low-Mach HLLC (Thornber) Riemann solvers; first order, 2nd-order MUSCL
   (Minmod, Van Leer, MC, Koren) or WENO3-Z / WENO5-Z reconstruction, with `boundary_order = 2` for second-order walls and outflows;
-  Explicit Euler, SSP-RK2, SSP-RK3 and MUSCL-Hancock (the default with MUSCL for inviscid flow; SSP-RK2 with viscosity).
+  Explicit Euler, SSP-RK2 (the default with MUSCL) and SSP-RK3.
 - **Physics:** ideal and stiffened-gas equations of state, Navier-Stokes viscous and heat fluxes, body forces, source terms, and an
   immersed boundary method (cylinder, sphere, or an airfoil from the NACA 4-digit formulas or a coordinate file; a sharp cut-cell
   wall that conserves mass and energy to roundoff) with lift / drag / moment monitoring. Slip and no-slip walls, moving walls, velocity and mass-flow
@@ -48,7 +48,7 @@ validation scripts and full documentation.
   canvas. One Geometry can feed several Solvers. The workbench provides live monitors, result viewing, general-purpose field,
   signal, modal and sensitivity analysis, and saveable session state; new cases appear automatically from the solver.
 - **I/O:** VTK output for ParaView, `.npz` checkpoints with restart, and hot start that maps a solution onto a different resolution.
-- **Verification:** unit tests, 87 stored reference states, manufactured-solution and exact-solution studies, grid-convergence indices
+- **Verification:** unit tests, 72 stored reference states, manufactured-solution and exact-solution studies, grid-convergence indices
   and benchmark comparisons (see Testing).
 
 ## Build
@@ -212,7 +212,7 @@ build/release/fenice_tests                   # unit tests (fenice_tests.exe on W
 python cpp/tests/regression.py --mpi 4   # compare against the stored reference states
 ```
 
-`cpp/tests/reference/` holds the final states of 87 reference configurations; every change to the code must reproduce them (serial and on MPI
+`cpp/tests/reference/` holds the final states of 72 reference configurations; every change to the code must reproduce them (serial and on MPI
 ranks).
 
 > **Tested platforms:** Windows 11 (MSVC 19.50, MS-MPI 10.1), Ubuntu 26.04 (GCC 15.2,

@@ -78,24 +78,6 @@ double CellAdvance::advance(int l, double dt, double t) {
     // a level that exists on any rank is advanced by every rank (the exchanges are collective): the whole mesh decides, not the
     // leaves a rank keeps
     const auto present = [&](int k) { return par ? par->level_present(k) : mesh_.level_begin[k + 1] > mesh_.level_begin[k]; };
-    if (hancock_ && present(l)) {
-        // MUSCL-Hancock: this level's leaves are predicted by half of their own step from the state of the start of the step, before the finer
-        // levels move (they read the coarse side of their jump from here, in both of their sub-steps)
-        ProfileScope ps(Section::AmrFluxes);
-        scheme_.stage_time = t + 0.5 * dt;
-        engine_.stage_time = scheme_.stage_time;
-        if (stage_hook) stage_hook(l, scheme_.stage_time);
-        if (par) {
-            // ranks: the limited coarse side of a coarse-fine face comes from the fine leaves' owner, and the predicted side states go
-            // to the ranks that compute a face without owning the leaf
-            engine_.predict_limit(mesh_, mesh_.U, l);
-            par->exchange_limited(l);
-            engine_.predict_cells(mesh_, l, 0.5 * dt);
-            par->exchange_predicted(l);
-        } else {
-            engine_.predict_level(mesh_, mesh_.U, l, 0.5 * dt);
-        }
-    }
     if (l < max_l && present(l + 1)) {
         {
             ProfileScope ps(Section::AmrRegisters);
@@ -150,7 +132,7 @@ double CellAdvance::advance_own(int l, double dt, double t) {
         double s;
         {
             ProfileScope ps(Section::AmrFluxes);
-            s = engine_.compute_level_fluxes(mesh_, mesh_.U, l, hancock_ != nullptr);
+            s = engine_.compute_level_fluxes(mesh_, mesh_.U, l);
         }
         if (l > 0) {
             ProfileScope ps(Section::AmrRegisters);
@@ -162,7 +144,7 @@ double CellAdvance::advance_own(int l, double dt, double t) {
         }
         {
             ProfileScope ps(Section::AmrGather);
-            engine_.gather_level(mesh_, l, flux_replacement, R, hancock_ != nullptr);
+            engine_.gather_level(mesh_, l, flux_replacement, R);
         }
         if (!again) ++stage;
         return s;

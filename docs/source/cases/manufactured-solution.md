@@ -238,7 +238,7 @@ interface or non-reflecting is unchanged, and the key is not available with `rec
 </details>
 
 `cases/validation/verification/mms_boundary.py` repeats the study for the non-periodic solutions (walls, outflow and box, each as Euler and as
-Navier-Stokes, which separates the convective closure from the viscous one) with MUSCL (SSP-RK2 and MUSCL-Hancock), WENO3-Z and WENO5-Z; the tables
+Navier-Stokes, which separates the convective closure from the viscous one) with MUSCL (SSP-RK2), WENO3-Z and WENO5-Z; the tables
 are `mms_boundary_order1.md` and `mms_boundary_order2.md` in the same folder. Observed order of each pair of grids, of the worst
 variable (in brackets), and the density error on the 128² grid; $t = 0.5$:
 
@@ -248,49 +248,37 @@ variable (in brackets), and the density error on the 128² grid; $t = 0.5$:
 | Solution | Scheme | Norm | `boundary_order = 1`: orders (16→32→64→128), finest error | `boundary_order = 2`: orders, finest error |
 |---|---|---|---|---|
 | Walls, Euler | MUSCL VL, SSP-RK2 | L2 | 1.01, 1.12, 1.24 (u), 4.81e-04 | 2.47, 2.06, 2.08 (p), 8.40e-05 |
-| Walls, Euler | MUSCL VL, MUSCL-Hancock | L2 | 0.95, 1.10, 1.24 (u), 4.47e-04 | 2.08, 1.95, 2.01 (p), 8.08e-05 |
 | Walls, Euler | MUSCL VL, SSP-RK2 | Linf | -0.07, 0.31, 0.52 (u), 1.85e-02 | 2.01, 1.63, 1.47 (v), 5.06e-04 |
-| Walls, Euler | MUSCL VL, MUSCL-Hancock | Linf | -0.08, 0.31, 0.52 (u), 1.81e-02 | 1.83, 1.85, 1.27 (v), 4.96e-04 |
 | Walls, Euler | WENO3-Z, SSP-RK3 | L2 | 0.97, 1.10, 1.20 (u), 4.98e-04 | 2.14, 2.14, 2.45 (v), 5.11e-05 |
 | Walls, Euler | WENO3-Z, SSP-RK3 | Linf | -0.00, 0.34, 0.51 (u), 1.88e-02 | 1.62, 1.79, 1.78 (v), 3.22e-04 |
 | Walls, Euler | WENO5-Z, SSP-RK3 | L2 | 1.00, 1.12, 1.20 (u), 5.14e-04 | 2.17, 1.95, 1.99 (p), 4.36e-05 |
 | Walls, Euler | WENO5-Z, SSP-RK3 | Linf | 0.21, 0.38, 0.52 (u), 1.90e-02 | 1.55, 2.04, 1.95 (u), 2.36e-04 |
 | Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.61, 1.35, 1.09 (rho), 4.93e-04 | 2.40, 2.04, 1.95 (v), 6.62e-05 |
-| Walls, Navier-Stokes | MUSCL VL, MUSCL-Hancock | L2 | 1.43, 1.30, 1.08 (rho), 4.91e-04 | 2.27, 1.90, 1.89 (v), 8.28e-05 |
 | Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.79, 0.83, 0.83 (rho), 5.16e-03 | 2.64, 1.80, 1.90 (v), 3.73e-04 |
-| Walls, Navier-Stokes | MUSCL VL, MUSCL-Hancock | Linf | 0.66, 0.76, 0.79 (rho), 5.07e-03 | 2.34, 1.78, 1.89 (v), 3.95e-04 |
 | Walls, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 1.80, 1.38, 1.04 (rho), 5.11e-04 | 2.54, 2.24, 2.03 (v), 4.74e-05 |
 | Walls, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 1.11, 0.78, 0.74 (rho), 5.50e-03 | 1.96, 1.83, 1.86 (p), 4.54e-04 |
 | Walls, Navier-Stokes | WENO5-Z, SSP-RK3 | L2 | 1.21, 1.27, 1.02 (rho), 5.18e-04 | 1.87, 1.97, 2.00 (p), 2.86e-05 |
 | Walls, Navier-Stokes | WENO5-Z, SSP-RK3 | Linf | 0.61, 0.81, 0.73 (rho), 5.58e-03 | 1.93, 1.96, 1.99 (p), 6.95e-05 |
 | Outflow, Euler | MUSCL VL, SSP-RK2 | L2 | 1.88, 1.63, 1.23 (p), 2.78e-04 | 1.94, 1.50, 1.15 (v), 2.59e-04 |
-| Outflow, Euler | MUSCL VL, MUSCL-Hancock | L2 | 1.76, 1.51, 1.23 (rho), 2.51e-04 | 1.80, 1.55, 1.22 (rho), 2.38e-04 |
 | Outflow, Euler | MUSCL VL, SSP-RK2 | Linf | 1.37, 1.00, 0.72 (p), 2.45e-03 | 1.84, 1.49, 0.90 (u), 1.41e-03 |
-| Outflow, Euler | MUSCL VL, MUSCL-Hancock | Linf | 1.34, 1.64, 0.62 (p), 2.02e-03 | 1.49, 1.24, 1.09 (v), 1.27e-03 |
 | Outflow, Euler | WENO3-Z, SSP-RK3 | L2 | 1.38, 1.30, 1.35 (v), 1.64e-04 | 1.99, 2.15, 2.32 (u), 5.85e-05 |
 | Outflow, Euler | WENO3-Z, SSP-RK3 | Linf | 0.87, 1.13, 0.69 (p), 2.70e-03 | 1.60, 1.98, 1.83 (u), 4.85e-04 |
 | Outflow, Euler | WENO5-Z, SSP-RK3 | L2 | 1.10, 1.19, 1.16 (p), 1.87e-04 | 2.02, 1.98, 1.99 (u), 3.42e-05 |
 | Outflow, Euler | WENO5-Z, SSP-RK3 | Linf | 0.34, 0.56, 0.69 (p), 2.77e-03 | 1.87, 1.83, 1.96 (u), 1.26e-04 |
 | Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 2.10, 1.55, 1.01 (u), 1.66e-04 | 2.00, 1.47, 0.99 (u), 9.57e-05 |
-| Outflow, Navier-Stokes | MUSCL VL, MUSCL-Hancock | L2 | 1.53, 1.08, 0.93 (u), 2.34e-04 | 1.42, 1.05, 0.93 (u), 1.92e-04 |
 | Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 1.62, 1.18, 0.73 (u), 2.93e-03 | 1.58, 1.19, 0.76 (u), 7.13e-04 |
-| Outflow, Navier-Stokes | MUSCL VL, MUSCL-Hancock | Linf | 0.70, 0.85, 0.90 (u), 2.86e-03 | 0.70, 0.83, 0.89 (u), 6.37e-04 |
 | Outflow, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 2.17, 1.42, 1.20 (u), 1.85e-04 | 2.04, 1.71, 2.48 (u), 4.84e-05 |
 | Outflow, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 0.96, 0.79, 0.81 (rho), 3.37e-03 | 1.17, 2.04, 2.09 (p), 5.84e-04 |
 | Outflow, Navier-Stokes | WENO5-Z, SSP-RK3 | L2 | 1.39, 1.21, 1.06 (u), 1.88e-04 | 2.08, 2.02, 1.99 (rho), 1.94e-05 |
 | Outflow, Navier-Stokes | WENO5-Z, SSP-RK3 | Linf | 0.58, 0.79, 0.79 (rho), 3.44e-03 | 2.33, 1.78, 1.88 (v), 5.78e-05 |
 | Box, Euler | MUSCL VL, SSP-RK2 | L2 | 1.50, 1.38, 1.40 (u), 9.00e-04 | 1.99, 2.09, 2.11 (p), 9.60e-05 |
-| Box, Euler | MUSCL VL, MUSCL-Hancock | L2 | 1.48, 1.37, 1.40 (u), 6.82e-04 | 2.01, 2.06, 2.07 (p), 9.15e-05 |
 | Box, Euler | MUSCL VL, SSP-RK2 | Linf | 0.80, 0.46, 0.57 (v), 9.20e-03 | 1.61, 1.87, 1.72 (u), 6.39e-04 |
-| Box, Euler | MUSCL VL, MUSCL-Hancock | Linf | 0.71, 0.50, 0.58 (v), 7.00e-03 | 1.69, 1.88, 1.66 (u), 5.24e-04 |
 | Box, Euler | WENO3-Z, SSP-RK3 | L2 | 1.51, 1.38, 1.38 (u), 9.26e-04 | 2.20, 2.12, 2.18 (v), 4.80e-05 |
 | Box, Euler | WENO3-Z, SSP-RK3 | Linf | 0.97, 0.48, 0.57 (v), 9.37e-03 | 1.67, 1.99, 1.58 (u), 5.41e-04 |
 | Box, Euler | WENO5-Z, SSP-RK3 | L2 | 1.35, 1.34, 1.36 (u), 9.65e-04 | 1.90, 1.95, 1.99 (v), 3.37e-05 |
 | Box, Euler | WENO5-Z, SSP-RK3 | Linf | 0.39, 0.50, 0.58 (v), 9.45e-03 | 1.42, 1.69, 1.93 (rho), 4.03e-04 |
 | Box, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.92, 1.68, 1.43 (v), 1.14e-03 | 2.40, 2.28, 2.15 (u), 5.20e-05 |
-| Box, Navier-Stokes | MUSCL VL, MUSCL-Hancock | L2 | 1.94, 1.69, 1.43 (v), 1.11e-03 | 2.30, 2.13, 2.02 (u), 5.92e-05 |
 | Box, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.85, 0.95, 0.98 (rho), 1.34e-02 | 1.85, 1.76, 1.82 (rho), 4.40e-04 |
-| Box, Navier-Stokes | MUSCL VL, MUSCL-Hancock | Linf | 0.78, 0.90, 0.96 (rho), 1.31e-02 | 1.49, 1.73, 1.79 (rho), 4.57e-04 |
 | Box, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 1.93, 1.65, 1.41 (v), 1.17e-03 | 2.72, 2.75, 2.49 (u), 3.85e-05 |
 | Box, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 0.86, 0.94, 0.97 (rho), 1.35e-02 | 1.80, 2.92, 1.86 (rho), 4.80e-04 |
 | Box, Navier-Stokes | WENO5-Z, SSP-RK3 | L2 | 1.74, 1.53, 1.36 (v), 1.18e-03 | 2.02, 1.99, 2.00 (rho), 1.11e-05 |
@@ -402,7 +390,7 @@ python cases\validation\verification\mms_amr_weno.py --full     # and 128
 The boundary study above has its level jumps at the walls. `mms_amr_weno.py` puts them in the interior: the periodic Euler and
 Navier-Stokes solutions (2-D) run with `use_amr`, one level, and a static refined square (`amr_force_box = 0.25 0.75 0.25 0.75`), so
 that all four seams and the four corners, where a coarse and a fine cell meet diagonally, are interior and no boundary closure is
-involved. WENO3-Z (SSP-RK3) is run with MUSCL (Van Leer, SSP-RK2 and MUSCL-Hancock) as the control. The errors are area-weighted over the leaves and
+involved. WENO3-Z (SSP-RK3) is run with MUSCL (Van Leer, SSP-RK2) as the control. The errors are area-weighted over the leaves and
 compared with the uniform mesh on $n$ and on $2n$ cells. Bands fixed before the first run: $L_2$ order of the finest pair at least 1.5
 and $L_\infty$ at least 1.0 (the bands of the boundary study; a higher order is not a failure), and an $L_2$ error not larger than that
 of the uniform base mesh.
@@ -411,18 +399,16 @@ of the uniform base mesh.
 |---|---|---|---|---|
 | Navier-Stokes | WENO3-Z | 1.95, 2.04, 2.13 | 1.22, 1.92, **0.85** | 0.93, 0.97, 1.12, 1.48 |
 | Navier-Stokes | MUSCL | 1.81, 1.92, 1.92 | 1.62, 1.63, **0.99** | 0.92, 0.91, 0.94, 0.98 |
-| Navier-Stokes | MUSCL-Hancock | 1.72, 1.89, 1.92 | 1.64, 1.45, 1.03 | 0.93, 0.90, 0.87, 0.84 |
 | Euler | WENO3-Z | 1.98, 2.15, 2.13 | 1.89, 1.87, **0.94** | 0.94, 1.02, 1.23, 1.72 |
 | Euler | MUSCL | 1.93, 1.92, 2.01 | 1.63, 2.01, 1.12 | 0.94, 1.03, 1.16, 1.27 |
-| Euler | MUSCL-Hancock | 1.81, 1.90, 2.00 | 1.79, 1.98, 1.15 | 0.95, 1.05, 1.17, 1.28 |
 
 * **The $L_2$ orders meet the band** (1.9 to 2.1 on the finest pair), and in the quick mode (finest pair 32→64) so do the $L_\infty$
-  orders. With the grid 128 the $L_\infty$ order of the finest pair is **below** its band in three of six rows (0.85, 0.99, 0.94).
+  orders. With the grid 128 the $L_\infty$ order of the finest pair is **below** its band in three of four rows (0.85, 0.99, 0.94).
 * **The $L_\infty$ error is made at the seam**, from the first step: it is the same with a time step 4 to 8 times smaller and on the
   unsteady solution, and the initial state is exact. On the Navier-Stokes solution the maximum sits in the first fine leaf next to a
-  seam (WENO3-Z at a corner of the square, WENO5-Z 1.75 base cells from one, MUSCL and MUSCL-Hancock about 10 base cells from one);
+  seam (WENO3-Z at a corner of the square, WENO5-Z 1.75 base cells from one, MUSCL about 10 base cells from one);
   on the Euler solution the WENO3-Z maximum sits on a seam 4.25 base cells from a corner and the WENO5-Z one inside the refined
-  square 4.75 base cells from a seam, while MUSCL and MUSCL-Hancock have theirs at a corner. On the Euler solution the seam itself
+  square 4.75 base cells from a seam, while MUSCL has its own at a corner. On the Euler solution the seam itself
   converges at about second order and the corner at first order in $L_\infty$; on the Navier-Stokes solution the seam converges at
   first order in $L_\infty$. Where in the viscous closure this comes from is not established.
 * **The viscous closure of the seam keeps the solution second order away from it.** The viscous flux of a coarse-fine face takes its
@@ -433,11 +419,10 @@ of the uniform base mesh.
 |---|---|---|---|---|
 | WENO3-Z | 16, 32, 64, 128 | 0.94, 1.01, 1.04, 1.05 | 0.90, 0.93, 1.02, 1.47 | 1.09, 1.51, 1.80, 3.08 |
 | MUSCL | 16, 32, 64, 128 | 0.92, 0.97, 0.97, 0.97 | 0.89, 0.88, 0.91, 1.05 | 1.26, 1.43, 1.67, 1.84 |
-| MUSCL-Hancock | 16, 32, 64, 128 | 0.91, 0.91, 0.87, 0.85 | 0.85, 0.80, 0.79, 0.87 | 1.26, 1.35, 1.52, 1.64 |
 
   Far from the seam the adaptive error equals that of the uniform base mesh; inside the refined square it is 1.6 to 3 times that of
   the uniform $2n$ mesh at $n = 128$, the error of the seam carried into it. The $L_2$ error is at most that of the uniform base mesh
-  with MUSCL and MUSCL-Hancock at every $n$, and above it from $n = 64$ with WENO3-Z (1.12, 1.48), whose own smooth error is smaller.
+  with MUSCL at every $n$, and above it from $n = 64$ with WENO3-Z (1.12, 1.48), whose own smooth error is smaller.
   After the first run the ratio to the uniform base mesh was made a reported column and not a failure of the study; the decision was
   taken after the result. Tables: `results/validation/mms_amr_weno/mms_amr_weno.md` and `mms_amr_weno_regions.md`.
 * **WENO5-Z** (six cells where they are leaves of the face's level, the WENO3-Z stencil at the seam; grids 16→32→64→128). $L_2$ orders
@@ -537,36 +522,6 @@ first run.
 * **SSP-RK3:** order 3.0 and 2.9 with first-order space. With MUSCL the order falls from 3.0 (CFL 0.4 to 0.2) to 2.3 at the
   finest pair, inside its band: the right-hand side with the limiter (a min / max, not smooth at extrema) limits the order
   of a high-order integrator. This is consistent with the data, not proven.
-
-### MUSCL-Hancock
-
-`time_scheme = auto` runs inviscid MUSCL flow with [MUSCL-Hancock]({{root}}modules/TimeScheme.html#muscl-hancock) (viscous flow with SSP-RK2), so the
-studies run it too, by name also on the viscous solutions.
-
-* **Space and time together** (`mms.py`, periodic solutions, quick grids up to 64² and 48³): finest-pair orders 1.85 to 2.43 in
-  $L_1$ and $L_2$ and 1.46 to 2.45 in $L_\infty$ (Navier-Stokes 2-D and 3-D, Euler 2-D), inside the MUSCL bands.
-* **Adaptive mesh** (`mms_amr_weno.py`, quick grids up to 64): $L_2$ orders 1.89 and 1.90, $L_\infty$ 1.02 and 1.30, inside the bands;
-  with the grid 128 too (Navier-Stokes $L_2$ 1.92, $L_\infty$ 1.03), where MUSCL with SSP-RK2 has $L_\infty$ 0.99.
-* **Time order.** On a fixed mesh the scheme does not tend to the semi-discrete solution at second order, because its predictor
-  uses the cell's own flux difference: the orders against the small-step reference are 0.95 to 1.00 (reported, not banded). With
-  CFL 0.4 and the mesh refined, the difference to the SSP-RK3 solution of the same grid is:
-
-| equations | | 16² | 32² | 64² | finest-pair order |
-|---|---|---:|---:|---:|---:|
-| Euler | difference | 9.29e-03 | 1.65e-03 | 3.20e-04 | 2.37 |
-| Euler | difference / $\Delta t$ | 0.697 | 0.239 | 0.093 | |
-| Navier-Stokes | difference | 8.38e-03 | 2.57e-03 | 7.32e-04 | 1.81 |
-| Navier-Stokes | difference / $\Delta t$ | 1.676 | 1.656 | 1.669 | |
-
-* **With viscosity the scheme is first order in time**: the coefficient difference / $\Delta t$ does not fall with the mesh. The
-  viscous term enters only the corrector. The order above 1 in the Navier-Stokes row comes from the viscous step limit, with
-  which $\Delta t$ falls nearly as $h^2$ on these grids. With $\mu = 0.002$ (grids 16² to 128², a one-off run of the same
-  solution) the step becomes convection-limited, the order falls (2.45, 1.88, 1.53) and the coefficient settles (0.72, 0.30,
-  0.21, 0.20); at 128² the difference is $1.5\cdot10^{-4}$, against $9\cdot10^{-7}$ for SSP-RK2.
-* **Walls and outflow** (`mms_boundary.py`, `boundary_order = 2`, grids 16² to 128²): on the Euler solutions the $L_2$ errors are
-  close to those of SSP-RK2 (the $L_\infty$ order of the finest pair on the Euler walls solution is 1.27, against 1.47, just below
-  the 1.3 band); on the Navier-Stokes outflow solution (no-slip wall) MUSCL-Hancock has $L_2$ orders 1.42, 1.05,
-  0.93 and twice the finest error of SSP-RK2 (2.00, 1.47, 0.99).
 
 ### With WENO-Z
 
