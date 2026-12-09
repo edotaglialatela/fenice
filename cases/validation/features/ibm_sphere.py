@@ -85,9 +85,12 @@ def monitor_dir(run_dir):
 
 
 def final_cd(run_dir):
+    """The mean Cd over t in [25, 30] and its change from the mean over [20, 25] (settling). A mean, not the last value: the last step is
+    shortened to land on t = 30, and the wall's load of a shortened step is off the steady value (up to 0.4 % at 40 cells per diameter)."""
     d = fenice.read_monitor(monitor_dir(run_dir))
-    cd = np.asarray(d["Cd"])
-    return float(cd[-1]), float(abs(cd[-1] - cd[-6]) / abs(cd[-1]))   # last value, and its change over the last five rows
+    t, cd = np.asarray(d["t"]), np.asarray(d["Cd"])
+    late, early = cd[(t >= 25.0) & (t <= 30.0)].mean(), cd[(t >= 20.0) & (t < 25.0)].mean()
+    return float(late), float(abs(late - early) / abs(late))
 
 
 def figure(args, sizes, out):
@@ -105,7 +108,7 @@ def figure(args, sizes, out):
     a1.legend()
     a2.plot(1.0 / np.array(sizes), [r[0] for r in out["ghost"]], "o-", color=col, ms=7)
     a2.set_xlabel("cell size / $D$")
-    a2.set_ylabel("$C_d$ at $t = 30$")
+    a2.set_ylabel("mean $C_d$, $t = 25$-30")
     a2.set_xlim(0, 0.12)
     a2.set_title("Drag against resolution")
     study.save(fig, STUDY, "ibm_sphere.png", args.docs)

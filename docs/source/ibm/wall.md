@@ -300,7 +300,7 @@ the only wall), any other value stops the run with a message.
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908; first order in $h$, extrapolated 1.881 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
-| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20, 40 cells per diameter ($t = 30$, the last whole step) | 3.566, 3.610, 3.589 (a control-volume balance of the field 3.60-3.63 at 10 and 20) |
+| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20, 40 cells per diameter (mean over $t = 25$-30, settled to 0.04 %) | 3.566, 3.610, 3.589 (a control-volume balance of the field 3.60-3.63 at 10 and 20); not monotone in $h$ (+0.044, then -0.021), so no observed order; the wall's load of a shortened last step is off the steady value by up to 0.4 %, so read a mean, not the last step |
 | adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body |
 | adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) |
 | adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.946, 1.921 (+0.5 %, +0.7 % against the uniform mesh: the coarser far field) |
