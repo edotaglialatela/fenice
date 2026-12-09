@@ -21,7 +21,7 @@ from gui.workbench import Workbench  # noqa: E402
 
 app = QApplication([])
 apply_theme(app)
-w = Workbench()
+w = Workbench(default_graph=True)
 w.resize(1360, 900)
 w.show()
 failures = []
@@ -55,7 +55,7 @@ drag(h, h+QPoint(0,60)); ok(abs(geo.scenePos().y()-before.y())>20 or abs(vpos(ge
 # link line follows
 ok(w.items[1].out_ports['geometry'].links[0].path().boundingRect().height()>0, 'link follows')
 # 2 add a monitor from the palette (double click) and a post node
-pal={w.palette.item(i).text():w.palette.item(i) for i in range(w.palette.count())}
+pal={w.palette.item(i).text().split(chr(10))[0]:w.palette.item(i) for i in range(w.palette.count())}   # the name, then its description
 w._palette_add(pal['Monitor']); w._palette_add(pal['Postprocessing']); pump(0.3)
 mon=w.items[3]; post=w.items[4]
 mon.setPos(sol.scenePos()+QPointF(330,-60)); post.setPos(sol.scenePos()+QPointF(330,120)); w.fit_graph(); pump(0.3)
@@ -93,9 +93,10 @@ low.setChecked(False)
 ok(page.combo_riemann.currentText() == "HLLC", "the switch sets the Riemann solver")
 low.setChecked(True)
 ok(page.combo_riemann.currentText() == "HLLC (Low-Mach Thornber)", "the switch sets the Low-Mach solver")
-ok(w.tabs.count() == 1 and w.tabs.widget(0) is w.editors[3], "the bottom half holds the monitors only")
+ok(w.tabs.count() == 1 and w.tabs.widget(0) is w.monitor_pages[3], "the bottom half holds the monitors only")
 mon_panel = w.editors[3]
-ok(w.console_stack.currentWidget() is mon_panel.console and w.console_stack.x() > w.split.x() and w.console_stack.height() >= w.split.height(), "the console is a column on the right, as high as the window")
+page_mon = w.monitor_pages[3]
+ok(page_mon.count() == 2 and page_mon.widget(1) is mon_panel.console and page_mon.tabText(1) == "Console", "a monitor's page holds its plots and, in a second tab, its console")
 ok(not w.windows[1].isVisible(), "an editor is not open until its node is opened")
 w.open_editor(1)
 ok(w.windows[1].isVisible() and w.windows[1].isWindow() and w.editors[1].window() is w.windows[1], "a module opens in a subwindow of its own")
@@ -187,7 +188,7 @@ pump(0.2)
 ok(w.editors[g3.node_id] is geo3 and geo3.project is None and geo3.p["nx"] == "123", "unlinking keeps the geometry")
 # ---- the adaptive mesh belongs to the geometry node: its starting values, and its edits reaching the solver
 ok(all(b.isChecked() for b in geo3.amr_ind.values()) and geo3.amr_fields["amr_refine_threshold"].text() == "0.11"
-   and geo3.amr_fields["amr_derefine_threshold"].text() == "0.11" and geo3.amr_fields["amr_refine_every"].text() == "1",
+   and geo3.amr_fields["amr_derefine_threshold"].text() == "0.11" and geo3.amr_fields["amr_refine_every"].text() == "3",
    "AMR starts with all three indicator variables, thresholds 0.11 and a remesh every step")
 w.connect_nodes(g3.node_id, "geometry", s3.node_id, "geometry")
 pump(0.3)
@@ -201,7 +202,7 @@ ok(page3.check_amr.isChecked() and page3.input_amr_max_level.text() == "3" and p
 ok(not page3.tabs.isTabVisible(page3.tabs.indexOf(page3.amr_tab)), "the solver page has no AMR tab")
 page3.combo_testcase.setCurrentText("Lid Driven Cavity")
 pump(0.3)
-ok(page3.input_amr_indicator.text() == "density+velocity+pressure" and page3.input_amr_refine_every.text() == "1", "a case that sets no AMR value gets the starting ones")
+ok(page3.input_amr_indicator.text() == "density+velocity+pressure" and page3.input_amr_refine_every.text() == "3", "a case that sets no AMR value gets the starting ones (the solver's remesh interval)")
 page3.combo_testcase.setCurrentText("IBM Airfoil AMR")
 pump(0.3)
 ok(page3.input_amr_refine_every.text() == "5" and geo3.amr_fields["amr_refine_every"].text() == "5", "a case that sets its own AMR value keeps it")

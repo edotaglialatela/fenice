@@ -484,6 +484,8 @@ def _make(project=None):
                         if project.editor is not None:
                             project.editor.apply_geometry(values)
                 else:
+                    if self.p is None:   # never shown yet: its own geometry starts from the defaults
+                        self._load_defaults()
                     new = {k: ("true" if v is True else "false" if v is False else str(v)) for k, v in values.items()}
                     for key in ("Lx", "Ly", "Lz", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz"):
                         if key in new:

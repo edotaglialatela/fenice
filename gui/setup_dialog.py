@@ -540,7 +540,7 @@ class SetupDialog(QDialog):
         self.input_amr_refine_thr    = QLineEdit("0.11")
         self.input_amr_derefine_thr  = QLineEdit("0.11")
         self.input_amr_diffusion     = QLineEdit("2")
-        self.input_amr_refine_every  = QLineEdit("1")
+        self.input_amr_refine_every  = QLineEdit("3")
         self.input_amr_init_levels   = QLineEdit("0")
         self.input_amr_indicator.setToolTip("Refine where the variation across a face of any ticked variable exceeds the criterion")
 
@@ -550,7 +550,7 @@ class SetupDialog(QDialog):
         self.lbl_amr_refine_thr   = QLabel("Refine at indicator ≥")
         self.lbl_amr_derefine_thr = QLabel("Join siblings below:")
         self.lbl_amr_diffusion    = QLabel("Smoothing iterations:")
-        self.lbl_amr_refine_every = QLabel("Refine every N steps:")
+        self.lbl_amr_refine_every = QLabel("Remesh every N coarse steps:")
         self.lbl_amr_init_levels  = QLabel("Initial uniform levels:")
 
         self._amr_rows = [

@@ -92,9 +92,8 @@ def case_explicit(name: str) -> frozenset:
 
 
 # What the GUI starts the AMR fields at (a case that sets one of them keeps its own value): all three indicator variables, the refine and
-# join thresholds at 0.11, a remesh at every step.
-AMR_GUI_DEFAULTS = {"amr_indicator": "density+velocity+pressure", "amr_refine_threshold": "0.11", "amr_derefine_threshold": "0.11",
-                    "amr_refine_every": "1"}
+# join thresholds at 0.11; the remesh interval is the solver's default.
+AMR_GUI_DEFAULTS = {"amr_indicator": "density+velocity+pressure", "amr_refine_threshold": "0.11", "amr_derefine_threshold": "0.11"}
 
 
 # The immersed body's keys beyond its shape, centre and radius, as the setup forms show them: (key, label, tooltip, 3-D only,

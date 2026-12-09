@@ -63,7 +63,7 @@ scrollable control column beside a larger mesh preview.
   (the z components and the spin of a sphere about x and y appear in 3-D). An empty field keeps the solver's default;
   [Moving bodies]({{root}}ibm/moving-bodies.html) describes each key.
 * **AMR defaults.** The AMR
-  fields start with all three indicator variables ticked, the refine and join thresholds at 0.11 and a remesh every step; a case that
+  fields start with all three indicator variables ticked and the refine and join thresholds at 0.11, the remesh interval at the solver's default (3); a case that
   sets one of them itself (the airfoil case sets the interval and the indicator) keeps its own value.
 * **Side conditions.** Choosing *Periodic* on a side sets the opposite side too.
 
