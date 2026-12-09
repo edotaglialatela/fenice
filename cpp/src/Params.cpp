@@ -217,7 +217,7 @@ const std::vector<ParamSpec>& parameter_table() {
     {"amr_refine_threshold", "amr", "0.15"},
     {"amr_derefine_threshold", "amr", "0.1"},
     {"amr_diffusion", "amr", "2"},
-    {"amr_refine_every", "amr", "10"},
+    {"amr_refine_every", "amr", "3"},
     {"amr_init_levels", "amr", "0"},
     // amr_refine_ibm: retired (the body is always kept at the finest level); true is still read, false is an error
     {"amr_refine_ibm", "amr", nullptr},
@@ -384,7 +384,7 @@ SimParams SimParams::from(const Params& p) {
     s.amr_refine_threshold = p.num("amr_refine_threshold", 0.15);
     s.amr_derefine_threshold = p.num("amr_derefine_threshold", 0.1);
     s.amr_diffusion = p.integer("amr_diffusion", 2);
-    s.amr_refine_every = std::max(1, p.integer("amr_refine_every", 10));
+    s.amr_refine_every = std::max(1, p.integer("amr_refine_every", 3));
     s.amr_init_levels = p.integer("amr_init_levels", 0);
     if (p.has("amr_refine_ibm") && !p.flag("amr_refine_ibm"))   // retired: the wall needs the body at the finest level
         throw std::invalid_argument("amr_refine_ibm = false: the key is retired, an immersed body is always kept at the finest level "

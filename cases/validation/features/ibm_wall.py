@@ -132,23 +132,23 @@ CHECK_CASES = {   # name: (case, overrides)
                                                    "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
     # the cut-cell wall of a moving body on the 2-D adaptive mesh: every rank moves the whole wall after each finest substep from the states
     # its owners gather; the band follows the body (readiness trigger); prescribed and driven by the flow
-    "cut_amr_moving_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25", "max_steps=80",
+    "cut_amr_moving_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=10", "nx=50", "ny=25", "max_steps=80",
                                                            "ibm_vx=0.5", "ibm_vy=0.2"]),
-    "cut_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25", "max_steps=80",
+    "cut_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=10", "nx=50", "ny=25", "max_steps=80",
                                                             "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5", "ibm_damp_x=0.05", "ibm_vx=0.5"]),
     # ... with WENO5-Z: a face takes the six-cell stencil only when its outer cells are fluid, so the moving body changes which faces do
-    "cut_amr_moving_cylinder_weno5": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25",
+    "cut_amr_moving_cylinder_weno5": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=10", "nx=50", "ny=25",
                                                                  "max_steps=80", "ibm_vx=0.5", "ibm_vy=0.2", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
-    "cut_amr_dynamic_cylinder_weno5": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25",
+    "cut_amr_dynamic_cylinder_weno5": ("IBM Flow over Cylinder", ["use_amr=true", "amr_max_level=2", "amr_refine_every=10", "nx=50", "ny=25",
                                                                   "max_steps=80", "ibm_mass=0.02", "ibm_stiff_x=5", "ibm_stiff_y=5",
                                                                   "ibm_damp_x=0.05", "ibm_vx=0.5", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
     # ... and of a moving sphere on the octree (short: the sphere's geometry is built again after every finest substep, on every rank)
     "cut3_amr_moving_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32", "ny=16",
-                                                          "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true", "amr_max_level=2",
+                                                          "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true", "amr_max_level=2", "amr_refine_every=10",
                                                           "max_steps=12", "ibm_vx=2.0", "ibm_vy=0.5", "ibm_vz=0.2", "ibm_omega=0.7"]),
     "cut3_amr_moving_sphere_weno5": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=32",
                                                                 "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true",
-                                                                "amr_max_level=2", "max_steps=12", "ibm_vx=2.0", "ibm_vy=0.5", "ibm_vz=0.2",
+                                                                "amr_max_level=2", "amr_refine_every=10", "max_steps=12", "ibm_vx=2.0", "ibm_vy=0.5", "ibm_vz=0.2",
                                                                 "ibm_omega=0.7", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
     # the cut-cell wall of a moving sphere (3-D uniform mesh): translating and spinning about a tilted axis, no-slip and slip; driven by the flow
     "cut3_moving_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=32", "nz=16",
@@ -175,12 +175,12 @@ CHECK_CASES = {   # name: (case, overrides)
                                                     "ibm_damp_theta=0.00125", "ibm_mass=0.25", "ibm_stiff_y=0.625", "ibm_stiff_x=6.25", "ibm_vy=0.5",
                                                     "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
     "cut3_amr_moving_cylinder": ("IBM Flow over Cylinder", ["nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
-                                                            "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "max_steps=24", "ibm_vx=0.5",
+                                                            "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "amr_refine_every=10", "max_steps=24", "ibm_vx=0.5",
                                                             "ibm_vy=0.2"]),
     "cut3_amr_moving_airfoil": ("IBM Airfoil AMR", ["nx=96", "ny=48", "nz=2", "Lz=0.25", "bc_zmin=periodic", "bc_zmax=periodic",
                                                     "max_steps=12", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_omega=2.0"]),
     "cut3_amr_dynamic_cylinder": ("IBM Flow over Cylinder", ["nx=50", "ny=25", "nz=2", "Lz=0.16", "bc_zmin=periodic",
-                                                             "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "max_steps=24", "ibm_mass=0.0032",
+                                                             "bc_zmax=periodic", "use_amr=true", "amr_max_level=2", "amr_refine_every=10", "max_steps=24", "ibm_mass=0.0032",
                                                              "ibm_stiff_x=0.8", "ibm_stiff_y=0.8", "ibm_damp_x=0.008", "ibm_vx=0.5"]),
     # AMR: the ghost table on the finest level, the image leaves in the MPI halo
     # AMR with a prescribed motion: the body is built again every quarter finest cell (engine, band, leaf classification, shares)

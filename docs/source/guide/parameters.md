@@ -168,7 +168,7 @@ The OpenMP thread count is set with `--threads` or `OMP_NUM_THREADS`.
 | `amr_refine_threshold` | `0.15` | Refine a leaf when its smoothed indicator reaches this |
 | `amr_derefine_threshold` | `0.1` | Join four siblings when the indicator of their parent cell is below this (must not exceed the refine threshold) |
 | `amr_diffusion` | `2` | Smoothing iterations of the indicator: the refined band extends about this many cells beyond the flagged ones |
-| `amr_refine_every` | `10` | Remesh every N coarse steps; keep N at most 3 / (2^M CFL v/S) for a feature of speed v ([choosing the interval](../modules/AMR.html#error-indicator)) |
+| `amr_refine_every` | `3` | Remesh every N coarse steps; keep N at most 3 / (2^M CFL v/S) for a feature of speed v ([choosing the interval](../modules/AMR.html#error-indicator)) |
 | `amr_init_levels` | `0` | Uniform pre-refinement levels at t = 0 |
 | `amr_force_box` | (empty) | `x0 x1 y0 y1` (3-D: also `z0 z1`; four values span every z): the leaves that overlap this box stay at `amr_max_level` whatever the indicator says, a static refined region (a test hook: the orders of accuracy across a level jump are measured with it). Empty: none |
 | `amr_refine_ibm` | (none) | Retired key, still read for old case files: with `use_ibm` the body is always kept at the finest level (leaves touching the body and the band the wall reads, six finest cells round the solid and cut cells in 2-D and seven in 3-D, are refined to `amr_max_level` from t = 0 and never joined; the deep interior is not refined). `true` is accepted and does nothing; `false` is an error. |
