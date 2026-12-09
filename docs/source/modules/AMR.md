@@ -205,6 +205,15 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
   is recomputed if it is new or a square of its size across one of its sides holds a new leaf, everything else is copied with
   the indices renumbered (virtual cells are numbered by key, so the numbering depends on the mesh only). The result is the
   same as a full rebuild, table for table (`FENICE_FULL_REBUILD=1` forces the full one).
+* **Choosing the remesh interval.** The indicator smoothing refines one ring of cells round a flagged cell at each level, so a
+  feature sits about three finest cells inside the finest region after a remesh. With subcycling a feature of speed $v$ crosses
+  $r = 2^M\,\mathrm{CFL}\,v/S$ finest cells per coarse step ($M$ = `amr_max_level`, $S$ the largest wave speed), at most
+  $2^M\,\mathrm{CFL}$. Past the margin it reaches coarser leaves and is smeared for good, so the loss of accuracy is sudden, not gradual.
+  Rule: `amr_refine_every` $\le 3/r$, with $v$ the speed of the fastest feature that must stay sharp (a shock or contact; a vortex
+  convects at about the flow speed). Measured on a square of ten times the ambient pressure in a closed box (64² base, three levels,
+  CFL 0.3, shock $r = 1.4$, so $3/r = 2.2$), density error against a uniform 512² run: every 1, 2, 3 steps the same within 1.1 %,
+  every 4 steps 11 % more; each remesh costs about the same whatever the interval, so the remesh time falls as 1/N (on 8 ranks the
+  time loop of N = 3 is 46 % shorter than that of N = 1). The low-Mach body cases ($v/S \approx 0.1$-0.3) stay within the rule at 4-5.
 
 ## Physics on the adaptive mesh
 
