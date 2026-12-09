@@ -127,8 +127,9 @@ stops a run cleanly and saves it. The options, MPI launching and the output file
 </p>
 
 The PyQt6 **workbench** is a graph workspace. Add modules from the palette and connect matching ports: one Geometry can feed several
-Solver runs, and a Solver can connect to monitoring, result viewing and analysis. Case names and defaults come from the solver itself,
-so new cases appear automatically. Build the solver, then:
+Solver runs, and a Solver can connect to monitoring, result viewing and analysis. The Geometry node sets the domain, the mesh, the immersed
+body and its motion (prescribed, or driven by the flow through a mass, springs and dampers). Case names and defaults come from the solver
+itself, so new cases appear automatically. Build the solver, then:
 
 ```bash
 python prerequisites.py      # one-time: PyQt6, numpy, matplotlib, sympy, scipy, markdown2, pillow
@@ -213,13 +214,15 @@ python cpp/tests/regression.py --mpi 4   # compare against the stored reference 
 ```
 
 `cpp/tests/reference/` holds the final states of 72 reference configurations; every change to the code must reproduce them (serial and on MPI
-ranks).
+ranks). The Python tools run the solver of the checkout they are started from (`FENICE_EXE` overrides it); `regression.py` prints which one.
 
 > **Tested platforms:** Windows 11 (MSVC 19.50, MS-MPI 10.1), Ubuntu 26.04 (GCC 15.2,
 > Open MPI 5.0) and macOS 27 on Apple M4 (Apple clang 21.0, Homebrew libomp, Open MPI
 > 5.0.9). On all three, every unit test passes and the regression suite reproduces the
 > reference states bit for bit, serial and on 4 MPI ranks. GitHub Actions repeats this on
-> every push on Linux x64 and ARM64, macOS and Windows (`.github/workflows/ci.yml`).
+> every push on Linux x64 and ARM64, macOS and Windows (`.github/workflows/ci.yml`), together with
+> the MPI-equals-serial checks of AMR and the immersed wall on 2-4 ranks (each wall case on one rank count, one resume
+> per family); the same checks on every rank count up to 7 run weekly (`.github/workflows/benchmarks.yml`).
 
 The physical validation is one script per study in `cases/validation/`, grouped by what it
 establishes: `verification/` (exact solutions, orders of accuracy), `benchmarks/` (literature
