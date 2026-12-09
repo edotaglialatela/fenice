@@ -81,7 +81,6 @@ $$\mathbf U^{(1)} = \mathbf U^n + \Delta t\,\mathcal R(\mathbf U^n), \qquad
 The residual is evaluated at $t$, $t+\Delta t$ and $t+\Delta t/2$ (time-dependent sources see these stage times). It has the same
 CFL limit as SSP-RK2 for the Euler step and is the integrator that goes with the WENO reconstructions
 ([Schemes]({{root}}modules/Schemes.html)): SSP-RK2 is second order in time and is refused with them. Three residual evaluations per step.
-The adaptive-mesh path does not take it yet.
 
 {{widget:timeScheme}}
 

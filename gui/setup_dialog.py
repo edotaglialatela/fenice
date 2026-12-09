@@ -642,8 +642,6 @@ class SetupDialog(QDialog):
         bad = set()
         if recon in ("weno3", "weno5"):
             bad |= {"Explicit Euler", "SSP Runge-Kutta 2"}
-        if self.check_amr.isChecked():
-            bad.add("SSP Runge-Kutta 3")
         return bad
 
     def _update_scheme_warning(self, *_):

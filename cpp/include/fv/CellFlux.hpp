@@ -433,7 +433,6 @@ private:
     // 3-D only (empty in 2-D): w and the other five entries of G[a][b] = du_a / dx_b (G00 = dudx_, G01 = dudy_, G10 = dvdx_,
     // G11 = dvdy_ above)
     std::vector<double> sw_, dudz_, dvdz_, dwdx_, dwdy_, dwdz_;
-    double s_visc_ = 0.0;
     std::vector<char> solid_;
     double ibm_rho_ref_ = 1.0, ibm_p_ref_ = 1.0;   // deep-solid reset state
     // ghost-cell wall: the table on the finest level, its cells -> leaves, ready when all of them are finest-level leaves
