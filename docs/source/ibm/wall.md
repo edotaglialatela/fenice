@@ -108,7 +108,10 @@ $$p_w = p(\mathbf W_w) + \varphi\,\bigl(p^* - p(\mathbf W_w)\bigr),$$
 
 where $\varphi$ is the shock-face weight of `shock_blend` applied to the largest relative pressure jump across the cell's wetted faces and across the wall
 itself: the star pressure where a shock reaches the wall, the reconstructed pressure in smooth flow (the acoustic term of $p^*$ would turn the small normal velocity
-of a smooth flow at the wall into entropy). `shock_blend = 0` uses the star pressure everywhere.
+of a smooth flow at the wall into entropy). `shock_blend = 0` uses the star pressure everywhere. Where the gas leaves the wall fast (the expansion round a sharp
+corner) the HLLC star pressure, linear in $u_n$, can fall below zero, and the wall then pulls on the gas. This is kept: it holds the cells by the wall away from
+vacuum, where a wall pressure kept at zero or above stalls the time step in a flow that tears away from a body. At the base corners of the Mach 2 wedge
+(`verification/ibm_wedge.py`) 1.5 % (50 cells per unit) and 0.8 % (100) of the wall pressures are negative; zero in their place would raise the drag by 1.2 % and 0.6 %.
 
 **Viscous fluxes (`use_viscous`).** The velocity next to a no-slip wall is fitted by a quadratic that keeps every cell's average (the neighbours' averages, with their
 second moments, as equations; zero velocity at the wall midpoints of the block), with $\mathbf u = 0$ imposed exactly at the midpoint of the control volume's own wall;
