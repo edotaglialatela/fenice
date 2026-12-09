@@ -118,12 +118,23 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         // the face states by the vector kernels, then the Riemann batch above
         int wst4[4 * kChunk], wst6[6 * kChunk], wface4[kChunk], wface6[kChunk], wax4[kChunk], wax6[kChunk];
         int nw4 = 0, nw6 = 0;
+        State cL[kChunk], cR[kChunk];   // the collected states of a chunk (collect_)
         const auto flush_weno = [&](bool five) {
             int& nw = five ? nw6 : nw4;
             if (nw == 0) return;   // also: without a reconstruction muscl_ is null
             const int* wst = five ? wst6 : wst4;
             const int* wface = five ? wface6 : wface4;
             const int* wax = five ? wax6 : wax4;
+            if (collect) {   // the cut-cell wall's band pass: store the states of the leaves of the level asked for, no Riemann problem
+                muscl_->weno_face_states(five, W_.data(), wst, nw, cL, cR);
+                for (int k = 0; k < nw; ++k) {
+                    const CellFace& fc = m.faces[wface[k]];
+                    if (m.level[static_cast<size_t>(fc.left)] == collect_level_) PL_[static_cast<size_t>(wface[k])] = cL[k];
+                    if (m.level[static_cast<size_t>(fc.right)] == collect_level_) PR_[static_cast<size_t>(wface[k])] = cR[k];
+                }
+                nw = 0;
+                return;
+            }
             // the face states go straight into the Riemann batch (nw <= kChunk, so after a flush they fit)
             if (nb + nw > kChunk) flush();
             muscl_->weno_face_states(five, W_.data(), wst, nw, bUL + nb, bUR + nb);
@@ -245,7 +256,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             pf1 = &gf1;
                         }
                     }
-                    if (pf0 == &W_[fr[0]] && pf1 == &W_[fr[1]] && p0 == &W_[s[0]] && p3 == &W_[s[3]] && !collect) {
+                    if (pf0 == &W_[fr[0]] && pf1 == &W_[fr[1]] && p0 == &W_[s[0]] && p3 == &W_[s[3]]) {
                         const int cells[6] = {fr[0], s[0], s[1], s[2], s[3], fr[1]};
                         for (int k = 0; k < 6; ++k) wst6[6 * nw6 + k] = cells[k];
                         wax6[nw6] = face.axis;
@@ -292,7 +303,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             wr[q] = weno3 ? muscl_->weno3_value(c3, c2, c1) : c2 - 0.5 * apply_limiter(lim, c3 - c2, c2 - c1);
                         }
                     }
-                } else if (weno3 && !wall && !collect) {   // WENO3-Z on four leaves: the vector kernel
+                } else if (weno3 && !wall) {   // WENO3-Z on four leaves: the vector kernel (also the states the wall's band collects)
                     for (int k = 0; k < 4; ++k) wst4[4 * nw4 + k] = s[k];
                     wax4[nw4] = face.axis;
                     wface4[nw4] = f;
