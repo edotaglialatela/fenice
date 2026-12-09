@@ -97,6 +97,46 @@ AMR_GUI_DEFAULTS = {"amr_indicator": "density+velocity+pressure", "amr_refine_th
                     "amr_refine_every": "1"}
 
 
+# The immersed body's keys beyond its shape, centre and radius, as the setup forms show them: (key, label, tooltip, 3-D only,
+# may be empty). Empty fields are not sent: the solver's default applies (parameters.md has the full description of each key).
+BODY_SHAPE_KEYS = (
+    ("ibm_chord", "Chord", "Airfoil chord [m] (NACA and Airfoil shapes)", False, False),
+    ("ibm_aoa", "Angle of attack [deg]", "Nose up for a flow along +x, about the quarter chord (NACA and Airfoil shapes)", False, False),
+)
+BODY_MOTION_KEYS = (
+    ("ibm_vx", "Velocity x", "Prescribed velocity of the body [m/s] (with a mass: its initial velocity)", False, False),
+    ("ibm_vy", "Velocity y", "Prescribed velocity of the body [m/s] (with a mass: its initial velocity)", False, False),
+    ("ibm_vz", "Velocity z", "Prescribed velocity of a sphere [m/s] (with a mass: its initial velocity)", True, False),
+    ("ibm_omega", "Angular velocity", "Prescribed angular velocity [rad/s], counter-clockwise about the centre (the quarter chord of "
+     "an airfoil; a sphere: about z); with an inertia the initial one", False, False),
+    ("ibm_omega_x", "Angular velocity x", "Sphere: angular velocity about the x axis through its centre [rad/s]", True, False),
+    ("ibm_omega_y", "Angular velocity y", "Sphere: angular velocity about the y axis through its centre [rad/s]", True, False),
+    ("ibm_omega_from", "Rotate from t", "The prescribed rotation starts at this time; before it the angle is held", False, False),
+    ("ibm_omega_until", "Rotate until t", "The prescribed rotation stops at this time and the angle is held (0: never stops)", False, False),
+    ("ibm_mass", "Mass", "Above zero the flow drives the translation [kg per unit depth in 2-D, kg in 3-D]", False, False),
+    ("ibm_inertia", "Moment of inertia", "Above zero the flow drives the rotation about the centre [kg m^2 per unit depth in 2-D]",
+     False, False),
+    ("ibm_stiff_x", "Spring x", "Spring pulling the driven body back to its placement [N/m per unit depth in 2-D]", False, False),
+    ("ibm_stiff_y", "Spring y", "Spring pulling the driven body back to its placement [N/m per unit depth in 2-D]", False, False),
+    ("ibm_stiff_z", "Spring z", "Spring pulling the driven sphere back to its placement [N/m]", True, False),
+    ("ibm_damp_x", "Damper x", "Damping of the driven body [N s/m per unit depth in 2-D]", False, False),
+    ("ibm_damp_y", "Damper y", "Damping of the driven body [N s/m per unit depth in 2-D]", False, False),
+    ("ibm_damp_z", "Damper z", "Damping of the driven sphere [N s/m]", True, False),
+    ("ibm_stiff_theta", "Torsional spring", "Pulls the driven angle back to zero [N m/rad per unit depth]", False, False),
+    ("ibm_damp_theta", "Torsional damper", "Damps the driven rotation [N m s/rad per unit depth]", False, False),
+    ("ibm_cm_x", "Centre of mass x", "2-D, translation and rotation both driven: centre of mass relative to the pivot in the body frame [m] "
+     "(empty: at the pivot; set both)", False, True),
+    ("ibm_cm_y", "Centre of mass y", "2-D, translation and rotation both driven: centre of mass relative to the pivot in the body frame [m] "
+     "(empty: at the pivot; set both)", False, True),
+)
+BODY_KEYS = BODY_SHAPE_KEYS + BODY_MOTION_KEYS
+
+
+def is_airfoil(shape: str) -> bool:
+    """True for the shapes that read ibm_chord and ibm_aoa (a NACA section or an airfoil file), not a cylinder or a sphere."""
+    return str(shape).strip().lower() not in ("cylinder", "sphere", "")
+
+
 def amr_gui_defaults(name: str) -> dict[str, str]:
     """AMR_GUI_DEFAULTS without the keys the case sets itself."""
     try:

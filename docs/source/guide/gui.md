@@ -57,7 +57,11 @@ scrollable control column beside a larger mesh preview.
   the same body on the finer levels of an AMR run (cells across the chord or diameter, solid cells, the finest cell).
 * **What is edited here.** The domain
   (`Lx`, `Ly`, `nz`, `Lz`), the adaptive mesh (AMR on or off, the finest and the initial levels, density/velocity/pressure indicators, criterion, refine and join thresholds, smoothing and remesh interval), the base mesh (`nx`, `ny`, with *Apply mesh*, *2×* and *½×*: each doubles or halves `nx` and `ny`, four times
-  or a quarter of the cells in 2-D), the body (shape, radius, centre) and the side conditions.
+  or a quarter of the cells in 2-D), the body (shape, radius, centre; chord and angle of attack for an airfoil), its motion and the side conditions.
+* **Body motion.** Prescribed velocities and angular velocity (with the times between which the rotation runs), or a body driven by the
+  flow: a mass frees the translation, a moment of inertia the rotation, with springs, dampers and the centre of mass off the pivot
+  (the z components and the spin of a sphere about x and y appear in 3-D). An empty field keeps the solver's default;
+  [Moving bodies]({{root}}ibm/moving-bodies.html) describes each key.
 * **AMR defaults.** The AMR
   fields start with all three indicator variables ticked, the refine and join thresholds at 0.11 and a remesh every step; a case that
   sets one of them itself (the airfoil case sets the interval and the indicator) keeps its own value.
@@ -170,14 +174,16 @@ output streams there. Ctrl+C reaches the solver, which writes its checkpoint and
 
 * **Configuration.** Test case, mesh, thermodynamics (ideal / stiffened gas), viscous
   fluxes, body forces, boundary conditions, numerical schemes (spatial reconstruction: 1st order, MUSCL with a limiter, WENO3-Z or WENO5-Z, and the order of the
-  faces on the physical boundaries; Riemann solver,
+  faces on the physical boundaries; the face flux, midpoint or fourth order; the positivity fallback; Riemann solver,
   time integration), output, and MPI rank count. Choosing a WENO reconstruction sets the time integration
   to SSP Runge-Kutta 3 and colours, with a tooltip, the integrators that do not suit it; a combination the solver refuses
-  (WENO with SSP Runge-Kutta 2, WENO5 with AMR or MPI) is explained under the list and
+  (WENO with SSP Runge-Kutta 2, WENO5 with MPI on the uniform mesh, the fourth-order face flux without WENO or with AMR, MPI or a body,
+  the positivity fallback without WENO) is explained under the list and
   blocked when the run is started. Explicit Euler with WENO is allowed with a warning.
   Setting **Nz > 1** makes the run 3-D and shows the z inputs: Lz, the front/back BCs and,
   when enabled, the body force gz. Nz = 1 is a 2-D run.
-* **Immersed body.** Obstacle shape, radius and centre (CZ appears for 3-D).
+* **Immersed body.** Obstacle shape, radius and centre (CZ appears for 3-D), chord and angle of attack for an airfoil, and the body
+  motion, as in the Geometry node.
 * **Hot start.** Solution mapping from a checkpoint `.npz`. The source grid size is read
   from the file; legacy files without metadata ask for Nx / Ny.
 * **Adaptive mesh.** Refinement levels, indicator variables (check boxes: density, velocity, pressure), the relative variation that flags a cell, the

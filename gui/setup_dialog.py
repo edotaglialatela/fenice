@@ -22,7 +22,8 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
                              QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from gui.solver import ROOT_DIR, amr_gui_defaults, available_cases, available_templates, case_defaults, check_run, save_case
+from gui.solver import (BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, amr_gui_defaults, available_cases, available_templates,
+                        case_defaults, check_run, is_airfoil, save_case)
 from gui.theme import COLORS, brand_icon
 
 _BOOL_KEYS = {"use_viscous", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
@@ -186,6 +187,10 @@ class SetupDialog(QDialog):
         self.combo_time.currentTextChanged.connect(self._update_scheme_warning)
         self.check_amr.toggled.connect(self._update_scheme_warning)
         self.check_mpi.toggled.connect(self._update_scheme_warning)
+        self.check_ibm.toggled.connect(self._update_scheme_warning)
+        self.combo_shape.currentTextChanged.connect(self._update_dim_inputs)
+        self.combo_quadrature.currentTextChanged.connect(self._update_scheme_warning)
+        self.check_positivity.toggled.connect(self._update_scheme_warning)
 
         self.check_hot_start.toggled.connect(self._toggle_hot_start_inputs)
         self.btn_hot_start_browse.clicked.connect(self._browse_hot_start_file)
@@ -363,6 +368,14 @@ class SetupDialog(QDialog):
         self.combo_bo.setToolTip("Faces on a physical boundary (walls, inlets, outlets): first-order ghost state, or reconstructed "
                                  "through ghost layers.")
         self.label_bo = QLabel("Boundary faces:")
+        self.combo_quadrature = QComboBox()
+        self.combo_quadrature.addItems(["midpoint", "fourth"])
+        self.combo_quadrature.setToolTip("Flux of a face on the uniform mesh: midpoint (the Riemann flux of the face-averaged states) or "
+                                         "fourth (fourth order in space with WENO5-Z; WENO only, no AMR, MPI or immersed body yet)")
+        self.label_quadrature = QLabel("Face flux:")
+        self.check_positivity = QCheckBox("Positivity fallback (experimental)")
+        self.check_positivity.setToolTip("WENO only: a stage that leaves a cell without density or pressure is repeated with first-order "
+                                         "faces on that cell (not with a body driven by the flow)")
         self.check_blend = QCheckBox("Shock-face dissipation")
         self.check_blend.setChecked(True)
         self.check_blend.setToolTip("Faces with a large pressure jump (shocks) blend the HLLC flux toward HLL, which cures odd-even "
@@ -371,6 +384,8 @@ class SetupDialog(QDialog):
         f4.addRow(self.label_recon, self.combo_recon)
         f4.addRow(self.label_bo, self.combo_bo)
         f4.addRow("", self.check_blend)
+        f4.addRow(self.label_quadrature, self.combo_quadrature)
+        f4.addRow("", self.check_positivity)
         f4.addRow(self.label_limiter, self.combo_limiter)
         f4.addRow("Riemann solver:", self.combo_riemann)
         f4.addRow("Time integration:", self.combo_time)
@@ -422,8 +437,26 @@ class SetupDialog(QDialog):
         f_ibm.addRow(self.l_cx, self.input_cx)
         f_ibm.addRow(self.l_cy, self.input_cy)
         f_ibm.addRow(self.l_cz, self.input_cz)
+        # the airfoil's chord and angle, and the body's motion (prescribed, or driven by the flow): one edit per solver key, an
+        # attribute input_<key> / label l_<key> each (save_ui_state reads the attributes)
+        self._body_rows = {}
+        for key, text, tip, _three_d, _optional in BODY_KEYS:
+            edit, label = QLineEdit(), QLabel(text + ":")
+            edit.setToolTip(tip)
+            label.setToolTip(tip)
+            setattr(self, f"input_{key}", edit)
+            setattr(self, f"l_{key}", label)
+            self._body_rows[key] = (label, edit)
+        for key, *_ in BODY_SHAPE_KEYS:
+            f_ibm.addRow(*self._body_rows[key])
         g_ibm.setLayout(f_ibm)
         layout.addWidget(g_ibm)
+        self.g_motion = QGroupBox("Body motion (prescribed; driven by the flow with a mass or an inertia)")
+        f_motion = QFormLayout()
+        for key, *_ in BODY_MOTION_KEYS:
+            f_motion.addRow(*self._body_rows[key])
+        self.g_motion.setLayout(f_motion)
+        layout.addWidget(self.g_motion)
         layout.addStretch()
 
     def _setup_solution_mapping_tab(self):
@@ -580,6 +613,12 @@ class SetupDialog(QDialog):
         self.label_gz.setVisible(body); self.input_gz.setVisible(body)
         ibm = three_d and self.check_ibm.isChecked()
         self.l_cz.setVisible(ibm); self.input_cz.setVisible(ibm)
+        airfoil = is_airfoil(self.combo_shape.currentText())
+        shape_keys = {k for k, *_ in BODY_SHAPE_KEYS}
+        for key, _text, _tip, only_3d, _optional in BODY_KEYS:
+            shown = self.check_ibm.isChecked() and (three_d or not only_3d) and (airfoil or key not in shape_keys)
+            for w in self._body_rows[key]:
+                w.setVisible(shown)
         self._update_bc_inputs()
 
     def _toggle_viscous_inputs(self, checked):
@@ -599,6 +638,7 @@ class SetupDialog(QDialog):
         self.l_rad.setVisible(checked); self.input_radius.setVisible(checked)
         self.l_cx.setVisible(checked); self.input_cx.setVisible(checked)
         self.l_cy.setVisible(checked); self.input_cy.setVisible(checked)
+        self.g_motion.setVisible(checked)
         self._update_dim_inputs()
 
     # reconstruction choices (label -> value of the `reconstruction` key) and the rules the solver enforces (Params.cpp)
@@ -625,6 +665,17 @@ class SetupDialog(QDialog):
         """(errors, warnings) of the chosen reconstruction / time integration / AMR / MPI combination, as the solver sees it."""
         recon, time = self._recon_value(), self.combo_time.currentText()
         errors, warnings = [], []
+        if self.combo_quadrature.currentText() == "fourth":
+            if recon not in ("weno3", "weno5"):
+                errors.append("The fourth-order face flux needs WENO3-Z or WENO5-Z.")
+            for on, what in ((self.check_amr.isChecked(), "AMR"), (self.check_mpi.isChecked(), "MPI"), (self.check_ibm.isChecked(), "an immersed body")):
+                if on:
+                    errors.append(f"The fourth-order face flux is not available with {what} yet: use the midpoint flux.")
+        if self.check_positivity.isChecked():
+            if recon not in ("weno3", "weno5"):
+                errors.append("The positivity fallback needs WENO3-Z or WENO5-Z.")
+            if self.combo_quadrature.currentText() != "midpoint":
+                errors.append("The positivity fallback needs the midpoint face flux.")
         if recon in ("weno3", "weno5"):
             name = self.combo_recon.currentText().split(" (")[0]
             if recon == "weno5" and self.check_mpi.isChecked() and not self.check_amr.isChecked():
@@ -772,8 +823,12 @@ class SetupDialog(QDialog):
             'amr_diffusion':          lambda v: self.input_amr_diffusion.setText(str(v)),
         }
         defaults = {**defaults, **amr_gui_defaults(name)}   # the AMR starting values, unless the case sets its own
+        setters['flux_quadrature'] = lambda v: set_combo(self.combo_quadrature, str(v).lower())
+        setters['positivity_fallback'] = lambda v: self.check_positivity.setChecked(str(v).strip().lower() in ("1", "true", "yes", "on"))
         for key, value in defaults.items():
             if key in setters: setters[key](value)
+        for key, *_ in BODY_KEYS:   # every case resets them (the solver's default when the case has none)
+            self._body_rows[key][1].setText(str(defaults.get(key, "")))
         if 'reconstruction' in defaults:   # one drop-down: none is the 1st-order choice
             self._set_recon(defaults['reconstruction'])
 
@@ -813,6 +868,7 @@ class SetupDialog(QDialog):
             "amr_diffusion": self.input_amr_diffusion, "hot_start_file": self.input_hot_start_file,
             "hot_start_src_nx": self.input_src_nx, "hot_start_src_ny": self.input_src_ny,
         }
+        text_fields.update({key: self._body_rows[key][1] for key, *_ in BODY_KEYS})
         for key, widget in text_fields.items():
             if key in values:
                 widget.setText(str(values[key]))
@@ -843,6 +899,11 @@ class SetupDialog(QDialog):
             self.combo_bo.setCurrentIndex(0 if int(values["boundary_order"]) == 2 else 1)
         if "shock_blend" in values:
             self.check_blend.setChecked(float(values["shock_blend"]) > 0)
+        if "flux_quadrature" in values:
+            self.combo_quadrature.setCurrentText(str(values["flux_quadrature"]).lower())
+        if "positivity_fallback" in values:
+            value = values["positivity_fallback"]
+            self.check_positivity.setChecked(value.strip().lower() in ("1", "true", "yes", "on") if isinstance(value, str) else bool(value))
         if "amr_indicator" in values:
             self.input_amr_indicator.setText(str(values["amr_indicator"]))
         if "n_cpus" in values:
@@ -919,7 +980,7 @@ class SetupDialog(QDialog):
             if key in values:
                 edit.setText(str(int(values[key])))
         for key, edit in (("Lx", self.input_Lx), ("Ly", self.input_Ly), ("Lz", self.input_Lz), ("ibm_radius", self.input_radius),
-                          ("ibm_cx", self.input_cx), ("ibm_cy", self.input_cy), ("ibm_cz", self.input_cz)) + self._amr_edits():
+                          ("ibm_cx", self.input_cx), ("ibm_cy", self.input_cy), ("ibm_cz", self.input_cz)) + self._amr_edits() + self._body_edits():
             if key in values:
                 edit.setText(str(values[key]))
         if "use_amr" in values:
@@ -936,6 +997,9 @@ class SetupDialog(QDialog):
                 i = combo.findText(labels.get(values[f"bc_{side}"], values[f"bc_{side}"]))
                 if i >= 0:
                     combo.setCurrentIndex(i)
+
+    def _body_edits(self) -> tuple:
+        return tuple((key, self._body_rows[key][1]) for key, *_ in BODY_KEYS)
 
     def _amr_edits(self) -> tuple:
         return (("amr_max_level", self.input_amr_max_level), ("amr_init_levels", self.input_amr_init_levels),
@@ -957,6 +1021,7 @@ class SetupDialog(QDialog):
         v["use_amr"] = str(self.check_amr.isChecked()).lower()
         v["amr_indicator"] = self.input_amr_indicator.text()
         v.update({key: edit.text() for key, edit in self._amr_edits()})
+        v.update({key: edit.text() for key, edit in self._body_edits()})
         return v
 
     def bc_choices(self) -> dict:
@@ -1021,7 +1086,13 @@ class SetupDialog(QDialog):
                 'amr_refine_every':       int(self.input_amr_refine_every.text()),
                 'amr_init_levels':        int(self.input_amr_init_levels.text()),
                 'amr_diffusion':          int(self.input_amr_diffusion.text()),
+                'flux_quadrature':        self.combo_quadrature.currentText(),
+                'positivity_fallback':    self.check_positivity.isChecked(),
             }
+            for key, *_ in BODY_KEYS:   # an empty field is not sent: the solver's default applies
+                text = self._body_rows[key][1].text().strip()
+                if text:
+                    self.sim_params[key] = float(text)
             if self.sim_params['nz'] < 1:
                 self._error( "Config Error", "Nz must be at least 1 (1 = 2-D).")
                 return False

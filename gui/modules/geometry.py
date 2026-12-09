@@ -23,7 +23,7 @@ def _make(project=None):
     import fenice
     from fenice import geometry
     from gui.setup_dialog import SetupDialog
-    from gui.solver import amr_gui_defaults, available_cases, case_defaults
+    from gui.solver import BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, amr_gui_defaults, available_cases, case_defaults, is_airfoil
     from gui.theme import COLORS
 
     logging.getLogger("matplotlib.axes._base").setLevel(logging.ERROR)   # "ignoring fixed limits" with the equal aspect
@@ -67,7 +67,7 @@ def _make(project=None):
             self.btn_double = QPushButton("2\u00d7")
             self.btn_double.setToolTip("Double nx and ny: four times the cells in 2-D, eight times in 3-D (the usual step of a grid study)")
             self.fields: dict[str, QLineEdit] = {}   # solver key -> edit: the domain and the body
-            for key in ("Lx", "Ly", "Lz", "nz", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz"):
+            for key in ("Lx", "Ly", "Lz", "nz", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz") + tuple(k for k, *_ in BODY_KEYS):
                 self.fields[key] = e = QLineEdit()
                 e.setMinimumWidth(86)
                 e.setMaximumWidth(120)
@@ -122,6 +122,15 @@ def _make(project=None):
             for key, text in (("ibm_radius", "Radius"), ("ibm_cx", "Center x"), ("ibm_cy", "Center y"), ("ibm_cz", "Center z")):
                 self.domain_labels[key] = QLabel(text)
                 body_form.addRow(self.domain_labels[key], self.fields[key])
+            for key, text, tip, _three_d, _optional in BODY_KEYS:   # the airfoil's chord and angle; the motion (empty: the solver's default)
+                self.domain_labels[key] = QLabel(text)
+                for w in (self.domain_labels[key], self.fields[key]):
+                    w.setToolTip(tip)
+            for key, *_ in BODY_SHAPE_KEYS:
+                body_form.addRow(self.domain_labels[key], self.fields[key])
+            motion_form = QFormLayout()
+            for key, *_ in BODY_MOTION_KEYS:
+                motion_form.addRow(self.domain_labels[key], self.fields[key])
             self.bc_combos: dict[str, QComboBox] = {}
             bc_form = QFormLayout()
             for side in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax"):
@@ -148,6 +157,9 @@ def _make(project=None):
 
             body_group = QGroupBox("Immersed body")
             body_group.setLayout(body_form)
+            self.motion_group = QGroupBox("Body motion")
+            self.motion_group.setToolTip("Prescribed velocities, or a body driven by the flow (a mass and / or an inertia, springs, dampers)")
+            self.motion_group.setLayout(motion_form)
             amr_group = QGroupBox("Adaptive mesh refinement")
             amr_layout = QVBoxLayout(amr_group)
             amr_layout.addWidget(self.chk_amr)
@@ -169,7 +181,7 @@ def _make(project=None):
             controls_layout = QVBoxLayout(controls)
             controls_layout.setContentsMargins(8, 8, 8, 8)
             controls_layout.setSpacing(12)
-            for group in (domain_group, mesh_group, body_group, amr_group, bc_group):
+            for group in (domain_group, mesh_group, body_group, self.motion_group, amr_group, bc_group):
                 controls_layout.addWidget(group)
             controls_layout.addStretch(1)
             controls_scroll = QScrollArea()
@@ -284,7 +296,7 @@ def _make(project=None):
         def _apply_to_projects(self) -> None:
             if self.p is None:
                 return
-            values = {key: self.p[key] for key in _GEOMETRY_KEYS if key in self.p}
+            values = {key: self.p[key] for key in _GEOMETRY_KEYS + tuple(k for k, *_ in BODY_KEYS) if key in self.p}
             for key in ("use_ibm", "use_amr"):
                 if key in values:
                     values[key] = flag(self.p, key)
@@ -406,6 +418,12 @@ def _make(project=None):
             for key in ("Lz", "ibm_cz"):
                 self.fields[key].setVisible(nz > 1 and (key == "Lz" or flag(p, "use_ibm")))
                 self.domain_labels[key].setVisible(self.fields[key].isVisible())
+            shape_keys = {k for k, *_ in BODY_SHAPE_KEYS}
+            for key, _text, _tip, only_3d, _optional in BODY_KEYS:
+                self.fields[key].setVisible(flag(p, "use_ibm") and (nz > 1 or not only_3d)
+                                            and (key not in shape_keys or is_airfoil(p.get("ibm_shape", ""))))
+                self.domain_labels[key].setVisible(self.fields[key].isVisible())
+            self.motion_group.setVisible(flag(p, "use_ibm"))
             amr = flag(p, "use_amr")
             self.chk_amr.blockSignals(True)
             self.chk_amr.setChecked(amr)
@@ -427,7 +445,7 @@ def _make(project=None):
             self.cb_shape.blockSignals(True)
             self.cb_shape.setCurrentText(p.get("ibm_shape", ""))
             self.cb_shape.blockSignals(False)
-            for key in ("ibm_radius", "ibm_cx", "ibm_cy"):
+            for key in ("ibm_radius", "ibm_cx", "ibm_cy") + tuple(k for k, *_ in BODY_KEYS):
                 self.fields[key].setEnabled(flag(p, "use_ibm") and enabled)
             self.cb_shape.setEnabled(flag(p, "use_ibm") and enabled)
             for w in (self.fields["Lx"], self.fields["Ly"], self.fields["Lz"], self.fields["nz"], self.chk_body):
@@ -469,6 +487,9 @@ def _make(project=None):
                     new = {k: ("true" if v is True else "false" if v is False else str(v)) for k, v in values.items()}
                     for key in ("Lx", "Ly", "Lz", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz"):
                         if key in new:
+                            float(new[key])
+                    for key, *_ in BODY_KEYS:   # empty: the solver's default
+                        if new.get(key, "").strip():
                             float(new[key])
                     for key in ("nx", "ny", "nz", "amr_max_level", "amr_init_levels", "amr_diffusion", "amr_refine_every"):
                         if key in new:
