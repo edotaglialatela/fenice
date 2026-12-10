@@ -489,6 +489,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 };
         }
         cell_engine = std::make_unique<CellFluxEngine>(fluid, riemann, muscl.get(), boundaries);
+        cell_engine->fourth_flux = p.fourth_flux();
         cell_engine->set_physics(cell_physics);
         cell_indicator = CellIndicator{};
         cell_indicator.criterion = p.amr_criterion;

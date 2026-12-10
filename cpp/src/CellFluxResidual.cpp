@@ -19,6 +19,8 @@
 namespace fv {
 
 double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target) {
+    if (fourth_flux && !states_only_ && !tnb_.empty()) return fluxes_fourth(m, faces, u_target);
+    const bool st4 = states_only_;   // the states pass of fluxes_fourth
     const int nlist = static_cast<int>(faces.size());
     const EOS& eos = eos_;
     const Field& U = *us_;
@@ -91,6 +93,17 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         keep_positive(wl, c, eos.p_inf);
         keep_positive(wr, d, eos.p_inf);
     };
+    // flux_quadrature = fourth: the states of a face from six consecutive conserved cells along the normal, with the admissibility guard of
+    // the uniform conserved reconstruction; a ghost layer is the boundary condition's conserved ghost state (the uniform ghost slabs)
+    const FourthEos eos4{eos.gamma - 1.0, eos.type == EOS::Type::IdealGas ? 0.0 : eos.gamma * eos.p_inf};
+    const auto cons6 = [&](const State* const c[6], State& ul, State& ur) {
+        for (int q = 0; q < kNVar; ++q) {
+            ul[q] = muscl_->weno5_value((*c[0])[q], (*c[1])[q], (*c[2])[q], (*c[3])[q], (*c[4])[q]);
+            ur[q] = muscl_->weno5_value((*c[5])[q], (*c[4])[q], (*c[3])[q], (*c[2])[q], (*c[1])[q]);
+        }
+        fourth_admissible(eos4, [&](int k) { return *c[k]; }, ul, ur);
+    };
+    const auto ghost_c = [&](Face side, const State& Ui) { return bc_.ghost_state(side, Ui, u_target[static_cast<int>(side)]); };
     const bool fb_on = fallback_on && static_cast<int>(fallback_flags.size()) == nleaf_;
     const auto fb_leaf = [&](int code) { return code >= 0 && code < nleaf_ && fallback_flags[static_cast<size_t>(code)] != 0; };
     const auto fluid_leaf_of = [&](int code, int level) {   // a leaf of `level` that is not in the body
@@ -131,6 +144,15 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             const int* wst = five ? wst6 : wst4;
             const int* wface = five ? wface6 : wface4;
             const int* wax = five ? wax6 : wax4;
+            if (st4) {   // the states pass of fluxes_fourth: the states only
+                muscl_->weno_face_states(five, W_.data(), wst, nw, cL, cR);
+                for (int k = 0; k < nw; ++k) {
+                    S4L_[static_cast<size_t>(wface[k])] = cL[k];
+                    S4R_[static_cast<size_t>(wface[k])] = cR[k];
+                }
+                nw = 0;
+                return;
+            }
             if (collect) {   // the cut-cell wall's band pass: store the states of the leaves of the level asked for, no Riemann problem
                 muscl_->weno_face_states(five, W_.data(), wst, nw, cL, cR);
                 for (int k = 0; k < nw; ++k) {
@@ -165,6 +187,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             const int f = faces[static_cast<size_t>(fi)];
             const CellFace& face = m.faces[f];
             State UL, UR;
+            if (st4) rec4_[static_cast<size_t>(f)] = 0;
             // positivity_fallback: a face next to a flagged leaf is first order (the two leaf values), a boundary face too
             const bool fb_face = fb_on && (fb_leaf(face.left) || fb_leaf(face.right));
             if (face.kind == CellFaceKind::Boundary) {
@@ -189,7 +212,16 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                         if (n2 == kOutside) throw std::logic_error("CellFluxEngine: a boundary face reads a leaf that is not in this rank's partial mesh");
                         if (!fluid_leaf_of(n2, face.level)) n2 = -1;
                     }
-                    if (n2 >= 0) {
+                    bool conserved = false;
+                    if (n2 >= 0 && st4) {   // flux_quadrature = fourth: the six cells in conserved variables
+                        const State Un2 = cell_state(n2);
+                        const State G0 = ghost_c(face.side, Ui), G1 = ghost_c(face.side, Un), G2 = ghost_c(face.side, Un2);
+                        const State* lo6[6] = {&Un2, &Un, &Ui, &G0, &G1, &G2};
+                        const State* hi6[6] = {&G2, &G1, &G0, &Ui, &Un, &Un2};
+                        cons6(ghost_right ? lo6 : hi6, UL, UR);
+                        rec4_[static_cast<size_t>(f)] = 1;
+                        conserved = true;
+                    } else if (n2 >= 0) {
                         const State Un2 = cell_state(n2);
                         const State Wn2 = eos.cons_to_prim(Un2), g2 = ghost_w(face.side, Un2);
                         if (ghost_right)
@@ -201,15 +233,17 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                     } else {
                         recon4(g1, g0, Wc, Wn, wl, wr);
                     }
-                    UL = eos.prim_to_cons(wl);
-                    UR = eos.prim_to_cons(wr);
+                    if (!conserved) {
+                        UL = eos.prim_to_cons(wl);
+                        UR = eos.prim_to_cons(wr);
+                    }
                 } else {
                     const State Ug = bc_.type(face.side) == BCType::NonReflecting
                                          ? nrbc(c, face.side, Ui)
                                          : bc_.ghost_state(face.side, Ui, u_target[static_cast<int>(face.side)]);
                     UL = ghost_right ? Ui : Ug;
                     UR = ghost_right ? Ug : Ui;
-                    if (muscl_) {
+                    if (muscl_ && !st4) {   // (the uniform fourth-order path keeps the boundary condition's states as they are)
                         roundtrip(UL);
                         roundtrip(UR);
                     }
@@ -235,6 +269,34 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                         p3 = &gtmp3;
                         wall = true;
                     }
+                }
+                if (st4 && weno5 && wide_[static_cast<size_t>(f)]) {
+                    // flux_quadrature = fourth: the six cells in conserved variables; with boundary_order = 2 the replicated cells at a physical
+                    // side are the conserved ghost layers (those of the primitive path below, as the uniform ghost slabs)
+                    const std::array<int, 2>& fr = far_[static_cast<size_t>(f)];
+                    State c[6] = {U[fr[0]], U[s[0]], U[s[1]], U[s[2]], U[s[3]], U[fr[1]]};
+                    if (bo2) {
+                        const int ax = face.axis;
+                        const Face back = static_cast<Face>(2 * ax), fwd = static_cast<Face>(2 * ax + 1);
+                        if (s[0] == s[1] && nbr_[static_cast<size_t>(ns_) * s[1] + 2 * ax] == -1 && side_ok(back)) {
+                            c[1] = ghost_c(back, U[s[1]]);
+                            c[0] = ghost_c(back, U[s[2]]);
+                        } else if (fr[0] == s[0] && nbr_[static_cast<size_t>(ns_) * s[0] + 2 * ax] == -1 && side_ok(back)) {
+                            c[0] = ghost_c(back, U[s[0]]);
+                        }
+                        if (s[3] == s[2] && nbr_[static_cast<size_t>(ns_) * s[2] + 2 * ax + 1] == -1 && side_ok(fwd)) {
+                            c[4] = ghost_c(fwd, U[s[2]]);
+                            c[5] = ghost_c(fwd, U[s[1]]);
+                        } else if (fr[1] == s[3] && nbr_[static_cast<size_t>(ns_) * s[3] + 2 * ax + 1] == -1 && side_ok(fwd)) {
+                            c[5] = ghost_c(fwd, U[s[3]]);
+                        }
+                    }
+                    const State* c6[6] = {&c[0], &c[1], &c[2], &c[3], &c[4], &c[5]};
+                    cons6(c6, UL, UR);
+                    rec4_[static_cast<size_t>(f)] = 1;
+                    S4L_[static_cast<size_t>(f)] = UL;
+                    S4R_[static_cast<size_t>(f)] = UR;
+                    continue;
                 }
                 const State &w0 = *p0, &w1 = W_[s[1]], &w2 = W_[s[2]], &w3 = *p3;
                 State wl, wr;
@@ -327,6 +389,11 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                 UL = eos.prim_to_cons(wl);
                 UR = eos.prim_to_cons(wr);
             }
+            if (st4) {
+                S4L_[static_cast<size_t>(f)] = UL;
+                S4R_[static_cast<size_t>(f)] = UR;
+                continue;
+            }
             if (collect) {   // the states of the leaves of the level asked for, and the ghost side of a boundary face
                 if (face.left < 0 || m.level[static_cast<size_t>(face.left)] == collect_level_) PL_[static_cast<size_t>(f)] = UL;
                 if (face.right < 0 || m.level[static_cast<size_t>(face.right)] == collect_level_) PR_[static_cast<size_t>(f)] = UR;
@@ -343,6 +410,120 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         flush();
         flush_muscl();
 #pragma omp critical(fv_cellflux_max)
+        if (local > smax_all) smax_all = local;
+    }
+    return smax_all;
+}
+
+double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& faces, const double* u_target) {
+    const size_t NF = m.faces.size();
+    if (tnb_.size() != NF) throw std::logic_error("CellFluxEngine: the transverse faces of flux_quadrature = fourth are not built for this mesh");
+    if (F_.size() != NF) F_.resize(NF);
+    if (S4L_.size() != NF) {
+        for (Field* a : {&S4L_, &S4R_, &A4L_, &A4R_, &Fp4_}) a->resize(NF);
+        sm4_.resize(NF);
+        for (std::vector<char>* a : {&rec4_, &good4_, &pt4_, &in4_}) a->assign(NF, 0);
+    }
+    const int nt = dim_ - 1;
+    // the faces whose states the corrected fluxes read (E: the list, the faces next to them along every transverse axis and the faces
+    // next to those) and those that need point values (P: the list and the faces next to them); in4_ bit 1: in E, bit 2: in P
+    std::vector<int>& Es = ring_states_;
+    std::vector<int>& Ps = ring_points_;
+    Es.clear();
+    Ps.clear();
+    const auto add = [&](std::vector<int>& v, int g, char bit) {
+        if (g < 0 || (in4_[static_cast<size_t>(g)] & bit)) return;
+        in4_[static_cast<size_t>(g)] |= bit;
+        v.push_back(g);
+    };
+    for (const int f : faces) {
+        add(Es, f, 1);
+        add(Ps, f, 2);
+        for (int k = 0; k < 2 * nt; ++k) {
+            const int g = tnb_[static_cast<size_t>(f)][static_cast<size_t>(k)];
+            if (g < 0) continue;
+            add(Es, g, 1);
+            add(Ps, g, 2);
+            for (int k2 = 0; k2 < 2 * nt; ++k2) add(Es, tnb_[static_cast<size_t>(g)][static_cast<size_t>(k2)], 1);
+        }
+    }
+    states_only_ = true;
+    try {
+        fluxes(m, Es, u_target);
+    } catch (...) {
+        states_only_ = false;
+        throw;
+    }
+    states_only_ = false;
+    for (const int g : Es) in4_[static_cast<size_t>(g)] = 0;
+    const FourthEos eos4{eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
+    const double sb = riemann_.shock_blend();
+    const int nE = static_cast<int>(Es.size()), nP = static_cast<int>(Ps.size()), nlist = static_cast<int>(faces.size());
+    // good: reconstructed in conserved variables, positive states, the shock sensor quiet
+#pragma omp parallel for schedule(static) if (nE >= kOmpMinWork)
+    for (int k = 0; k < nE; ++k) {
+        const size_t g = static_cast<size_t>(Es[static_cast<size_t>(k)]);
+        good4_[g] = rec4_[g] && eos4.quiet(S4L_[g], S4R_[g], sb) ? 1 : 0;
+    }
+    // point values where the faces next to it along every transverse axis are good too, and the Riemann problem of every face of P
+#pragma omp parallel for schedule(static) if (nP >= kOmpMinWork)
+    for (int k = 0; k < nP; ++k) {
+        const size_t g = static_cast<size_t>(Ps[static_cast<size_t>(k)]);
+        A4L_[g] = S4L_[g];
+        A4R_[g] = S4R_[g];
+        pt4_[g] = 0;
+        if (good4_[g]) {
+            const State *nl[2][2] = {}, *nr[2][2] = {};
+            bool ok = true;
+            for (int u = 0; u < nt && ok; ++u)
+                for (int s = 0; s < 2 && ok; ++s) {
+                    const int n = tnb_[g][static_cast<size_t>(2 * u + s)];
+                    ok = n >= 0 && good4_[static_cast<size_t>(n)];
+                    if (ok) {
+                        nl[u][s] = &S4L_[static_cast<size_t>(n)];
+                        nr[u][s] = &S4R_[static_cast<size_t>(n)];
+                    }
+                }
+            State pl, pr;
+            if (ok && fourth_point_values(eos4, S4L_[g], S4R_[g], nt, nl, nr, pl, pr)) {
+                A4L_[g] = pl;
+                A4R_[g] = pr;
+                pt4_[g] = 1;
+            }
+        }
+        double sm = 0.0;
+        Fp4_[g] = riemann_.face_flux(A4L_[g], A4R_[g], m.faces[g].axis, sm);
+        sm4_[g] = sm;
+    }
+    // the flux of the faces of the list: corrected where the faces next to it have point values too
+    double smax_all = 0.0;
+#pragma omp parallel if (nlist >= kOmpMinWork)
+    {
+        double local = 0.0;
+#pragma omp for schedule(static) nowait
+        for (int k = 0; k < nlist; ++k) {
+            const size_t f = static_cast<size_t>(faces[static_cast<size_t>(k)]);
+            if (sm4_[f] > local) local = sm4_[f];
+            if (!pt4_[f]) {
+                F_[f] = Fp4_[f];
+                continue;
+            }
+            const State* nf[2][2] = {};
+            bool ok = true;
+            for (int u = 0; u < nt && ok; ++u)
+                for (int s = 0; s < 2 && ok; ++s) {
+                    const int n = tnb_[f][static_cast<size_t>(2 * u + s)];
+                    ok = n >= 0 && pt4_[static_cast<size_t>(n)];
+                    if (ok) nf[u][s] = &Fp4_[static_cast<size_t>(n)];
+                }
+            if (ok) {
+                F_[f] = fourth_corrected_flux(Fp4_[f], nt, nf);
+            } else {   // a point value without the full correction: back to the flux of the averaged states
+                double sm = 0.0;
+                F_[f] = riemann_.face_flux(S4L_[f], S4R_[f], m.faces[f].axis, sm);
+            }
+        }
+#pragma omp critical(fv_cellflux_fourth_max)
         if (local > smax_all) smax_all = local;
     }
     return smax_all;

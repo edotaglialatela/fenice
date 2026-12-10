@@ -296,6 +296,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         forced_.resize(static_cast<size_t>(nleaf_));
     }
     far_cells(m);   // WENO5-Z: after the stencils, the neighbour codes and the solid mask, before the lists (need_ reads it)
+    transverse_faces(m);
     if (whole) {   // a partial mesh: the lists come with the partition
         for (auto* v : {&lface_, &lheld_, &need_, &vcells_}) v->clear();
     } else {
@@ -394,7 +395,7 @@ bool CellFluxEngine::same_tables(const CellFluxEngine& o, const CellMesh* edge_m
     const std::pair<const char*, bool> checks[] = {
         {"nleaf", nleaf_ == o.nleaf_}, {"vkey", vkey_ == o.vkey_}, {"ikey", ikey_ == o.ikey_}, {"vroot", vroot_ == o.vroot_},
         {"vnode", vnode_ == o.vnode_}, {"nbr_raw", nbr_raw_ == o.nbr_raw_}, {"nbr", nbr_ == o.nbr_}, {"stencil", stencil_ == o.stencil_},
-        {"far", far_ == o.far_}, {"wide", wide_ == o.wide_},
+        {"far", far_ == o.far_}, {"wide", wide_ == o.wide_}, {"tnb", tnb_ == o.tnb_},
         {"special", same_special(o, edge_mesh)}, {"lface", lface_ == o.lface_}, {"lheld", lheld_ == o.lheld_}, {"need", need_ == o.need_},
         {"vcells", vcells_ == o.vcells_}, {"lown", lown_b_ == o.lown_b_ && lown_e_ == o.lown_e_}, {"solid", solid_ == o.solid_},
         {"src", same_field(src_, o.src_)}, {"interp", interp_.size() == o.interp_.size()}};
@@ -550,6 +551,40 @@ void CellFluxEngine::far_cells(const CellMesh& m) {
         if (!fluid_leaf(a) || !fluid_leaf(b)) continue;
         far_[static_cast<size_t>(f)] = {a, b};
         wide_[static_cast<size_t>(f)] = 1;
+    }
+}
+
+void CellFluxEngine::transverse_faces(const CellMesh& m) {
+    tnb_.clear();
+    if (!fourth_flux || !six_cell_stencil()) return;
+    const int NF = static_cast<int>(m.faces.size()), nt = dim_ - 1, S = m.sides();
+    tnb_.resize(static_cast<size_t>(NF));
+#pragma omp parallel for schedule(static) if (NF >= kOmpMinWork)
+    for (int f = 0; f < NF; ++f) {
+        std::array<int, 4>& t = tnb_[static_cast<size_t>(f)];
+        t = {-1, -1, -1, -1};
+        const CellFace& face = m.faces[static_cast<size_t>(f)];
+        if (face.kind == CellFaceKind::CoarseFine) continue;
+        const int a = face.axis, l = face.level;
+        // a leaf of the face's level on one side of it, and the side of that leaf the face is on
+        const bool use_left = face.left >= 0 && face.left < nleaf_ && m.level[static_cast<size_t>(face.left)] == l;
+        const int c = use_left ? face.left : face.right;
+        if (c < 0 || c >= nleaf_ || m.level[static_cast<size_t>(c)] != l) continue;
+        const int sd = 2 * a + (use_left ? 1 : 0);
+        for (int u = 0; u < nt; ++u) {
+            const int tax = u == 0 ? transverse1(a) : transverse2(a);
+            for (int s = 0; s < 2; ++s) {
+                const CellNeighbour nb = m.neighbour(c, static_cast<Face>(2 * tax + s));
+                if (nb.kind != CellNeighbour::Kind::Same) continue;
+                const int n = nb.a;
+                const int b0 = m.side_ptr[static_cast<size_t>(S) * n + sd], b1 = m.side_ptr[static_cast<size_t>(S) * n + sd + 1];
+                if (b1 - b0 != 1) continue;   // finer leaves across that side
+                const int g = m.side_face[static_cast<size_t>(b0)];
+                const CellFace& gf = m.faces[static_cast<size_t>(g)];
+                if (gf.kind == CellFaceKind::CoarseFine || gf.level != l || gf.axis != a) continue;
+                t[static_cast<size_t>(2 * u + s)] = g;
+            }
+        }
     }
 }
 
@@ -893,6 +928,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     for (Field* a : {&W_, &F_, &Fv_, &Vc_, &Wint_, &forced_}) Field().swap(*a);
     if (has_body()) forced_.resize(static_cast<size_t>(new_n));
     far_cells(m);   // from the tables of the kept leaves and faces, as a build of the share gives them
+    transverse_faces(m);
     size_work_arrays(m);
     built_mesh_ = &m;
     built_version_ = m.version;

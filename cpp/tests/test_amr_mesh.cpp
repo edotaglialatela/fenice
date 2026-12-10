@@ -437,6 +437,147 @@ TEST(celladvance_level0_weno5_steps_match_uniform_steps_bitwise) {
     CHECK(cases == 32);
 }
 
+TEST(celladvance_level0_fourth_flux_steps_match_uniform_steps_bitwise) {
+    // flux_quadrature = fourth on a level-0 adaptive mesh: the conserved WENO5-Z states, the transverse faces of the same level and the
+    // correction give the bits of the uniform fourth-order flux, for walls (slip, no-slip, moving), inlets, outlets and periodic axes,
+    // with and without ghost layers.
+    struct BCs {
+        const char *l, *r, *b, *t;
+    };
+    const BCs sets[] = {{"wall", "outlet", "no_slip", "moving_wall"}, {"periodic", "periodic", "wall", "wall"},
+                        {"transmissive", "vel_inlet", "periodic", "periodic"},
+                        {"massflow_inlet", "outlet", "wall", "no_slip"}, {"periodic", "periodic", "periodic", "periodic"}};
+    int cases = 0;
+    for (const char* order : {"1", "2"})
+        for (int big = 0; big < 2; ++big)
+            for (const BCs& bc : sets) {
+                Simulation sim;
+                sim.setup(cell_flux_params({{"nx", big ? "96" : "9"}, {"ny", big ? "64" : "7"}, {"bc_xmin", bc.l},
+                                            {"bc_xmax", bc.r}, {"bc_ymin", bc.b}, {"bc_ymax", bc.t},
+                                            {"boundary_order", order}, {"reconstruction", "weno5"}, {"flux_quadrature", "fourth"},
+                                            {"time_scheme", kSchemeNames[2]}}),
+                          false);
+                const Mesh& u = sim.mesh;
+                const bool px = sim.boundaries.type(Face::Left) == BCType::Periodic;
+                const bool py = sim.boundaries.type(Face::Bottom) == BCType::Periodic;
+                for (int max_level : {0, 2}) {
+                    CellMesh cm(u.Lx, u.Ly, u.nx, u.ny, max_level, px, py, u.x0, u.y0);
+                    Field Uu(static_cast<size_t>(u.num_cells()));
+                    for (int j = 0; j < u.ny; ++j)
+                        for (int i = 0; i < u.nx; ++i) Uu[j * u.nx + i] = test_state(sim.fluid, u.xc(i), u.yc(j));
+                    cm.U.resize(cm.num_leaves());
+                    for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[cm.cj[c] * u.nx + cm.ci[c]];
+                    CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+                    eng.fourth_flux = true;
+                    eng.build(cm);
+                    std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[2]), 0.4);
+                    CellAdvance adv(cm, eng, *ts);
+                    const double dt = 2e-3;
+                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                    // the residual and the wave speed of the first state, then four steps
+                    Field Ru, Rc;
+                    const double su = sim.residual(Uu, Ru), scell = eng.residual(cm, cm.U, Rc);
+                    bool same = su == scell;
+                    for (int c = 0; c < cm.num_leaves(); ++c)
+                        for (int q = 0; q < kNVar; ++q) same = same && Rc[c][q] == Ru[cm.cj[c] * u.nx + cm.ci[c]][q];
+                    if (big && max_level == 0) {   // negative control: the midpoint flux of the same engine is not the uniform fourth-order flux
+                        CellFluxEngine mid(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+                        mid.build(cm);
+                        Field Rm;
+                        mid.residual(cm, cm.U, Rm);
+                        double diff = 0.0;
+                        for (int c = 0; c < cm.num_leaves(); ++c)
+                            for (int q = 0; q < kNVar; ++q) diff = std::max(diff, std::abs(Rm[c][q] - Rc[c][q]));
+                        CHECK(diff > 1e-8);
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        sim.scheme->advance_fixed_dt(Uu, res, dt);
+                        adv.step(dt, k * dt);
+                    }
+                    for (int c = 0; c < cm.num_leaves(); ++c)
+                        for (int q = 0; q < kNVar; ++q) same = same && cm.U[c][q] == Uu[cm.cj[c] * u.nx + cm.ci[c]][q];
+                    CHECK(same);
+                    ++cases;
+                    if (!same) std::printf("    boundary_order %s %s/%s/%s/%s big %d max_level %d (speed %.17g vs %.17g)\n", order, bc.l, bc.r, bc.b,
+                                           bc.t, big, max_level, scell, su);
+                }
+            }
+    CHECK(cases == 40);
+}
+
+TEST(cellflux_fourth_flux_on_adapted_meshes_conserves_keeps_a_free_stream_and_is_thread_independent) {
+    // flux_quadrature = fourth on meshes with two refined levels (a refined disc, and random refinements): the corrected faces sit inside the
+    // levels, the coarse-fine faces keep the flux of the averaged states. Conservation to roundoff with the flux registers, a uniform flow stays
+    // uniform, the residual does not depend on the thread count, and it differs from the midpoint flux (the correction is on).
+    for (int cfg = 0; cfg < 4; ++cfg) {
+        const bool periodic = cfg & 1, disc = (cfg & 2) == 0;
+        CellSetup su(periodic, Limiter::VanLeer, Reconstruction::Weno5);
+        CellMesh m(1.5, 1.0, 48, 32, 2, periodic, periodic);
+        std::mt19937 rng(7u + static_cast<unsigned>(cfg));
+        for (int round = 0; round < 2; ++round) {
+            std::vector<char> r(m.num_leaves()), c(m.num_leaves(), 0);
+            for (int k = 0; k < m.num_leaves(); ++k) {
+                const double x = m.xc(k) - 0.7, y = m.yc(k) - 0.5;
+                r[k] = disc ? (x * x + y * y < 0.09 ? 1 : 0) : (rng() % 100 < 12 ? 1 : 0);
+            }
+            m.adapt(r, c);
+        }
+        CHECK(m.level_begin[2] < m.num_leaves());   // two refined levels
+        m.U.resize(static_cast<size_t>(m.num_leaves()));
+        for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+        CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+        eng.fourth_flux = true;
+        eng.build(m);
+        // the correction is on, and the residual does not depend on the thread count
+        Field R1, Rn, Rm;
+#ifdef _OPENMP
+        omp_set_num_threads(1);
+#endif
+        const double s1 = eng.residual(m, m.U, R1);
+#ifdef _OPENMP
+        omp_set_num_threads(omp_get_num_procs());
+#endif
+        const double sn = eng.residual(m, m.U, Rn);
+        CHECK(bits_equal(R1, Rn) && s1 == sn);
+        CellFluxEngine mid(su.eos, su.rs, &su.mu, su.bm);
+        mid.build(m);
+        mid.residual(m, m.U, Rm);
+        double diff = 0.0;
+        for (int c = 0; c < m.num_leaves(); ++c)
+            for (int q = 0; q < kNVar; ++q) diff = std::max(diff, std::abs(Rm[c][q] - R1[c][q]));
+        CHECK(diff > 1e-8);
+        // a uniform flow stays uniform
+        {
+            CellMesh mf = m;
+            const State u0 = su.eos.prim_to_cons({1.3, 0.4, periodic ? -0.25 : 0.0, 0.9, 0.0});   // (along the walls of the walled box)
+            for (State& u : mf.U) u = u0;
+            Field Rf;
+            eng.residual(mf, mf.U, Rf);
+            double worst = 0.0;
+            for (const State& r : Rf)
+                for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(r[q]));
+            CHECK(worst < 1e-12);
+            if (!(worst < 1e-12)) std::printf("    cfg %d: free-stream residual %.3e\n", cfg, worst);
+        }
+        // conservation with subcycling and the flux registers (periodic: every side closed)
+        if (periodic) {
+            std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[2]), 0.4);
+            CellAdvance adv(m, eng, *ts);
+            double before[4], mag[4], worst = 0.0;
+            for (int q = 0; q < 4; ++q) {
+                before[q] = cell_total(m, q);
+                mag[q] = 0.0;
+                for (int c = 0; c < m.num_leaves(); ++c) mag[q] += std::abs(m.U[c][q]) * m.area(c);
+            }
+            double S = s1;
+            for (int k = 0; k < 6; ++k) S = adv.step(0.4 * m.dx(0) / S, k * 0.01);
+            for (int q = 0; q < 4; ++q) worst = std::max(worst, std::abs(cell_total(m, q) - before[q]) / mag[q]);
+            CHECK(worst < 1e-13);
+            if (!(worst < 1e-13)) std::printf("    cfg %d: conservation error %.3e\n", cfg, worst);
+        }
+    }
+}
+
 TEST(celladvance_conserves_across_level_jumps_and_the_control_fails) {
     for (int sc = 0; sc < 3; ++sc) {
         CellSetup su(true);

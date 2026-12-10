@@ -190,6 +190,84 @@ inline void keep_positive(State& w, const State& own, double p_inf) {
     if (!(w[0] >= kFaceFloor * own[0]) || !(w[3] + p_inf >= kFaceFloor * (own[3] + p_inf))) w = own;
 }
 
+// flux_quadrature = fourth: the arithmetic of one face, shared by the uniform two-pass path and the adaptive engine (the same bits).
+// `g1` = gamma - 1 and `gp` = gamma p_inf (0 for an ideal gas): positive density and pressure without a division, the pressure, and the shock
+// sensor of the Riemann solver on the two states of a face.
+struct FourthEos {
+    double g1 = 0.0, gp = 0.0;
+    bool positive(const State& u) const {
+        return u[0] > 0.0 && g1 * (u[3] * u[0] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4])) > gp * u[0];
+    }
+    double pressure(const State& u) const { return g1 * (u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0]) - gp; }
+    // a face whose states are positive and, with the shock blend sb > 0, whose pressure jump is below sb times the smaller pressure
+    bool quiet(const State& l, const State& r, double sb) const {
+        if (!positive(l) || !positive(r)) return false;
+        if (sb > 0.0) {
+            const double pL = pressure(l), pR = pressure(r);
+            if (std::abs(pR - pL) > sb * std::min(pL, pR)) return false;
+        }
+        return true;
+    }
+};
+// The point values of a face from its averaged states ul / ur and those of its two neighbours along each of the `cnt` transverse axes
+// (n[u][0] below, n[u][1] above): U - (1/24) sum_t d2_t U. False (pl, pr undefined) when a point value is not positive.
+inline bool fourth_point_values(const FourthEos& e, const State& ul, const State& ur, int cnt, const State* const nl[2][2],
+                                const State* const nr[2][2], State& pl, State& pr) {
+    pl = ul;
+    pr = ur;
+    for (int q = 0; q < kNVar; ++q) {
+        double dl = 0.0, dr = 0.0;
+        for (int u = 0; u < cnt; ++u) {
+            dl += (*nl[u][1])[q] - 2.0 * ul[q] + (*nl[u][0])[q];
+            dr += (*nr[u][1])[q] - 2.0 * ur[q] + (*nr[u][0])[q];
+        }
+        pl[q] -= dl / 24.0;
+        pr[q] -= dr / 24.0;
+    }
+    return e.positive(pl) && e.positive(pr);
+}
+// The flux of a face average from the flux of its point values fp and those of its neighbours: F + (1/24) sum_t d2_t F.
+inline State fourth_corrected_flux(const State& fp, int cnt, const State* const nf[2][2]) {
+    State out;
+    for (int q = 0; q < kNVar; ++q) {
+        double d = 0.0;
+        for (int u = 0; u < cnt; ++u) d += (*nf[u][1])[q] - 2.0 * fp[q] + (*nf[u][0])[q];
+        out[q] = fp[q] + d / 24.0;
+    }
+    return out;
+}
+// The conserved WENO5-Z face states ul, ur (from the cells 2 | 3 of the six cells cell(0) .. cell(5)) as reconstruct_conserved gives them, once the six-cell
+// WENO5-Z values are in ul / ur: where a state is not admissible (not positive, or density or pressure beyond the range of the six cells widened
+// by its own width) both take the states of the two cells next to the face.
+template <class Cell>
+inline void fourth_admissible(const FourthEos& e, Cell cell, State& ul, State& ur) {
+    bool ok = e.positive(ul) && e.positive(ur);
+    if (ok) {
+        double rlo = 1e300, rhi = -1e300, plo = 1e300, phi = -1e300;
+        for (int k = 0; k < 6; ++k) {
+            const State u = cell(k);
+            const double pc = e.g1 * (u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0]) - e.gp;
+            rlo = std::min(rlo, u[0]);
+            rhi = std::max(rhi, u[0]);
+            plo = std::min(plo, pc);
+            phi = std::max(phi, pc);
+        }
+        // a smooth extremum puts the face value a little beyond the cell averages: the range is widened by its own width
+        const double rw = rhi - rlo, pw = phi - plo;
+        rlo -= rw;
+        rhi += rw;
+        plo -= pw;
+        phi += pw;
+        for (const State* st : {&ul, &ur}) {
+            const double pf = e.g1 * ((*st)[3] - 0.5 * ((*st)[1] * (*st)[1] + (*st)[2] * (*st)[2] + (*st)[4] * (*st)[4]) / (*st)[0]) - e.gp;
+            ok = ok && (*st)[0] >= rlo && (*st)[0] <= rhi && pf >= plo && pf <= phi;
+        }
+    }
+    if (ok) return;
+    ul = cell(2);
+    ur = cell(3);
+}
+
 class MusclReconstruction {
 public:
     // Reconstruction with limiter `lim`.

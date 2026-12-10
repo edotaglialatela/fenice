@@ -32,6 +32,7 @@ bool level0_steps_equal(Simulation& sim, int max_level, int nsteps) {
     CellMesh cm = octree_of(sim, 0);
     level0_pair(sim, max_level, Uu, cm);
     CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+    eng.fourth_flux = sim.p.fourth_flux();
     eng.build(cm);
     std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(sim.p.time_scheme), 0.4);
     CellAdvance adv(cm, eng, *ts);
@@ -105,6 +106,35 @@ TEST(celladvance3d_level0_steps_match_uniform_steps_bitwise) {
         CHECK(sim.mesh.num_cells() >= kOmpMinWork);
         CHECK(level0_steps_equal(sim, 2, 3));
     }
+}
+
+TEST(celladvance3d_level0_fourth_flux_steps_match_uniform_steps_bitwise) {
+    // flux_quadrature = fourth on a level-0 octree: the bits of the 3-D uniform fourth-order flux (two transverse axes per face), for
+    // walls, inlets, outlets and periodic axes, boundary_order 1 and 2, and above kOmpMinWork.
+    const BCs sets[] = {{"wall", "outlet", "no_slip", "moving_wall", "transmissive", "wall"},
+                        {"periodic", "periodic", "wall", "wall", "transmissive", "no_slip"},
+                        {"vel_inlet", "transmissive", "periodic", "periodic", "periodic", "periodic"},
+                        {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}};
+    int n_cases = 0;
+    for (const BCs& bc : sets)
+        for (const char* bo : {"1", "2"})
+            for (int max_level : {0, 2}) {
+                Simulation sim;
+                setup_3d(sim, bc, {{"reconstruction", "weno5"}, {"flux_quadrature", "fourth"}, {"boundary_order", bo},
+                                   {"time_scheme", "SSP Runge-Kutta 3"}});
+                const bool same = level0_steps_equal(sim, max_level, 4);
+                CHECK(same);
+                if (!same)
+                    std::printf("    bc %s/%s/%s/%s/%s/%s bo %s max_level %d\n", bc[0], bc[1], bc[2], bc[3], bc[4], bc[5], bo, max_level);
+                ++n_cases;
+            }
+    CHECK(n_cases == 16);
+    Simulation sim;
+    setup_3d(sim, BCs{"wall", "outlet", "periodic", "periodic", "no_slip", "transmissive"},
+             {{"nx", "24"}, {"ny", "20"}, {"nz", "10"}, {"reconstruction", "weno5"}, {"flux_quadrature", "fourth"}, {"boundary_order", "2"},
+              {"time_scheme", "SSP Runge-Kutta 3"}});
+    CHECK(sim.mesh.num_cells() >= kOmpMinWork);
+    CHECK(level0_steps_equal(sim, 2, 3));
 }
 
 TEST(celladvance3d_fully_refined_mesh_equals_the_finer_uniform_mesh) {

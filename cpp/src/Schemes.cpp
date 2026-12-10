@@ -1337,39 +1337,14 @@ struct ConservedLines {
             ur[i] = wr;
         }
         // the faces of the line whose states are not admissible: the cells on both sides (padded positions 2 and 3 of the six)
-        const int left = 2, ncell = 6;
-        const auto prs = [&](const State& u) { return g1 * (u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0]) - gp; };
+        const FourthEos eos4{g1, gp};
         for (int i = first; i <= last; ++i) {
             const size_t base = base_of(i);
-            // admissible: positive, and the density and the pressure inside the range of the stencil cells (a wild overshoot at a face)
-            bool ok = positive(ul[i]) && positive(ur[i]);
-            if (ok) {
-                double rlo = 1e300, rhi = -1e300, plo = 1e300, phi = -1e300;
-                for (int c = 0; c < ncell; ++c) {
-                    State u;
-                    for (int q = 0; q < kNVar; ++q) u[q] = pl[q][base + c * stride];
-                    const double pc = prs(u);
-                    rlo = std::min(rlo, u[0]);
-                    rhi = std::max(rhi, u[0]);
-                    plo = std::min(plo, pc);
-                    phi = std::max(phi, pc);
-                }
-                // a smooth extremum puts the face value a little beyond the cell averages: the range is widened by its own width
-                const double rw = rhi - rlo, pw = phi - plo;
-                rlo -= rw;
-                rhi += rw;
-                plo -= pw;
-                phi += pw;
-                for (const State* st : {&ul[i], &ur[i]}) {
-                    const double pf = prs(*st);
-                    ok = ok && (*st)[0] >= rlo && (*st)[0] <= rhi && pf >= plo && pf <= phi;
-                }
-            }
-            if (ok) continue;
-            for (int q = 0; q < kNVar; ++q) {
-                ul[i][q] = pl[q][base + left * stride];
-                ur[i][q] = pl[q][base + (left + 1) * stride];
-            }
+            fourth_admissible(eos4, [&](int c) {
+                State u;
+                for (int q = 0; q < kNVar; ++q) u[q] = pl[q][base + c * stride];
+                return u;
+            }, ul[i], ur[i]);
         }
         return true;
     }
@@ -2011,11 +1986,7 @@ double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const F
     const int nf = m.num_faces();
     const double sb = riemann.shock_blend();
     // p = g1 * rho e - gp
-    const double g1 = eos.gamma - 1.0, gp = eos.type == EOS::Type::IdealGas ? 0.0 : eos.gamma * eos.p_inf;
-    const auto m2 = [](const State& u) { return u[1] * u[1] + u[2] * u[2] + u[4] * u[4]; };
-    // positive density and pressure without a division (rho > 0: p > 0 <=> g1 (E rho - m^2 / 2) > gp rho)
-    const auto positive = [&](const State& u) { return u[0] > 0.0 && g1 * (u[3] * u[0] - 0.5 * m2(u)) > gp * u[0]; };
-    const auto pressure = [&](const State& u) { return g1 * (u[3] - 0.5 * m2(u) / u[0]) - gp; };
+    const FourthEos eos4{eos.gamma - 1.0, eos.type == EOS::Type::IdealGas ? 0.0 : eos.gamma * eos.p_inf};
     thread_local Field a_l, a_r, f_p;
     thread_local std::vector<unsigned char> st_good, st_pt, st_full;
     Field &AL = a_l, &AR = a_r, &Fp = f_p;
@@ -2044,11 +2015,7 @@ double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const F
                 good[f] = 0;
                 const int ca = c[a], n_a = dims[a];
                 if (!((ca > 0 && ca < n_a) || (ca == 0 && lo[a]) || (ca == n_a && hi[a]))) continue;
-                if (!positive(UL[f]) || !positive(UR[f])) continue;
-                if (sb > 0.0) {
-                    const double pL = pressure(UL[f]), pR = pressure(UR[f]);
-                    if (std::abs(pR - pL) > sb * std::min(pL, pR)) continue;
-                }
+                if (!eos4.quiet(UL[f], UR[f], sb)) continue;
                 good[f] = 1;
             }
         }
@@ -2088,17 +2055,14 @@ double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const F
                     ++cnt;
                 }
                 if (!ok) continue;
-                State pl = UL[f], pr = UR[f];
-                for (int q = 0; q < kNVar; ++q) {
-                    double dl = 0.0, dr = 0.0;
-                    for (int u = 0; u < cnt; ++u) {
-                        dl += UL[nb[u][1]][q] - 2.0 * UL[f][q] + UL[nb[u][0]][q];
-                        dr += UR[nb[u][1]][q] - 2.0 * UR[f][q] + UR[nb[u][0]][q];
+                const State *nl[2][2], *nr[2][2];
+                for (int u = 0; u < cnt; ++u)
+                    for (int s = 0; s < 2; ++s) {
+                        nl[u][s] = &UL[nb[u][s]];
+                        nr[u][s] = &UR[nb[u][s]];
                     }
-                    pl[q] -= dl / 24.0;
-                    pr[q] -= dr / 24.0;
-                }
-                if (!positive(pl) || !positive(pr)) continue;
+                State pl, pr;
+                if (!fourth_point_values(eos4, UL[f], UR[f], cnt, nl, nr, pl, pr)) continue;
                 AL[f] = pl;
                 AR[f] = pr;
                 pt[f] = 1;
@@ -2166,11 +2130,10 @@ double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const F
                         nb[cnt][1] = nbr(f, c, t, 1);
                         ++cnt;
                     }
-                    for (int q = 0; q < kNVar; ++q) {
-                        double d = 0.0;
-                        for (int u = 0; u < cnt; ++u) d += Fp[nb[u][1]][q] - 2.0 * Fp[f][q] + Fp[nb[u][0]][q];
-                        F[f][q] = Fp[f][q] + d / 24.0;
-                    }
+                    const State* nf[2][2];
+                    for (int u = 0; u < cnt; ++u)
+                        for (int s = 0; s < 2; ++s) nf[u][s] = &Fp[nb[u][s]];
+                    F[f] = fourth_corrected_flux(Fp[f], cnt, nf);
                 } else if (pt[f]) {   // a point value without the full correction: back to the flux of the averaged states
                     double sm = 0.0;
                     F[f] = riemann.face_flux(UL[f], UR[f], a, sm);
