@@ -416,7 +416,21 @@ private:
         return code >= nleaf_ + static_cast<int>(vroot_.size()) ? code : -1;
     }
     void face_stencil(const CellMesh& m, int f);   // stencil_ of face f
-    void eval_interp(const double* u_target);   // u_target: the mass-flow inlet velocity of each side (boundary_order = 2)
+    void eval_interp(const CellMesh& m, const double* u_target);   // u_target: the mass-flow inlet velocity of each side (boundary_order = 2)
+    // PROTOTYPE quadratic level jump (FENICE_PROTO_QUAD bits: 1 the interpolated virtual cells, 2 the coarse side of a coarse-fine face as the
+    // point value at the fine face centre, 4 the coarse side from two virtual fine sub-cells of the coarse leaf and the fine-side formula):
+    // the quadratic of a coarse leaf in conserved variables, in coarse widths about its centre, from its own average, its neighbours along
+    // every axis (leaves of its level or means of finer leaves) and its diagonal neighbours (reached through a neighbour leaf of its level);
+    // false where one of them is missing. lo / hi: the range of the cells read, widened by its own width.
+    struct JumpQuad {
+        State u0, a1[3], a2[3], cr[3], lo, hi;   // cr: xy, xz, yz
+    };
+    bool jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const;
+    // the value of the quadratic at x (sub = 0) or its average over the cube of side `sub` centred at x
+    static State quad_value(const JumpQuad& q, const double* x, double sub, int dim);
+    static bool quad_inside(const JumpQuad& q, const State& v);
+    static int proto_quad();
+    template <class Mark> void mark_diagonals(int C, const Mark& mark) const;
     void force_all(const CellMesh& m, const Field& U);   // every leaf (the full residual, whatever the partition)
     void size_work_arrays(const CellMesh& m);   // registers, viscous fluxes and cell quantities, sized for the mesh
     // need_[l] from lface_[l] (the W entries its faces' stencils read); refresh_need: every level, after the wide faces changed

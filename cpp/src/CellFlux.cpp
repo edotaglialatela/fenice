@@ -978,6 +978,21 @@ void CellFluxEngine::mark_code(int code, const Mark& mark) const {
     const InterpVirtual& iv = interp_[v - vroot_.size()];
     mark(iv.coarse);
     for (int s = 0; s < ns_; ++s) mark_code(nbr_raw_[static_cast<size_t>(ns_) * iv.coarse + s], mark);
+    if (proto_quad()) mark_diagonals(iv.coarse, mark);
+}
+
+template <class Mark>
+void CellFluxEngine::mark_diagonals(int C, const Mark& mark) const {
+    // the diagonal neighbours of jump_quadratic, through either neighbour leaf (whichever the residual reaches)
+    for (int a = 0; a < dim_; ++a)
+        for (int b = 0; b < dim_; ++b) {
+            if (a == b) continue;
+            for (int sa = 0; sa < 2; ++sa)
+                for (int sb = 0; sb < 2; ++sb) {
+                    const int via = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * b + sb];
+                    if (via >= 0 && via < nleaf_) mark_code(nbr_raw_[static_cast<size_t>(ns_) * via + 2 * a + sa], mark);
+                }
+        }
 }
 
 template <class Mark>
@@ -1007,6 +1022,7 @@ void CellFluxEngine::mark_face(const CellMesh& m, int f, const Mark& mark) const
     if (face.kind == CellFaceKind::CoarseFine) {   // the coarse leaf's own neighbours (second-order coarse side)
         const int C = m.level[face.left] > m.level[face.right] ? face.right : face.left;
         for (int s = 0; s < ns_; ++s) mark_code(nbr_raw_[static_cast<size_t>(ns_) * C + s], mark);
+        if (proto_quad()) mark_diagonals(C, mark);
     }
 }
 
@@ -1319,7 +1335,7 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level) {
     for (int v = 0; v < nroot; ++v) Vc_[static_cast<size_t>(v)] = eval(*us_, vroot_[static_cast<size_t>(v)]);
     double u_target[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // mass-flow inlets: the ghost of a coarse leaf on such a side
     if (!interp_.empty() && muscl_ && bc_.params().boundary_order == 2) mass_flow_targets(m, u_target);
-    eval_interp(u_target);
+    eval_interp(m, u_target);
     if (muscl_) {
         if (level < 0)
             refresh_all(nleaf_);
@@ -1328,7 +1344,82 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level) {
     }
 }
 
-void CellFluxEngine::eval_interp(const double* u_target) {
+int CellFluxEngine::proto_quad() {
+    static const int v = std::getenv("FENICE_PROTO_QUAD") ? std::atoi(std::getenv("FENICE_PROTO_QUAD")) : 0;
+    return v;
+}
+
+bool CellFluxEngine::jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const {
+    const int lc = m.level[static_cast<size_t>(C)];
+    const auto leaf_of_level = [&](int code) { return code >= 0 && code < nleaf_ && m.level[static_cast<size_t>(code)] == lc; };
+    // a cell of C's size: a leaf of its level or the mean of finer leaves (not an injected coarser leaf, not a side)
+    const auto valid = [&](int code) { return leaf_of_level(code) || (code >= nleaf_ && code < nleaf_ + static_cast<int>(vroot_.size())); };
+    const auto take = [&](const State& v) {
+        for (int k = 0; k < kNVar; ++k) {
+            q.lo[k] = std::min(q.lo[k], v[k]);
+            q.hi[k] = std::max(q.hi[k], v[k]);
+        }
+    };
+    q.u0 = (*us_)[static_cast<size_t>(C)];
+    q.lo = q.hi = q.u0;
+    for (int a = 0; a < 3; ++a) q.a1[a] = q.a2[a] = q.cr[a] = State{};
+    for (int a = 0; a < dim_; ++a) {
+        const int cb = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a], cf = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a + 1];
+        if (!valid(cb) || !valid(cf)) return false;
+        const State ub = cell_state(cb), uf = cell_state(cf);
+        take(ub);
+        take(uf);
+        for (int k = 0; k < kNVar; ++k) {
+            q.a1[a][k] = 0.5 * (uf[k] - ub[k]);
+            q.a2[a][k] = 0.5 * (uf[k] - 2.0 * q.u0[k] + ub[k]);
+        }
+    }
+    const int pairs[3][2] = {{0, 1}, {0, 2}, {1, 2}};
+    for (int p = 0; p < (dim_ == 3 ? 3 : 1); ++p) {
+        const int a = pairs[p][0], b = pairs[p][1];
+        State d[2][2];
+        for (int sa = 0; sa < 2; ++sa)
+            for (int sb = 0; sb < 2; ++sb) {
+                int e = -1;
+                const int via_b = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * b + sb];
+                if (leaf_of_level(via_b)) e = nbr_raw_[static_cast<size_t>(ns_) * via_b + 2 * a + sa];
+                if (!valid(e)) {
+                    const int via_a = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a + sa];
+                    e = leaf_of_level(via_a) ? nbr_raw_[static_cast<size_t>(ns_) * via_a + 2 * b + sb] : -1;
+                }
+                if (!valid(e)) return false;
+                d[sa][sb] = cell_state(e);
+                take(d[sa][sb]);
+            }
+        for (int k = 0; k < kNVar; ++k) q.cr[p][k] = 0.25 * ((d[1][1][k] - d[1][0][k]) - (d[0][1][k] - d[0][0][k]));
+    }
+    for (int k = 0; k < kNVar; ++k) {
+        const double w = q.hi[k] - q.lo[k];
+        q.lo[k] -= w;
+        q.hi[k] += w;
+    }
+    return true;
+}
+
+State CellFluxEngine::quad_value(const JumpQuad& q, const double* x, double sub, int dim) {
+    State v = q.u0;
+    const double s2 = sub * sub / 12.0 - 1.0 / 12.0;
+    for (int a = 0; a < dim; ++a)
+        for (int k = 0; k < kNVar; ++k) v[k] += q.a1[a][k] * x[a] + q.a2[a][k] * (x[a] * x[a] + s2);
+    for (int k = 0; k < kNVar; ++k) {
+        v[k] += q.cr[0][k] * x[0] * x[1];
+        if (dim == 3) v[k] += q.cr[1][k] * x[0] * x[2] + q.cr[2][k] * x[1] * x[2];
+    }
+    return v;
+}
+
+bool CellFluxEngine::quad_inside(const JumpQuad& q, const State& v) {
+    for (int k = 0; k < kNVar; ++k)
+        if (!(v[k] >= q.lo[k] && v[k] <= q.hi[k])) return false;
+    return true;
+}
+
+void CellFluxEngine::eval_interp(const CellMesh& m, const double* u_target) {
     if (interp_.empty()) return;
     const EOS& eos = eos_;
     const bool bo2 = bc_.params().boundary_order == 2;
@@ -1366,6 +1457,21 @@ void CellFluxEngine::eval_interp(const double* u_target) {
             for (int q = 0; q < kNVar; ++q) w[q] = Wc[q] + iv.dn * sn[q] + iv.dt * st[q];
         else
             for (int q = 0; q < kNVar; ++q) w[q] = Wc[q] + iv.dn * sn[q] + iv.dt * st[q] + iv.dt2 * st2[q];
+        if (proto_quad() & 1) {   // PROTOTYPE: the average of the coarse leaf's quadratic over the fine cell that would sit there
+            JumpQuad jq;
+            if (jump_quadratic(m, C, jq)) {
+                double x[3] = {0.0, 0.0, 0.0};
+                x[iv.axis] = iv.dn;
+                x[transverse1(iv.axis)] = iv.dt;
+                if (dim_ == 3) x[transverse2(iv.axis)] = iv.dt2;
+                const State u = quad_value(jq, x, 0.5, dim_);
+                if (quad_inside(jq, u)) {
+                    Vc_[nm + k] = u;
+                    Wint_[k] = eos.cons_to_prim(u);
+                    continue;
+                }
+            }
+        }
         Wint_[k] = w;
         Vc_[nm + k] = eos.prim_to_cons(w);
     }
