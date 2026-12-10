@@ -297,7 +297,7 @@ void RiemannSolver::muscl_line_flux_batch(Limiter lim, const double* W, size_t p
     }
 }
 
-double RiemannSolver::compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F) const {
+double RiemannSolver::compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F, const SpeedBox* box) const {
     const int nf = mesh.num_faces();
     const int nxf = mesh.num_xfaces(), nxyf = nxf + mesh.num_yfaces();
     F.resize(nf);
@@ -314,8 +314,16 @@ double RiemannSolver::compute_flux(const Field& UL, const Field& UR, const Mesh&
             const int f0 = c * kChunk, n = std::min(kChunk, nf - f0);
             for (int k = 0; k < n; ++k) ax[k] = f0 + k < nxf ? 0 : (f0 + k < nxyf ? 1 : 2);
             face_flux_batch(&UL[f0], &UR[f0], ax, n, &F[f0], sm);
-            for (int k = 0; k < n; ++k)
-                if (sm[k] > local) local = sm[k];
+            for (int k = 0; k < n; ++k) {
+                if (!(sm[k] > local)) continue;
+                if (box) {   // the face's own axis and indices
+                    const int f = f0 + k, a = ax[k];
+                    const int g = f - (a == 0 ? 0 : (a == 1 ? nxf : nxyf));
+                    const int ex = mesh.nx + (a == 0), ey = mesh.ny + (a == 1);
+                    if (!box->counts(a, g % ex, (g / ex) % ey, g / (ex * ey))) continue;
+                }
+                local = sm[k];
+            }
         }
 #pragma omp critical(fv_riemann_max)
         if (local > smax_all) smax_all = local;
@@ -1401,7 +1409,7 @@ struct FourthScratch {
 }   // namespace
 
 double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
-                                                     const Halos& h, const bool periodic[2], Field& R) const {
+                                                     const Halos& h, const bool periodic[2], Field& R, const SpeedBox* box) const {
     const int nx = m.nx, ny = m.ny;
     const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
     R.resize(U.size());
@@ -1523,7 +1531,7 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
                 }
                 riemann.face_flux_batch(al, ar, sc.ax.data(), nxf, fp, sc.sm.data());
                 for (int i = 0; i <= nx; ++i)
-                    if (sc.sm[i] > local) local = sc.sm[i];
+                    if (sc.sm[i] > local && (!box || box->counts(0, i, r, 0))) local = sc.sm[i];
             };
             // the flux of the x faces of row j into sc.xF
             const auto flux_x = [&](int j) {
@@ -1585,7 +1593,7 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
                 }
                 riemann.face_flux_batch(al, ar, ones.data(), nx, fp, sc.sm.data());
                 for (int i = 0; i < nx; ++i)
-                    if (sc.sm[i] > local) local = sc.sm[i];
+                    if (sc.sm[i] > local && (!box || box->counts(1, i, ry, 0))) local = sc.sm[i];
                 for (int i = 0; i < nx; ++i) {
                     const int a = left(i), b = right(i);
                     if (pt[i] && a >= 0 && b >= 0 && pt[a] && pt[b]) {
@@ -1638,6 +1646,7 @@ struct Fourth3Shared {
     int n[3];
     bool lo[3], hi[3], per[3];
     double sb, g1, gpi;
+    const SpeedBox* box = nullptr;
 
     bool positive(const State& u) const {
         return u[0] > 0.0 && g1 * (u[3] * u[0] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4])) > gpi * u[0];
@@ -1819,7 +1828,7 @@ struct Fourth3Tile {
             }
             S.riemann.face_flux_batch(al, ar, B.ax.data(), B.L, &B.Fp[B.i3(kp, r, 0)], sc.sm.data());
             for (int i = 0; i < B.L; ++i)
-                if (sc.sm[i] > smax) smax = sc.sm[i];
+                if (sc.sm[i] > smax && (!S.box || S.box->counts(a, i, pr, pk))) smax = sc.sm[i];
         }
     }
 
@@ -1893,7 +1902,7 @@ struct Fourth3Tile {
 }   // namespace
 
 double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
-                                                     const Halos& h, const bool periodic[3], Field& R) const {
+                                                     const Halos& h, const bool periodic[3], Field& R, const SpeedBox* box) const {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
     R.resize(U.size());
@@ -1901,6 +1910,7 @@ double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& rieman
                     {h.l != nullptr, h.b != nullptr, h.f != nullptr}, {h.r != nullptr, h.t != nullptr, h.bk != nullptr},
                     {periodic[0], periodic[1], periodic[2]}, riemann.shock_blend(), eos_.gamma - 1.0,
                     eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
+    S.box = box;
     const double Ax = m.face_area(0), Ay = m.face_area(1), Az = m.face_area(2), inv_vol = 1.0 / m.cell_volume();
     // tiles: strips of about 24 rows times blocks of planes (every tile repeats the rows and planes around its seams)
     const int nstrips = std::max(1, ny / 24);
@@ -1993,7 +2003,7 @@ double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& rieman
 }
 
 double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const Field& UL, const Field& UR, const Mesh& m, const Halos& h,
-                           const bool periodic[3], Field& F) {
+                           const bool periodic[3], Field& F, const SpeedBox* box) {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const int dims[3] = {nx, ny, nz};
     const int nax = nz > 1 ? 3 : 2;
@@ -2126,7 +2136,7 @@ double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const F
             }
         }
     }
-    const double smax = riemann.compute_flux(AL, AR, m, Fp);   // the flux of the point values where there are any, else of the averages
+    const double smax = riemann.compute_flux(AL, AR, m, Fp, box);   // the flux of the point values where there are any, else of the averages
     F.resize(static_cast<size_t>(nf));
     for (int a = 0; a < nax; ++a) {
         const int e[3] = {nx + (a == 0), ny + (a == 1), nz + (a == 2)};

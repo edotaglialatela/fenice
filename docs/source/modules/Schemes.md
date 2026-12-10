@@ -209,6 +209,12 @@ reconstructed face whose density or pressure is not positive, or lies outside th
 range, takes the two neighbouring cell states instead (the width is the margin that a smooth extremum needs: with the range itself the guard
 fires at every extremum and the order of the vortex below falls to 1.2).
 
+On MPI ranks the correction of a face next to an interface reads faces up to two cells across it, and the faces that give those states need the
+three-deep halos. A rank therefore computes the whole fourth-order residual on its cells together with the three layers of each halo, as one block, and keeps
+its own cells: the result is the serial one bit for bit for any number of ranks (strips along x or y, 2-D and 3-D). Only the faces of its own cells count
+in its wave speed (the faces of the halo layers are the neighbour's, and are partly reconstructed). The price is the redundant work on six rows (planes) per
+rank. The mass-flow inlet and the non-reflecting outlet are not supported with MPI yet.
+
 Measured on the isentropic vortex with exact cell-averaged initial data (a restart file written from $5 \times 5$ Gauss points per cell,
 `cases/validation/verification/flux_quadrature_order.py`), `weno5` and SSP-RK3, density $L_2$ error at $t = 1$:
 

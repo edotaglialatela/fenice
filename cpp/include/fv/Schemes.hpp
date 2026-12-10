@@ -27,6 +27,16 @@ struct FaceOverride {
 };
 
 // HLLC-family face-flux solver (stateless, thread-safe).
+// The faces whose wave speed counts in the maximum a flux routine returns: the faces of the cells i0 <= i < i1, j0 <= j < j1, k0 <= k < k1
+// (x faces i0 .. i1, y faces j0 .. j1, z faces k0 .. k1 along their own axis). An MPI strip that computes the flux balance on its cells and the
+// halo layers around them counts only its own faces: the others are partly reconstructed and are the neighbour's.
+struct SpeedBox {
+    int i0 = 0, i1 = 0, j0 = 0, j1 = 0, k0 = 0, k1 = 1;
+    bool counts(int axis, int i, int j, int k) const {
+        return i >= i0 && i < i1 + (axis == 0) && j >= j0 && j < j1 + (axis == 1) && k >= k0 && k < k1 + (axis == 2);
+    }
+};
+
 class RiemannSolver {
 public:
     RiemannSolver() = default;
@@ -34,7 +44,8 @@ public:
     RiemannSolver(const EOS& eos, RiemannType type, double shock_blend = 0.0) : eos_(eos), type_(type), shock_blend_(shock_blend) {}
 
     // Numerical flux at every face of `mesh`; returns the maximum wave speed.
-    double compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F) const;
+    // `box` (optional): only the faces of the box count in the returned speed.
+    double compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F, const SpeedBox* box = nullptr) const;
 
     // Flux through one face normal to xis (0 = x, 1 = y, 2 = z); smax receives max(|S_L|, |S_R|).
     State face_flux(const State& UL, const State& UR, int axis, double& smax) const;
@@ -224,11 +235,11 @@ public:
     // for a few rows only. R gets what reconstruct_conserved, fourth_order_fluxes and the divergence of the face fluxes give, bit for bit; returns the
     // maximum wave speed. UL / UR must hold the faces of the sides (BoundaryManager::apply_boundary_conditions); `periodic` flags the x and y axes.
     double fourth_order_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
-                                    const bool periodic[2], Field& R) const;
+                                    const bool periodic[2], Field& R, const SpeedBox* box = nullptr) const;
     // The same for a 3-D mesh (nz > 1), in tiles (a strip of rows times a block of planes, streamed plane by plane, with a ring of planes for the
     // transverse correction along z); the balance is ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume). `periodic` flags x, y, z.
     double fourth_order_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
-                                    const bool periodic[3], Field& R) const;
+                                    const bool periodic[3], Field& R, const SpeedBox* box = nullptr) const;
 
     // The WENO3-Z value (the four-cell fallback stencil of WENO5-Z) at the face on the right of c1 from the cells (c0, c1, c2) (the
     // right-hand state of the same face is weno3_value(c3, c2, c1)): the very function the uniform reconstruction calls, so another
@@ -267,6 +278,6 @@ private:
 // the shock sensor of the Riemann solver firing on it or on them, or a non-positive density or pressure of a point value. Returns the maximum wave
 // speed. `h` tells which sides have a halo (their boundary faces are reconstructed).
 double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const Field& UL, const Field& UR, const Mesh& m, const Halos& h,
-                           const bool periodic[3], Field& F);
+                           const bool periodic[3], Field& F, const SpeedBox* box = nullptr);
 
 }   // namespace fv

@@ -1,5 +1,6 @@
 #include "fv/Params.hpp"
 
+#include "fv/Boundaries.hpp"
 #include "fv/CaseFile.hpp"
 #include "fv/Geometry.hpp"
 
@@ -461,8 +462,13 @@ SimParams SimParams::from(const Params& p) {
         if (s.reconstruction != "weno5")
             throw std::invalid_argument("flux_quadrature = fourth needs reconstruction = weno5");
         if (s.use_amr) throw std::invalid_argument("flux_quadrature = fourth is not available with AMR yet");
-        if (s.use_mpi) throw std::invalid_argument("flux_quadrature = fourth is serial yet (its corrections read faces two cells across a rank interface)");
         if (s.use_ibm) throw std::invalid_argument("flux_quadrature = fourth is not available with an immersed body yet");
+        if (s.use_mpi)
+            for (const std::string* side : {&s.bc_xmin, &s.bc_xmax, &s.bc_ymin, &s.bc_ymax, &s.bc_zmin, &s.bc_zmax}) {
+                const BCType t = parse_bc(*side);
+                if (t == BCType::MassflowInlet || t == BCType::NonReflecting)
+                    throw std::invalid_argument("flux_quadrature = fourth with MPI does not support the mass-flow inlet or the non-reflecting outlet yet");
+            }
     }
     // a retired value: the second-order default is MUSCL with SSP-RK2
     if (const std::string ts = lower(s.time_scheme); ts == "muscl-hancock" || ts == "hancock")

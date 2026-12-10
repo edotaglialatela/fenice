@@ -144,6 +144,14 @@ public:
     // Shared residual assembly for a (sub)domain, optionally with MPI halos.
     double assemble(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib, const MusclReconstruction* mu,
                     const Field& U_in, Field& R, const StripHalos* halos);
+    // flux_quadrature = fourth on an MPI strip: the residual of the strip's cells together with the three cell layers of its halos as one
+    // serial sub-domain (the corrections of a face next to the interface read faces up to two cells across it), then the owned cells.
+    double assemble_fourth_strip(const Mesh& m, const BoundaryManager& bm, const MusclReconstruction* mu, const Field& U_in, Field& R,
+                                 const StripHalos& halos);
+    struct FourthBox {
+        bool on = false;
+        SpeedBox box;
+    } fourth_box_;   // the faces that count in the wave speed of the strip's extended sub-domain
     // 3-D counterpart (called by assemble when m.is3d()).
     double assemble_3d(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib,
                        const MusclReconstruction* mu, const Field& U_in, Field& R, const StripHalos* halos);
