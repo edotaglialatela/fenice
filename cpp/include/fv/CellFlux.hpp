@@ -286,6 +286,8 @@ public:
     void localize(const CellMesh& m, const std::vector<int>& leaf_map, const std::vector<int>& face_map);
     // Owned range [begin, end) of level l (the whole level without a partition).
     int owned_begin(int l) const { return lown_b_[static_cast<size_t>(l)]; }
+    // The faces of level l this rank computes.
+    const std::vector<int>& level_faces(int l) const { return lface_[static_cast<size_t>(l)]; }
     int owned_end(int l) const { return lown_e_[static_cast<size_t>(l)]; }
     // The time-averaged registers (convective per unit length, viscous times length) of a coarse-fine face.
     void get_register(int face, State& conv, State& visc) const {

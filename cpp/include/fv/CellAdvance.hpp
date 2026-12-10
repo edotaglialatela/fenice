@@ -75,17 +75,31 @@ private:
     bool repeat_ = false;     // the next residual call repeats the stage just scanned
     int cur_level_ = 0, cur_b_ = 0;
     Field reg_conv_, reg_visc_;   // the registers of the level before its current stage
-    // PROTOTYPE (FENICE_PROTO_TIME_EXTRAP): while the finer levels of level k advance, its owned leaves hold S + (tau - t) R (S its state
-    // and R its residual at the start t of its step), tau the stage time of the finer stage, so the finer levels read their coarse
-    // neighbours at their own stage times (a leaf whose extrapolated state is not admissible keeps S). Restored before level k advances.
+    // PROTOTYPE (FENICE_PROTO_TIME_EXTRAP): while the finer levels of level k advance, the leaves of level k they read hold
+    // S + (tau - t) R, S the state at the start t of level k's step and R = (S - P) / (t - tp) its rate over its previous step (P the
+    // state at that step's start tp), tau the time of the finer stage: the finer levels read their coarse neighbours at their own stage
+    // times (a leaf whose extrapolated state is not admissible keeps S). Restored before level k advances. No history (first step,
+    // after reset_time_history): the leaves keep S.
     struct Extrap {
-        bool on = false;
-        double t = 0.0;
-        int b = 0;
-        Field S, R;
+        bool on = false, have = false;
+        double t = 0.0, tp = 0.0;
+        long long version = -1;
+        int b = 0, n = 0;
+        std::vector<int> band;   // the leaves (offsets from b) the finer levels read; every owned leaf with a partition
+        Field S, P, R;
     };
     std::vector<Extrap> ext_;
     void extrapolate_coarser(int l, double tau);
+    void time_band(int k, Extrap& X);
+
+public:
+    // Forget the rates of the coarse levels (after a remesh that changed leaves, and at every output step, so that a resume from a
+    // checkpoint makes the same steps as the run that wrote it).
+    void reset_time_history() {
+        for (Extrap& X : ext_) X.have = false;
+    }
+
+private:
     long long repairs_ = 0, flagged_ = 0;
 };
 

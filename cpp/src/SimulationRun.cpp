@@ -749,6 +749,7 @@ void Simulation::solve_amr() {
         }
         if (!eng.cut_band_holds(cm) || !eng.cut_ready()) throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
         ++cut_band_remeshes;
+        adv.reset_time_history();
         S = wave_speed();
         cell_speed_ = S;
         remesh_wall += seconds_since(r0);
@@ -809,6 +810,7 @@ void Simulation::solve_amr() {
                 }
             }
             if (changed) {
+                adv.reset_time_history();
                 const auto r1 = Clock::now();
                 S = wave_speed();   // the wave-speed bound follows the new leaves (each rank's leaves, then the maximum)
                 cell_speed_ = S;
@@ -824,6 +826,7 @@ void Simulation::solve_amr() {
     };
     // (the wave speed printed is the bound of the next step: S, which a remesh has updated, not the one the step returned)
     engine.save = [&](int st, const StepResult& r, double wall) {
+        adv.reset_time_history();   // (a resume from this checkpoint starts without the rates)
         ProfileScope ps(Section::Output);
         export_state(st);
         // (several ranks: rank 0 writes the leaves of each rank as they arrive, the whole mesh is never gathered)

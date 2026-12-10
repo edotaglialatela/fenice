@@ -81,20 +81,35 @@ double CellAdvance::advance(int l, double dt, double t) {
     const auto present = [&](int k) { return par ? par->level_present(k) : mesh_.level_begin[k + 1] > mesh_.level_begin[k]; };
     if (l < max_l && present(l + 1)) {
         static const bool time_extrap = std::getenv("FENICE_PROTO_TIME_EXTRAP") != nullptr;   // PROTOTYPE
-        const bool ex = time_extrap && present(l);
         if (ext_.size() != static_cast<size_t>(max_l) + 1) ext_.assign(static_cast<size_t>(max_l) + 1, Extrap{});
         Extrap& X = ext_[static_cast<size_t>(l)];
-        if (ex) {   // the residual of level l at t
+        bool ex = false;
+        if (time_extrap && present(l)) {   // the rate of level l over its previous step
             const int b = engine_.owned_begin(l), e = engine_.owned_end(l);
-            engine_.stage_time = t;
-            // the fluxes of its coarse-fine faces at t, from the finer level (the stored ones may be of another mesh or of an older stage)
-            engine_.compute_level_fluxes(mesh_, mesh_.U, l + 1);
-            engine_.compute_level_fluxes(mesh_, mesh_.U, l);
-            engine_.gather_level(mesh_, l, false, X.R);
-            X.S.assign(mesh_.U.begin() + b, mesh_.U.begin() + e);
-            X.b = b;
+            // (the rate is kept across a remesh that changed nothing: the reset after a changed one is the same on every rank)
+            bool same = X.have && X.b == b && X.n == e - b && t > X.tp;
+            if (!same || X.version != mesh_.version) {
+                X.b = b;
+                X.n = e - b;
+                X.version = mesh_.version;
+                time_band(l, X);
+            }
+            same = same && X.P.size() == X.band.size();
+            const size_t nb = X.band.size();
+            X.S.resize(nb);
+            for (size_t i = 0; i < nb; ++i) X.S[i] = mesh_.U[static_cast<size_t>(b + X.band[i])];
             X.t = t;
-            X.on = true;
+            if (same) {
+                X.R.resize(nb);
+                const double inv = 1.0 / (t - X.tp);
+                for (size_t i = 0; i < nb; ++i)
+                    for (int q = 0; q < kNVar; ++q) X.R[i][q] = (X.S[i][q] - X.P[i][q]) * inv;
+                X.on = true;
+                ex = true;
+            }
+            X.P = X.S;   // the start of this step, for the next one
+            X.tp = t;
+            X.have = true;
         }
         {
             ProfileScope ps(Section::AmrRegisters);
@@ -102,7 +117,7 @@ double CellAdvance::advance(int l, double dt, double t) {
         }
         for (int sub = 0; sub < 2; ++sub) S = std::max(S, advance(l + 1, dt / 2, t + sub * (dt / 2)));
         if (ex) {   // back to the state at t before level l advances
-            std::copy(X.S.begin(), X.S.end(), mesh_.U.begin() + X.b);
+            for (size_t i = 0; i < X.band.size(); ++i) mesh_.U[static_cast<size_t>(X.b + X.band[i])] = X.S[i];
             X.on = false;
         }
         if (par) {
@@ -119,17 +134,30 @@ void CellAdvance::extrapolate_coarser(int l, double tau) {
         Extrap& X = ext_[static_cast<size_t>(k)];
         if (!X.on) continue;
         const double s = tau - X.t;
-        const int n = static_cast<int>(X.S.size());
+        const int n = static_cast<int>(X.band.size());
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int i = 0; i < n; ++i) {
             State u;
             for (int q = 0; q < kNVar; ++q) u[q] = X.S[static_cast<size_t>(i)][q] + s * X.R[static_cast<size_t>(i)][q];
             const double ke = 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / (u[0] > 0.0 ? u[0] : 1.0);
             const bool ok = admissible_ ? admissible_(u) : (u[0] > 0.0 && u[3] - ke > 0.0);
-            mesh_.U[static_cast<size_t>(X.b + i)] = ok ? u : X.S[static_cast<size_t>(i)];
+            mesh_.U[static_cast<size_t>(X.b + X.band[static_cast<size_t>(i)])] = ok ? u : X.S[static_cast<size_t>(i)];
         }
-        if (par) par->exchange_stage(k);
+        if (par) par->exchange_final(k);   // to every rank that reads them (the stage lists hold the readers of level k's own faces only)
     }
+}
+
+void CellAdvance::time_band(int k, Extrap& X) {
+    X.band.clear();
+    if (par) {   // every owned leaf: the leaves other ranks' finer faces read are not known here (the bits are the same: the others are not read)
+        for (int i = 0; i < X.n; ++i) X.band.push_back(i);
+        return;
+    }
+    std::vector<char> mask(static_cast<size_t>(mesh_.num_leaves()), 0);
+    for (int l = k + 1; l <= mesh_.max_level; ++l)
+        for (const int f : engine_.level_faces(l)) engine_.face_dependencies(mesh_, f, mask);
+    for (int i = 0; i < X.n; ++i)
+        if (mask[static_cast<size_t>(X.b + i)]) X.band.push_back(i);
 }
 
 double CellAdvance::advance_own(int l, double dt, double t) {
