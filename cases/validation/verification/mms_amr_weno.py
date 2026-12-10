@@ -69,6 +69,13 @@ every n); inside the refined square 3.1 (WENO3-Z) and 1.8 (MUSCL) times the unif
 the uniform base mesh. The Navier-Stokes maxima sit in the first fine leaf next to a seam (WENO3-Z at a corner, WENO5-Z 1.75 base
 cells from one, MUSCL about 10): the seam stays first order in Linf. It is made from the first step and does not
 depend on the time step; a quadratic coarse value for the viscous normal derivatives did not change it. Its source is not established.
+
+Coarse side at the fine face (2026-12-10): the source was the coarse side of the coarse-fine faces, evaluated at the centre of the coarse
+face for each of its fine faces (an O(h) state error, an O(1) local error of the fine leaves next to the jump that cancels in the coarse
+leaf only; measured with one tiny step from exact cell averages, results/validation/weno5_fourth_amr/probe.md). It now takes the coarse
+leaf's tangential slopes to the centre of each fine face. Quick grids, finest pair: Navier-Stokes WENO5-Z L2 1.96, 2.11, Linf 1.42, 1.91
+(above its band now, the floor is no longer needed), L2 ratio to the uniform base mesh 2.85 / 2.13 / 1.91 (was 2.82 / 2.31 / 2.27);
+Euler WENO5-Z ratio 2.92 / 2.46 / 2.20 (was 3.00 / 3.11 / 2.93); MUSCL Euler 0.93 / 0.90 / 0.91 (was 0.94 / 1.03 / 1.16, band 2 met).
 Table: results/validation/mms_amr_weno/mms_amr_weno.md.
 """
 import sys

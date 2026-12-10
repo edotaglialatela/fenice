@@ -107,7 +107,9 @@ solver.
 At a coarse-fine face the fine side is evaluated with the fine leaf's own (second order)
 reconstruction against the interpolated coarse state, and the coarse side with a second-order
 reconstruction from the virtual cells under it (`interpolate_jumps`, `coarse_side_second_order`,
-both on). With the unreconstructed coarse state the scheme loses an order of accuracy
+both on), taken to the centre of each fine face by the coarse leaf's limited tangential slopes
+(a coarse face is two fine faces, four in 3-D: the value at the coarse face's centre would put an
+error of the order of the cell size into every fine face, which cancels in the coarse leaf only). With the unreconstructed coarse state the scheme loses an order of accuracy
 across every level jump (the manufactured-solution test would not reach the bound on the
 adaptive mesh); this closure keeps it.
 

@@ -613,6 +613,56 @@ TEST(cellflux_fourth_flux_fully_refined_mesh_equals_the_finer_level0_mesh) {
     }
 }
 
+TEST(cellflux_level_jump_is_exact_for_a_linear_field) {
+    // A density linear in x, y (and z) with constant velocity and pressure: the conserved and the primitive variables are both linear, so
+    // every reconstruction above first order is exact and the flux of every coarse-fine face must be the exact flux at the centre of that
+    // fine face, to roundoff, with the fine leaf on either side, in 2-D and 3-D. The coarse side of such a face is evaluated at the centre of
+    // the fine face (the coarse leaf's tangential slopes); at the coarse face's centre it was off by the tangential gradient times a quarter
+    // of the coarse cell.
+    const EOS eos = EOS::ideal(1.4);
+    RiemannSolver rs(eos, RiemannType::HLLC);
+    const double g[3] = {0.05, -0.03, 0.04};
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+        for (int dim : {2, 3}) {
+            const auto W = [&](double x, double y, double z) { return State{1.0 + g[0] * x + g[1] * y + g[2] * z, 0.3, -0.2, 1.0, dim == 3 ? 0.1 : 0.0}; };
+            MusclReconstruction mu(eos, Limiter::VanLeer, rec);
+            CellMesh m = dim == 2 ? CellMesh(1.0, 1.0, 16, 16, 1) : CellMesh::make_3d(1.0, 1.0, 1.0, 12, 12, 12, 1);
+            BoundaryManager bm(dim == 2 ? generate_cartesian_mesh(1.0, 1.0, 16, 16) : generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 12, 12, 12), eos);
+            for (Face f : {Face::Left, Face::Right, Face::Bottom, Face::Top, Face::Front, Face::Back}) bm.set_type(f, BCType::Transmissive);
+            // a refined box in the middle: every coarse leaf at the jump has its tangential neighbours (no physical side in the slopes)
+            std::vector<char> r(static_cast<size_t>(m.num_leaves())), c(static_cast<size_t>(m.num_leaves()), 0);
+            for (int k = 0; k < m.num_leaves(); ++k) {
+                const bool in = std::abs(m.xc(k) - 0.5) < 0.2 && std::abs(m.yc(k) - 0.5) < 0.2 && (dim == 2 || std::abs(m.zc(k) - 0.5) < 0.2);
+                r[static_cast<size_t>(k)] = in ? 1 : 0;
+            }
+            m.adapt(r, c);
+            m.U.resize(static_cast<size_t>(m.num_leaves()));
+            for (int k = 0; k < m.num_leaves(); ++k) m.U[k] = eos.prim_to_cons(W(m.xc(k), m.yc(k), dim == 3 ? m.zc(k) : 0.0));
+            CellFluxEngine eng(eos, rs, &mu, bm);
+            eng.build(m);
+            Field R;
+            eng.residual(m, m.U, R);
+            int n_cf = 0;
+            double worst = 0.0;
+            for (int f = 0; f < static_cast<int>(m.faces.size()); ++f) {
+                const CellFace& face = m.faces[static_cast<size_t>(f)];
+                if (face.kind != CellFaceKind::CoarseFine) continue;
+                const int fine = m.level[static_cast<size_t>(face.left)] > m.level[static_cast<size_t>(face.right)] ? face.left : face.right;
+                const double h[3] = {m.dx(1), m.dy(1), dim == 3 ? m.dz(1) : 0.0};
+                double x[3] = {m.xc(fine), m.yc(fine), dim == 3 ? m.zc(fine) : 0.0};
+                x[face.axis] += (fine == face.left ? 0.5 : -0.5) * h[face.axis];
+                const State u = eos.prim_to_cons(W(x[0], x[1], x[2]));
+                double sm = 0.0;
+                const State exact = rs.face_flux(u, u, face.axis, sm);
+                for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(eng.face_flux(f)[q] - exact[q]));
+                ++n_cf;
+            }
+            CHECK(n_cf > 0);
+            CHECK(worst < 1e-13);
+            if (!(worst < 1e-13)) std::printf("    %s %d-D: %d coarse-fine faces, worst flux error %.3e\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", dim, n_cf, worst);
+        }
+}
+
 TEST(celladvance_conserves_across_level_jumps_and_the_control_fails) {
     for (int sc = 0; sc < 3; ++sc) {
         CellSetup su(true);

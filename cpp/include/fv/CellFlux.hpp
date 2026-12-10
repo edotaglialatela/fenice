@@ -313,8 +313,9 @@ public:
     // always injects).
     bool interpolate_jumps = true;
     // The coarse side of a coarse-fine face is reconstructed too (set before build; default on): the standard limited MUSCL
-    // formula on the coarse leaf, its neighbour across the face being the mean of the fine leaves there, so both sides of a
-    // jump are second order. False keeps the coarse leaf's cell state there (first order, the test control).
+    // formula on the coarse leaf (WENO3-Z with WENO5-Z), its neighbour across the face being the mean of the fine leaves there,
+    // moved to the centre of each fine face by the coarse leaf's limited tangential slopes, so both sides of a jump are second
+    // order. False keeps the coarse leaf's cell state there (first order, the test control).
     bool coarse_side_second_order = true;
     // One interpolated virtual cell: the fine leaf, the side of it facing the coarser leaf, and the coarse leaf.
     struct InterpVirtual {

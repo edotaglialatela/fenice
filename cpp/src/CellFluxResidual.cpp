@@ -371,6 +371,32 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             wr[q] = weno ? muscl_->weno3_value(c3, c2, c1) : c2 - 0.5 * apply_limiter(lim, c3 - c2, c2 - c1);
                         }
                     }
+                    if (coarse_side_second_order) {
+                        // the coarse side at the centre of this fine face (a coarse face holds 2 fine faces, 4 in 3-D): the coarse leaf's limited
+                        // tangential slopes, those of the interpolated virtual cells (eval_interp), times the fine face's offset along each
+                        // transverse axis. At the coarse face's centre every fine face of it had an O(h) state error: an O(1) error of the
+                        // residual of the fine leaves next to the jump (it cancels in the coarse leaf's sum only).
+                        const int C = fine_left ? s[3] : s[0];
+                        const State Wc = eos.cons_to_prim(U[static_cast<size_t>(C)]);
+                        const int lc = m.level[static_cast<size_t>(C)];
+                        const double sub = static_cast<double>(1 << (face.level - lc));
+                        State& side = fine_left ? wr : wl;
+                        for (int u = 0; u < dim_ - 1; ++u) {
+                            const int t = u == 0 ? transverse1(face.axis) : transverse2(face.axis);
+                            const auto prim_at = [&](int code, int sd) {
+                                if (code >= 0) return eos.cons_to_prim(cell_state(code));
+                                const Face fs = static_cast<Face>(sd);
+                                if (bo2 && side_ok(fs)) return eos.cons_to_prim(bc_.ghost_state(fs, U[static_cast<size_t>(C)], u_target[sd]));
+                                return Wc;
+                            };
+                            const State Wb = prim_at(nbr_raw_[static_cast<size_t>(ns_) * C + 2 * t], 2 * t);
+                            const State Wf = prim_at(nbr_raw_[static_cast<size_t>(ns_) * C + 2 * t + 1], 2 * t + 1);
+                            const int ct = t == 0 ? m.ci[static_cast<size_t>(C)] : (t == 1 ? m.cj[static_cast<size_t>(C)] : m.ck[static_cast<size_t>(C)]);
+                            const int tp = u == 0 ? face.tpos : face.tpos2;
+                            const double off = (tp + 0.5) / sub - (ct + 0.5);
+                            for (int q = 0; q < kNVar; ++q) side[q] += off * apply_limiter(lim, Wc[q] - Wb[q], Wf[q] - Wc[q]);
+                        }
+                    }
                 } else if (weno && !wall) {   // WENO3-Z on four leaves: the vector kernel (also the states the wall's band collects)
                     for (int k = 0; k < 4; ++k) wst4[4 * nw4 + k] = s[k];
                     wax4[nw4] = face.axis;
