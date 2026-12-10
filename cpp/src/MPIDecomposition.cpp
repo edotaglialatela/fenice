@@ -14,18 +14,18 @@ constexpr int kTagDown = 20;   // higher rank -> lower rank
 constexpr int kDoublesPerCell = kNVar;
 }   // namespace
 
-MPIDecomposition::MPIDecomposition(int nx_, int ny_, MPI_Comm c, int nz_) : comm(c), nx(nx_), ny(ny_), nz(nz_) {
+MPIDecomposition::MPIDecomposition(int nx_, int ny_, MPI_Comm c, int nz_, int halo) : comm(c), nx(nx_), ny(ny_), nz(nz_), halo_depth(halo) {
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &n_ranks);
     if (n_ranks > std::max(nx, ny))
         throw std::invalid_argument("n_ranks (" + std::to_string(n_ranks) + ") exceeds both nx (" + std::to_string(nx) +
                                     ") and ny (" + std::to_string(ny) + "). Reduce the number of MPI ranks.");
-    // Prefer row strips; each strip needs >= kHaloDepth cells for the halo exchange.
+    // Prefer row strips; each strip needs >= halo_depth cells for the halo exchange.
     // (Choosing 'y' whenever ny >= n_ranks would allow 1-row strips, whose halo
     // exchange reads uninitialised memory.)
-    if (ny >= kHaloDepth * n_ranks || (n_ranks == 1))
+    if (ny >= halo_depth * n_ranks || (n_ranks == 1))
         dir = 'y';
-    else if (nx >= kHaloDepth * n_ranks)
+    else if (nx >= halo_depth * n_ranks)
         dir = 'x';
     else
         dir = (ny >= nx) ? 'y' : 'x';   // rejected below
@@ -38,9 +38,9 @@ MPIDecomposition::MPIDecomposition(int nx_, int ny_, MPI_Comm c, int nz_) : comm
         offsets[r] = off;
         off += counts[r];
     }
-    // The halo exchange sends kHaloDepth slices, so every strip needs at least that many.
-    if (n_ranks > 1 && counts.back() < kHaloDepth)
-        throw std::invalid_argument("Each MPI rank needs at least " + std::to_string(kHaloDepth) +
+    // The halo exchange sends halo_depth slices, so every strip needs at least that many.
+    if (n_ranks > 1 && counts.back() < halo_depth)
+        throw std::invalid_argument("Each MPI rank needs at least " + std::to_string(halo_depth) +
                                     " cells across its strip (" + std::to_string(n) + " cells over " +
                                     std::to_string(n_ranks) + " ranks). Reduce the number of MPI ranks.");
     if (dir == 'y') {
@@ -115,7 +115,7 @@ void MPIDecomposition::exchange_halos(const Field& U, bool periodic, Field& lo, 
                                       bool& has_hi) const {
     has_lo = has_hi = false;
     if (n_ranks == 1) return;
-    constexpr int D = kHaloDepth;
+    const int D = halo_depth;
 
     // Contiguous send buffers: the D slices nearest each interface.
     // Layouts (see Halos): y-strips [(d*nz + k)*nx + i], x-strips [(k*ny + j)*D + d]

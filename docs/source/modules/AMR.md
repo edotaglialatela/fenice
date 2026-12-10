@@ -71,24 +71,10 @@ A body driven by the flow (`ibm_mass > 0`) moves the same way. With subcycling t
 
 `reconstruction = weno5` runs on the adaptive mesh in 2-D and 3-D, also on MPI ranks: a face whose six cells along its normal are fluid leaves
 of its level (replicated or mirrored at a physical side, wrapped on a periodic axis) takes the WENO5-Z stencil; every other face (a coarse-fine face,
-a face within two cells of a level jump or of the immersed body) keeps the four-cell stencil with the WENO3-Z formula, so the seams are those of a WENO3-Z run.
+a face within two cells of a level jump or of the immersed body) keeps the four-cell stencil with the WENO3-Z formula.
 A periodic axis needs at least three base cells. The level-0 mesh equals the uniform solver bit for bit. The open item is the remesh cost on MPI.
 
-Against WENO3-Z on the same adaptive mesh (`cases/validation/amr/weno5_amr.py`, SSP-RK3, the indicator of each case):
-
-| case | quantity | WENO3-Z | WENO5-Z | ratio |
-|---|---|---:|---:|---:|
-| isentropic vortex, one period, base 40 + 1 level | $L_2$ density error | 1.01e-2 | 8.12e-3 | 0.80 |
-| Sod, base 100 + 1 level | $L_1$ density error | 3.60e-3 | 3.15e-3 | 0.88 |
-| Shu-Osher, base 200 + 1 level | $L_1$ density error (reference: uniform WENO5-Z, 3200 cells) | 7.38e-2 | 2.99e-2 | 0.40 |
-| cavity Re 400, base 32 + 1 level | RMS of centreline $u$ / $v$ against the tabulated values | 4.15e-3 / 4.28e-3 | 3.58e-3 / 3.43e-3 | 0.86 / 0.80 |
-| cylinder Re 40, 20 finest cells per diameter | $C_d$ (uniform 400×200: 1.9047 / 1.9041) | 1.9422 | 1.8918 | 0.974 |
-| cost per step, 1 thread / 16 threads / 4 ranks | wall time | 37.8 / 8.8 / 14.8 ms | 47.8 / 9.5 / 18.5 ms | 1.26 / 1.07 / 1.25 |
-
-The bands fixed before the runs are met (vortex: not above WENO3-Z; the tubes: within 5 % of WENO3-Z and no new over- or undershoot above $10^{-3}$ of the
-jump); the cavity, the cylinder and the cost are reported. The gain is largest where smooth structure is carried through the fine leaves (Shu-Osher) and
-small where the seam or a shock sets the error. On the vortex the adaptive error stays about 32 times that of the uniform WENO5-Z run on the finest grid:
-the seam, not the reconstruction, limits a smooth solution (see the [manufactured solutions]({{root}}cases/manufactured-solution.html)).
+On a smooth solution the seam, not the reconstruction, limits the adaptive error (see the [manufactured solutions]({{root}}cases/manufactured-solution.html)).
 
 ## Faces and the residual
 

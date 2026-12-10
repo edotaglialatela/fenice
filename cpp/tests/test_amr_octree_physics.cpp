@@ -60,7 +60,7 @@ TEST(cellflux3d_viscous_level0_matches_uniform_residual_bitwise) {
     struct Scheme {
         const char *recon, *bo;
     };
-    const Scheme schemes[] = {{"none", "1"}, {"muscl", "1"}, {"muscl", "2"}, {"weno3", "2"}};
+    const Scheme schemes[] = {{"none", "1"}, {"muscl", "1"}, {"muscl", "2"}, {"weno5", "2"}};
     int n_cases = 0, n_visc_wins = 0;
     for (const BCs& bc : sets)
         for (const Scheme& sc : schemes)
@@ -181,7 +181,7 @@ TEST(celladvance3d_viscous_conservation_free_stream_and_control) {
 TEST(celladvance3d_viscous_level0_steps_match_uniform_steps_bitwise) {
     for (const BCs& bc : {BCs{"moving_wall", "no_slip", "wall", "moving_wall", "no_slip", "moving_wall"},
                           BCs{"periodic", "periodic", "moving_wall", "no_slip", "periodic", "periodic"}})
-        for (const char* recon : {"muscl", "weno3"}) {
+        for (const char* recon : {"muscl", "weno5"}) {
             Simulation sim;
             setup_3d(sim, bc, {{"reconstruction", recon}, {"boundary_order", "2"}, {"time_scheme", "SSP Runge-Kutta 3"},
                                {"use_viscous", "true"}, {"mu", "0.1"}});

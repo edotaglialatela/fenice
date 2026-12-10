@@ -12,7 +12,7 @@ import fenice
 from fenice import study
 
 STUDY = "flux_quadrature_cost"
-SCHEMES = {"WENO3-Z": "reconstruction=weno3", "WENO5-Z": "reconstruction=weno5"}
+SCHEMES = {"WENO5-Z": "reconstruction=weno5"}
 
 
 def main():

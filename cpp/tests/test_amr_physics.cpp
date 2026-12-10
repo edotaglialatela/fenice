@@ -37,7 +37,7 @@ TEST(cellphys_viscous_matches_uniform_bitwise) {
 
 TEST(cellphys_viscous_second_order_boundary_matches_uniform_bitwise) {
     // boundary_order = 2: the corner entries of the tangential differences (BoundaryManager::fix_frame_corners) and the face values
-    // of the neighbours along a wall, on every combination of wall kinds, with MUSCL and WENO3-Z, on a small and a larger mesh
+    // of the neighbours along a wall, on every combination of wall kinds, with MUSCL and WENO5-Z, on a small and a larger mesh
     struct BCs {
         const char *l, *r, *b, *t;
     };
@@ -53,7 +53,7 @@ TEST(cellphys_viscous_second_order_boundary_matches_uniform_bitwise) {
                         {"no_slip", "wall", "moving_wall", "wall"}, {"wall", "moving_wall", "no_slip", "wall"}};
     int n = 0;
     for (const BCs& bc : sets)
-        for (const char* rec : {"muscl", "weno3"})
+        for (const char* rec : {"muscl", "weno5"})
             for (const char* big : {"0", "1"}) {
                 ParityRig rig({{"nx", big[0] == '1' ? "48" : "9"}, {"ny", big[0] == '1' ? "40" : "7"}, {"bc_xmin", bc.l},
                                {"bc_xmax", bc.r}, {"bc_ymin", bc.b}, {"bc_ymax", bc.t}, {"use_viscous", "true"}, {"mu", "0.05"},

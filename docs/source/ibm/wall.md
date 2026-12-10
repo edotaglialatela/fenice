@@ -122,8 +122,8 @@ sweep, bit for bit, so both cells receive the same flux. The wall shear $\boldsy
 **Positivity fallback.** With `positivity_fallback = true` a stage that leaves a fluid cell with no density or pressure is repeated with first-order faces round it, as
 elsewhere in the mesh. A band cell's side of a face next to a flagged cell is its cell value, and a flagged cut cell's wall state is its own state; a sliver and its master
 are flagged together. With every cell flagged the residual is that of the first-order scheme bit for bit. Two jets pulling apart at Mach 90 round a cylinder open a near
-vacuum at the wall: at CFL 0.6 with WENO3-Z ($60^2$ cells, $t = 0.002$) stages leave cells without pressure, and with the key they are repeated six times over
-the run, 18 band cells of the wall taking first-order states.
+vacuum at the wall: at CFL 0.6 with WENO5-Z ($60^2$ cells, $t = 0.002$) stages leave cells without pressure, and with the key they are repeated over
+the run (30 repair passes), the band cells of the wall taking first-order states.
 
 ## Small cells
 
@@ -311,7 +311,7 @@ the only wall), any other value stops the run with a message.
 | octree: sphere in a closed box (base $16^3$, finest $32^3$ and $64^3$, remeshes), slip walls | mass and energy at the roundoff of the same box without a body |
 | octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.565, 3.616 (the uniform mesh at the same time 3.567, 3.620) |
 | octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) |
-| octree: Mach 2 sphere, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ |
+| octree: Mach 2 sphere, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
 | moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) |
 | moving: the same with a sphere (one diameter, $32^3$ and $64^3$) | slip $3.0\times10^{-6}$, $3.4\times10^{-6}$; no-slip $4.3\times10^{-7}$, $1.9\times10^{-7}$ |
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ |
@@ -325,7 +325,7 @@ the only wall), any other value stops the run with a message.
 | adaptive mesh, moving: a cylinder or sphere moving in a closed box (2 levels) | 2-D: mass at the roundoff of the box without a body, energy = work of the wall to $2\times10^{-13}$; octree: mass $3\times10^{-14}$, energy = work to $10^{-12}$ |
 | adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $5\times10^{-12}$, $1.3\times10^{-11}$; slip $2\times10^{-9}$, $1.2\times10^{-11}$ (roundoff) |
 | adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8334 (the uniform mesh 1.8331) |
-| adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO3-Z | every run finishes with $\rho, p > 0$ |
+| adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
 | adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | against the exact linear responses: frequency +0.04, +0.22, +0.34 %, amplitude +0.05, −0.06, +0.06 %, within 0.10, 0.53, 0.86 % of the amplitude of the uniform mesh's trajectory; displacement of the sinking and the rising body within 0.38 %, 0.45 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) |
 
 On the Re = 40 cylinder the drag converges at first order in $h$, as conservative cut-cell walls do on this flow. The steady state of the redistribution depends slightly

@@ -1,18 +1,18 @@
-"""Woodward-Colella blast waves with WENO3-Z, compared with the 800-cell MUSCL run.
+"""Woodward-Colella blast waves with WENO5-Z, compared with the 800-cell MUSCL run.
 
     python cases/validation/verification/blast_waves_weno.py            # results/validation/blast_waves_weno/
     python cases/validation/verification/blast_waves_weno.py --docs     # also docs/img/blast_waves_weno.png
 
 The case of blast_waves.py (MUSCL-MC, SSP-RK2, CFL 0.4, HLLC with the default shock-face dissipation) is run with
-WENO3-Z and SSP-RK3 (everything else unchanged) on 400, 800, 1600 cells and on a 3200-cell reference of the same scheme, and with
+WENO5-Z and SSP-RK3 (everything else unchanged) on 400, 800, 1600 cells and on a 3200-cell reference of the same scheme, and with
 MUSCL on 400, 800, 1600 and 3200 cells (the reference of the MUSCL study). Reported:
-  1. conservation and positivity of every WENO3-Z run (bands as in blast_waves.py: 1e-11, rho and p > 0);
-  2. self-convergence of WENO3-Z: L1 density difference to its own reference averaged onto the coarse cells, decreasing at every
+  1. conservation and positivity of every WENO5-Z run (bands as in blast_waves.py: 1e-11, rho and p > 0);
+  2. self-convergence of WENO5-Z: L1 density difference to its own reference averaged onto the coarse cells, decreasing at every
      refinement with an observed rate of at least 0.4 (the band of the MUSCL study);
-  3. the comparison with MUSCL: L1 density difference between each WENO3-Z run and the 800-cell MUSCL run (both averaged onto the
+  3. the comparison with MUSCL: L1 density difference between each WENO5-Z run and the 800-cell MUSCL run (both averaged onto the
      coarser of the two meshes), next to the difference between the two 3200-cell references, which is what the two schemes
      disagree on when the mesh is no longer the limit. Not a band: the schemes are different, so no value is a target;
-  4. sensitivity: the 1600-cell WENO3-Z run and its reference repeated with the CFL changed by 1e-12 (relative), as in
+  4. sensitivity: the 1600-cell WENO5-Z run and its reference repeated with the CFL changed by 1e-12 (relative), as in
      blast_waves.py, to see whether the error at the finest level also takes two values. Reported, not a band.
 """
 import numpy as np
@@ -26,7 +26,7 @@ REFERENCE = 3200
 NY, LY = 4, 0.01
 CONSERVATION_BAND = 1e-11
 RATE_BAND = 0.4
-WENO = ["reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3"]
+WENO = ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]
 PERTURB = (0.4 * (1 + 1e-12), 0.4 * (1 - 1e-12))
 
 
@@ -53,7 +53,7 @@ def l1(a, b):
 
 
 
-# WENO3-Z resolutions: one blue, light to dark, and a line style each; MUSCL in orange; the references in neutral inks
+# WENO5-Z resolutions: one blue, light to dark, and a line style each; MUSCL in orange; the references in neutral inks
 RAMP = {400: ("#84b9f3", (0, (5, 1.5, 1, 1.5))), 800: ("#257de0", (0, (4, 1.5))), 1600: ("#0f4a96", "-")}
 INK, INK2, ORANGE = "#191919", "#666666", "#f47230"
 
@@ -64,9 +64,9 @@ def figure(plt, weno, muscl):
     fig, (ax, bx) = plt.subplots(1, 2, figsize=(study.FULL, 2.75), width_ratios=[1.6, 1])
     x = lambda n: (np.arange(n) + 0.5) / n
     lo, hi = 0.55, 0.85
-    curves = [(REFERENCE, weno[REFERENCE], INK, "-", 1.5, f"WENO3-Z, {REFERENCE} (reference)"),
+    curves = [(REFERENCE, weno[REFERENCE], INK, "-", 1.5, f"WENO5-Z, {REFERENCE} (reference)"),
               (REFERENCE, muscl[REFERENCE], INK2, (0, (1.5, 1.5)), 1.2, f"MUSCL, {REFERENCE} (reference)")]
-    curves += [(n, weno[n], RAMP[n][0], RAMP[n][1], 1.2, f"WENO3-Z, {n}") for n in LEVELS]
+    curves += [(n, weno[n], RAMP[n][0], RAMP[n][1], 1.2, f"WENO5-Z, {n}") for n in LEVELS]
     curves.append((800, muscl[800], ORANGE, (0, (1, 1.2)), 1.5, "MUSCL, 800"))
     for n, rho, c, ls, lw, lab in curves:
         m = (x(n) > lo) & (x(n) < hi)
@@ -82,7 +82,7 @@ def figure(plt, weno, muscl):
     guide = em[0] * N[0] / N * 1.35
     bx.loglog(N, guide, color=INK2, lw=0.8, ls=(0, (4, 3)))
     bx.text(N[1], guide[1] * 1.12, "first order", color=INK2, fontsize=8, ha="center", va="bottom", rotation=-31)
-    bx.text(N[-1] * 1.08, ew[-1] * 0.92, "WENO3-Z", fontsize=8.5, va="top")
+    bx.text(N[-1] * 1.08, ew[-1] * 0.92, "WENO5-Z", fontsize=8.5, va="top")
     bx.text(N[-1] * 1.08, em[-1] * 1.08, "MUSCL", fontsize=8.5, va="bottom")
     bx.set_xlim(300, 3300)
     bx.set_xticks(N, [str(int(n)) for n in N])
@@ -98,7 +98,7 @@ def figure(plt, weno, muscl):
 
 def main():
     args = study.parser(__doc__.splitlines()[0]).parse_args()
-    weno = {n: run(f"weno3_n{n}", n, *WENO, args=args) for n in LEVELS + (REFERENCE,)}
+    weno = {n: run(f"weno5_n{n}", n, *WENO, args=args) for n in LEVELS + (REFERENCE,)}
     muscl = {n: run(f"muscl_n{n}", n, args=args) for n in LEVELS + (REFERENCE,)}
     gamma = 1.4
     E0 = (0.1 * 1000.0 + 0.8 * 0.01 + 0.1 * 100.0) / (gamma - 1)
@@ -118,7 +118,7 @@ def main():
         res["pass_positive"] = finite and res["rho_min"] > 0 and res["p_min"] > 0
         ok &= res["pass_conservation"] and res["pass_positive"]
         out["levels"][n] = res
-        print(f"WENO3-Z n={n:5d}  L1 to own ref={e:.4e}  to MUSCL-800={res['l1_to_muscl_800']:.4e}  conservation={cons:.1e}  "
+        print(f"WENO5-Z n={n:5d}  L1 to own ref={e:.4e}  to MUSCL-800={res['l1_to_muscl_800']:.4e}  conservation={cons:.1e}  "
               f"rho_min={res['rho_min']:.3g}  p_min={res['p_min']:.3g}")
     rates = [float(np.log2(errs[i] / errs[i + 1])) for i in range(len(errs) - 1)]
     out["rates"] = rates
@@ -128,13 +128,13 @@ def main():
     # MUSCL against its own reference at 800 (the study of blast_waves.py), for the same measure
     out["muscl_800_to_own_reference"] = l1(muscl[800][0], muscl[REFERENCE][0])
     out["references_difference"] = l1(weno[REFERENCE][0], muscl[REFERENCE][0])
-    print(f"MUSCL-800 to MUSCL-3200: {out['muscl_800_to_own_reference']:.4e};  WENO3-Z-3200 to MUSCL-3200: "
+    print(f"MUSCL-800 to MUSCL-3200: {out['muscl_800_to_own_reference']:.4e};  WENO5-Z-3200 to MUSCL-3200: "
           f"{out['references_difference']:.4e}")
-    # rounding-level sensitivity of the WENO3-Z error at 1600
+    # rounding-level sensitivity of the WENO5-Z error at 1600
     sens = []
     for i, cfl in enumerate(PERTURB):
-        r1600 = run(f"weno3_n1600_cfl{i}", 1600, *WENO, f"cfl={cfl!r}", args=args)[0]
-        rref = run(f"weno3_n3200_cfl{i}", REFERENCE, *WENO, f"cfl={cfl!r}", args=args)[0]
+        r1600 = run(f"weno5_n1600_cfl{i}", 1600, *WENO, f"cfl={cfl!r}", args=args)[0]
+        rref = run(f"weno5_n3200_cfl{i}", REFERENCE, *WENO, f"cfl={cfl!r}", args=args)[0]
         sens.append(l1(r1600, rref))
     out["sensitivity_l1_1600"] = [errs[-1]] + sens
     print("L1 at 1600 for CFL 0.4 and the two perturbed values: " + ", ".join(f"{v:.4e}" for v in out["sensitivity_l1_1600"]))

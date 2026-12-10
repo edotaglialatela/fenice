@@ -96,9 +96,8 @@ Limiter parse_limiter(const std::string& s_in) {
 Reconstruction parse_reconstruction(const std::string& s_in) {
     const std::string s = lower(s_in);
     if (s == "muscl") return Reconstruction::Muscl;
-    if (s == "weno3") return Reconstruction::Weno3;
     if (s == "weno5") return Reconstruction::Weno5;
-    throw std::invalid_argument("Unknown reconstruction: '" + s_in + "' (use muscl, weno3 or weno5)");
+    throw std::invalid_argument("Unknown reconstruction: '" + s_in + "' (use muscl or weno5)");
 }
 
 // ---------------------------------------------------------------------------
@@ -360,6 +359,21 @@ inline double weno5z(double c0, double c1, double c2, double c3, double c4, doub
 }
 }   // namespace
 
+namespace {
+// The solid flag (0 / 1) of cell (i, j, k), one axis outside the domain, when it lies in the halo of an MPI interface (Halos::narrow_*), else -1
+// (the cell is replicated, wrapped or a corner: the caller reads the mask).
+int solid_in_halo(const Halos& h, int nx, int ny, int nz, int i, int j, int k) {
+    const int out = (i < 0 || i >= nx) + (j < 0 || j >= ny) + (k < 0 || k >= nz);
+    if (out != 1) return -1;
+    const int dh = h.depth;
+    if (i < 0 && h.narrow_l) return (*h.narrow_l)[(static_cast<size_t>(k) * ny + j) * dh + dh + i] != 0;
+    if (i >= nx && h.narrow_r) return (*h.narrow_r)[(static_cast<size_t>(k) * ny + j) * dh + i - nx] != 0;
+    if (j < 0 && h.narrow_b) return (*h.narrow_b)[(static_cast<size_t>(dh + j) * nz + k) * nx + i] != 0;
+    if (j >= ny && h.narrow_t) return (*h.narrow_t)[(static_cast<size_t>(j - ny) * nz + k) * nx + i] != 0;
+    return -1;
+}
+}   // namespace
+
 double MusclReconstruction::weno3_value(double c0, double c1, double c2) const { return weno3z(c0, c1, c2, weno_eps_); }
 
 double MusclReconstruction::weno5_value(double c0, double c1, double c2, double c3, double c4) const {
@@ -387,14 +401,15 @@ void MusclReconstruction::weno_face_states(bool five, const State* W, const int*
                 wr[q] = weno3z(W[s[3]][q], W[s[2]][q], W[s[1]][q], weno_eps_);
             }
         }
+        keep_positive(wl, W[s[five ? 2 : 1]], eos_.p_inf);
+        keep_positive(wr, W[s[five ? 3 : 2]], eos_.p_inf);
         UL[k] = eos_.prim_to_cons(wl);
         UR[k] = eos_.prim_to_cons(wr);
     }
 }
 
-void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h,
-                                           bool five) const {
-    const int pad = five ? 3 : 2;   // cells read on each side of the two of a face (the stencil is 2 pad cells wide)
+void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h) const {
+    const int pad = 3;   // cells read on each side of the two of a face (the stencil is 2 pad cells wide)
     const int padz = nz > 1 ? pad : 0;
     const int PX = nx + 2 * pad, PY = ny + 2 * pad, PZ = nz + 2 * padz;
     Mesh m;
@@ -403,7 +418,7 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
     m.nz = nz;
     // a side with a halo (periodic wrap or ghost layers of a physical boundary) reads it, the others replicate the edge cell
     if ((h.l || h.r || h.b || h.t || h.f || h.bk) && h.depth < pad)
-        throw std::logic_error(five ? "WENO5-Z needs halos three cells deep" : "WENO3-Z needs halos two cells deep");
+        throw std::logic_error("WENO5-Z needs halos three cells deep");
     const int dh = h.depth;
     const auto clampi = [](int i, int n) { return i < 0 ? 0 : (i >= n ? n - 1 : i); };
     // conservative state of cell (i, j, k), one axis possibly outside the domain
@@ -455,18 +470,22 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
     // immersed body: the solid cells on the same padded layout (a cell outside the domain is solid if the cell it replicates or the
     // cell a periodic wrap puts there is)
     thread_local std::vector<char> S_pad;
-    const std::vector<char>* solid = five ? h.narrow : nullptr;   // WENO3-Z has no narrower stencil to fall back on
+    const std::vector<char>* solid = h.narrow;
     if (solid) {
         if (solid->size() != static_cast<size_t>(nx) * ny * nz) throw std::logic_error("WENO5-Z: the solid mask is not that of the mesh");
         S_pad.resize(padded_cells);
+        // (an axis cut into MPI strips is not wrapped: the other end of the strip is not the other side of the domain)
+        const bool cut_x = h.narrow_l || h.narrow_r, cut_y = h.narrow_b || h.narrow_t;
         const auto wrapi = [](int i, int n) { return ((i % n) + n) % n; };
         for (int kk = 0; kk < PZ; ++kk)
             for (int jj = 0; jj < PY; ++jj)
                 for (int ii = 0; ii < PX; ++ii) {
                     const int i = ii - pad, j = jj - pad, k = kk - padz;
-                    S_pad[P(ii, jj, kk)] = ((*solid)[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
-                                            (*solid)[m.cell(wrapi(i, nx), wrapi(j, ny), wrapi(k, nz))] != 0)
-                                               ? 1 : 0;
+                    const int hs = solid_in_halo(h, nx, ny, nz, i, j, k);
+                    S_pad[P(ii, jj, kk)] = hs >= 0 ? static_cast<char>(hs)
+                                                   : (((*solid)[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
+                                                       (*solid)[m.cell(cut_x ? clampi(i, nx) : wrapi(i, nx), cut_y ? clampi(j, ny) : wrapi(j, ny), wrapi(k, nz))] != 0)
+                                                          ? 1 : 0);
                 }
     }
     const std::vector<char>& Sp = S_pad;
@@ -500,10 +519,7 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
                     // the six cells of face i of the line are at b0 + i + s * stride, whatever the axis
                     const size_t b0 = axis == 0 ? P(vs, j + pad, k + padz) : (axis == 1 ? P(pad, j, k + padz) : P(pad, j + pad, k));
                     const int f0 = axis == 0 ? m.xface(vs, j, k) : (axis == 1 ? m.yface(0, j, k) : m.zface(0, j, k));
-                    if (five)
-                        detail::weno5_line_simd(eos, we, pl, b0, stride, nv, &UL[f0], &UR[f0]);
-                    else
-                        detail::weno3_line_simd(eos, we, pl, b0, stride, nv, &UL[f0], &UR[f0]);
+                    detail::weno5_line_simd(eos, we, pl, b0, stride, nv, &UL[f0], &UR[f0]);
                 }
             }
 #endif
@@ -517,19 +533,16 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
                 }
                 const size_t base = axis == 0 ? P(t, j + pad, k + padz)
                                               : (axis == 1 ? P(i + pad, t, k + padz) : P(i + pad, j + pad, t));
-                State wl, wr;
+                State wl, wr, ol, orr;
                 bool four = false;   // a solid cell among the six: the four-cell stencil (as the adaptive engine does)
                 if (solid)
                     for (int s = 0; s < 6; ++s) four = four || Sp[base + s * stride] != 0;
                 if (!four && i >= vs && i < vs + nv) continue;
                 for (int q = 0; q < kNVar; ++q) {
                     const double* c = pl[q] + base;
-                    if (!five) {
-                        wl[q] = weno3z(c[0], c[stride], c[2 * stride], we);
-                        wr[q] = weno3z(c[3 * stride], c[2 * stride], c[stride], we);
-                        continue;
-                    }
                     const double c0 = c[0], c1 = c[stride], c2 = c[2 * stride], c3 = c[3 * stride], c4 = c[4 * stride], c5 = c[5 * stride];
+                    ol[q] = c2;
+                    orr[q] = c3;
                     if (four) {
                         wl[q] = weno3z(c1, c2, c3, we);
                         wr[q] = weno3z(c4, c3, c2, we);
@@ -538,6 +551,8 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
                     wl[q] = weno5z(c0, c1, c2, c3, c4, we);
                     wr[q] = weno5z(c5, c4, c3, c2, c1, we);
                 }
+                keep_positive(wl, ol, eos.p_inf);
+                keep_positive(wr, orr, eos.p_inf);
                 UL[f] = eos.prim_to_cons(wl);
                 UR[f] = eos.prim_to_cons(wr);
             }
@@ -584,7 +599,7 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
 }
 
 void MusclReconstruction::reconstruct(Field& UL, Field& UR, const Field& U, int nx, int ny, const Halos& h) const {
-    if (scheme_ != Reconstruction::Muscl) return reconstruct_weno(UL, UR, U, nx, ny, 1, h, scheme_ == Reconstruction::Weno5);
+    if (scheme_ != Reconstruction::Muscl) return reconstruct_weno(UL, UR, U, nx, ny, 1, h);
     constexpr int pad = kHaloDepth;
     const int PW = nx + 2 * pad;   // padded row width
     thread_local Field W_pad;      // scratch buffer, per thread
@@ -673,7 +688,7 @@ void MusclReconstruction::reconstruct(Field& UL, Field& UR, const Field& U, int 
 // state padded by 2 cells in every direction.  Halos (MPI or periodic) replace
 // the padding on their side; layouts as documented in Halos.
 void MusclReconstruction::reconstruct_3d(Field& UL, Field& UR, const Field& U, const Mesh& m, const Halos& h) const {
-    if (scheme_ != Reconstruction::Muscl) return reconstruct_weno(UL, UR, U, m.nx, m.ny, m.nz, h, scheme_ == Reconstruction::Weno5);
+    if (scheme_ != Reconstruction::Muscl) return reconstruct_weno(UL, UR, U, m.nx, m.ny, m.nz, h);
     constexpr int pad = kHaloDepth;
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const int PX = nx + 2 * pad, PY = ny + 2 * pad, PZ = nz + 2 * pad;
@@ -773,7 +788,7 @@ struct FusedGrid {
     const Mesh* m;
     int nx, ny, nz, PX, PY, pad, zp;
     bool halo_lo[3], halo_hi[3];   // a halo on the low / high side of the axis
-    int weno;                // 0 MUSCL (or first order), 3 WENO3-Z, 5 WENO5-Z (the states come from weno_line_states)
+    int weno;                // 0 MUSCL (or first order), 5 WENO5-Z (the states come from weno_line_states)
     double weno_eps;         // relative regularisation of the WENO smoothness indicators
     const char* solid;       // WENO5-Z with an immersed body: the solid cells on the padded layout (null: none)
     const unsigned char* ovr;   // the cut-cell wall (FaceOverride): per face, its given sides (bits 0, 1) and whether its flux is kept (bit 2)
@@ -788,23 +803,17 @@ struct FusedScratch {
     State ul[kFusedChunk], ur[kFusedChunk];   // first order: the states on both sides of the faces of a chunk
 };
 
-// The conservative WENO3-Z / WENO5-Z states of cnt consecutive faces of a line (the cells of face k at base + k + s * stride of the padded
+// The conservative WENO5-Z states of cnt consecutive faces of a line (the cells of face k at base + k + s * stride of the padded
 // planes): the vector kernels for runs of four, the scalar functions for the rest and for the faces with a solid cell among their six (the
 // four-cell stencil), exactly what MusclReconstruction::reconstruct_weno does.
 void weno_line_states(const FusedGrid& g, size_t base, size_t stride, int cnt, State* UL, State* UR) {
-    const bool five = g.weno == 5;
     int done = 0;
 #ifdef FV_SIMD
     if (detail::simd_available()) {
         const double* pl[kNVar];
         for (int q = 0; q < kNVar; ++q) pl[q] = g.Wp + q * g.plane;
         done = cnt & ~3;
-        if (done > 0) {
-            if (five)
-                detail::weno5_line_simd(*g.eos, g.weno_eps, pl, base, stride, done, UL, UR);
-            else
-                detail::weno3_line_simd(*g.eos, g.weno_eps, pl, base, stride, done, UL, UR);
-        }
+        if (done > 0) detail::weno5_line_simd(*g.eos, g.weno_eps, pl, base, stride, done, UL, UR);
     }
 #endif
     for (int k = 0; k < cnt; ++k) {
@@ -813,15 +822,12 @@ void weno_line_states(const FusedGrid& g, size_t base, size_t stride, int cnt, S
         if (g.solid)
             for (int s = 0; s < 6; ++s) four = four || g.solid[b + s * stride] != 0;
         if (!four && k < done) continue;
-        State wl, wr;
+        State wl, wr, ol, orr;
         for (int q = 0; q < kNVar; ++q) {
             const double* c = g.Wp + q * g.plane + b;
-            if (!five) {
-                wl[q] = weno3z(c[0], c[stride], c[2 * stride], g.weno_eps);
-                wr[q] = weno3z(c[3 * stride], c[2 * stride], c[stride], g.weno_eps);
-                continue;
-            }
             const double c0 = c[0], c1 = c[stride], c2 = c[2 * stride], c3 = c[3 * stride], c4 = c[4 * stride], c5 = c[5 * stride];
+            ol[q] = c2;
+            orr[q] = c3;
             if (four) {
                 wl[q] = weno3z(c1, c2, c3, g.weno_eps);
                 wr[q] = weno3z(c4, c3, c2, g.weno_eps);
@@ -830,6 +836,8 @@ void weno_line_states(const FusedGrid& g, size_t base, size_t stride, int cnt, S
             wl[q] = weno5z(c0, c1, c2, c3, c4, g.weno_eps);
             wr[q] = weno5z(c5, c4, c3, c2, c1, g.weno_eps);
         }
+        keep_positive(wl, ol, g.eos->p_inf);
+        keep_positive(wr, orr, g.eos->p_inf);
         UL[k] = g.eos->prim_to_cons(wl);
         UR[k] = g.eos->prim_to_cons(wr);
     }
@@ -1002,7 +1010,7 @@ FusedGrid make_grid(const RiemannSolver& riemann, const EOS& eos, Limiter lim, R
     if ((h.l || h.r || h.b || h.t || h.f || h.bk) && h.depth < pad)
         throw std::logic_error(pad == 3 ? "WENO5-Z needs halos three cells deep" : "the reconstruction needs halos two cells deep");
     FusedGrid g{};
-    g.weno = scheme ==Reconstruction::Weno5 ? 5 : (scheme == Reconstruction::Weno3 ? 3 : 0);
+    g.weno = scheme == Reconstruction::Weno5 ? 5 : 0;
     g.weno_eps = weno_eps;
     g.solid = nullptr;
     if (g.weno == 5 && h.narrow) {
@@ -1011,15 +1019,18 @@ FusedGrid make_grid(const RiemannSolver& riemann, const EOS& eos, Limiter lim, R
         const int PZ = nz + 2 * zp;
         S_pad.resize(static_cast<size_t>(PZ) * PY * PX);
         const auto clampi = [](int i, int n) { return i < 0 ? 0 : (i >= n ? n - 1 : i); };
+        const bool cut_x = h.narrow_l || h.narrow_r, cut_y = h.narrow_b || h.narrow_t;   // (strips are not wrapped, as in reconstruct_weno)
         const auto wrapi = [](int i, int n) { return ((i % n) + n) % n; };
         for (int kk = 0; kk < PZ; ++kk)
             for (int jj = 0; jj < PY; ++jj)
                 for (int ii = 0; ii < PX; ++ii) {
                     const int i = ii - pad, j = jj - pad, k = kk - zp;
+                    const int hs = solid_in_halo(h, nx, ny, nz, i, j, k);
                     S_pad[(static_cast<size_t>(kk) * PY + jj) * PX + ii] =
-                        ((*h.narrow)[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
-                         (*h.narrow)[m.cell(wrapi(i, nx), wrapi(j, ny), wrapi(k, nz))] != 0)
-                            ? 1 : 0;
+                        hs >= 0 ? static_cast<char>(hs)
+                                : (((*h.narrow)[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
+                                    (*h.narrow)[m.cell(cut_x ? clampi(i, nx) : wrapi(i, nx), cut_y ? clampi(j, ny) : wrapi(j, ny), wrapi(k, nz))] != 0)
+                                       ? 1 : 0);
                 }
         g.solid = S_pad.data();
     }
@@ -1246,19 +1257,19 @@ std::vector<double>& conserved_scratch() {
     return w;
 }
 
-// The WENO3-Z / WENO5-Z reconstruction of the conserved cell averages, one line of faces at a time (shared by reconstruct_conserved, which fills
+// The WENO5-Z reconstruction of the conserved cell averages, one line of faces at a time (shared by reconstruct_conserved, which fills
 // UL / UR, and the fused fourth-order residual, which keeps a few lines). The padded primitive copy is made once, by the thread that builds this.
 struct ConservedLines {
-    bool five;
     int pad, PX, PY, zp, nx, ny, nz;
     double we, g1, gp;
     const double* pl[kNVar];
     bool vec;
 
     ConservedLines(const EOS& eos, Reconstruction scheme, double weno_eps, const Field& U, const Mesh& m, const Halos& h)
-        : five(scheme == Reconstruction::Weno5), pad(five ? 3 : kHaloDepth), nx(m.nx), ny(m.ny), nz(m.nz), we(weno_eps) {
+        : pad(3), nx(m.nx), ny(m.ny), nz(m.nz), we(weno_eps) {
+        (void)scheme;
         if ((h.l || h.r || h.b || h.t || h.f || h.bk) && h.depth < pad)
-            throw std::logic_error(five ? "WENO5-Z needs halos three cells deep" : "WENO3-Z needs halos two cells deep");
+            throw std::logic_error("WENO5-Z needs halos three cells deep");
         std::vector<double>& Wp = conserved_scratch();
         pad_primitives(eos, U, m, h, Wp, PX, PY, zp, pad, false);
         const size_t plane = Wp.size() / 5;
@@ -1303,12 +1314,7 @@ struct ConservedLines {
 #ifdef FV_SIMD
         if (vec) {
             done = cnt & ~3;
-            if (done > 0) {
-                if (five)
-                    detail::weno5_line_cons_simd(we, pl, base_of(first), stride, done, &ul[first], &ur[first]);
-                else
-                    detail::weno3_line_cons_simd(we, pl, base_of(first), stride, done, &ul[first], &ur[first]);
-            }
+            if (done > 0) detail::weno5_line_cons_simd(we, pl, base_of(first), stride, done, &ul[first], &ur[first]);
         }
 #endif
         for (int i = first + done; i <= last; ++i) {
@@ -1316,20 +1322,14 @@ struct ConservedLines {
             State wl, wr;
             for (int q = 0; q < kNVar; ++q) {
                 const double* c = pl[q] + base;
-                if (five) {
-                    wl[q] = weno5z(c[0], c[stride], c[2 * stride], c[3 * stride], c[4 * stride], we);
-                    wr[q] = weno5z(c[5 * stride], c[4 * stride], c[3 * stride], c[2 * stride], c[stride], we);
-                } else {
-                    wl[q] = weno3z(c[0], c[stride], c[2 * stride], we);
-                    wr[q] = weno3z(c[3 * stride], c[2 * stride], c[stride], we);
-                }
+                wl[q] = weno5z(c[0], c[stride], c[2 * stride], c[3 * stride], c[4 * stride], we);
+                wr[q] = weno5z(c[5 * stride], c[4 * stride], c[3 * stride], c[2 * stride], c[stride], we);
             }
             ul[i] = wl;
             ur[i] = wr;
         }
-        // the faces of the line whose states are not admissible: the cells on both sides (padded positions 2 and 3 of the six, 1 and 2 of
-        // the four)
-        const int left = five ? 2 : 1, ncell = five ? 6 : 4;
+        // the faces of the line whose states are not admissible: the cells on both sides (padded positions 2 and 3 of the six)
+        const int left = 2, ncell = 6;
         const auto prs = [&](const State& u) { return g1 * (u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0]) - gp; };
         for (int i = first; i <= last; ++i) {
             const size_t base = base_of(i);

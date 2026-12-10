@@ -368,7 +368,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
     if (verbose && rt == RiemannType::LowMachHLLC) std::printf("[SOLVER] Low-Mach correction active (Thornber 2008)\n");
 
     if (verbose && p.use_muscl_alias)
-        std::printf("[PARAMS] use_muscl is retired: read as reconstruction = %s (set reconstruction alone: none, muscl, weno3 "
+        std::printf("[PARAMS] use_muscl is retired: read as reconstruction = %s (set reconstruction alone: none, muscl "
                     "or weno5)\n",
                     p.reconstruction.c_str());
     if (p.reconstructs()) {
@@ -880,7 +880,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     // the positivity repairs keep the two passes (the same bits)
     const bool cut_fused = cut_ && cut_fused_ && fused_enabled() && !(mu && p.fourth_flux()) && !fb_active_;
     const bool fused = fused_enabled() && (!cut_ || cut_fused);
-    constexpr int D = kHaloDepth;
+    const int D = halos ? halos->depth : kHaloDepth;   // slices of the strip halos (3 with WENO5-Z)
 
     TangentialHalos th;
     if (halos) th = {halos->dir, D, halos->lo, halos->hi};
@@ -909,10 +909,20 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             mh.r = halos->hi;
         }
     }
-    // WENO5-Z reads three cells: its periodic halos and ghost layers are three deep (serial only)
+    // WENO5-Z reads three cells: its periodic halos and ghost layers are three deep (the strip halos too)
     const int Dh = (mu && mu->scheme() == Reconstruction::Weno5) ? 3 : D;
     mh.depth = Dh;
     if (ib && Dh == 3) mh.narrow = &ib->mask();   // faces near the body: the four-cell stencil
+    if (!ib && halos && halos->solid && Dh == 3) {   // (MPI: the strip's cells and those of the halos)
+        mh.narrow = halos->solid;
+        if (halos->dir == 'y') {
+            mh.narrow_b = halos->solid_lo;
+            mh.narrow_t = halos->solid_hi;
+        } else {
+            mh.narrow_l = halos->solid_lo;
+            mh.narrow_r = halos->solid_hi;
+        }
+    }
     if (fb_active_ && cut_on() && !halos) cut_zone_flags();   // (MPI: before the flags' halo exchange)
     if (fb_active_) mh.fallback = &fb_cells_;     // positivity_fallback: first-order faces around the flagged cells
     if (fb_active_ && halos) {                    // the flags of the cells of the MPI halos (the faces of the interface are computed by both ranks)
@@ -1561,7 +1571,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     const Field& Uv = *Uc;
     if (cut3_) cut3_load_zone(Uv);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nz = m.nz;
-    constexpr int D = kHaloDepth;
+    const int D = halos ? halos->depth : kHaloDepth;   // slices of the strip halos (3 with WENO5-Z)
 
     TangentialHalos th;
     if (halos) th = {halos->dir, D, halos->lo, halos->hi};
@@ -1594,6 +1604,16 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     const int Dh = (mu && mu->scheme() == Reconstruction::Weno5) ? 3 : D;   // WENO5-Z reads three cells
     mh.depth = Dh;
     if (ib && Dh == 3) mh.narrow = &ib->mask();   // faces near the body: the four-cell stencil
+    if (!ib && halos && halos->solid && Dh == 3) {   // (MPI: the strip's cells and those of the halos)
+        mh.narrow = halos->solid;
+        if (halos->dir == 'y') {
+            mh.narrow_b = halos->solid_lo;
+            mh.narrow_t = halos->solid_hi;
+        } else {
+            mh.narrow_l = halos->solid_lo;
+            mh.narrow_r = halos->solid_hi;
+        }
+    }
     if (fb_active_ && cut_on() && !halos) cut_zone_flags();   // (MPI: before the flags' halo exchange)
     if (fb_active_) mh.fallback = &fb_cells_;     // positivity_fallback: first-order faces around the flagged cells
     if (fb_active_ && halos) {                    // the flags of the cells of the MPI halos (the faces of the interface are computed by both ranks)

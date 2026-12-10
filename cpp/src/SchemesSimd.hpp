@@ -35,17 +35,13 @@ void muscl_riemann_line_simd(const EOS& eos, RiemannType type, double sb, Limite
                              size_t stride, int axis, int n, State* F, double* smax, bool planar);
 // Primitive states (EOS::cons_to_prim) of the cells U[0 .. n-1] (n a multiple of 4), the variable q at out[q][k].
 void cons_to_prim_planes_simd(const EOS& eos, const State* U, int n, double* const* out);
-// The same for WENO3-Z (weno3z of Schemes.cpp): four cells per face, planes[q][base + k + s * stride], s = 0 .. 3.
-void weno3_line_simd(const EOS& eos, double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL,
-                     State* UR);
 // Conservative WENO5-Z states of the faces of one line (MusclReconstruction::reconstruct_weno): face k of the batch (n a multiple of 4)
 // has its six cells at planes[q][base + k + s * stride], s = 0 .. 5, one plane per primitive variable q = 0 .. 4; UL[k] / UR[k] receive
 // the left / right state, bit-identical to eos.prim_to_cons of weno5z(c0 .. c4) and weno5z(c5 .. c1) per variable (Schemes.cpp).
 void weno5_line_simd(const EOS& eos, double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL,
                      State* UR);
-// WENO3-Z / WENO5-Z of CONSERVED variables on the faces of one line (flux_quadrature = fourth): like weno3_line_simd / weno5_line_simd, planes of the
-// conserved cell averages, the left / right face states written as they come (no conversion); bit-identical to weno3z / weno5z per variable.
-void weno3_line_cons_simd(double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL, State* UR);
+// WENO5-Z of CONSERVED variables on the faces of one line (flux_quadrature = fourth): like weno5_line_simd, planes of the conserved cell
+// averages, the left / right face states written as they come (no conversion); bit-identical to weno5z per variable.
 void weno5_line_cons_simd(double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL, State* UR);
 // WENO3-Z (`five` false: four cells per face) or WENO5-Z (`five`: six) conservative states of n faces (a multiple of 4) of the adaptive
 // engine: face k has its primitive cells at W[st[ns * k + p]], p = 0 .. ns - 1 (ns = 4 or 6, the cells in order along the normal);

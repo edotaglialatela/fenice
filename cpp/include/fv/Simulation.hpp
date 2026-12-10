@@ -41,6 +41,12 @@ struct StripHalos {
     // positivity_fallback: the flags of the cells of those two halos (slot 0 of each State), exchanged like the states; nullptr when off
     const Field* flag_lo = nullptr;
     const Field* flag_hi = nullptr;
+    int depth = kHaloDepth;      // slices of every halo above (2; 3 with WENO5-Z)
+    // WENO5-Z with an immersed body (the strip has no ImmersedBoundary of its own in the residual): the solid flags (1 = solid) of the
+    // strip's cells and of the cells of the two halos, in their layout; nullptr when not needed
+    const std::vector<char>* solid = nullptr;
+    const std::vector<char>* solid_lo = nullptr;
+    const std::vector<char>* solid_hi = nullptr;
 };
 
 // Owns every solver object of a run and drives the time loop (serial, AMR or MPI).

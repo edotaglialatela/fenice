@@ -1,10 +1,10 @@
-"""3-D Taylor-Green vortex (Re = 1600): MUSCL against WENO3-Z and WENO5-Z, spectra to the Nyquist wavenumber.
+"""3-D Taylor-Green vortex (Re = 1600): MUSCL against WENO5-Z, spectra to the Nyquist wavenumber.
 
     python cases/validation/benchmarks/taylor_green_3d_schemes.py            # 32^3 and 64^3, three schemes
     python cases/validation/benchmarks/taylor_green_3d_schemes.py --docs     # also docs/img/
 
 Runs the "Taylor-Green Vortex 3D" case to t = 20 into results/validation/taylor_green_3d/<scheme>_n<N>/ (cached):
-`muscl` (the case default: Van Leer, SSP-RK2), `weno3` and `weno5` (SSP-RK3, which the WENO schemes need), with the monitor and
+`muscl` (the case default: Van Leer, SSP-RK2) and `weno5` (SSP-RK3, which the WENO schemes need), with the monitor and
 snapshots. Figures:
 
 * taylor_green_3d_schemes.png: dissipation rate -dE_k/dt of the three schemes at 32^3 and 64^3 against the DNS peak
@@ -30,7 +30,6 @@ from taylor_green_3d import (CASE, DNS_PEAK, L, NU, SNAP_TIMES, cube_faces, pick
 STUDY = "taylor_green_3d"
 SCHEMES = {   # label: (sets, colour)
     "muscl": ("MUSCL (Van Leer, RK2)", (), "#2980b9"),
-    "weno3": ("WENO3-Z (RK3)", ("reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3"), "#e67e22"),
     "weno5": ("WENO5-Z (RK3)", ("reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"), "#8e44ad"),
 }
 DECAY_TIMES = (4.0, 8.0, 12.0, 16.0, 20.0)

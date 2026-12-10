@@ -2,7 +2,7 @@
 
     python cases/validation/verification/mms_boundary.py                       # first-order boundary faces (the default)
     python cases/validation/verification/mms_boundary.py --boundary-order 2    # the second-order closure
-    python cases/validation/verification/mms_boundary.py --schemes muscl,weno3 --euler-only
+    python cases/validation/verification/mms_boundary.py --schemes muscl,weno5 --euler-only
 
 The 2-D solutions of `fenice.mms` with non-periodic sides: moving and slip walls, no-slip wall with outflow, and a box with
 no-slip and slip walls on all four sides (the corners; --kinds box), each
@@ -32,7 +32,6 @@ STUDY = "mms_boundary"
 GRIDS = (16, 32, 64, 128)
 SCHEMES = {
     "muscl": ("MUSCL VL, SSP-RK2", ["reconstruction=muscl", "muscl_limiter=Van Leer", "time_scheme=SSP Runge-Kutta 2"]),
-    "weno3": ("WENO3-Z, SSP-RK3", ["reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3"]),
     "weno5": ("WENO5-Z, SSP-RK3", ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
 }
 BAND_L2, BAND_LINF = 1.7, 1.3
@@ -72,7 +71,7 @@ def errors(sol, n, key, sets, args):
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--boundary-order", type=int, default=1, choices=(1, 2))
-    ap.add_argument("--schemes", default="muscl,weno3,weno5")
+    ap.add_argument("--schemes", default="muscl,weno5")
     ap.add_argument("--euler-only", action="store_true")
     ap.add_argument("--viscous-only", action="store_true")
     ap.add_argument("--kinds", default=",".join(KINDS), help="solutions to run; with a subset the table rows of the others are kept")

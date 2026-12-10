@@ -83,7 +83,6 @@ import mms as M   # the periodic-solution study: primitive, VARS, T_END
 
 STUDY = "mms_amr_weno"
 SCHEMES = {
-    "WENO3-Z": ["reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3"],
     "WENO5-Z": ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"],
     "MUSCL": ["reconstruction=muscl", "muscl_limiter=Van Leer", "time_scheme=SSP Runge-Kutta 2"],
 }

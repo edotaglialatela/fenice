@@ -111,12 +111,12 @@ struct SimParams {
     double weno_epsilon = 1e-6;   // WENO smoothness-indicator regularisation, relative to the stencil data (eps = weno_epsilon * mean(c^2))
     bool positivity_fallback = false;   // WENO only (uniform mesh, serial): a stage that leaves a cell with density or pressure <= 0 is repeated with first-order faces around those cells
     int boundary_order = 2;   // 2 (default): physical-boundary faces are reconstructed through ghost layers; 1: they keep the first-order ghost states (always 1 with a first-order scheme)
-    // Face reconstruction: none (default: first order, the cell states), muscl (limited, 2nd order), weno3 or weno5
+    // Face reconstruction: none (default: first order, the cell states), muscl (limited, 2nd order) or weno5 (WENO5-Z)
     std::string reconstruction = "none";
     // True if the input set the retired key use_muscl (read as an alias of reconstruction; Simulation::setup prints a note)
     bool use_muscl_alias = false;
     // Flux quadrature of the uniform mesh: midpoint (default: the flux of the face-averaged states) or fourth (point values and a
-    // transverse correction, fourth order in space with weno3 / weno5; reconstructs the conserved averages)
+    // transverse correction, fourth order in space with weno5; reconstructs the conserved averages)
     std::string flux_quadrature = "midpoint";
     bool fourth_flux() const { return flux_quadrature == "fourth"; }
     // A reconstruction is used (anything but none): the second-order path

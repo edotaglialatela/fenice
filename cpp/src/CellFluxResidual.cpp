@@ -58,7 +58,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     const bool bo2 = muscl_ && bc_.params().boundary_order == 2;
     // WENO5-Z: a wide face (wide_) takes the six-cell stencil, every other face the four-cell one with the WENO3-Z formula
     const bool weno5 = muscl_ && muscl_->scheme() == Reconstruction::Weno5;
-    const bool weno3 = muscl_ && (muscl_->scheme() == Reconstruction::Weno3 || weno5);
+    const bool weno = weno5;   // (the four-cell faces of the adaptive engine take the WENO3-Z formula)
     const auto side_ok = [&](Face side) { return bc_.type(side) != BCType::Periodic && bc_.type(side) != BCType::NonReflecting; };
     const auto ghost_w = [&](Face side, const State& Ui) {   // primitive ghost state of a cell next to `side`
         return eos.cons_to_prim(bc_.ghost_state(side, Ui, u_target[static_cast<int>(side)]));
@@ -67,7 +67,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     const auto recon4 = [&](const State& a, const State& b, const State& c, const State& d, State& wl, State& wr) {
         for (int q = 0; q < kNVar; ++q) {
             const double c0 = a[q], c1 = b[q], c2 = c[q], c3 = d[q];
-            if (weno3) {
+            if (weno) {
                 wl[q] = muscl_->weno3_value(c0, c1, c2);
                 wr[q] = muscl_->weno3_value(c3, c2, c1);
             } else {
@@ -75,6 +75,10 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                 wl[q] = c1 + 0.5 * apply_limiter(lim, c1 - c0, bb);
                 wr[q] = c2 - 0.5 * apply_limiter(lim, c3 - c2, bb);
             }
+        }
+        if (weno) {   // the positivity of the face states (the batched kernel does the same)
+            keep_positive(wl, b, eos.p_inf);
+            keep_positive(wr, c, eos.p_inf);
         }
     };
     // the two face states from six consecutive primitive cells along the normal (WENO5-Z, the loop of the uniform reconstruction)
@@ -84,6 +88,8 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             wl[q] = muscl_->weno5_value(a[q], b[q], c[q], d[q], e[q]);
             wr[q] = muscl_->weno5_value(g[q], e[q], d[q], c[q], b[q]);
         }
+        keep_positive(wl, c, eos.p_inf);
+        keep_positive(wr, d, eos.p_inf);
     };
     const bool fb_on = fallback_on && static_cast<int>(fallback_flags.size()) == nleaf_;
     const auto fb_leaf = [&](int code) { return code >= 0 && code < nleaf_ && fallback_flags[static_cast<size_t>(code)] != 0; };
@@ -293,17 +299,17 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                         const double wf = !coarse_side_second_order ? 0.0 : (code_f < 0 ? (cgf ? gcf[q] : wc) : W_[code_f][q]);
                         if (fine_left) {
                             const double c0 = w0[q], c1 = w1[q], c2 = w2[q];
-                            wl[q] = weno3 ? muscl_->weno3_value(c0, c1, c2) : c1 + 0.5 * apply_limiter(lim, c1 - c0, c2 - c1);
+                            wl[q] = weno ? muscl_->weno3_value(c0, c1, c2) : c1 + 0.5 * apply_limiter(lim, c1 - c0, c2 - c1);
                             wr[q] = !coarse_side_second_order ? w3[q]
-                                    : weno3 ? muscl_->weno3_value(wf, wc, wb) : wc - 0.5 * apply_limiter(lim, wf - wc, wc - wb);
+                                    : weno ? muscl_->weno3_value(wf, wc, wb) : wc - 0.5 * apply_limiter(lim, wf - wc, wc - wb);
                         } else {
                             const double c1 = w1[q], c2 = w2[q], c3 = w3[q];
                             wl[q] = !coarse_side_second_order ? w0[q]
-                                    : weno3 ? muscl_->weno3_value(wb, wc, wf) : wc + 0.5 * apply_limiter(lim, wc - wb, wf - wc);
-                            wr[q] = weno3 ? muscl_->weno3_value(c3, c2, c1) : c2 - 0.5 * apply_limiter(lim, c3 - c2, c2 - c1);
+                                    : weno ? muscl_->weno3_value(wb, wc, wf) : wc + 0.5 * apply_limiter(lim, wc - wb, wf - wc);
+                            wr[q] = weno ? muscl_->weno3_value(c3, c2, c1) : c2 - 0.5 * apply_limiter(lim, c3 - c2, c2 - c1);
                         }
                     }
-                } else if (weno3 && !wall) {   // WENO3-Z on four leaves: the vector kernel (also the states the wall's band collects)
+                } else if (weno && !wall) {   // WENO3-Z on four leaves: the vector kernel (also the states the wall's band collects)
                     for (int k = 0; k < 4; ++k) wst4[4 * nw4 + k] = s[k];
                     wax4[nw4] = face.axis;
                     wface4[nw4] = f;

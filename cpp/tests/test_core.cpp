@@ -512,13 +512,20 @@ TEST(weno5_faces_near_a_body_take_the_four_cell_stencil) {
         for (int i = 10; i <= 13; ++i) solid[static_cast<size_t>(m.cell(i, j))] = 1;
     BoundaryManager bm(m, eos);
     bm.set_boundary_types(BCType::Transmissive, BCType::Transmissive, BCType::Transmissive, BCType::Transmissive);
-    Field L5, R5, L3, R3, Ln, Rn;
+    Field L5, R5, Ln, Rn;
     bm.apply_boundary_conditions(U, L5, R5);
-    L3 = Ln = L5;
-    R3 = Rn = R5;
-    const MusclReconstruction w5(eos, Limiter::VanLeer, Reconstruction::Weno5), w3(eos, Limiter::VanLeer, Reconstruction::Weno3);
+    Ln = L5;
+    Rn = R5;
+    const MusclReconstruction w5(eos, Limiter::VanLeer, Reconstruction::Weno5);
     w5.reconstruct(L5, R5, U, m.nx, m.ny);
-    w3.reconstruct(L3, R3, U, m.nx, m.ny);
+    // the four-cell states of a face between cells a (left) and b: WENO3-Z of the primitive cells a-1, a, b and b+1, b, a
+    const auto four_cell = [&](int axis, int i, int j, bool left) {
+        const auto cell = [&](int s) { return eos.cons_to_prim(U[static_cast<size_t>(axis == 0 ? m.cell(i + s, j) : m.cell(i, j + s))]); };
+        const State c1 = cell(-2), c2 = cell(-1), c3 = cell(0), c4 = cell(1);
+        State w;
+        for (int q = 0; q < kNVar; ++q) w[q] = left ? w5.weno3_value(c1[q], c2[q], c3[q]) : w5.weno3_value(c4[q], c3[q], c2[q]);
+        return eos.prim_to_cons(w);
+    };
     Halos h;
     h.depth = 3;
     h.narrow = &solid;
@@ -531,7 +538,7 @@ TEST(weno5_faces_near_a_body_take_the_four_cell_stencil) {
                 const int f = axis == 0 ? m.xface(i, j) : m.yface(i, j);
                 bool near = false;
                 for (int s = -3; s <= 2; ++s) near = near || solid[static_cast<size_t>(axis == 0 ? m.cell(i + s, j) : m.cell(i, j + s))] != 0;
-                const bool ok = near ? same(Ln[f], L3[f]) && same(Rn[f], R3[f]) : same(Ln[f], L5[f]) && same(Rn[f], R5[f]);
+                const bool ok = near ? same(Ln[f], four_cell(axis, i, j, true)) && same(Rn[f], four_cell(axis, i, j, false)) : same(Ln[f], L5[f]) && same(Rn[f], R5[f]);
                 (near ? four : six) += 1;
                 if (!ok) ++bad;
             }
@@ -688,7 +695,7 @@ TEST(fused_weno_fluxes_equal_the_two_pass_fluxes_bit_for_bit) {
         BoundaryManager bm(m, eos);
         bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Transmissive, BCType::Periodic);
         const RiemannSolver rs(eos, RiemannType::HLLC, 0.2);
-        for (const Reconstruction scheme : {Reconstruction::Weno3, Reconstruction::Weno5}) {
+        for (const Reconstruction scheme : {Reconstruction::Weno5}) {
             const int pad = scheme == Reconstruction::Weno5 ? 3 : kHaloDepth;
             for (const bool with_solid : {false, true}) {
                 if (with_solid && scheme != Reconstruction::Weno5) continue;
@@ -927,7 +934,7 @@ TEST(fused_fourth_order_residual_equals_the_two_pass_residual_bit_for_bit) {
         }
     constexpr int D = 3;
     long long corrected = 0;
-    for (const Reconstruction rec : {Reconstruction::Weno3, Reconstruction::Weno5}) {
+    for (const Reconstruction rec : {Reconstruction::Weno5}) {
         const MusclReconstruction mu(eos, Limiter::VanLeer, rec, 1e-6);
         for (const RiemannType rt : {RiemannType::HLLC, RiemannType::LowMachHLLC}) {
             const RiemannSolver rs(eos, rt, 0.2);
@@ -1023,7 +1030,7 @@ TEST(fused_fourth_order_residual_3d_equals_the_two_pass_residual_bit_for_bit) {
             }
     constexpr int D = 3;
     long long corrected = 0;
-    for (const Reconstruction rec : {Reconstruction::Weno3, Reconstruction::Weno5}) {
+    for (const Reconstruction rec : {Reconstruction::Weno5}) {
         const MusclReconstruction mu(eos, Limiter::VanLeer, rec, 1e-6);
         const RiemannSolver rs(eos, RiemannType::HLLC, 0.2);
         for (int variant = 0; variant < 2; ++variant) {
@@ -2377,6 +2384,13 @@ TEST(weno5_line_batch_equals_the_scalar_function_bit_for_bit) {
                     wl[q] = w5.weno5_value(c[0], c[stride], c[2 * stride], c[3 * stride], c[4 * stride]);
                     wr[q] = w5.weno5_value(c[5 * stride], c[4 * stride], c[3 * stride], c[2 * stride], c[stride]);
                 }
+                State ol, orr;   // the cells the two states belong to (the face's positivity floor)
+                for (int q = 0; q < 5; ++q) {
+                    ol[q] = pl[q][3 + k + 2 * stride];
+                    orr[q] = pl[q][3 + k + 3 * stride];
+                }
+                fv::keep_positive(wl, ol, eos.p_inf);
+                fv::keep_positive(wr, orr, eos.p_inf);
                 const State el = eos.prim_to_cons(wl), er = eos.prim_to_cons(wr);
                 for (int q = 0; q < 5; ++q)
                     if (!same(el[q], UL[k][q]) || !same(er[q], UR[k][q])) ++different;
@@ -2427,6 +2441,8 @@ TEST(weno_face_states_equal_the_scalar_functions_bit_for_bit) {
                         wr[q] = mu.weno3_value(W[c[3]][q], W[c[2]][q], W[c[1]][q]);
                     }
                 }
+                fv::keep_positive(wl, W[c[five ? 2 : 1]], eos.p_inf);
+                fv::keep_positive(wr, W[c[five ? 3 : 2]], eos.p_inf);
                 const State el = eos.prim_to_cons(wl), er = eos.prim_to_cons(wr);
                 for (int q = 0; q < kNVar; ++q)
                     if (!same(el[q], UL[k][q]) || !same(er[q], UR[k][q])) ++different;
@@ -2434,58 +2450,6 @@ TEST(weno_face_states_equal_the_scalar_functions_bit_for_bit) {
             CHECK(different == 0);
         }
     }
-}
-
-TEST(weno3_line_batch_equals_the_scalar_function_bit_for_bit) {
-    // The vector kernel of the uniform WENO3-Z reconstruction (weno3_line_simd, AVX2 or NEON) gives the bits of weno3_value and
-    // prim_to_cons, for the left and the right state of every face of a line, along a stride other than one, with smooth data, jumps, zeros, signed zeros,
-    // tiny and huge values.
-#ifdef FV_SIMD
-    if (!fv::detail::simd_available()) return;
-    unsigned long long seed = 0x2545F4914F6CDD1Dull;
-    const auto rnd = [&]() {
-        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
-        return static_cast<double>(seed >> 11) * (1.0 / 9007199254740992.0);
-    };
-    const auto same = [](double a, double b) { return std::memcmp(&a, &b, 8) == 0 || (std::isnan(a) && std::isnan(b)); };
-    const EOS eos = EOS::ideal(1.4);
-    for (double eps : {1e-6, 1e-2}) {
-        const MusclReconstruction w3(eos, Limiter::VanLeer, Reconstruction::Weno3, eps);
-        for (size_t stride : {size_t(1), size_t(7)}) {
-            const int n = 64;
-            const size_t len = static_cast<size_t>(n) + 3 * stride + 8;
-            std::vector<double> plane[5];
-            for (int q = 0; q < 5; ++q) {
-                plane[q].resize(len);
-                for (size_t k = 0; k < len; ++k) {
-                    const double r = rnd();
-                    double x = (q == 3 ? 1.0 : 0.0) + (r - 0.5) * (r < 0.2 ? 5.0 : 0.05);
-                    if (r > 0.9) x = 0.0;   // exact zeros: the regularisation alone keeps the weights finite
-                    if (r > 0.95) x = -0.0;
-                    if (q == 1 && r > 0.85 && r <= 0.9) x = 1.0e150 * (r - 0.8);
-                    if (q == 2 && r > 0.85 && r <= 0.9) x = 1.0e-160 * (r - 0.8);
-                    plane[q][k] = x;
-                }
-            }
-            const double* pl[5] = {plane[0].data(), plane[1].data(), plane[2].data(), plane[3].data(), plane[4].data()};
-            std::vector<State> UL(n), UR(n);
-            fv::detail::weno3_line_simd(eos, eps, pl, 3, stride, n, UL.data(), UR.data());
-            int different = 0;
-            for (int k = 0; k < n; ++k) {
-                State wl, wr;
-                for (int q = 0; q < 5; ++q) {
-                    const double* c = pl[q] + 3 + k;
-                    wl[q] = w3.weno3_value(c[0], c[stride], c[2 * stride]);
-                    wr[q] = w3.weno3_value(c[3 * stride], c[2 * stride], c[stride]);
-                }
-                const State el = eos.prim_to_cons(wl), er = eos.prim_to_cons(wr);
-                for (int q = 0; q < 5; ++q)
-                    if (!same(el[q], UL[k][q]) || !same(er[q], UR[k][q])) ++different;
-            }
-            CHECK(different == 0);
-        }
-    }
-#endif
 }
 
 // ---- thread placement: one thread per physical core ----------------------------------------------------------------
@@ -2548,7 +2512,7 @@ SimParams jets_cylinder_params(const char* fallback) {
         std::ofstream out(dir / "case.toml", std::ios::binary);
         out << "[case]\nname = \"jets_cut\"\n[mesh]\nLx = 1.0\nLy = 1.0\nnx = 60\nny = 60\n[boundaries]\nbc_xmin = \"periodic\"\n"
                "bc_xmax = \"periodic\"\nbc_ymin = \"periodic\"\nbc_ymax = \"periodic\"\n[numerics]\nriemann_solver = \"HLLC\"\n"
-               "reconstruction = \"weno3\"\ntime_scheme = \"SSP Runge-Kutta 3\"\ncfl = 0.6\n[run]\nt_end = 0.002\nsave_interval = 1000000000\n"
+               "reconstruction = \"weno5\"\ntime_scheme = \"SSP Runge-Kutta 3\"\ncfl = 0.6\n[run]\nt_end = 0.002\nsave_interval = 1000000000\n"
                "[parallel]\nuse_mpi = false\n[ibm]\nuse_ibm = true\nibm_shape = \"Cylinder\"\nibm_radius = 0.1\nibm_cx = 0.5\nibm_cy = 0.5\n"
                "[initial]\nstate = { rho = 1.0, u = -80.0, v = 0.0, p = 0.4 }\n[[initial.region]]\nshape = \"halfspace\"\npoint = [0.5, 0.0]\n"
                "normal = [1.0, 0.0]\nstate = { rho = 1.0, u = 72.0, v = 0.0, p = 0.45 }\n";
@@ -2566,8 +2530,25 @@ bool admissible(const Field& U, const EOS& eos) {
 }
 }   // namespace
 
+TEST(keep_positive_replaces_a_face_state_below_the_floor_by_the_cells_own_state) {
+    const State own = {1.0, 3.0, -2.0, 0.5, 0.25};
+    const State ok = {0.9, 4.0, 1.0, 0.4, 0.1}, rho_low = {0.005, 4.0, 1.0, 0.4, 0.1}, p_low = {0.9, 4.0, 1.0, 0.004, 0.1},
+                nan = {std::nan(""), 4.0, 1.0, 0.4, 0.1};
+    State w = ok;
+    fv::keep_positive(w, own, 0.0);
+    CHECK(w == ok);                        // inside the floor: untouched
+    for (const State& bad : {rho_low, p_low, nan}) {
+        w = bad;
+        fv::keep_positive(w, own, 0.0);
+        CHECK(w == own);                   // the whole primitive state, velocities included
+    }
+    w = p_low;   // stiffened gas: the floor is on p + p_inf
+    fv::keep_positive(w, own, 100.0);
+    CHECK(w == p_low);
+}
+
 TEST(positivity_fallback_keeps_the_vacuum_at_a_cylinder_admissible) {
-    // Two jets pull apart at Mach ~90 round a cylinder: WENO3-Z at CFL 0.6 opens a near vacuum at the wall, and a stage leaves cells with
+    // Two jets pull apart at Mach ~90 round a cylinder: WENO5-Z at CFL 0.3 opens a near vacuum at the wall, and a stage leaves cells with
     // no pressure. With positivity_fallback those stages are repeated with first-order faces around the offending cells (the wall's band
     // cells and wall states too): the repair is on the record and the run ends admissible.
     const auto run = [&](const char* fallback, long long* repairs) {
@@ -2576,10 +2557,13 @@ TEST(positivity_fallback_keeps_the_vacuum_at_a_cylinder_admissible) {
         sim.initialize_field();
         const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
         double t = 0.0;
+        int steps = 0;
         while (t < sim.p.t_end) {
             t += sim.scheme->step(sim.U, res, sim.dt_length, t, sim.p.t_end).dt;
             sim.ibm->apply_solid_reset(sim.U, sim.fluid);
+            ++steps;
         }
+        CHECK(steps < 200);   // the faces at the edge of the vacuum are kept positive: their floored speed (1e9) no longer sets the time step
         if (repairs) *repairs = sim.positivity_repairs();
         return admissible(sim.U, sim.fluid);
     };

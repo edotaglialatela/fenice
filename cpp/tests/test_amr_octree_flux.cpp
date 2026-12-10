@@ -28,7 +28,7 @@ TEST(cellflux3d_level0_matches_uniform_residual_bitwise) {
     };
     const Scheme schemes[] = {{"false", "Van Leer", "HLLC", "none"},     {"true", "Van Leer", "HLLC", "muscl"},
                               {"true", "Minmod", "HLLC", "muscl"},        {"true", "MC", "lowmach", "muscl"},
-                              {"true", "Koren", "lowmach", "muscl"}, {"true", "Van Leer", "HLLC", "weno3"}};
+                              {"true", "Koren", "lowmach", "muscl"}, {"true", "Van Leer", "HLLC", "weno5"}};
     int n_cases = 0;
     for (const BCs& bc : sets)
         for (const Scheme& sc : schemes)
@@ -94,7 +94,7 @@ TEST(cellflux3d_invariant_axis_equals_the_2d_engine) {
     struct Scheme {
         const char *muscl, *recon, *bo;
     };
-    const Scheme schemes[] = {{"false", "none", "1"}, {"true", "muscl", "1"}, {"true", "muscl", "2"}, {"true", "weno3", "2"}};
+    const Scheme schemes[] = {{"false", "none", "1"}, {"true", "muscl", "1"}, {"true", "muscl", "2"}, {"true", "weno5", "2"}};
     int checked_jumps = 0;
     for (int a = 0; a < 3; ++a) {
         const int p = a == 0 ? 1 : 0, q = a == 2 ? 1 : 2;   // the in-plane axes (2-D x <- p, 2-D y <- q)
@@ -195,7 +195,7 @@ TEST(cellflux3d_free_stream_is_exact_across_level_jumps) {
     for (const BCs& bc : {BCs{"transmissive", "transmissive", "transmissive", "transmissive", "transmissive", "transmissive"},
                           BCs{"periodic", "periodic", "transmissive", "transmissive", "periodic", "periodic"},
                           BCs{"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}})
-        for (const char* recon : {"none", "muscl", "weno3"})
+        for (const char* recon : {"none", "muscl", "weno5"})
             for (const char* bo : {"1", "2"}) {
                 const bool muscl = std::string(recon) != "none";
                 if (!muscl && std::string(bo) == "2") continue;
@@ -212,10 +212,10 @@ TEST(cellflux3d_free_stream_is_exact_across_level_jumps) {
                 m.U.assign(static_cast<size_t>(m.num_leaves()), sim.fluid.prim_to_cons({1.3, 0.8, -0.45, 2.1, 0.35}));
                 Field R;
                 eng.residual(m, m.U, R);
-                // WENO3-Z does not reproduce a constant to the last bit (its candidates are not exact) while a first-order boundary
+                // WENO5-Z does not reproduce a constant to the last bit (its weights are not exact) while a first-order boundary
                 // face uses the round-tripped cell state: the leaves on a physical side then differ by round-off, as on a uniform mesh.
                 // Every other leaf, the level jumps included, is exact.
-                const bool skip_edge = std::string(recon) == "weno3" && std::string(bo) == "1";
+                const bool skip_edge = std::string(recon) == "weno5" && std::string(bo) == "1";
                 double worst = 0.0;
                 int interior = 0;
                 for (int c = 0; c < m.num_leaves(); ++c) {
@@ -226,8 +226,9 @@ TEST(cellflux3d_free_stream_is_exact_across_level_jumps) {
                     for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(R[c][q]));
                 }
                 CHECK(interior > m.num_leaves() / 3);
-                CHECK(worst == 0.0);
-                if (worst != 0.0) std::printf("    bc %s/%s/%s recon %s bo %s: worst %.3e\n", bc[0], bc[2], bc[4], recon, bo, worst);
+                const double tol = std::string(recon) == "weno5" ? 1e-13 : 0.0;   // round-off of the nonlinear weights
+                CHECK(worst <= tol);
+                if (worst > tol) std::printf("    bc %s/%s/%s recon %s bo %s: worst %.3e\n", bc[0], bc[2], bc[4], recon, bo, worst);
             }
 }
 
@@ -236,7 +237,7 @@ TEST(cellflux3d_residual_is_conservative_on_adapted_meshes) {
     const BCs per = {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"};
     for (int cfg = 0; cfg < 4; ++cfg) {
         Simulation sim;
-        setup_3d(sim, per, {{"nx", "4"}, {"ny", "3"}, {"nz", "3"}, {"reconstruction", cfg == 2 ? "weno3" : (cfg < 3 ? "muscl" : "none")}, {"muscl_limiter", "MC"},
+        setup_3d(sim, per, {{"nx", "4"}, {"ny", "3"}, {"nz", "3"}, {"reconstruction", cfg == 2 ? "weno5" : (cfg < 3 ? "muscl" : "none")}, {"muscl_limiter", "MC"},
                             {"riemann_solver", cfg % 2 ? "lowmach" : "HLLC"}});
         CellMesh m = octree_of(sim, 2);
         random_adapt(m, 300u + static_cast<unsigned>(cfg), 4);
@@ -432,7 +433,7 @@ TEST(cellflux3d_level_pieces_equal_the_whole_residual) {
     // The subcycled advance (Q3) uses the per-level pieces, which read the per-level lists (need_, lface_, the owned ranges):
     // compute_level_fluxes of every level + gather_level must give the residual's bits, and wave_speed its speed.
     using BCs = std::array<const char*, 6>;
-    for (const char* recon : {"muscl", "weno3"}) {
+    for (const char* recon : {"muscl", "weno5"}) {
         Simulation sim;
         setup_3d(sim, BCs{"transmissive", "wall", "periodic", "periodic", "wall", "outlet"},
                  {{"nx", "5"}, {"ny", "4"}, {"nz", "4"}, {"reconstruction", recon}, {"boundary_order", "2"}});

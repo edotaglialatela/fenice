@@ -17,7 +17,7 @@ bc_ymin = "wall"
 bc_ymax = "wall"
 
 [numerics]
-reconstruction = "muscl"     # none = first order, muscl, weno3, weno5
+reconstruction = "muscl"     # none = first order, muscl, weno5
 time_scheme = "SSP Runge-Kutta 2"
 
 [run]

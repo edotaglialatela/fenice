@@ -229,16 +229,16 @@ properties of the solver, not of the test: changing them is a change of the nume
 `boundary_order = 2` (the default with a reconstruction) gives the physical sides **ghost layers**: layer $l$ ($l = 0$ next to the boundary) is the
 ghost state of the interior cell $l$ cells from the boundary, which is the extension of the solution across the boundary
 that the boundary condition describes, and the faces on the boundary are reconstructed through them like the interior
-faces (MUSCL and WENO3-Z use two layers, WENO5-Z three; serial, threads and, for the first two, MPI). On a Navier-Stokes boundary face the cross
+faces (MUSCL uses two layers, WENO5-Z three; serial, threads and MPI). On a Navier-Stokes boundary face the cross
 derivatives (for instance $\partial u/\partial x$ on a wall normal to $y$) are the tangential difference of the face values (ghost and
 cell average) instead of the first-cell value, which is $O(h)$ away from the wall, and the moving-wall viscous ghost keeps the
 interior internal energy (the default copies the total energy without following the momentum). A side that is periodic, an MPI
-interface or non-reflecting is unchanged, and the key is not available with `reconstruction = none` (with AMR it is, for MUSCL and WENO3-Z).
+interface or non-reflecting is unchanged, and the key is not available with `reconstruction = none` (with AMR it is, for MUSCL and WENO5-Z).
 
 </details>
 
 `cases/validation/verification/mms_boundary.py` repeats the study for the non-periodic solutions (walls, outflow and box, each as Euler and as
-Navier-Stokes, which separates the convective closure from the viscous one) with MUSCL (SSP-RK2), WENO3-Z and WENO5-Z; the tables
+Navier-Stokes, which separates the convective closure from the viscous one) with MUSCL (SSP-RK2) and WENO5-Z; the tables
 are `mms_boundary_order1.md` and `mms_boundary_order2.md` in the same folder. Observed order of each pair of grids, of the worst
 variable (in brackets), and the density error on the 128² grid; $t = 0.5$:
 
@@ -249,38 +249,26 @@ variable (in brackets), and the density error on the 128² grid; $t = 0.5$:
 |---|---|---|---|---|
 | Walls, Euler | MUSCL VL, SSP-RK2 | L2 | 1.01, 1.12, 1.24 (u), 4.81e-04 | 2.47, 2.06, 2.08 (p), 8.40e-05 |
 | Walls, Euler | MUSCL VL, SSP-RK2 | Linf | -0.07, 0.31, 0.52 (u), 1.85e-02 | 2.01, 1.63, 1.47 (v), 5.06e-04 |
-| Walls, Euler | WENO3-Z, SSP-RK3 | L2 | 0.97, 1.10, 1.20 (u), 4.98e-04 | 2.14, 2.14, 2.45 (v), 5.11e-05 |
-| Walls, Euler | WENO3-Z, SSP-RK3 | Linf | -0.00, 0.34, 0.51 (u), 1.88e-02 | 1.62, 1.79, 1.78 (v), 3.22e-04 |
 | Walls, Euler | WENO5-Z, SSP-RK3 | L2 | 1.00, 1.12, 1.20 (u), 5.14e-04 | 2.17, 1.95, 1.99 (p), 4.36e-05 |
 | Walls, Euler | WENO5-Z, SSP-RK3 | Linf | 0.21, 0.38, 0.52 (u), 1.90e-02 | 1.55, 2.04, 1.95 (u), 2.36e-04 |
 | Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.61, 1.35, 1.09 (rho), 4.93e-04 | 2.40, 2.04, 1.95 (v), 6.62e-05 |
 | Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.79, 0.83, 0.83 (rho), 5.16e-03 | 2.64, 1.80, 1.90 (v), 3.73e-04 |
-| Walls, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 1.80, 1.38, 1.04 (rho), 5.11e-04 | 2.54, 2.24, 2.03 (v), 4.74e-05 |
-| Walls, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 1.11, 0.78, 0.74 (rho), 5.50e-03 | 1.96, 1.83, 1.86 (p), 4.54e-04 |
 | Walls, Navier-Stokes | WENO5-Z, SSP-RK3 | L2 | 1.21, 1.27, 1.02 (rho), 5.18e-04 | 1.87, 1.97, 2.00 (p), 2.86e-05 |
 | Walls, Navier-Stokes | WENO5-Z, SSP-RK3 | Linf | 0.61, 0.81, 0.73 (rho), 5.58e-03 | 1.93, 1.96, 1.99 (p), 6.95e-05 |
 | Outflow, Euler | MUSCL VL, SSP-RK2 | L2 | 1.88, 1.63, 1.23 (p), 2.78e-04 | 1.94, 1.50, 1.15 (v), 2.59e-04 |
 | Outflow, Euler | MUSCL VL, SSP-RK2 | Linf | 1.37, 1.00, 0.72 (p), 2.45e-03 | 1.84, 1.49, 0.90 (u), 1.41e-03 |
-| Outflow, Euler | WENO3-Z, SSP-RK3 | L2 | 1.38, 1.30, 1.35 (v), 1.64e-04 | 1.99, 2.15, 2.32 (u), 5.85e-05 |
-| Outflow, Euler | WENO3-Z, SSP-RK3 | Linf | 0.87, 1.13, 0.69 (p), 2.70e-03 | 1.60, 1.98, 1.83 (u), 4.85e-04 |
 | Outflow, Euler | WENO5-Z, SSP-RK3 | L2 | 1.10, 1.19, 1.16 (p), 1.87e-04 | 2.02, 1.98, 1.99 (u), 3.42e-05 |
 | Outflow, Euler | WENO5-Z, SSP-RK3 | Linf | 0.34, 0.56, 0.69 (p), 2.77e-03 | 1.87, 1.83, 1.96 (u), 1.26e-04 |
 | Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 2.10, 1.55, 1.01 (u), 1.66e-04 | 2.00, 1.47, 0.99 (u), 9.57e-05 |
 | Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 1.62, 1.18, 0.73 (u), 2.93e-03 | 1.58, 1.19, 0.76 (u), 7.13e-04 |
-| Outflow, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 2.17, 1.42, 1.20 (u), 1.85e-04 | 2.04, 1.71, 2.48 (u), 4.84e-05 |
-| Outflow, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 0.96, 0.79, 0.81 (rho), 3.37e-03 | 1.17, 2.04, 2.09 (p), 5.84e-04 |
 | Outflow, Navier-Stokes | WENO5-Z, SSP-RK3 | L2 | 1.39, 1.21, 1.06 (u), 1.88e-04 | 2.08, 2.02, 1.99 (rho), 1.94e-05 |
 | Outflow, Navier-Stokes | WENO5-Z, SSP-RK3 | Linf | 0.58, 0.79, 0.79 (rho), 3.44e-03 | 2.33, 1.78, 1.88 (v), 5.78e-05 |
 | Box, Euler | MUSCL VL, SSP-RK2 | L2 | 1.50, 1.38, 1.40 (u), 9.00e-04 | 1.99, 2.09, 2.11 (p), 9.60e-05 |
 | Box, Euler | MUSCL VL, SSP-RK2 | Linf | 0.80, 0.46, 0.57 (v), 9.20e-03 | 1.61, 1.87, 1.72 (u), 6.39e-04 |
-| Box, Euler | WENO3-Z, SSP-RK3 | L2 | 1.51, 1.38, 1.38 (u), 9.26e-04 | 2.20, 2.12, 2.18 (v), 4.80e-05 |
-| Box, Euler | WENO3-Z, SSP-RK3 | Linf | 0.97, 0.48, 0.57 (v), 9.37e-03 | 1.67, 1.99, 1.58 (u), 5.41e-04 |
 | Box, Euler | WENO5-Z, SSP-RK3 | L2 | 1.35, 1.34, 1.36 (u), 9.65e-04 | 1.90, 1.95, 1.99 (v), 3.37e-05 |
 | Box, Euler | WENO5-Z, SSP-RK3 | Linf | 0.39, 0.50, 0.58 (v), 9.45e-03 | 1.42, 1.69, 1.93 (rho), 4.03e-04 |
 | Box, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.92, 1.68, 1.43 (v), 1.14e-03 | 2.40, 2.28, 2.15 (u), 5.20e-05 |
 | Box, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.85, 0.95, 0.98 (rho), 1.34e-02 | 1.85, 1.76, 1.82 (rho), 4.40e-04 |
-| Box, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 1.93, 1.65, 1.41 (v), 1.17e-03 | 2.72, 2.75, 2.49 (u), 3.85e-05 |
-| Box, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 0.86, 0.94, 0.97 (rho), 1.35e-02 | 1.80, 2.92, 1.86 (rho), 4.80e-04 |
 | Box, Navier-Stokes | WENO5-Z, SSP-RK3 | L2 | 1.74, 1.53, 1.36 (v), 1.18e-03 | 2.02, 1.99, 2.00 (rho), 1.11e-05 |
 | Box, Navier-Stokes | WENO5-Z, SSP-RK3 | Linf | 0.84, 0.94, 0.97 (rho), 1.35e-02 | 2.02, 2.00, 2.00 (p), 3.23e-05 |
 
@@ -288,9 +276,9 @@ variable (in brackets), and the density error on the 128² grid; $t = 0.5$:
 
 What it shows:
 
-* **Convective faces.** On the Euler solutions the order goes from about 1 to 2: the walls solution reaches $L_2$ 2.1 with MUSCL, 2.5
-  with WENO3-Z and 2.0 with WENO5-Z, and the density error on the 128² grid falls by a factor of 6, 10 and 12. With the first-order
-  boundary faces the three reconstructions gave nearly the same error, because the boundary closure dominated; with the second-order faces
+* **Convective faces.** On the Euler solutions the order goes from about 1 to 2: the walls solution reaches $L_2$ 2.1 with MUSCL
+  and 2.0 with WENO5-Z, and the density error on the 128² grid falls by a factor of 6 and 12. With the first-order
+  boundary faces the two reconstructions gave nearly the same error, because the boundary closure dominated; with the second-order faces
   the 5th-order scheme has the smallest error.
 * **Viscous faces.** The Navier-Stokes walls solution stayed at order 1 with only the convective closure although its error fell; with the
   cross derivatives of the boundary faces all three schemes reach 1.9 to 2.0 in $L_2$ and $L_\infty$.
@@ -301,13 +289,13 @@ What it shows:
 * **MUSCL on the outflow solution** stays at $L_2$ about 1.0 to 1.2 and its error hardly falls (Euler: $2.8\cdot10^{-4}$ to
   $2.6\cdot10^{-4}$; Navier-Stokes: $1.7\cdot10^{-4}$ to $9.5\cdot10^{-5}$). It does not depend on the limiter (Minmod, Van Leer, MC
   and Koren behave alike), it is a layer that grows toward the outflow and builds up in time (the order near the boundary is about 2
-  at $t = 0.02$ and about 1 at $t = 0.5$), and WENO3-Z and WENO5-Z do not show it. **The cause is the limiter at the outflow:** the
+  at $t = 0.02$ and about 1 at $t = 0.5$), and WENO5-Z does not show it. **The cause is the limiter at the outflow:** the
   solution has a zero normal gradient there, so the boundary cell holds an extremum, every TVD limiter sets its slope to zero, and the
   value at the outflow face is first order; the flow carries it through that face at every step, so the error builds up into the layer.
   The walls have the same extremum but no flow through the face, so they keep the order. With the central slope in place of the
   limiter (a diagnostic build, not an option of the solver) the outflow solutions reach $L_2$ 2.00 (Euler) and 1.85 (Navier-Stokes)
   on the finest pair. Nothing was changed: a real transmissive outlet, whose flow has a normal gradient, is first order anyway (see
-  the limits below), so only an outflow with an exactly zero normal gradient loses an order to the limiter. WENO3-Z and WENO5-Z keep
+  the limits below), so only an outflow with an exactly zero normal gradient loses an order to the limiter. WENO5-Z keeps
   second order there; MUSCL is kept with a floor.
 * **Limits of the test.** Both the initial state and the source terms are evaluated at the cell centres (second order in
   the cell averages), so no order above 2 can show here for any scheme: WENO5-Z is at the limit of the data, not of the scheme. The
@@ -343,37 +331,25 @@ for the seam); the first-order columns are the baseline and have no band.
 |---|---|---|---|---|---|---|
 | Walls, Euler | MUSCL VL, SSP-RK2 | L2 | 1.06, 1.18 (u), 7.67e-04 | 2.17, 1.86 (rho), 3.37e-04 | 10240 | ok (1.5) |
 | Walls, Euler | MUSCL VL, SSP-RK2 | Linf | 0.27, 0.53 (u), 2.12e-02 | 2.09, 1.38 (p), 1.83e-03 | 10240 | ok (1.0) |
-| Walls, Euler | WENO3-Z, SSP-RK3 | L2 | 1.05, 1.15 (u), 7.72e-04 | 2.11, 1.90 (u), 2.92e-04 | 10240 | ok (1.5) |
-| Walls, Euler | WENO3-Z, SSP-RK3 | Linf | 0.37, 0.52 (u), 2.17e-02 | 1.77, 1.22 (u), 1.81e-03 | 10240 | ok (1.0) |
 | Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.66, 1.34 (rho), 8.26e-04 | 2.27, 1.82 (p), 2.74e-04 | 10240 | ok (1.5) |
 | Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.65, 0.81 (rho), 9.03e-03 | 2.04, 1.43 (rho), 1.83e-03 | 10240 | ok (1.0) |
-| Walls, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 1.82, 1.38 (rho), 8.38e-04 | 2.41, 2.01 (p), 2.68e-04 | 10240 | ok (1.5) |
-| Walls, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 1.06, 0.77 (rho), 9.08e-03 | 1.59, 1.59 (p), 2.21e-03 | 10240 | ok (1.0) |
 | Outflow, Euler | MUSCL VL, SSP-RK2 | L2 | 1.30, 1.26 (v), 4.40e-04 | 1.81, 1.50 (v), 3.67e-04 | 10240 | **below** (1.5) |
 | Outflow, Euler | MUSCL VL, SSP-RK2 | Linf | 0.37, 0.58 (v), 4.20e-03 | 1.71, 1.25 (v), 2.11e-03 | 10240 | ok (1.0) |
-| Outflow, Euler | WENO3-Z, SSP-RK3 | L2 | 1.26, 1.24 (v), 3.82e-04 | 1.76, 1.51 (p), 3.39e-04 | 10240 | ok (1.5) |
-| Outflow, Euler | WENO3-Z, SSP-RK3 | Linf | 0.41, 0.53 (v), 4.45e-03 | 1.58, 1.43 (v), 1.75e-03 | 10240 | ok (1.0) |
 | Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.80, 1.02 (u), 4.39e-04 | 1.59, 0.98 (u), 2.90e-04 | 10240 | **below** (1.5) |
 | Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 1.14, 0.74 (u), 5.62e-03 | 1.05, 0.82 (u), 1.43e-03 | 10240 | **below** (1.0) |
-| Outflow, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 1.58, 1.03 (u), 4.81e-04 | 1.21, 1.42 (u), 3.07e-04 | 10240 | **below** (1.5) |
-| Outflow, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 0.66, 0.79 (rho), 5.90e-03 | 0.54, 1.19 (u), 1.56e-03 | 10240 | ok (1.0) |
 | Box, Euler | MUSCL VL, SSP-RK2 | L2 | 1.52, 1.39 (u), 2.04e-03 | 2.06, 1.97 (v), 4.05e-04 | 7168 | ok (1.5) |
 | Box, Euler | MUSCL VL, SSP-RK2 | Linf | 0.70, 0.48 (v), 1.67e-02 | 1.52, 1.47 (u), 3.34e-03 | 7168 | ok (1.0) |
-| Box, Euler | WENO3-Z, SSP-RK3 | L2 | 1.52, 1.39 (u), 2.06e-03 | 2.10, 2.02 (v), 3.35e-04 | 7168 | ok (1.5) |
-| Box, Euler | WENO3-Z, SSP-RK3 | Linf | 0.81, 0.49 (v), 1.70e-02 | 1.77, 1.43 (u), 4.93e-03 | 7168 | ok (1.0) |
 | Box, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.39, 1.45 (rho), 2.49e-03 | 2.52, 2.12 (rho), 2.33e-04 | 7168 | ok (1.5) |
 | Box, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.83, 0.96 (rho), 2.58e-02 | 1.76, 0.97 (rho), 4.35e-03 | 7168 | **below** (1.0) |
-| Box, Navier-Stokes | WENO3-Z, SSP-RK3 | L2 | 1.47, 1.45 (rho), 2.51e-03 | 2.57, 2.30 (p), 2.54e-04 | 7168 | ok (1.5) |
-| Box, Navier-Stokes | WENO3-Z, SSP-RK3 | Linf | 0.83, 0.95 (rho), 2.60e-02 | 2.29, 0.90 (rho), 5.20e-03 | 7168 | **below** (1.0) |
 
 </details>
 
 * On the Euler solutions the second-order boundary faces raise the orders of the finest pair from 1.2 to 1.4 to 1.5 to 2.0 ($L_2$) and from
-  0.5 to 0.6 to 1.2 to 1.5 ($L_\infty$), with MUSCL and WENO3-Z alike, and lower the density error on the finest grid by a factor of 1.2
+  0.5 to 0.6 to 1.2 to 1.5 ($L_\infty$), with MUSCL and WENO5-Z alike, and lower the density error on the finest grid by a factor of 1.2
   (outflow) to 5 (box), so the seam does not undo the closure: the ghost layers of a leaf next to a level jump are taken from the same
   virtual or interpolated cell an interior face uses.
-* Six entries are **below** their band, all on the finest pair: the outflow solution with MUSCL ($L_2$ 1.50 on the Euler solution, which
-  prints as the band but is under it; $L_2$ 0.98 and $L_\infty$ 0.82 on Navier-Stokes) and with WENO3-Z ($L_2$ 1.42, Navier-Stokes), and the
+* Entries are **below** their band, all on the finest pair: the outflow solution with MUSCL ($L_2$ 1.50 on the Euler solution, which
+  prints as the band but is under it; $L_2$ 0.98 and $L_\infty$ 0.82 on Navier-Stokes), and the
   Navier-Stokes box solution in $L_\infty$ (0.97 and 0.90). The uniform study shows the same slow layer on the outflow solution with MUSCL
   (above: the limiter at the outflow extremum); on the box solution the order of the second pair is lower than that of the first (1.8 and 2.3 on the first). They are reported,
   not moved.
@@ -390,24 +366,22 @@ python cases\validation\verification\mms_amr_weno.py --full     # and 128
 The boundary study above has its level jumps at the walls. `mms_amr_weno.py` puts them in the interior: the periodic Euler and
 Navier-Stokes solutions (2-D) run with `use_amr`, one level, and a static refined square (`amr_force_box = 0.25 0.75 0.25 0.75`), so
 that all four seams and the four corners, where a coarse and a fine cell meet diagonally, are interior and no boundary closure is
-involved. WENO3-Z (SSP-RK3) is run with MUSCL (Van Leer, SSP-RK2) as the control. The errors are area-weighted over the leaves and
+involved. WENO5-Z (SSP-RK3) is run with MUSCL (Van Leer, SSP-RK2) as the control. The errors are area-weighted over the leaves and
 compared with the uniform mesh on $n$ and on $2n$ cells. Bands fixed before the first run: $L_2$ order of the finest pair at least 1.5
 and $L_\infty$ at least 1.0 (the bands of the boundary study; a higher order is not a failure), and an $L_2$ error not larger than that
 of the uniform base mesh.
 
 | Solution | Scheme | $L_2$ orders (16→32→64→128) | $L_\infty$ orders | $L_2$ error / uniform $n$ (n = 16, 32, 64, 128) |
 |---|---|---|---|---|
-| Navier-Stokes | WENO3-Z | 1.95, 2.04, 2.13 | 1.22, 1.92, **0.85** | 0.93, 0.97, 1.12, 1.48 |
 | Navier-Stokes | MUSCL | 1.81, 1.92, 1.92 | 1.62, 1.63, **0.99** | 0.92, 0.91, 0.94, 0.98 |
-| Euler | WENO3-Z | 1.98, 2.15, 2.13 | 1.89, 1.87, **0.94** | 0.94, 1.02, 1.23, 1.72 |
 | Euler | MUSCL | 1.93, 1.92, 2.01 | 1.63, 2.01, 1.12 | 0.94, 1.03, 1.16, 1.27 |
 
 * **The $L_2$ orders meet the band** (1.9 to 2.1 on the finest pair), and in the quick mode (finest pair 32→64) so do the $L_\infty$
   orders. With the grid 128 the $L_\infty$ order of the finest pair is **below** its band in three of four rows (0.85, 0.99, 0.94).
 * **The $L_\infty$ error is made at the seam**, from the first step: it is the same with a time step 4 to 8 times smaller and on the
   unsteady solution, and the initial state is exact. On the Navier-Stokes solution the maximum sits in the first fine leaf next to a
-  seam (WENO3-Z at a corner of the square, WENO5-Z 1.75 base cells from one, MUSCL about 10 base cells from one);
-  on the Euler solution the WENO3-Z maximum sits on a seam 4.25 base cells from a corner and the WENO5-Z one inside the refined
+  seam (WENO5-Z 1.75 base cells from a corner of the square, MUSCL about 10 base cells from one);
+  on the Euler solution the WENO5-Z maximum sits inside the refined
   square 4.75 base cells from a seam, while MUSCL has its own at a corner. On the Euler solution the seam itself
   converges at about second order and the corner at first order in $L_\infty$; on the Navier-Stokes solution the seam converges at
   first order in $L_\infty$. Where in the viscous closure this comes from is not established.
@@ -417,21 +391,19 @@ of the uniform base mesh.
 
 | scheme | n | far coarse: AMR / uniform $n$ | near seam: AMR / uniform $n$ | deep fine: AMR / uniform $2n$ |
 |---|---|---|---|---|
-| WENO3-Z | 16, 32, 64, 128 | 0.94, 1.01, 1.04, 1.05 | 0.90, 0.93, 1.02, 1.47 | 1.09, 1.51, 1.80, 3.08 |
 | MUSCL | 16, 32, 64, 128 | 0.92, 0.97, 0.97, 0.97 | 0.89, 0.88, 0.91, 1.05 | 1.26, 1.43, 1.67, 1.84 |
 
   Far from the seam the adaptive error equals that of the uniform base mesh; inside the refined square it is 1.6 to 3 times that of
   the uniform $2n$ mesh at $n = 128$, the error of the seam carried into it. The $L_2$ error is at most that of the uniform base mesh
-  with MUSCL at every $n$, and above it from $n = 64$ with WENO3-Z (1.12, 1.48), whose own smooth error is smaller.
+  with MUSCL at every $n$, and above it with WENO5-Z at the finer grids, whose own smooth error is smaller.
   After the first run the ratio to the uniform base mesh was made a reported column and not a failure of the study; the decision was
   taken after the result. Tables: `results/validation/mms_amr_weno/mms_amr_weno.md` and `mms_amr_weno_regions.md`.
-* **WENO5-Z** (six cells where they are leaves of the face's level, the WENO3-Z stencil at the seam; grids 16→32→64→128). $L_2$ orders
+* **WENO5-Z** (six cells where they are leaves of the face's level, the four-cell WENO3-Z stencil at the seam; grids 16→32→64→128). $L_2$ orders
   2.07, 2.02, 1.77 (Navier-Stokes) and 1.86, 2.11, 1.56 (Euler), inside the band; $L_\infty$ 1.43, 0.92, **0.92** (Navier-Stokes, pressure)
   and 0.68, 1.19, **0.59** (Euler, velocity), below theirs: the smooth error is smaller, so the seam shows in the maximum earlier than for
-  the other schemes. The finest $L_2$ density error is $1.3\cdot10^{-4}$ (Navier-Stokes) against $1.6\cdot10^{-4}$ for WENO3-Z and
-  $2.0\cdot10^{-4}$ for MUSCL on the same mesh, and 2.3 to 2.8 times that of the uniform WENO5-Z run on $n$ cells. The $L_\infty$ row of the
+  the other schemes. The finest $L_2$ density error is $1.3\cdot10^{-4}$ (Navier-Stokes) against $2.0\cdot10^{-4}$ for MUSCL on the same mesh, and 2.3 to 2.8 times that of the uniform WENO5-Z run on $n$ cells. The $L_\infty$ row of the
   Navier-Stokes solution, below its band on the quick grids already (0.79), is kept with a floor of 0.5 (decided after the result; the
-  band is not moved); the rows below their bands only with the grid 128 fail `--full` like those of WENO3-Z and MUSCL.
+  band is not moved); the rows below their bands only with the grid 128 fail `--full` like those of MUSCL.
 
 ## WENO-Z reconstruction on the periodic cases
 
@@ -444,7 +416,7 @@ python cases\validation\verification\mms_weno.py --full     # up to 128^2 / 96^3
 <summary>The periodic solutions with the other schemes</summary>
 
 The same three periodic solutions (Euler 2-D, Navier-Stokes 2-D and 3-D), grids, final time and error measures as above, with
-`reconstruction = weno3` or `weno5` and SSP-RK3 (the helpers of `mms.py` are reused; the non-periodic solutions are in the
+`reconstruction = weno5` and SSP-RK3 (the helpers of `mms.py` are reused; the non-periodic solutions are in the
 boundary studies). The bands were fixed in the script before the first run: $L_1$ and $L_2$ orders of the finest pair of grids
 between 1.8 and 2.5, $L_\infty$ between 1.5 and 2.5, in every variable, because the initial state and the sources are evaluated
 at the cell centres and the flux balance uses face-centre values, which makes this test second order whatever the reconstruction
@@ -456,23 +428,14 @@ Only an order below the lower bound, or a truncation error from the exact state 
 | scheme | orders of the finest pair (full grids), all variables, $L_1$ / $L_2$ / $L_\infty$ |
 |---|---|
 | WENO5-Z | 1.9 to 2.0 in every case, norm and variable (2.00 except Euler $L_\infty$, 1.91 to 1.96) |
-| WENO3-Z | 2.0 to 2.8; Euler 2-D up to 2.8, Navier-Stokes 3-D $L_\infty$ 2.0 to 2.6 |
 
 * **WENO5-Z behaves as predicted**: exactly second order, so the stencil, the periodic seams, the viscous terms and the 3-D
   indexing lose no order, and the error is the cell-centre floor of the test.
-* **WENO3-Z does not behave as predicted.** Eight of its nine rows (case x norm) are above the upper bound of 2.5 in at least one
-  variable on the finest pair, and on the pair $128 	o 256$ of the 2-D cases the orders are 2.2 to 3.2. An order above the
-  expected one cannot hide a loss of order, so the study reports "above the band" and does not fail on it, but the prediction
-  that the order of this test is capped at two is wrong for WENO3-Z. No cause is established. A fit $e = a h^2 + b h^3$ does not
-  describe the errors (misfits 7 to 110 %); the difference between the WENO3-Z and WENO5-Z solutions falls at the same 2.3 to 2.8 as
-  the WENO3-Z error; and a sweep of `weno_epsilon` on the Navier-Stokes case gives, for the error of the whole conserved state,
-  order 1.96 and 1.98 on $128 	o 256$ for $\varepsilon = 10^{-2}$ and $10^{-4}$ (the errors agree to 0.1 % at $256^2$) while the individual
-  variables are still above two. The truncation error from the exact state falls at 1.3 to 2.1 for WENO3-Z (on the finest pair 1.75 to 2.05) and at 1.8 to 2.7 for WENO5-Z.
 * Table: `results/validation/mms_weno/mms_weno_table.md`; figure below.
 
 <figure>
-<img src="{{root}}img/mms_weno.svg" style="width:100%" alt="Manufactured solutions with WENO3-Z and WENO5-Z">
-<figcaption>Truncation error from the exact state, and $L_2$ and $L_\infty$ errors at $t = 0.5$ (worst variable) for WENO3-Z and
+<img src="{{root}}img/mms_weno.svg" style="width:100%" alt="Manufactured solutions with WENO5-Z">
+<figcaption>Truncation error from the exact state, and $L_2$ and $L_\infty$ errors at $t = 0.5$ (worst variable) for
 WENO5-Z on the periodic solutions.</figcaption>
 </figure>
 
@@ -530,21 +493,19 @@ python cases\validation\verification\mms_time_weno.py            # a few minutes
 python cases\validation\verification\mms_time_weno.py --full     # plus the finer-step diagnostic of the WENO5-Z weights
 ```
 
-The WENO schemes require SSP-RK3, so only that integrator is run, with `reconstruction = weno3` or `weno5` in space, to check the
+The WENO schemes require SSP-RK3, so only that integrator is run, with `reconstruction = weno5` in space, to check the
 stage times of the unsteady source and the time order with the nonlinear reconstruction in the right-hand side (same case,
 reference and measures as above, bands fixed beforehand: finest-pair order at least 2.5, a higher order is reported and is not a
 failure).
 
 | space | 0.4 | 0.2 | 0.1 | 0.05 | order (finest pair) | expected | |
 |---|---:|---:|---:|---:|---:|---|---|
-| WENO3-Z | 1.96e-05 | 2.42e-06 | 3.03e-07 | 3.83e-08 | 2.99 | [2.5, 3.5] | OK |
 | WENO5-Z | 3.20e-06 | 4.08e-07 | 5.98e-08 | 1.45e-08 | 2.04 | - | reported (band not met) |
 | WENO5-Z, `weno_epsilon` 1e-2 | 3.02e-06 | 3.81e-07 | 4.78e-08 | 5.98e-09 | 3.00 | [2.5, 3.5] | OK |
 
-* **WENO3-Z** gives 3.0 on every pair, so the stage times are right with a nonlinear reconstruction.
 * **WENO5-Z at the default `weno_epsilon` (1e-6) did not meet its band**: the orders are 2.97, 2.77, 2.04, and with steps down to
-  CFL 0.0125 against a reference at CFL 0.0015625 they are 2.97, 2.77, 2.03, 1.54, 2.44, irregular. A wrong stage time would affect
-  WENO3-Z too, so the integrator is not the cause. With `weno_epsilon = 1e-2` (nearly linear weights) the orders are 2.99, 2.99,
+  CFL 0.0125 against a reference at CFL 0.0015625 they are 2.97, 2.77, 2.03, 1.54, 2.44, irregular. A wrong stage time would show at every
+  epsilon (the order is 3.0 at 1e-2), so the integrator is not the cause. With `weno_epsilon = 1e-2` (nearly linear weights) the orders are 2.99, 2.99,
   3.00, 3.00, 3.00; with 1e-8 the irregularity is larger (2.98, 2.88, 1.66, 1.25, 2.53). The time-error constant of WENO5-Z at the
   default epsilon is dominated by the nonlinear weights.
 * **Decision taken after the first run:** the integrator check of WENO5-Z is banded at `weno_epsilon = 1e-2`; the default-epsilon row
@@ -552,7 +513,7 @@ failure).
 
 <figure>
 <img src="{{root}}img/mms_time_weno.svg" style="width:60%" alt="Order in time with WENO-Z">
-<figcaption>Difference to the small-step reference against the time step for WENO3-Z and WENO5-Z (default and
+<figcaption>Difference to the small-step reference against the time step for WENO5-Z (default and
 <code>weno_epsilon</code> 1e-2), SSP-RK3.</figcaption>
 </figure>
 

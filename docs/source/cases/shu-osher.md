@@ -36,17 +36,16 @@ uses the **X-direction** decomposition.
 ```powershell
 build\release\fenice.exe --case "Shu-Osher Test"
 build\release\fenice.exe --case "Shu-Osher Test" --set reconstruction=weno5 --set "time_scheme=SSP Runge-Kutta 3"
-python cases\validation\benchmarks\shu_osher_schemes.py   # MUSCL-MC, WENO3-Z, WENO5-Z, 200-1600 cells vs 6400 cells
+python cases\validation\benchmarks\shu_osher_schemes.py   # MUSCL-MC, WENO5-Z, 200-1600 cells vs 6400 cells
 ```
 
 ## Default parameters
 
 {{defaults:Shu-Osher Test}}
 
-## Validation results: MUSCL-MC, WENO3-Z and WENO5-Z
+## Validation results: MUSCL-MC and WENO5-Z
 
-There is no closed-form solution, so `benchmarks/shu_osher_schemes.py` compares MUSCL with the MC limiter (SSP-RK2) with the two
-WENO-Z reconstructions (SSP-RK3) on 200, 400, 800 and 1600 cells. Two references are used, both on 6400 cells: an MC run and a
+There is no closed-form solution, so `benchmarks/shu_osher_schemes.py` compares MUSCL with the MC limiter (SSP-RK2) with WENO5-Z (SSP-RK3) on 200, 400, 800 and 1600 cells. Two references are used, both on 6400 cells: an MC run and a
 WENO5-Z run (CFL 0.3); the error of every run, measured against the reference averaged onto its grid, differs by
 at most 8 % between them (the table is in `results/validation/shu_osher_schemes/`), so the ranking does not depend on the reference.
 L1 density error against the WENO5-Z reference:
@@ -54,7 +53,6 @@ L1 density error against the WENO5-Z reference:
 | scheme | 200 | 400 | 800 | 1600 |
 |---|---:|---:|---:|---:|
 | MUSCL MC | 0.767 | 0.556 | 0.228 | 0.092 |
-| WENO3-Z | 0.790 | 0.590 | 0.227 | 0.077 |
 | WENO5-Z | 0.540 | 0.149 | 0.089 | 0.042 |
 
 <figure>
@@ -68,14 +66,12 @@ Right: $L_1$ density error against the number of cells; the dashed line is first
 <figcaption>The whole profile on 400 cells.</figcaption>
 </figure>
 
-* **WENO5-Z** is the only scheme that resolves the amplitude of the entropy waves on 400 cells; the others have damped them
+* **WENO5-Z** is the only scheme that resolves the amplitude of the entropy waves on 400 cells; MUSCL has damped them
   to about 4.1-4.3 against 4.6. Its error on 400 cells is below that of MC on 800, and on 800 cells it equals that of MC on 1600: the
   fifth-order reconstruction is worth about a factor two in resolution here.
-* **WENO3-Z** is no better than MC on 200-800 cells (0.79 against 0.77, 0.59 against 0.56) and 16 % better on 1600; it has the stencil
-  of MUSCL, so on this problem it only buys what the third-order interior brings.
 * **Order.** The observed orders between successive grids are scattered (0.3-1.9) and no scheme is asymptotic: the shock limits all of
   them, and the entropy waves are under-resolved on the coarse grids. The comparison is of the error at a given resolution, not of an order.
-* The WENO runs use SSP-RK3 and the case's CFL (0.4); the MUSCL ones SSP-RK2.
+* The WENO5-Z runs use SSP-RK3 and the case's CFL (0.4); the MUSCL ones SSP-RK2.
 
 ## References
 

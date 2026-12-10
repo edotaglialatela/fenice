@@ -38,7 +38,7 @@ GROUPS = {
         "kelvin_helmholtz": (["verification/kelvin_helmholtz.py"], "quick", 0.01),   # A5: Kelvin-Helmholtz linear growth rate
         "implosions": (["verification/implosions.py"], "medium", 0.11),   # A7: Noh (exact) and Sedov (scaling), 2-D
         "blast_waves": (["verification/blast_waves.py"], "quick", 0.02),   # A2: Woodward-Colella blast waves, self-convergence
-        "blast_waves_weno": (["verification/blast_waves_weno.py"], "medium", 0.07),   # A2: blast waves with WENO3-Z against the MUSCL run
+        "blast_waves_weno": (["verification/blast_waves_weno.py"], "medium", 0.07),   # A2: blast waves with WENO5-Z against the MUSCL run
         "sod": (["verification/sod.py"], "quick", None),
         "shock_order": (["verification/shock_order.py"], "quick", None),   # order of accuracy at a shock (Sod, 100 to 1600 cells)
         "isentropic_vortex": (["verification/isentropic_vortex.py"], "quick", None),
@@ -52,9 +52,9 @@ GROUPS = {
         "mms_time": (["verification/mms_time.py"], "quick", None),   # time order, unsteady manufactured solution (2 minutes)
         "mms": (["verification/mms.py"], "quick", None),   # manufactured solutions, 2-D and 3-D, up to 64^2 / 48^3
         "mms_full": (["verification/mms.py", "--full"], "long", None),   # up to 128^2 / 96^3 (about 20 minutes), as in the docs
-        "mms_weno": (["verification/mms_weno.py"], "quick", None),   # periodic manufactured solutions with WENO3-Z / WENO5-Z, up to 64^2 / 48^3
-        "mms_time_weno": (["verification/mms_time_weno.py"], "quick", None),   # time order with WENO3-Z / WENO5-Z (a few minutes)
-        "mms_amr_weno": (["verification/mms_amr_weno.py"], "quick", None),   # interior level jumps, WENO3-Z / WENO5-Z / MUSCL, 16 to 64
+        "mms_weno": (["verification/mms_weno.py"], "quick", None),   # periodic manufactured solutions with WENO5-Z, up to 64^2 / 48^3
+        "mms_time_weno": (["verification/mms_time_weno.py"], "quick", None),   # time order with WENO5-Z (a few minutes)
+        "mms_amr_weno": (["verification/mms_amr_weno.py"], "quick", None),   # interior level jumps, WENO5-Z / MUSCL, 16 to 64
         "mms_time_full": (["verification/mms_time.py", "--full"], "medium", None),   # ... and the time order on the Navier-Stokes solution
         "mms_boundary": (["verification/mms_boundary.py", "--boundary-order", "2"], "medium", None),   # walls, outflow and box per scheme (reported)
         "mms_amr_boundary": (["verification/mms_amr_boundary.py"], "medium", None),   # the same with a refined region meeting the walls
@@ -67,7 +67,7 @@ GROUPS = {
         "cavity": (["benchmarks/cavity.py"], "medium", 2.1),   # measured: 32 min on 4 threads (the 128^2 runs to t = 40 dominate)
         "taylor_green_3d": (["benchmarks/taylor_green_3d.py", "--grids", "32", "64", "96", "--vorticity-n", "96",
                              "--mpi", "16", "--q-animation"], "long", None),   # the settings of the docs figures
-        "taylor_green_3d_schemes": (["benchmarks/taylor_green_3d_schemes.py"], "long", None),   # MUSCL / WENO3-Z / WENO5-Z at 32^3 and 64^3, spectra to Nyquist, WENO5 box images
+        "taylor_green_3d_schemes": (["benchmarks/taylor_green_3d_schemes.py"], "long", None),   # MUSCL / WENO5-Z at 32^3 and 64^3, spectra to Nyquist, WENO5 box images
         "vv20": (["benchmarks/vv20.py"], "long", None),   # validation uncertainty (needs the runs of gci.py)
         "gci": (["benchmarks/gci.py"], "long", None),   # grid convergence index of the cavity, airfoil and 3-D TG results
         "cylinder_loads": (["benchmarks/ibm_loads.py", "cylinder"], "long", None),
@@ -79,7 +79,6 @@ GROUPS = {
     },
     "amr": {
         "sod_amr": (["amr/sod_amr.py"], "quick", None),
-        "weno5_amr": (["amr/weno5_amr.py"], "long", None),   # WENO5-Z against WENO3-Z on adaptive meshes: vortex, tubes, cavity, cylinder, cost
         "sod_amr_animation": (["amr/sod_amr_animation.py"], "quick", None),
         "airfoil_amr": (["amr/airfoil_amr.py"], "long", None),
         "amr_mpi": (["amr/amr_mpi.py"], "long", None),   # timings: needs an idle machine

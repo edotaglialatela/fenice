@@ -43,8 +43,7 @@ import mms as base   # the helpers of mms.py (this folder)
 
 STUDY = "mms_weno"
 T_END = base.T_END
-SCHEMES = {"WENO3-Z": ["reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3"],
-           "WENO5-Z": ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]}
+SCHEMES = {"WENO5-Z": ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]}
 BANDS = {"L1": (1.8, 2.5), "L2": (1.8, 2.5), "Linf": (1.5, 2.5)}
 NORMS = ("L1", "L2", "Linf")
 VARS = base.VARS
@@ -121,28 +120,17 @@ def main():
                 print(f"      {sol.name():28s} {scheme:8s} {norm:4s} orders " + " ".join(f"{v} {pair[v]:.2f}" for v in names) +
                       f"   finest-grid error (max over variables) {worst[-1]:.2e}   expected [{lo}, {hi}] {'OK' if ok is True else 'ABOVE the upper bound (not a failure)' if ok else 'OUTSIDE'}")
 
-    # diagnostic (full mode): WENO3-Z on the 2-D cases one grid finer, and the epsilon sweep on the Navier-Stokes case
+    # diagnostic (full mode): the epsilon sweep on the Navier-Stokes case
     if args.full:
-        print("      diagnostic: WENO3-Z, 2-D cases, pair 128 -> 256 ...")
-        for sol in sols:
-            if sol.dim != 2:
-                continue
-            e2 = [run_error(sol, n, "WENO3-Z", args) for n in (128, 256)]
-            names = [v for v in VARS if v in e2[0]]
-            for norm in NORMS:
-                pair = {v: float(np.log2(e2[0][v][norm] / e2[1][v][norm])) for v in names}
-                lo, hi = BANDS[norm]
-                print(f"      {sol.name():28s} WENO3-Z {norm:4s} 128->256 orders " + " ".join(f"{v} {pair[v]:.2f}" for v in names) +
-                      f"   band [{lo}, {hi}]")
         sol = next(s for s in sols if s.name() == "Manufactured Solution")
         for eps in ("1e-2", "1e-4", "1e-6"):
             err = []
             for n in (64, 128, 256):
-                d = study.run_cached(STUDY, f"eps{eps}_" + tag(sol, "WENO3-Z", n), sol.name(), *base.grid_sets(sol, n), f"t_end={T_END}",
-                                     "save_interval=1000000000", *SCHEMES["WENO3-Z"], f"weno_epsilon={eps}", mpi=args.mpi, force=args.force)
+                d = study.run_cached(STUDY, f"eps{eps}_" + tag(sol, "WENO5-Z", n), sol.name(), *base.grid_sets(sol, n), f"t_end={T_END}",
+                                     "save_interval=1000000000", *SCHEMES["WENO5-Z"], f"weno_epsilon={eps}", mpi=args.mpi, force=args.force)
                 U = fenice.read_dump(d / "final.npz")["U"]
                 err.append(float(np.sqrt(np.mean((U - base.exact_conservative(sol, n)) ** 2))))
-            print(f"      diagnostic, Navier-Stokes 2-D, WENO3-Z, weno_epsilon {eps}: L2 error on 64, 128, 256 " +
+            print(f"      diagnostic, Navier-Stokes 2-D, WENO5-Z, weno_epsilon {eps}: L2 error on 64, 128, 256 " +
                   " ".join(f"{x:.2e}" for x in err) + "   orders " + " ".join(f"{np.log2(err[i] / err[i + 1]):.2f}" for i in range(2)))
 
     lines = ["| case | scheme | norm | " + " | ".join(VARS) + " | finest-grid error | expected | |",
@@ -157,7 +145,7 @@ def main():
     fig, ax = plt.subplots(1, 3, figsize=(study.FULL, 2.75))
     colors = {"Manufactured Solution": "C0", "Manufactured Solution Euler": "C1", "Manufactured Solution 3D": "C2"}
     short = {"Manufactured Solution": "NS 2-D", "Manufactured Solution Euler": "Euler 2-D", "Manufactured Solution 3D": "NS 3-D"}
-    marks = {"WENO3-Z": ("o", "-"), "WENO5-Z": ("s", "--")}
+    marks = {"WENO5-Z": ("s", "--")}
     for sol in sols:
         h = [1.0 / n for n in grids_all[sol.dim]]
         for scheme in SCHEMES:

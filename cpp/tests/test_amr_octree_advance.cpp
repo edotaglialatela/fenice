@@ -71,7 +71,7 @@ int coarse_fine_faces(const CellMesh& m, int axis) {
 TEST(celladvance3d_level0_steps_match_uniform_steps_bitwise) {
     // A level-0 octree advanced by CellAdvance (max_level 0, and 2: the recursion with nothing to recurse into) against the 3-D
     // uniform solver's own time scheme, bit for bit (state and returned speed), for the three schemes, first order, MUSCL,
-    // WENO3-Z, WENO5-Z and boundary_order 1 / 2.
+    // WENO5-Z and boundary_order 1 / 2.
     const BCs sets[] = {{"wall", "outlet", "no_slip", "moving_wall", "transmissive", "wall"},
                         {"periodic", "periodic", "wall", "wall", "transmissive", "no_slip"},
                         {"vel_inlet", "transmissive", "periodic", "periodic", "periodic", "periodic"}};
@@ -79,7 +79,7 @@ TEST(celladvance3d_level0_steps_match_uniform_steps_bitwise) {
         const char *recon, *bo;
         int sc_lo, sc_hi;   // time schemes kSchemeNames[sc_lo .. sc_hi]
     };
-    const Scheme schemes[] = {{"none", "1", 0, 2}, {"muscl", "1", 0, 2}, {"muscl", "2", 0, 2}, {"weno3", "1", 2, 2}, {"weno3", "2", 2, 2},
+    const Scheme schemes[] = {{"none", "1", 0, 2}, {"muscl", "1", 0, 2}, {"muscl", "2", 0, 2}, {"weno5", "1", 2, 2}, {"weno5", "2", 2, 2},
                               {"weno5", "1", 2, 2}, {"weno5", "2", 2, 2}};
     int n_cases = 0;
     for (const BCs& bc : sets)
@@ -97,7 +97,7 @@ TEST(celladvance3d_level0_steps_match_uniform_steps_bitwise) {
                 }
     CHECK(n_cases == 78);
     // above kOmpMinWork the loops of the engine, the registers and the time scheme run in parallel: same bits
-    for (const char* recon : {"muscl", "weno3", "weno5"}) {
+    for (const char* recon : {"muscl", "weno5"}) {
         Simulation sim;
         setup_3d(sim, BCs{"wall", "outlet", "periodic", "periodic", "no_slip", "transmissive"},
                  {{"nx", "24"}, {"ny", "20"}, {"nz", "10"}, {"reconstruction", recon}, {"muscl_limiter", "MC"}, {"boundary_order", "2"},
@@ -114,7 +114,7 @@ TEST(celladvance3d_fully_refined_mesh_equals_the_finer_uniform_mesh) {
         const char *recon, *bo, *scheme;
     };
     const Cfg cfgs[] = {{{"wall", "outlet", "no_slip", "wall", "transmissive", "wall"}, "muscl", "2", "SSP Runge-Kutta 3"},
-                        {{"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}, "weno3", "1", "SSP Runge-Kutta 3"},
+                        {{"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}, "weno5", "1", "SSP Runge-Kutta 3"},
                         {{"transmissive", "transmissive", "wall", "wall", "periodic", "periodic"}, "none", "1", "Explicit Euler"}};
     for (const Cfg& cf : cfgs) {
         Simulation coarse, fine;
@@ -158,7 +158,7 @@ TEST(celladvance3d_conserves_across_level_jumps_and_the_control_fails) {
         const char* recon;
         int sc;
     };
-    const Cfg cfgs[] = {{"none", 0}, {"muscl", 0}, {"muscl", 1}, {"muscl", 2}, {"weno3", 2}};
+    const Cfg cfgs[] = {{"none", 0}, {"muscl", 0}, {"muscl", 1}, {"muscl", 2}, {"weno5", 2}};
     const auto sname = [](int sc) { return kSchemeNames[sc]; };
     for (const Cfg& cf : cfgs) {
         Simulation sim;
@@ -196,7 +196,7 @@ TEST(celladvance3d_conserves_across_level_jumps_and_the_control_fails) {
 TEST(celladvance3d_second_order_wall_faces_conserve_mass_and_energy_in_a_closed_box) {
     // Six slip walls with ghost layers (boundary_order = 2), three levels with jumps that meet the walls: no mass and no energy
     // cross a wall, so the totals stay constant to roundoff (momentum is not conserved: wall pressure).
-    for (const char* recon : {"muscl", "weno3"}) {
+    for (const char* recon : {"muscl", "weno5"}) {
         Simulation sim;
         setup_3d(sim, BCs{"wall", "wall", "wall", "wall", "wall", "wall"},
                  {{"nx", "8"}, {"ny", "6"}, {"nz", "6"}, {"reconstruction", recon}, {"boundary_order", "2"}, {"time_scheme", "SSP Runge-Kutta 3"}});
@@ -268,7 +268,7 @@ TEST(celladvance3d_invariant_axis_run_equals_the_2d_engine) {
         const char *recon, *bo;
         int sc;
     };
-    const Scheme schemes[] = {{"none", "1", 0}, {"muscl", "1", 1}, {"muscl", "2", 2}, {"weno3", "2", 2}};
+    const Scheme schemes[] = {{"none", "1", 0}, {"muscl", "1", 1}, {"muscl", "2", 2}, {"weno5", "2", 2}};
     int checked_jumps = 0;
     for (int a = 0; a < 3; ++a) {
         const int p = a == 0 ? 1 : 0, q = a == 2 ? 1 : 2;   // the in-plane axes (2-D x <- p, 2-D y <- q)

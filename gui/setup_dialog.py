@@ -643,11 +643,11 @@ class SetupDialog(QDialog):
 
     # reconstruction choices (label -> value of the `reconstruction` key) and the rules the solver enforces (Params.cpp)
     _RECON_LABELS = {"1st order (Godunov)": "none", "MUSCL (limited, 2nd order)": "muscl",
-                     "WENO3-Z (3rd order)": "weno3", "WENO5-Z (5th order)": "weno5"}
-    _TIME_FOR = {"none": "Explicit Euler", "muscl": "SSP Runge-Kutta 2", "weno3": "SSP Runge-Kutta 3", "weno5": "SSP Runge-Kutta 3"}
+                     "WENO5-Z (5th order)": "weno5"}
+    _TIME_FOR = {"none": "Explicit Euler", "muscl": "SSP Runge-Kutta 2", "weno5": "SSP Runge-Kutta 3"}
 
     def _recon_value(self):
-        """none | muscl | weno3 | weno5: the value of the `reconstruction` key"""
+        """none | muscl | weno5: the value of the `reconstruction` key"""
         return self._RECON_LABELS.get(self.combo_recon.currentText(), "muscl")
 
     def _set_recon(self, reconstruction):
@@ -666,21 +666,18 @@ class SetupDialog(QDialog):
         recon, time = self._recon_value(), self.combo_time.currentText()
         errors, warnings = [], []
         if self.combo_quadrature.currentText() == "fourth":
-            if recon not in ("weno3", "weno5"):
-                errors.append("The fourth-order face flux needs WENO3-Z or WENO5-Z.")
+            if recon != "weno5":
+                errors.append("The fourth-order face flux needs WENO5-Z.")
             for on, what in ((self.check_amr.isChecked(), "AMR"), (self.check_mpi.isChecked(), "MPI"), (self.check_ibm.isChecked(), "an immersed body")):
                 if on:
                     errors.append(f"The fourth-order face flux is not available with {what} yet: use the midpoint flux.")
         if self.check_positivity.isChecked():
-            if recon not in ("weno3", "weno5"):
-                errors.append("The positivity fallback needs WENO3-Z or WENO5-Z.")
+            if recon != "weno5":
+                errors.append("The positivity fallback needs WENO5-Z.")
             if self.combo_quadrature.currentText() != "midpoint":
                 errors.append("The positivity fallback needs the midpoint face flux.")
-        if recon in ("weno3", "weno5"):
+        if recon == "weno5":
             name = self.combo_recon.currentText().split(" (")[0]
-            if recon == "weno5" and self.check_mpi.isChecked() and not self.check_amr.isChecked():
-                errors.append("WENO5-Z is serial on the uniform mesh (the MPI halo is two cells deep): use WENO3-Z, switch MPI off, "
-                              "or use AMR.")
             if time == "SSP Runge-Kutta 2":
                 errors.append(f"{name} cannot run with SSP Runge-Kutta 2 (rejected by the solver): use SSP Runge-Kutta 3.")
             elif time == "Explicit Euler":
@@ -691,7 +688,7 @@ class SetupDialog(QDialog):
         """The time integrators that do not suit the chosen reconstruction (shown in colour in the list)."""
         recon = self._recon_value()
         bad = set()
-        if recon in ("weno3", "weno5"):
+        if recon == "weno5":
             bad |= {"Explicit Euler", "SSP Runge-Kutta 2"}
         return bad
 
@@ -711,7 +708,7 @@ class SetupDialog(QDialog):
         """Switch the time integrator to the default of the new reconstruction when the current one does not suit it."""
         recon = self._recon_value()
         time = self.combo_time.currentText()
-        weno = recon in ("weno3", "weno5")
+        weno = recon == "weno5"
         if weno and time in self._bad_time_schemes():
             self.combo_time.setCurrentText(self._TIME_FOR[recon])
             self._time_auto_set = True

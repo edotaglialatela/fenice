@@ -91,8 +91,8 @@ Limiter parse_limiter(const std::string& s);
 
 // Face reconstruction of the second-order path: the limited linear MUSCL profile, or a WENO reconstruction (3 or 5 point
 // stencil per side).
-enum class Reconstruction { Muscl, Weno3, Weno5 };
-// Scheme from its parameter value ("muscl", "weno3", "weno5"; case-insensitive).
+enum class Reconstruction { Muscl, Weno5 };
+// Scheme from its parameter value ("muscl", "weno5"; case-insensitive).
 Reconstruction parse_reconstruction(const std::string& s);
 
 // Sign of x (0 for 0).
@@ -150,6 +150,12 @@ struct Halos {
     // WENO5-Z only: cells (row-major, 1 = solid cell of an immersed body). A face with such a cell among its six takes the
     // four-cell WENO3-Z stencil: the wall's ghost cells are two deep, the third cell would be a cell at rest inside the body.
     const std::vector<char>* narrow = nullptr;
+    // The same flags (1 = solid) for the cells of the MPI halos l, r, b, t, in the layout of the state halos: a face at a strip interface
+    // reads three cells across it. Null on a side without such a halo.
+    const std::vector<char>* narrow_l = nullptr;
+    const std::vector<char>* narrow_r = nullptr;
+    const std::vector<char>* narrow_b = nullptr;
+    const std::vector<char>* narrow_t = nullptr;
     // WENO only, two-pass path (positivity_fallback): cells (row-major, 1 = flagged) whose update left the admissible set. Every face with
     // a flagged cell on one side takes the two cell values as its states (first order). Null: nothing is overridden.
     const std::vector<char>* fallback = nullptr;
@@ -164,6 +170,15 @@ struct Halos {
 };
 
 // Face states by MUSCL (limited slopes) or WENO3-Z / WENO5-Z, and the fused residuals built on them.
+// Face-state positivity of the WENO reconstructions (primitive variables): a face state whose density, or whose pressure plus p_inf, falls
+// below kFaceFloor times that of the cell it belongs to (or is not a number) is replaced by the cell's own primitive state. Where the
+// reconstruction keeps a face near its cell it changes nothing; at the edge of a vacuum it stops a face from reaching the floor of
+// cons_to_prim, whose velocity (momentum over the floored density) would set the time step.
+constexpr double kFaceFloor = 1e-2;
+inline void keep_positive(State& w, const State& own, double p_inf) {
+    if (!(w[0] >= kFaceFloor * own[0]) || !(w[3] + p_inf >= kFaceFloor * (own[3] + p_inf))) w = own;
+}
+
 class MusclReconstruction {
 public:
     // Reconstruction with limiter `lim`.
@@ -215,9 +230,9 @@ public:
     double fourth_order_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
                                     const bool periodic[3], Field& R) const;
 
-    // The WENO3-Z value at the face on the right of c1 from the cells (c0, c1, c2) (the right-hand state of the same face is
-    // weno3_value(c3, c2, c1)): the very function the uniform reconstruction calls, so another engine (the adaptive face
-    // list) gets the same bits. `weno_eps`: the relative regularisation of the scheme.
+    // The WENO3-Z value (the four-cell fallback stencil of WENO5-Z) at the face on the right of c1 from the cells (c0, c1, c2) (the
+    // right-hand state of the same face is weno3_value(c3, c2, c1)): the very function the uniform reconstruction calls, so another
+    // engine (the adaptive face list) gets the same bits. `weno_eps`: the relative regularisation of the scheme.
     double weno3_value(double c0, double c1, double c2) const;
     // The WENO5-Z value at the face on the right of c2 from the cells (c0 .. c4); the right-hand state of the same face is
     // weno5_value(c5, c4, c3, c2, c1) of the six cells c0 .. c5. The function the uniform reconstruction calls, as weno3_value.
@@ -235,9 +250,9 @@ public:
 private:
     // WENO3-Z (`five` false: four cells per face, a primitive state padded by 2 cells) and WENO5-Z (six cells, padded by 3) on the
     // uniform mesh: a side with a halo (periodic wrap, physical ghost layers or an MPI neighbour) reads it and its boundary faces
-    // are reconstructed, a side without one replicates the edge cell (first-order boundary face). WENO5-Z is serial only: an MPI
-    // halo is two cells deep. Faces of the 2-D layout when nz = 1. Vector kernels (SchemesSimd.cpp) where the CPU has them.
-    void reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h, bool five) const;
+    // are reconstructed, a side without one replicates the edge cell (first-order boundary face). With MPI the halo is
+    // three cells deep for WENO5-Z. Faces of the 2-D layout when nz = 1. Vector kernels (SchemesSimd.cpp) where the CPU has them.
+    void reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h) const;
 
     EOS eos_;
     Limiter lim_;
