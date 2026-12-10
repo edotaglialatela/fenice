@@ -3,6 +3,7 @@
 #include "fv/Profile.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace fv {
@@ -79,11 +80,31 @@ double CellAdvance::advance(int l, double dt, double t) {
     // leaves a rank keeps
     const auto present = [&](int k) { return par ? par->level_present(k) : mesh_.level_begin[k + 1] > mesh_.level_begin[k]; };
     if (l < max_l && present(l + 1)) {
+        static const bool time_extrap = std::getenv("FENICE_PROTO_TIME_EXTRAP") != nullptr;   // PROTOTYPE
+        const bool ex = time_extrap && present(l);
+        if (ext_.size() != static_cast<size_t>(max_l) + 1) ext_.assign(static_cast<size_t>(max_l) + 1, Extrap{});
+        Extrap& X = ext_[static_cast<size_t>(l)];
+        if (ex) {   // the residual of level l at t
+            const int b = engine_.owned_begin(l), e = engine_.owned_end(l);
+            engine_.stage_time = t;
+            // the fluxes of its coarse-fine faces at t, from the finer level (the stored ones may be of another mesh or of an older stage)
+            engine_.compute_level_fluxes(mesh_, mesh_.U, l + 1);
+            engine_.compute_level_fluxes(mesh_, mesh_.U, l);
+            engine_.gather_level(mesh_, l, false, X.R);
+            X.S.assign(mesh_.U.begin() + b, mesh_.U.begin() + e);
+            X.b = b;
+            X.t = t;
+            X.on = true;
+        }
         {
             ProfileScope ps(Section::AmrRegisters);
             engine_.clear_registers(mesh_, l + 1);
         }
         for (int sub = 0; sub < 2; ++sub) S = std::max(S, advance(l + 1, dt / 2, t + sub * (dt / 2)));
+        if (ex) {   // back to the state at t before level l advances
+            std::copy(X.S.begin(), X.S.end(), mesh_.U.begin() + X.b);
+            X.on = false;
+        }
         if (par) {
             ProfileScope ps(Section::AmrExchange);
             par->exchange_registers(l + 1);   // the coarse owners get the fine fluxes of their coarse-fine faces
@@ -91,6 +112,24 @@ double CellAdvance::advance(int l, double dt, double t) {
     }
     if (present(l)) S = std::max(S, advance_own(l, dt, t));
     return S;
+}
+
+void CellAdvance::extrapolate_coarser(int l, double tau) {
+    for (int k = 0; k < l && k < static_cast<int>(ext_.size()); ++k) {
+        Extrap& X = ext_[static_cast<size_t>(k)];
+        if (!X.on) continue;
+        const double s = tau - X.t;
+        const int n = static_cast<int>(X.S.size());
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+        for (int i = 0; i < n; ++i) {
+            State u;
+            for (int q = 0; q < kNVar; ++q) u[q] = X.S[static_cast<size_t>(i)][q] + s * X.R[static_cast<size_t>(i)][q];
+            const double ke = 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / (u[0] > 0.0 ? u[0] : 1.0);
+            const bool ok = admissible_ ? admissible_(u) : (u[0] > 0.0 && u[3] - ke > 0.0);
+            mesh_.U[static_cast<size_t>(X.b + i)] = ok ? u : X.S[static_cast<size_t>(i)];
+        }
+        if (par) par->exchange_stage(k);
+    }
 }
 
 double CellAdvance::advance_own(int l, double dt, double t) {
@@ -127,6 +166,7 @@ double CellAdvance::advance_own(int l, double dt, double t) {
         const double o = offsets[st];
         scheme_.stage_time = o == 0.0 ? t : (o == 1.0 ? t + dt : t + o * dt);
         engine_.stage_time = scheme_.stage_time;
+        extrapolate_coarser(l, scheme_.stage_time);
         if (stage_hook) stage_hook(l, scheme_.stage_time);
         ps_time.stop();
         double s;

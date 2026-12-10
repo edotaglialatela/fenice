@@ -75,6 +75,17 @@ private:
     bool repeat_ = false;     // the next residual call repeats the stage just scanned
     int cur_level_ = 0, cur_b_ = 0;
     Field reg_conv_, reg_visc_;   // the registers of the level before its current stage
+    // PROTOTYPE (FENICE_PROTO_TIME_EXTRAP): while the finer levels of level k advance, its owned leaves hold S + (tau - t) R (S its state
+    // and R its residual at the start t of its step), tau the stage time of the finer stage, so the finer levels read their coarse
+    // neighbours at their own stage times (a leaf whose extrapolated state is not admissible keeps S). Restored before level k advances.
+    struct Extrap {
+        bool on = false;
+        double t = 0.0;
+        int b = 0;
+        Field S, R;
+    };
+    std::vector<Extrap> ext_;
+    void extrapolate_coarser(int l, double tau);
     long long repairs_ = 0, flagged_ = 0;
 };
 
