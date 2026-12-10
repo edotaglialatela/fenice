@@ -578,6 +578,41 @@ TEST(cellflux_fourth_flux_on_adapted_meshes_conserves_keeps_a_free_stream_and_is
     }
 }
 
+TEST(cellflux_fourth_flux_fully_refined_mesh_equals_the_finer_level0_mesh) {
+    // Every leaf at level 1: the fourth-order residual is that of the level-0 mesh of the same spacing (twice the base cells), bit for bit:
+    // the transverse faces and the correction do not depend on the level.
+    for (int periodic = 0; periodic < 2; ++periodic) {
+        CellSetup su(periodic != 0, Limiter::VanLeer, Reconstruction::Weno5);
+        CellMesh coarse(1.5, 1.0, 12, 8, 1, periodic != 0, periodic != 0), fine(1.5, 1.0, 24, 16, 0, periodic != 0, periodic != 0);
+        coarse.adapt(std::vector<char>(static_cast<size_t>(coarse.num_leaves()), 1), std::vector<char>(static_cast<size_t>(coarse.num_leaves()), 0));
+        CHECK(coarse.num_leaves() == fine.num_leaves() && coarse.level_begin[1] == 0);
+        fine.U.resize(static_cast<size_t>(fine.num_leaves()));
+        for (int c = 0; c < fine.num_leaves(); ++c) fine.U[c] = test_state(su.eos, fine.xc(c), fine.yc(c));
+        coarse.U.resize(static_cast<size_t>(coarse.num_leaves()));
+        std::vector<int> to_fine(static_cast<size_t>(coarse.num_leaves()));
+        for (int c = 0; c < coarse.num_leaves(); ++c) {
+            to_fine[c] = fine.find(0, coarse.ci[c], coarse.cj[c], 0);
+            coarse.U[c] = fine.U[static_cast<size_t>(to_fine[c])];
+        }
+        CellFluxEngine ec(su.eos, su.rs, &su.mu, su.bm), ef(su.eos, su.rs, &su.mu, su.bm);
+        ec.fourth_flux = ef.fourth_flux = true;
+        ec.build(coarse);
+        ef.build(fine);
+        Field Rc, Rf;
+        const double sc = ec.residual(coarse, coarse.U, Rc), sf = ef.residual(fine, fine.U, Rf);
+        int bad = 0;
+        double worst = 0.0;
+        for (int c = 0; c < coarse.num_leaves(); ++c)
+            for (int q = 0; q < kNVar; ++q) {
+                const double d = std::abs(Rc[c][q] - Rf[static_cast<size_t>(to_fine[c])][q]);
+                if (d != 0.0) ++bad;
+                worst = std::max(worst, d);
+            }
+        CHECK(bad == 0 && sc == sf);
+        if (bad) std::printf("    periodic %d: %d residual entries differ (worst %.3e), speed %.17g vs %.17g\n", periodic, bad, worst, sc, sf);
+    }
+}
+
 TEST(celladvance_conserves_across_level_jumps_and_the_control_fails) {
     for (int sc = 0; sc < 3; ++sc) {
         CellSetup su(true);
