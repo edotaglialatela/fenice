@@ -513,6 +513,12 @@ void Simulation::solve_amr() {
     const bool root = rank == 0;
     CellAdvance adv(cm, eng, *scheme);
     if (cell_par) adv.par = cell_par.get();
+    // the checkpoints write the stepper's time history at the level jumps (no dangling pointer once solve_amr returns)
+    struct HistoryLink {
+        const CellAdvance*& slot;
+        ~HistoryLink() { slot = nullptr; }
+    } history_link{ckpt_adv_};
+    ckpt_adv_ = &adv;
     if (p.positivity_fallback) {
         const double p_inf = fluid.type == EOS::Type::StiffenedGas ? fluid.p_inf : 0.0;
         adv.enable_positivity_fallback([this, p_inf](const State& u) {
@@ -826,7 +832,6 @@ void Simulation::solve_amr() {
     };
     // (the wave speed printed is the bound of the next step: S, which a remesh has updated, not the one the step returned)
     engine.save = [&](int st, const StepResult& r, double wall) {
-        adv.reset_time_history();   // (a resume from this checkpoint starts without the rates)
         ProfileScope ps(Section::Output);
         export_state(st);
         // (several ranks: rank 0 writes the leaves of each rank as they arrive, the whole mesh is never gathered)
@@ -842,6 +847,7 @@ void Simulation::solve_amr() {
         const double stop = g_stop_requested.load() ? 1.0 : 0.0;
         return (cell_par ? cell_par->reduce_max(stop) : stop) > 0.0;
     };
+    restore_time_history(adv);   // a resume: the history the checkpoint holds
     profile_reset();   // the profile counts the time loop only
     const LoopResult loop = run_loop(engine);
     step = loop.step;

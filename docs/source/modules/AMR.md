@@ -113,6 +113,17 @@ error of the order of the cell size into every fine face, which cancels in the c
 across every level jump (the manufactured-solution test would not reach the bound on the
 adaptive mesh); this closure keeps it.
 
+With a reconstruction the jump is closed at the next order where the coarse leaf allows it. The
+quadratic of the coarse leaf in conserved variables is fitted to its own average, its neighbours along
+every axis and its diagonal neighbours (leaves of its level, or means of the finer leaves there). The
+interpolated cell a fine leaf sees is that quadratic averaged over the fine cell that would sit
+across the face. The coarse side of each fine face is the fine side's own formula applied to two
+virtual fine cells of the coarse leaf on the normal through that face (the quadratic averaged over
+them) and the fine leaf. The slope version above stays wherever a neighbour is missing (a physical
+side, an injected coarser leaf) or a value of the quadratic leaves the range of the cells it reads
+widened by that range. A quadratic field is then exact across the jump, and the seam error of WENO5-Z
+falls from first to second order.
+
 The viscous flux of a coarse-fine face takes its normal derivatives (velocity and temperature)
 between the fine leaf and the same interpolated value: it lies on the normal through the fine
 centre, one fine width away. The coarse leaf's own centre is offset along the face by a quarter
@@ -135,8 +146,16 @@ advance(L, dt):
 
 *The order of `advance` for three levels in one coarse step: the finest level takes four steps of $\Delta t_0/4$ and the middle one two, the coarsest level last.*
 
-Time is not interpolated: the coarse leaves are held at their value at the start of the
-coarse step while the fine levels run. At a coarse-fine face the fine side accumulates its
+With a reconstruction the coarse leaves the finer levels read are extrapolated in time while the
+fine levels run: they hold $S + (\tau - t)\,(S - P)/(t - t_p)$, with $S$ the state at the start $t$ of
+the coarse step, $P$ the state at the start $t_p$ of the previous coarse step and $\tau$ the time of
+the fine stage (a leaf whose extrapolated state has no density or pressure keeps $S$). They are put
+back to $S$ before the coarse level advances, so the coarse update and the conservation are
+unchanged. The rates are forgotten after a remesh that changed leaves (the next coarse step holds
+the coarse state). The checkpoint holds $P$ and $t_p$ (`U_prev`, `t_prev`), so a resumed run, on any
+number of ranks, makes the steps of the run that never stopped. With the first-order scheme the
+coarse leaves are held at their value at the start of the coarse step.
+At a coarse-fine face the fine side accumulates its
 flux over the sub-steps with the time scheme's stage weights; when the coarse level advances
 it **replaces** the flux it would have used by that accumulated one (the registers), so the
 coarse cell and the fine cells exchange exactly the same amount. Mass, momentum and energy are

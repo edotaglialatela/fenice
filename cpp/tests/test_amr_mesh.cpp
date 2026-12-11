@@ -663,6 +663,131 @@ TEST(cellflux_level_jump_is_exact_for_a_linear_field) {
         }
 }
 
+TEST(cellflux_level_jump_is_exact_for_a_quadratic_field) {
+    // The conserved variables quadratic in x, y (and z) with cross terms, the leaves holding their exact averages: the coarse leaf's quadratic
+    // (from its axis and diagonal neighbours, all leaves of its level or means of finer leaves around a refined box in the middle) is the field
+    // itself, so the interpolated virtual cell a fine leaf sees across a jump is the exact average over the fine cell that would sit there, to
+    // roundoff, with the fine leaf on either side, in 2-D and 3-D. Not a linear field: the curvature changes a fine cell's average by far more
+    // than the tolerance, so the limited linear interpolation (the fallback) would fail.
+    const EOS eos = EOS::ideal(1.4);
+    RiemannSolver rs(eos, RiemannType::HLLC);
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+        for (int dim : {2, 3}) {
+            const double A[kNVar] = {1.0, 0.3, -0.2, 2.5, dim == 3 ? 0.1 : 0.0};
+            const double B[3] = {0.05, -0.03, 0.04}, C[3] = {0.2, -0.15, 0.1}, D = 0.08;
+            // the average of component k over the box of widths h centred at x (h = 0: the value; the products average to their value)
+            const auto avg = [&](const double* x, const double* h) {
+                State u{};
+                for (int k = 0; k < kNVar; ++k) {
+                    if (k == 4 && dim == 2) continue;
+                    const double s = 1.0 + 0.5 * k;
+                    u[k] = A[k];
+                    for (int a = 0; a < dim; ++a) u[k] += s * (B[a] * x[a] + C[a] * (x[a] * x[a] + h[a] * h[a] / 12.0));
+                    u[k] += s * D * (x[0] * x[1] + (dim == 3 ? x[0] * x[2] + x[1] * x[2] : 0.0));
+                }
+                return u;
+            };
+            MusclReconstruction mu(eos, Limiter::VanLeer, rec);
+            CellMesh m = dim == 2 ? CellMesh(1.0, 1.0, 16, 16, 1) : CellMesh::make_3d(1.0, 1.0, 1.0, 12, 12, 12, 1);
+            BoundaryManager bm(dim == 2 ? generate_cartesian_mesh(1.0, 1.0, 16, 16) : generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 12, 12, 12), eos);
+            for (Face f : {Face::Left, Face::Right, Face::Bottom, Face::Top, Face::Front, Face::Back}) bm.set_type(f, BCType::Transmissive);
+            std::vector<char> r(static_cast<size_t>(m.num_leaves())), c(static_cast<size_t>(m.num_leaves()), 0);
+            for (int k = 0; k < m.num_leaves(); ++k)
+                r[static_cast<size_t>(k)] = std::abs(m.xc(k) - 0.5) < 0.2 && std::abs(m.yc(k) - 0.5) < 0.2 && (dim == 2 || std::abs(m.zc(k) - 0.5) < 0.2);
+            m.adapt(r, c);
+            const auto centre = [&](int k, double* x) {
+                x[0] = m.xc(k);
+                x[1] = m.yc(k);
+                x[2] = dim == 3 ? m.zc(k) : 0.0;
+            };
+            const auto widths = [&](int l, double* h) {
+                h[0] = m.dx(l);
+                h[1] = m.dy(l);
+                h[2] = dim == 3 ? m.dz(l) : 0.0;
+            };
+            m.U.resize(static_cast<size_t>(m.num_leaves()));
+            for (int k = 0; k < m.num_leaves(); ++k) {
+                double x[3], h[3];
+                centre(k, x);
+                widths(m.level[static_cast<size_t>(k)], h);
+                m.U[k] = avg(x, h);
+            }
+            CellFluxEngine eng(eos, rs, &mu, bm);
+            eng.build(m);
+            Field R;
+            eng.residual(m, m.U, R);
+            const std::vector<CellFluxEngine::InterpVirtual>& iv = eng.interpolated();
+            int sides[2] = {0, 0};
+            double worst = 0.0, curv = 0.0;
+            for (size_t k = 0; k < iv.size(); ++k) {
+                const int s = static_cast<int>(iv[k].side), axis = s / 2;
+                double x[3], h[3], hc[3];
+                centre(iv[k].fine, x);
+                widths(m.level[static_cast<size_t>(iv[k].fine)], h);
+                widths(m.level[static_cast<size_t>(iv[k].coarse)], hc);
+                x[axis] += (s % 2 ? 1.0 : -1.0) * h[axis];   // the centre of the fine cell that would sit across the side
+                const State exact = avg(x, h), got = eos.prim_to_cons(eng.interpolated_state(static_cast<int>(k)));
+                double xm[3] = {x[0], x[1], x[2]}, xp[3] = {x[0], x[1], x[2]};   // the second difference at the coarse spacing
+                xm[axis] -= hc[axis];
+                xp[axis] += hc[axis];
+                const State um = avg(xm, h), up = avg(xp, h);
+                for (int q = 0; q < kNVar; ++q) {
+                    worst = std::max(worst, std::abs(got[q] - exact[q]));
+                    curv = std::max(curv, std::abs(up[q] - 2.0 * exact[q] + um[q]));
+                }
+                ++sides[s % 2];
+            }
+            CHECK(sides[0] > 0 && sides[1] > 0);
+            CHECK(worst < 1e-13);
+            CHECK(curv > 1e-4);
+            if (!(worst < 1e-13) || !(curv > 1e-4))
+                std::printf("    %s %d-D: %zu virtual cells, worst error %.3e (curvature term %.3e)\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", dim,
+                            iv.size(), worst, curv);
+        }
+}
+
+TEST(celladvance_time_history_survives_saves_and_resumes_bitwise) {
+    // With a reconstruction the finer levels read the coarse state extrapolated in time with its rate over its previous step. The checkpoint
+    // holds that history (t_prev, U_prev): a run that saves halfway, and a run resumed from that checkpoint, end in the bits of the run that
+    // never saved. A static mesh (a forced box with a jump at the diaphragm, no refinement by the indicator): no remesh forgets the history
+    // near the stop. Control: the same checkpoint without the history keys resumes with the frozen coarse state for one step and differs.
+    const fs::path root = tmp_dir() / "amr_resume_rates";
+    fs::remove_all(root);
+    const auto setup = [&](Simulation& sim, const char* dir, const char* steps, const char* save, const char* resume) {
+        const std::string r = (root / dir).string();
+        sim.setup(params_for("Sod Shock Tube", {{"use_amr", "true"}, {"nx", "40"}, {"ny", "4"}, {"amr_max_level", "1"}, {"amr_force_box", "0.2 0.5 -1 1"},
+                                                {"amr_criterion", "1e9"}, {"reconstruction", "muscl"}, {"max_steps", steps}, {"save_interval", save},
+                                                {"monitor_interval", "0"}, {"resume", resume}, {"use_mpi", "false"}, {"output_root", r.c_str()}}),
+                  false);
+    };
+    const auto run = [&](const char* dir, const char* steps, const char* save, const char* resume) {
+        Simulation sim;
+        setup(sim, dir, steps, save, resume);
+        sim.initialize_field();
+        sim.solve();
+        CHECK(sim.cells->max_level == 1 && sim.cells->level_begin[2] > sim.cells->level_begin[1]);
+        return sim.cells->U;
+    };
+    const Field plain = run("a", "12", "1000000000", "false");
+    const Field saved = run("b", "12", "6", "false");
+    run("c", "6", "6", "false");
+    // the control's checkpoint: the one of step 6 without the history
+    Simulation c, d;
+    setup(c, "c", "6", "1000000000", "true");
+    setup(d, "d", "6", "1000000000", "true");
+    NpzArchive z = read_npz(c.checkpoint_path());
+    CHECK(z.count("U_prev") == 1 && z.count("t_prev") == 1);
+    z.erase("U_prev");
+    z.erase("t_prev");
+    fs::create_directories(fs::path(d.checkpoint_path()).parent_path());
+    write_npz(d.checkpoint_path(), z);
+    const Field resumed = run("c", "6", "1000000000", "true");
+    const Field forgotten = run("d", "6", "1000000000", "true");
+    CHECK(saved == plain);
+    CHECK(resumed == plain);
+    CHECK(forgotten.size() == plain.size() && forgotten != plain);
+}
+
 TEST(celladvance_conserves_across_level_jumps_and_the_control_fails) {
     for (int sc = 0; sc < 3; ++sc) {
         CellSetup su(true);

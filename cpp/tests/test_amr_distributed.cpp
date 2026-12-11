@@ -214,12 +214,18 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                     if (par) par->exchange_solid();
                 }
                 if (sp.remesh && (k + 1) % 2 == 0 && dist_remesh) {
-                    if (par->remesh(ad)) S = wave_speed();
+                    if (par->remesh(ad)) {
+                        S = wave_speed();
+                        adv.reset_time_history();   // as Simulation does after a remesh that changed leaves
+                    }
                 } else if (sp.remesh && (k + 1) % 2 == 0) {
                     if (par && local) par->globalize();
                     else if (par) par->gather_state();
                     const bool changed = ad.remesh();
-                    if (changed) S = wave_speed();   // every leaf is valid here
+                    if (changed) {
+                        S = wave_speed();   // every leaf is valid here
+                        adv.reset_time_history();
+                    }
                     else if (par && local) eng.build(m);        // the localized tables are gone
                     if (par) par->partition();
                     if (par && local) par->localize();
@@ -1135,9 +1141,9 @@ TEST(halo_reach_bounds_the_halo_of_any_partition) {
     // the reach measured on these meshes (four levels; rings of the driver's level; the immersed body's with the cut-cell wall, whose ghost
     // values and solid reset reach further than the interior stencils):
     // a stencil that reaches further must be accounted for in the halo
-    CHECK(worst[CellParallel::HaloReach::Interior] <= 5);
+    CHECK(worst[CellParallel::HaloReach::Interior] <= 8);   // (5 before the quadratic level jump: it reads the diagonal neighbours of a coarse leaf)
     CHECK(worst[CellParallel::HaloReach::CoarseFine] <= 10);
-    CHECK(worst[CellParallel::HaloReach::Boundary] <= 4);
+    CHECK(worst[CellParallel::HaloReach::Boundary] <= 6);   // (4 before it)
     CHECK(worst[CellParallel::HaloReach::GhostImage] <= 9);
     CHECK(worst[CellParallel::HaloReach::SolidReset] <= 7);
     std::printf("    reach: interior %d, coarse-fine %d, boundary %d, ghost images %d, solid reset %d\n", worst[0], worst[1],

@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <unordered_map>
 
 #include "fv/Boundaries.hpp"
 #include "fv/CellAdvance.hpp"
@@ -365,6 +366,14 @@ private:
     Field hot_src_;                              // the hot-start source at its own resolution (set by load_hot_start)
     int hot_src_nx_ = 0, hot_src_ny_ = 0, hot_src_nz_ = 1;   // its size (nx 0: none)
     bool share_resumed_ = false;                 // the AMR state came from the checkpoint straight into each rank's share
+    // The time history at the level jumps (CellAdvance::time_history) in a checkpoint: the keys t_prev (per level, NaN without one) and
+    // U_prev (per leaf, as U). ckpt_adv_: the stepper of the running solve_amr; resume_tp_ / resume_prev_: what load_checkpoint read
+    // (per level: the time and the states by leaf key), handed to the stepper by restore_time_history before the first step.
+    const CellAdvance* ckpt_adv_ = nullptr;
+    std::vector<double> resume_tp_;
+    std::vector<std::unordered_map<uint64_t, State>> resume_prev_;
+    std::vector<double> history_times() const;   // collective: a level's time where every rank has its history, else NaN
+    void restore_time_history(CellAdvance& adv);
     double cell_speed_ = 0.0;                    // wave-speed bound the next AMR time step is taken from
     MemoryUsage mem_setup_, mem_init_;           // resident memory after setup and after the initial adaptation (AMR report)
     // FENICE_REPLICATED_REMESH=1: every rank keeps the whole AMR mesh (the storage before the distributed one)

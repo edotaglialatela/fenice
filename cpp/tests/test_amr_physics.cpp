@@ -284,10 +284,12 @@ TEST(cellflux_viscous_jump_faces_are_exact_for_a_linear_field) {
         }
         std::printf("    %d-D: %d coarse-fine faces, worst viscous flux error %.3e (raw coarse leaf: %.3e)\n", dim, nfaces, worst, control);
         CHECK(nfaces == (dim == 2 ? 8 : 24));
-        // not to roundoff: the coarse leaves' slopes over the refined block read the mean of conservative fine values (see the
-        // interpolated-values test); the control is a hundred times worse
-        CHECK(worst < 1e-5);
-        CHECK(control > 1e-4 && worst < 1e-2 * control);
+        // not to roundoff: the leaves hold point values of a field whose kinetic energy has curvature, and the interpolated cell is the
+        // average of the coarse leaf's quadratic in conserved variables (the mean over the fine cell, as a fine leaf would hold it), which
+        // differs from the point value there by O(h^2) (the coarse slopes over the refined block read the mean of conservative fine values,
+        // see the interpolated-values test); the control, the coarse leaf itself, is O(h): thirty times worse
+        CHECK(worst < 1e-4);
+        CHECK(control > 1e-4 && worst < 0.1 * control);
     }
 }
 

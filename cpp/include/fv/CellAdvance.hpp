@@ -1,10 +1,10 @@
 // Recursive subcycled time stepping of a CellMesh with flux replacement at the coarse-fine faces.
 //
 // Level l advances with dt_l = dt_0 / 2^l; before a level advances, the level above it (finer) does its two
-// substeps, so the coarse level reads the final fine state and the fine level reads its coarse neighbours at the
-// start of the coarse step (no time interpolation; the coarse side of a jump is first order and uses the
-// registered flux, see below).  The leaves of one level are one contiguous run of the leaf arrays and form one
-// ODE system for TimeScheme::advance_fixed_dt.
+// substeps, so the coarse level reads the final fine state and uses the registered flux of its coarse-fine faces (see
+// below).  The fine level reads its coarse neighbours extrapolated to its own stage times with a reconstruction (see
+// Extrap), at the start of the coarse step with the first-order scheme.  The leaves of one level are one contiguous run
+// of the leaf arrays and form one ODE system for TimeScheme::advance_fixed_dt.
 //
 // Flux replacement: every stage of a fine level computes the flux of its coarse-fine faces and adds
 // (dt_fine / dt_coarse) * b_i * F_i to the face's register (b_i = TimeScheme::stage_weights).  The coarse cell
@@ -75,29 +75,33 @@ private:
     bool repeat_ = false;     // the next residual call repeats the stage just scanned
     int cur_level_ = 0, cur_b_ = 0;
     Field reg_conv_, reg_visc_;   // the registers of the level before its current stage
-    // PROTOTYPE (FENICE_PROTO_TIME_EXTRAP): while the finer levels of level k advance, the leaves of level k they read hold
+    // Time at the jumps (with a reconstruction, CellFluxEngine::reconstructs): while the finer levels of level k advance, the leaves of level k they read hold
     // S + (tau - t) R, S the state at the start t of level k's step and R = (S - P) / (t - tp) its rate over its previous step (P the
     // state at that step's start tp), tau the time of the finer stage: the finer levels read their coarse neighbours at their own stage
     // times (a leaf whose extrapolated state is not admissible keeps S). Restored before level k advances. No history (first step,
-    // after reset_time_history): the leaves keep S.
+    // after reset_time_history): the leaves keep S. A checkpoint holds the history (time_history / set_time_history).
     struct Extrap {
         bool on = false, have = false;
         double t = 0.0, tp = 0.0;
         long long version = -1;
-        int b = 0, n = 0;
+        int b = 0, n = 0;        // the owned leaves of the level
         std::vector<int> band;   // the leaves (offsets from b) the finer levels read; every owned leaf with a partition
-        Field S, P, R;
+        Field S, P, R;           // S, P: every owned leaf of the level (a checkpoint holds P, whatever the rank count); R: the band
     };
     std::vector<Extrap> ext_;
     void extrapolate_coarser(int l, double tau);
     void time_band(int k, Extrap& X);
 
 public:
-    // Forget the rates of the coarse levels (after a remesh that changed leaves, and at every output step, so that a resume from a
-    // checkpoint makes the same steps as the run that wrote it).
+    // Forget the rates of the coarse levels (after a remesh that changed leaves: the same on every rank).
     void reset_time_history() {
         for (Extrap& X : ext_) X.have = false;
     }
+    // The history of level l for a checkpoint: false without one; else the time tp of the start of its previous step and the state P
+    // of its owned leaves then (in leaf order). With it a resume continues as the run that wrote the checkpoint, bit for bit.
+    bool time_history(int l, double& tp, const Field*& P) const;
+    // A resume: the history of level l (P: one state per owned leaf of level l, in leaf order, at time tp).
+    void set_time_history(int l, double tp, Field P);
 
 private:
     long long repairs_ = 0, flagged_ = 0;

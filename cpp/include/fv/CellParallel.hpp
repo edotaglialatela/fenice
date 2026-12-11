@@ -170,9 +170,10 @@ public:
     // are called on rank 0 only. `plan(counts)` comes first, with counts[r][l] = the leaves of level l that rank r owns; then
     // `visit(r, records)` for r = 0, 1, ..., with the records (level, i, j, [k,] the state: 3 + kNVar doubles, one more in 3-D)
     // of rank r's leaves, level after level, each level in key order. The whole mesh in (level, key) order is, level by level,
-    // the blocks of the ranks 0, 1, ...
+    // the blocks of the ranks 0, 1, ... With `extra` every record is followed by extra(c) of its leaf c (kNVar more doubles).
     void stream_owned(const std::function<void(const std::vector<std::vector<long long>>& counts)>& plan,
-                      const std::function<void(int r, const std::vector<double>& records)>& visit) const;
+                      const std::function<void(int r, const std::vector<double>& records)>& visit,
+                      const std::function<State(int c)>& extra = nullptr) const;
 
     // Test switch: after partition() the state of the leaves this rank does not hold is set to NaN, so that a missing halo
     // cell cannot go unnoticed.

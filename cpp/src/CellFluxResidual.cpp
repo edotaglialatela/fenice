@@ -396,31 +396,27 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             const double off = (tp + 0.5) / sub - (ct + 0.5);
                             for (int q = 0; q < kNVar; ++q) side[q] += off * apply_limiter(lim, Wc[q] - Wb[q], Wf[q] - Wc[q]);
                         }
-                        const int pq = proto_quad();
+                        // the quadratic level jump, where the coarse leaf has one: two virtual fine cells of the coarse leaf on the normal through
+                        // this fine face (its quadratic averaged over them) and the fine leaf, in the fine side's formula (the slope version
+                        // above stays where a value leaves the range of the cells the quadratic reads)
                         JumpQuad jq;
-                        if ((pq & 6) && jump_quadratic(m, C, jq)) {   // PROTOTYPE quadratic coarse side
-                            double x[3] = {0.0, 0.0, 0.0};
+                        if (jump_quadratic(m, C, jq)) {
+                            double xa[3] = {0.0, 0.0, 0.0};
                             for (int u = 0; u < dim_ - 1; ++u) {
                                 const int t = u == 0 ? transverse1(face.axis) : transverse2(face.axis);
                                 const int ct = t == 0 ? m.ci[static_cast<size_t>(C)] : (t == 1 ? m.cj[static_cast<size_t>(C)] : m.ck[static_cast<size_t>(C)]);
-                                x[t] = ((u == 0 ? face.tpos : face.tpos2) + 0.5) / sub - (ct + 0.5);
+                                xa[t] = ((u == 0 ? face.tpos : face.tpos2) + 0.5) / sub - (ct + 0.5);
                             }
-                            if (pq & 2) {   // the point value at the fine face centre
-                                x[face.axis] = fine_left ? -0.5 : 0.5;
-                                const State uq = quad_value(jq, x, 0.0, dim_);
-                                if (quad_inside(jq, uq)) side = eos.cons_to_prim(uq);
-                            } else {   // two virtual fine sub-cells of the coarse leaf and the fine-side formula
-                                double xa[3] = {x[0], x[1], x[2]}, xb[3] = {x[0], x[1], x[2]};
-                                xa[face.axis] = fine_left ? -0.25 : 0.25;   // next to the face
-                                xb[face.axis] = fine_left ? 0.25 : -0.25;
-                                const State ua = quad_value(jq, xa, 0.5, dim_), ub = quad_value(jq, xb, 0.5, dim_);
-                                if (quad_inside(jq, ua) && quad_inside(jq, ub)) {
-                                    const State Wa = eos.cons_to_prim(ua), Wb2 = eos.cons_to_prim(ub);
-                                    const State& wfine = fine_left ? w1 : w2;
-                                    for (int q = 0; q < kNVar; ++q)
-                                        side[q] = fine_left ? (weno ? muscl_->weno3_value(Wb2[q], Wa[q], wfine[q]) : Wa[q] - 0.5 * apply_limiter(lim, Wb2[q] - Wa[q], Wa[q] - wfine[q]))
-                                                            : (weno ? muscl_->weno3_value(Wb2[q], Wa[q], wfine[q]) : Wa[q] + 0.5 * apply_limiter(lim, Wa[q] - Wb2[q], wfine[q] - Wa[q]));
-                                }
+                            double xb[3] = {xa[0], xa[1], xa[2]};
+                            xa[face.axis] = fine_left ? -0.25 : 0.25;   // next to the face
+                            xb[face.axis] = fine_left ? 0.25 : -0.25;
+                            const State ua = quad_value(jq, xa, 0.5, dim_), ub = quad_value(jq, xb, 0.5, dim_);
+                            if (quad_inside(jq, ua) && quad_inside(jq, ub)) {
+                                const State Wa = eos.cons_to_prim(ua), Wb2 = eos.cons_to_prim(ub);
+                                const State& wfine = fine_left ? w1 : w2;
+                                for (int q = 0; q < kNVar; ++q)
+                                    side[q] = fine_left ? (weno ? muscl_->weno3_value(Wb2[q], Wa[q], wfine[q]) : Wa[q] - 0.5 * apply_limiter(lim, Wb2[q] - Wa[q], Wa[q] - wfine[q]))
+                                                        : (weno ? muscl_->weno3_value(Wb2[q], Wa[q], wfine[q]) : Wa[q] + 0.5 * apply_limiter(lim, Wa[q] - Wb2[q], wfine[q] - Wa[q]));
                             }
                         }
                     }

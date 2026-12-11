@@ -544,9 +544,10 @@ void CellParallel::collect_field(const Field& values, Field& out, bool root_only
 }
 
 void CellParallel::stream_owned(const std::function<void(const std::vector<std::vector<long long>>& counts)>& plan,
-                                const std::function<void(int r, const std::vector<double>& records)>& visit) const {
+                                const std::function<void(int r, const std::vector<double>& records)>& visit,
+                                const std::function<State(int c)>& extra) const {
     const int R = comm_.size, M = mesh_.max_level, me = comm_.rank;
-    const size_t rec = static_cast<size_t>(3 + (mesh_.dim == 3 ? 1 : 0) + kNVar), NL = static_cast<size_t>(M) + 1;
+    const size_t rec = static_cast<size_t>(3 + (mesh_.dim == 3 ? 1 : 0) + (extra ? 2 : 1) * kNVar), NL = static_cast<size_t>(M) + 1;
     // the leaves each rank owns at each level
     std::vector<double> mine(NL), all(NL * static_cast<size_t>(R));
     for (int l = 0; l <= M; ++l) mine[static_cast<size_t>(l)] = engine_.owned_end(l) - engine_.owned_begin(l);
@@ -576,6 +577,10 @@ void CellParallel::stream_owned(const std::function<void(const std::vector<std::
             if (mesh_.dim == 3) records.push_back(mesh_.ck[static_cast<size_t>(c)]);
             const State& u = mesh_.U[static_cast<size_t>(c)];
             records.insert(records.end(), u.begin(), u.end());
+            if (extra) {
+                const State x = extra(c);
+                records.insert(records.end(), x.begin(), x.end());
+            }
         }
     if (me == 0) {
         visit(0, records);

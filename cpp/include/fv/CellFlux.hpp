@@ -6,8 +6,8 @@
 // finer by the mean of the leaves under it (a "virtual cell", built as ((a+b)+(c+d))*0.25 in 2-D and
 // (((a+b)+(c+d)) + ((e+f)+(g+h)))*0.125 in 3-D, recursively), the edge of the domain by replication of c1 / c2 and a periodic
 // wrap by the cell on the other side.  At a coarse-fine face the fine side is reconstructed against the coarse value
-// interpolated to the centre of the fine cell that would sit there (interpolate_jumps) and the coarse side is reconstructed
-// against the mean of the fine leaves (coarse_side_second_order), so a uniform flow is preserved exactly across level jumps.
+// averaged over the fine cell that would sit there (interpolate_jumps: the coarse leaf's quadratic, else its limited slopes) and the
+// coarse side is reconstructed against the fine leaves (coarse_side_second_order), so a uniform flow is preserved exactly across level jumps.
 // On a 3-D mesh (CellMesh::make_3d) the residual runs on six sides (a side towards finer leaves has four faces) with the convective
 // and viscous terms (the expressions of NavierStokes::viscous_residual_3d, scalar), the body force, the sources, mass-flow inlets,
 // non-reflecting outlets and the immersed body (a leaf is solid by ImmersedBoundary::solid_at of its centre; the ghost values of its solid leaves from a
@@ -134,6 +134,10 @@ public:
     bool same_special(const CellFluxEngine& other, const CellMesh* edge_mesh) const;
     // True with WENO5-Z: the faces whose six cells are fluid leaves of their level read one more cell on each side.
     bool six_cell_stencil() const { return muscl_ && muscl_->scheme() == Reconstruction::Weno5; }
+    // The faces of level l this rank computes.
+    const std::vector<int>& level_faces(int l) const { return lface_[static_cast<size_t>(l)]; }
+    // True with a reconstruction (MUSCL or WENO): the level jumps are quadratic and CellAdvance extrapolates the coarse state in time there.
+    bool reconstructs() const { return muscl_ != nullptr; }
     // WENO5-Z: true if face f takes the six-cell stencil (false for every face with another scheme), and its two outer cells.
     bool wide_face(int f) const { return !wide_.empty() && wide_[static_cast<size_t>(f)] != 0; }
     std::array<int, 2> far_cells_of(int f) const { return far_.empty() ? std::array<int, 2>{-1, -1} : far_[static_cast<size_t>(f)]; }
@@ -286,8 +290,6 @@ public:
     void localize(const CellMesh& m, const std::vector<int>& leaf_map, const std::vector<int>& face_map);
     // Owned range [begin, end) of level l (the whole level without a partition).
     int owned_begin(int l) const { return lown_b_[static_cast<size_t>(l)]; }
-    // The faces of level l this rank computes.
-    const std::vector<int>& level_faces(int l) const { return lface_[static_cast<size_t>(l)]; }
     int owned_end(int l) const { return lown_e_[static_cast<size_t>(l)]; }
     // The time-averaged registers (convective per unit length, viscous times length) of a coarse-fine face.
     void get_register(int face, State& conv, State& visc) const {
@@ -309,15 +311,17 @@ public:
     // Number of virtual cells (coarse averages over finer neighbours, and the interpolated coarse values) of the stencils.
     int num_virtual() const { return static_cast<int>(vroot_.size() + interp_.size()); }
 
-    // With MUSCL: the cell a fine leaf sees across a side towards a coarser leaf is the coarse value interpolated (limited
-    // slopes of the coarse leaf, in primitive variables) to the centre of the fine cell that would sit there, instead of the
-    // injected coarse value. False (set before build) restores the injection (the test control; the first-order scheme
-    // always injects).
+    // With a reconstruction: the cell a fine leaf sees across a side towards a coarser leaf is the coarse leaf's quadratic (jump_quadratic)
+    // averaged over the fine cell that would sit there, or where that quadratic is not available or leaves the range of the cells it
+    // reads, the coarse value interpolated by its limited slopes (primitive variables) to that cell's centre, instead of the injected
+    // coarse value. False (set before build) restores the injection (the test control; the first-order scheme always injects).
     bool interpolate_jumps = true;
     // The coarse side of a coarse-fine face is reconstructed too (set before build; default on): the standard limited MUSCL
     // formula on the coarse leaf (WENO3-Z with WENO5-Z), its neighbour across the face being the mean of the fine leaves there,
     // moved to the centre of each fine face by the coarse leaf's limited tangential slopes, so both sides of a jump are second
-    // order. False keeps the coarse leaf's cell state there (first order, the test control).
+    // order. Where the coarse leaf's quadratic is available, the coarse side is instead the fine-side formula on two virtual fine
+    // cells of the coarse leaf (its quadratic averaged over them) and the fine leaf. False keeps the coarse leaf's cell state there
+    // (first order, the test control).
     bool coarse_side_second_order = true;
     // One interpolated virtual cell: the fine leaf, the side of it facing the coarser leaf, and the coarse leaf.
     struct InterpVirtual {
@@ -419,19 +423,19 @@ private:
     }
     void face_stencil(const CellMesh& m, int f);   // stencil_ of face f
     void eval_interp(const CellMesh& m, const double* u_target);   // u_target: the mass-flow inlet velocity of each side (boundary_order = 2)
-    // PROTOTYPE quadratic level jump (FENICE_PROTO_QUAD bits: 1 the interpolated virtual cells, 2 the coarse side of a coarse-fine face as the
-    // point value at the fine face centre, 4 the coarse side from two virtual fine sub-cells of the coarse leaf and the fine-side formula):
-    // the quadratic of a coarse leaf in conserved variables, in coarse widths about its centre, from its own average, its neighbours along
-    // every axis (leaves of its level or means of finer leaves) and its diagonal neighbours (reached through a neighbour leaf of its level);
-    // false where one of them is missing. lo / hi: the range of the cells read, widened by its own width.
+    // The quadratic level jump (with a reconstruction): the quadratic of a coarse leaf in conserved variables, in coarse widths about its
+    // centre, from its own average, its neighbours along every axis (leaves of its level or means of finer leaves) and its diagonal
+    // neighbours (reached through a neighbour leaf of its level); false where one of them is missing. lo / hi: the range of the cells
+    // read, widened by its own width, and the same for the pressure; a value of the quadratic outside them, or without density or
+    // pressure, is not used (the limited linear value stays), as the fourth-order flux does with its point values.
     struct JumpQuad {
         State u0, a1[3], a2[3], cr[3], lo, hi;   // cr: xy, xz, yz
+        double plo = 0.0, phi = 0.0;
     };
     bool jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const;
     // the value of the quadratic at x (sub = 0) or its average over the cube of side `sub` centred at x
     static State quad_value(const JumpQuad& q, const double* x, double sub, int dim);
-    static bool quad_inside(const JumpQuad& q, const State& v);
-    static int proto_quad();
+    bool quad_inside(const JumpQuad& q, const State& v) const;
     template <class Mark> void mark_diagonals(int C, const Mark& mark) const;
     void force_all(const CellMesh& m, const Field& U);   // every leaf (the full residual, whatever the partition)
     void size_work_arrays(const CellMesh& m);   // registers, viscous fluxes and cell quantities, sized for the mesh

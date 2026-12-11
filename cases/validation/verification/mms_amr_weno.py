@@ -77,6 +77,13 @@ leaf's tangential slopes to the centre of each fine face. Quick grids, finest pa
 (above its band now, the floor is no longer needed), L2 ratio to the uniform base mesh 2.85 / 2.13 / 1.91 (was 2.82 / 2.31 / 2.27);
 Euler WENO5-Z ratio 2.92 / 2.46 / 2.20 (was 3.00 / 3.11 / 2.93); MUSCL Euler 0.93 / 0.90 / 0.91 (was 0.94 / 1.03 / 1.16, band 2 met).
 Table: results/validation/mms_amr_weno/mms_amr_weno.md.
+
+Quadratic jump and time at the jump (2026-12-11): the interpolated cell and the coarse side come from the coarse leaf's quadratic in
+conserved variables (two virtual fine cells of it for the coarse side), and the fine levels read the coarse state extrapolated in time. A
+steady solution sees the first only. Quick grids, finest pair: L2 ratio to the uniform base mesh Navier-Stokes WENO5-Z 2.62 / 2.05 / 1.88
+(was 2.85 / 2.13 / 1.91), Euler WENO5-Z 2.62 / 2.36 / 2.04 (was 2.92 / 2.46 / 2.20), MUSCL Euler 0.89 / 0.89 / 0.91 (was 0.93 / 0.90 / 0.91);
+with --full every order meets its band (Euler WENO5-Z Linf 1.73, 1.13, 1.24; it was 0.99 on the finest pair). On the seam leaves alone
+the WENO5-Z truncation error at base 128 falls from 2.9e-3 to 2.3e-4 (order 1 to 2.0): the global effect is a few percent.
 """
 import sys
 

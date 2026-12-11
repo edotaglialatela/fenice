@@ -3,7 +3,7 @@
 #include "fv/Profile.hpp"
 
 #include <algorithm>
-#include <cstdlib>
+#include <utility>
 #include <stdexcept>
 
 namespace fv {
@@ -80,11 +80,10 @@ double CellAdvance::advance(int l, double dt, double t) {
     // leaves a rank keeps
     const auto present = [&](int k) { return par ? par->level_present(k) : mesh_.level_begin[k + 1] > mesh_.level_begin[k]; };
     if (l < max_l && present(l + 1)) {
-        static const bool time_extrap = std::getenv("FENICE_PROTO_TIME_EXTRAP") != nullptr;   // PROTOTYPE
         if (ext_.size() != static_cast<size_t>(max_l) + 1) ext_.assign(static_cast<size_t>(max_l) + 1, Extrap{});
         Extrap& X = ext_[static_cast<size_t>(l)];
         bool ex = false;
-        if (time_extrap && present(l)) {   // the rate of level l over its previous step
+        if (engine_.reconstructs() && present(l)) {   // the rate of level l over its previous step (first order: the frozen state)
             const int b = engine_.owned_begin(l), e = engine_.owned_end(l);
             // (the rate is kept across a remesh that changed nothing: the reset after a changed one is the same on every rank)
             bool same = X.have && X.b == b && X.n == e - b && t > X.tp;
@@ -94,20 +93,21 @@ double CellAdvance::advance(int l, double dt, double t) {
                 X.version = mesh_.version;
                 time_band(l, X);
             }
-            same = same && X.P.size() == X.band.size();
-            const size_t nb = X.band.size();
-            X.S.resize(nb);
-            for (size_t i = 0; i < nb; ++i) X.S[i] = mesh_.U[static_cast<size_t>(b + X.band[i])];
+            same = same && X.P.size() == static_cast<size_t>(X.n);
+            X.S.assign(mesh_.U.begin() + b, mesh_.U.begin() + e);
             X.t = t;
             if (same) {
+                const size_t nb = X.band.size();
                 X.R.resize(nb);
                 const double inv = 1.0 / (t - X.tp);
-                for (size_t i = 0; i < nb; ++i)
-                    for (int q = 0; q < kNVar; ++q) X.R[i][q] = (X.S[i][q] - X.P[i][q]) * inv;
+                for (size_t i = 0; i < nb; ++i) {
+                    const size_t c = static_cast<size_t>(X.band[i]);
+                    for (int q = 0; q < kNVar; ++q) X.R[i][q] = (X.S[c][q] - X.P[c][q]) * inv;
+                }
                 X.on = true;
                 ex = true;
             }
-            X.P = X.S;   // the start of this step, for the next one
+            X.P = X.S;   // the start of this step, for the next one (every owned leaf: a checkpoint holds it whatever the rank count)
             X.tp = t;
             X.have = true;
         }
@@ -117,7 +117,7 @@ double CellAdvance::advance(int l, double dt, double t) {
         }
         for (int sub = 0; sub < 2; ++sub) S = std::max(S, advance(l + 1, dt / 2, t + sub * (dt / 2)));
         if (ex) {   // back to the state at t before level l advances
-            for (size_t i = 0; i < X.band.size(); ++i) mesh_.U[static_cast<size_t>(X.b + X.band[i])] = X.S[i];
+            for (const int i : X.band) mesh_.U[static_cast<size_t>(X.b + i)] = X.S[static_cast<size_t>(i)];
             X.on = false;
         }
         if (par) {
@@ -138,24 +138,50 @@ void CellAdvance::extrapolate_coarser(int l, double tau) {
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int i = 0; i < n; ++i) {
             State u;
-            for (int q = 0; q < kNVar; ++q) u[q] = X.S[static_cast<size_t>(i)][q] + s * X.R[static_cast<size_t>(i)][q];
+            const size_t c = static_cast<size_t>(X.band[static_cast<size_t>(i)]);
+            for (int q = 0; q < kNVar; ++q) u[q] = X.S[c][q] + s * X.R[static_cast<size_t>(i)][q];
             const double ke = 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / (u[0] > 0.0 ? u[0] : 1.0);
             const bool ok = admissible_ ? admissible_(u) : (u[0] > 0.0 && u[3] - ke > 0.0);
-            mesh_.U[static_cast<size_t>(X.b + X.band[static_cast<size_t>(i)])] = ok ? u : X.S[static_cast<size_t>(i)];
+            mesh_.U[static_cast<size_t>(X.b) + c] = ok ? u : X.S[c];
         }
         if (par) par->exchange_final(k);   // to every rank that reads them (the stage lists hold the readers of level k's own faces only)
     }
 }
 
+bool CellAdvance::time_history(int l, double& tp, const Field*& P) const {
+    if (l < 0 || static_cast<size_t>(l) >= ext_.size()) return false;
+    const Extrap& X = ext_[static_cast<size_t>(l)];
+    if (!X.have || X.b != engine_.owned_begin(l) || X.n != engine_.owned_end(l) - engine_.owned_begin(l) || X.P.size() != static_cast<size_t>(X.n))
+        return false;
+    tp = X.tp;
+    P = &X.P;
+    return true;
+}
+
+void CellAdvance::set_time_history(int l, double tp, Field P) {
+    if (ext_.size() != static_cast<size_t>(mesh_.max_level) + 1) ext_.assign(static_cast<size_t>(mesh_.max_level) + 1, Extrap{});
+    Extrap& X = ext_[static_cast<size_t>(l)];
+    X.b = engine_.owned_begin(l);
+    X.n = engine_.owned_end(l) - X.b;
+    if (P.size() != static_cast<size_t>(X.n)) throw std::logic_error("CellAdvance::set_time_history: one state per owned leaf of the level");
+    X.P = std::move(P);
+    X.tp = tp;
+    X.have = true;
+    X.version = -1;   // the band is computed again at the first step
+}
+
 void CellAdvance::time_band(int k, Extrap& X) {
     X.band.clear();
-    if (par) {   // every owned leaf: the leaves other ranks' finer faces read are not known here (the bits are the same: the others are not read)
+    if (par) {   // every owned leaf: what the other ranks' finer faces read from them is not known here (the bits are the same)
         for (int i = 0; i < X.n; ++i) X.band.push_back(i);
         return;
     }
+    // the leaves the faces of the finer levels read, and the leaves on a physical side (the mass-flow average, the outlet reference)
     std::vector<char> mask(static_cast<size_t>(mesh_.num_leaves()), 0);
     for (int l = k + 1; l <= mesh_.max_level; ++l)
         for (const int f : engine_.level_faces(l)) engine_.face_dependencies(mesh_, f, mask);
+    for (const CellFace& face : mesh_.faces)
+        if (face.kind == CellFaceKind::Boundary) mask[static_cast<size_t>(face.left >= 0 ? face.left : face.right)] = 1;
     for (int i = 0; i < X.n; ++i)
         if (mask[static_cast<size_t>(X.b + i)]) X.band.push_back(i);
 }

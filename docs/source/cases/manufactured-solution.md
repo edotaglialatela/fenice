@@ -317,18 +317,18 @@ for the seam); the first-order columns are the baseline and have no band.
 
 | Solution | Scheme | Norm | `boundary_order = 1`: orders (16→32→64), finest error | `boundary_order = 2`: orders, finest error | leaves | band |
 |---|---|---|---|---|---|---|
-| Walls, Euler | MUSCL VL, SSP-RK2 | L2 | 1.06, 1.18 (u), 7.67e-04 | 2.17, 1.86 (rho), 3.37e-04 | 10240 | ok (1.5) |
-| Walls, Euler | MUSCL VL, SSP-RK2 | Linf | 0.27, 0.53 (u), 2.12e-02 | 2.09, 1.38 (p), 1.83e-03 | 10240 | ok (1.0) |
-| Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.66, 1.34 (rho), 8.26e-04 | 2.27, 1.82 (p), 2.74e-04 | 10240 | ok (1.5) |
-| Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.65, 0.81 (rho), 9.03e-03 | 2.04, 1.43 (rho), 1.83e-03 | 10240 | ok (1.0) |
-| Outflow, Euler | MUSCL VL, SSP-RK2 | L2 | 1.30, 1.26 (v), 4.40e-04 | 1.81, 1.50 (v), 3.67e-04 | 10240 | **below** (1.5) |
-| Outflow, Euler | MUSCL VL, SSP-RK2 | Linf | 0.37, 0.58 (v), 4.20e-03 | 1.71, 1.25 (v), 2.11e-03 | 10240 | ok (1.0) |
-| Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.80, 1.02 (u), 4.39e-04 | 1.59, 0.98 (u), 2.90e-04 | 10240 | **below** (1.5) |
-| Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 1.14, 0.74 (u), 5.62e-03 | 1.05, 0.82 (u), 1.43e-03 | 10240 | **below** (1.0) |
-| Box, Euler | MUSCL VL, SSP-RK2 | L2 | 1.52, 1.39 (u), 2.04e-03 | 2.06, 1.97 (v), 4.05e-04 | 7168 | ok (1.5) |
-| Box, Euler | MUSCL VL, SSP-RK2 | Linf | 0.70, 0.48 (v), 1.67e-02 | 1.52, 1.47 (u), 3.34e-03 | 7168 | ok (1.0) |
-| Box, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.39, 1.45 (rho), 2.49e-03 | 2.52, 2.12 (rho), 2.33e-04 | 7168 | ok (1.5) |
-| Box, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.83, 0.96 (rho), 2.58e-02 | 1.76, 0.97 (rho), 4.35e-03 | 7168 | **below** (1.0) |
+| Walls, Euler | MUSCL VL, SSP-RK2 | L2 | 1.07, 1.17 (u), 7.51e-04 | 2.32, 1.94 (p), 2.82e-04 | 10240 | ok (1.5) |
+| Walls, Euler | MUSCL VL, SSP-RK2 | Linf | 0.33, 0.53 (u), 2.15e-02 | 2.30, 1.50 (p), 1.69e-03 | 10240 | ok (1.0) |
+| Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.60, 1.34 (rho), 8.19e-04 | 2.24, 1.78 (v), 2.53e-04 | 10240 | ok (1.5) |
+| Walls, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.63, 0.81 (rho), 9.02e-03 | 2.04, 1.53 (p), 1.37e-03 | 10240 | ok (1.0) |
+| Outflow, Euler | MUSCL VL, SSP-RK2 | L2 | 1.25, 1.25 (v), 4.34e-04 | 1.76, 1.47 (v), 3.59e-04 | 10240 | **below** (1.5) |
+| Outflow, Euler | MUSCL VL, SSP-RK2 | Linf | 0.35, 0.57 (v), 4.20e-03 | 1.79, 1.10 (v), 2.07e-03 | 10240 | ok (1.0) |
+| Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.70, 1.03 (u), 4.34e-04 | 1.52, 1.00 (u), 2.82e-04 | 10240 | **below** (1.5) |
+| Outflow, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 1.28, 0.79 (u), 5.61e-03 | 1.19, 0.85 (u), 1.49e-03 | 10240 | **below** (1.0) |
+| Box, Euler | MUSCL VL, SSP-RK2 | L2 | 1.61, 1.39 (v), 2.02e-03 | 2.12, 2.01 (v), 3.77e-04 | 7168 | ok (1.5) |
+| Box, Euler | MUSCL VL, SSP-RK2 | Linf | 0.68, 0.48 (v), 1.67e-02 | 1.68, 1.73 (u), 2.43e-03 | 7168 | ok (1.0) |
+| Box, Navier-Stokes | MUSCL VL, SSP-RK2 | L2 | 1.36, 1.45 (rho), 2.49e-03 | 2.36, 2.16 (rho), 2.15e-04 | 7168 | ok (1.5) |
+| Box, Navier-Stokes | MUSCL VL, SSP-RK2 | Linf | 0.83, 0.96 (rho), 2.58e-02 | 1.88, 1.84 (rho), 1.51e-03 | 7168 | ok (1.0) |
 
 </details>
 
@@ -336,12 +336,13 @@ for the seam); the first-order columns are the baseline and have no band.
   0.5 to 0.6 to 1.2 to 1.5 ($L_\infty$), with MUSCL and WENO5-Z alike, and lower the density error on the finest grid by a factor of 1.2
   (outflow) to 5 (box), so the seam does not undo the closure: the ghost layers of a leaf next to a level jump are taken from the same
   virtual or interpolated cell an interior face uses.
-* Entries **below** their band, on the finest pair: the Navier-Stokes outflow solution with MUSCL ($L_2$ 0.97, $L_\infty$ 0.82). The
-  uniform study shows the same slow layer on the outflow solution with MUSCL (above: the limiter at the outflow extremum). It is reported,
-  not moved. With WENO5-Z every row meets its band.
-* Level jumps themselves: the second-order faces use the coarse-fine closure unchanged (interpolated fine side, second-order coarse side
-  taken to the centre of each fine face), so a seam in smooth flow costs the order of its interpolated and averaged values, and the orders
-  above are those of the whole mesh.
+* Entries **below** their band, on the finest pair: the outflow solution with MUSCL (Euler $L_2$ 1.47; Navier-Stokes $L_2$ 1.00, $L_\infty$
+  0.85). The uniform study shows the same slow layer on the outflow solution with MUSCL (above: the limiter at the outflow extremum). With
+  WENO5-Z every row meets its band but one, the $L_\infty$ order of the walls Euler solution (0.74; its first pair is 2.15). They are reported,
+  not moved.
+* Level jumps themselves: the second-order faces use the coarse-fine closure unchanged (the fine side against the coarse leaf's quadratic
+  averaged over the fine cell, the coarse side from two virtual fine cells of the same quadratic, at the centre of each fine face), so a
+  seam in smooth flow costs the order of its interpolated and averaged values, and the orders above are those of the whole mesh.
 
 ### Interior level jumps
 
@@ -360,13 +361,17 @@ of the uniform base mesh.
 
 | Solution | Scheme | $L_2$ orders (16→32→64→128) | $L_\infty$ orders | $L_2$ error / uniform $n$ (n = 16, 32, 64, 128) |
 |---|---|---|---|---|
-| Navier-Stokes | MUSCL | 1.82, 1.93, 1.95 | 1.61, 2.15, 1.54 | 0.90, 0.90, 0.93, 0.96 |
-| Euler | MUSCL | 2.10, 2.06, 2.12 | 1.61, 1.71, 1.05 | 0.93, 0.90, 0.91, 0.96 |
-| Navier-Stokes | WENO5-Z | 2.56, 2.17, 2.06 | 2.46, 2.19, 2.10 | 2.85, 2.13, 1.91, 1.84 |
-| Euler | WENO5-Z | 2.15, 2.10, 2.04 | 1.75, 1.59, **0.99** | 2.92, 2.46, 2.20, 1.87 |
+| Navier-Stokes | MUSCL | 1.82, 1.92, 1.93 | 1.53, 2.17, 1.53 | 0.89, 0.89, 0.93, 0.95 |
+| Euler | MUSCL | 2.10, 2.06, 2.13 | 1.64, 1.69, 1.10 | 0.89, 0.89, 0.91, 0.95 |
+| Navier-Stokes | WENO5-Z | 2.50, 2.14, 2.04 | 2.56, 2.15, 2.09 | 2.62, 2.05, 1.88, 1.82 |
+| Euler | WENO5-Z | 2.13, 2.08, 2.02 | 1.73, 1.13, 1.24 | 2.62, 2.36, 2.04, 1.86 |
 
-* **The orders meet the bands** on every row but one: the $L_\infty$ order of the Euler solution with WENO5-Z on the finest pair, 0.99
-  against 1.0 (with the grid 128 only; the quick mode passes). It is reported, the band is not moved.
+* **The orders meet the bands** on every row.
+* **The jump is closed with the coarse leaf's quadratic** ([AMR]({{root}}modules/AMR.html#jump-closure)): the interpolated cell a fine leaf
+  reads and the coarse side are taken from the quadratic of the coarse leaf in conserved variables, instead of its limited linear
+  reconstruction. Measured on the seam leaves alone, the WENO5-Z truncation error at base 128 falls from 2.9e-3 to 2.3e-4 and its order
+  from 1 to 2.0. On the whole domain the effect is small, a few percent of the error (the table below): the smooth error of the
+  interior dominates.
 * **The coarse side of a level jump is evaluated at the centre of each fine face** ([AMR]({{root}}modules/AMR.html#jump-closure)). At the
   centre of the coarse face instead, every fine face of it carries a state error of the order of the cell size, which cancels in the coarse
   leaf but not in the fine leaves: their local error then does not fall with the mesh at all (measured with one tiny step from exact cell
@@ -377,13 +382,13 @@ of the uniform base mesh.
 
 | scheme | n | far coarse: AMR / uniform $n$ | near seam: AMR / uniform $n$ | deep fine: AMR / uniform $2n$ |
 |---|---|---|---|---|
-| MUSCL | 16, 32, 64, 128 | 0.92, 0.97, 0.98, 0.97 | 0.88, 0.86, 0.87, 0.89 | 1.29, 1.40, 1.72, 1.95 |
-| WENO5-Z | 16, 32, 64, 128 | 1.95, 1.29, 1.21, 1.18 | 1.70, 1.53, 1.43, 1.25 | 4.44, 2.76, 3.63, 4.08 |
+| MUSCL | 16, 32, 64, 128 | 0.91, 0.97, 0.97, 0.97 | 0.86, 0.84, 0.85, 0.88 | 1.24, 1.29, 1.63, 1.91 |
+| WENO5-Z | 16, 32, 64, 128 | 1.90, 1.27, 1.20, 1.17 | 1.55, 1.43, 1.35, 1.22 | 4.29, 2.70, 3.51, 4.03 |
 
   Far from the seam the adaptive error is that of the uniform base mesh (MUSCL) or close to it (WENO5-Z); inside the refined square it is
-  1.3 to 2 (MUSCL) and 2.8 to 4.4 (WENO5-Z) times that of the uniform $2n$ mesh: the jump closure is second order, its local error on the
+  1.2 to 1.9 (MUSCL) and 2.7 to 4.3 (WENO5-Z) times that of the uniform $2n$ mesh: the jump closure is second order, its local error on the
   fine side is of the order of the cell size, and the error it makes is carried into the square. The $L_2$ error is below that of the
-  uniform base mesh with MUSCL at every $n$, and 1.8 to 2.9 times it with WENO5-Z, whose own error is smaller: with a second-order jump,
+  uniform base mesh with MUSCL at every $n$, and 1.8 to 2.6 times it with WENO5-Z, whose own error is smaller: with a second-order jump,
   refining a region does not pay with WENO5-Z on a smooth solution. After the first run the ratio to the uniform base mesh was made a
   reported column and not a failure of the study; the decision was taken after the result. Tables:
   `results/validation/mms_amr_weno/mms_amr_weno.md` and `mms_amr_weno_regions.md`.

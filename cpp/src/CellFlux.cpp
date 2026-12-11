@@ -978,7 +978,7 @@ void CellFluxEngine::mark_code(int code, const Mark& mark) const {
     const InterpVirtual& iv = interp_[v - vroot_.size()];
     mark(iv.coarse);
     for (int s = 0; s < ns_; ++s) mark_code(nbr_raw_[static_cast<size_t>(ns_) * iv.coarse + s], mark);
-    if (proto_quad()) mark_diagonals(iv.coarse, mark);
+    mark_diagonals(iv.coarse, mark);   // jump_quadratic
 }
 
 template <class Mark>
@@ -1022,7 +1022,7 @@ void CellFluxEngine::mark_face(const CellMesh& m, int f, const Mark& mark) const
     if (face.kind == CellFaceKind::CoarseFine) {   // the coarse leaf's own neighbours (second-order coarse side)
         const int C = m.level[face.left] > m.level[face.right] ? face.right : face.left;
         for (int s = 0; s < ns_; ++s) mark_code(nbr_raw_[static_cast<size_t>(ns_) * C + s], mark);
-        if (proto_quad()) mark_diagonals(C, mark);
+        if (muscl_ && coarse_side_second_order) mark_diagonals(C, mark);   // jump_quadratic
     }
 }
 
@@ -1344,24 +1344,24 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level) {
     }
 }
 
-int CellFluxEngine::proto_quad() {
-    static const int v = std::getenv("FENICE_PROTO_QUAD") ? std::atoi(std::getenv("FENICE_PROTO_QUAD")) : 0;
-    return v;
-}
-
 bool CellFluxEngine::jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const {
     const int lc = m.level[static_cast<size_t>(C)];
     const auto leaf_of_level = [&](int code) { return code >= 0 && code < nleaf_ && m.level[static_cast<size_t>(code)] == lc; };
     // a cell of C's size: a leaf of its level or the mean of finer leaves (not an injected coarser leaf, not a side)
     const auto valid = [&](int code) { return leaf_of_level(code) || (code >= nleaf_ && code < nleaf_ + static_cast<int>(vroot_.size())); };
+    const FourthEos eos4{eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
     const auto take = [&](const State& v) {
         for (int k = 0; k < kNVar; ++k) {
             q.lo[k] = std::min(q.lo[k], v[k]);
             q.hi[k] = std::max(q.hi[k], v[k]);
         }
+        const double pv = eos4.pressure(v);
+        q.plo = std::min(q.plo, pv);
+        q.phi = std::max(q.phi, pv);
     };
     q.u0 = (*us_)[static_cast<size_t>(C)];
     q.lo = q.hi = q.u0;
+    q.plo = q.phi = eos4.pressure(q.u0);
     for (int a = 0; a < 3; ++a) q.a1[a] = q.a2[a] = q.cr[a] = State{};
     for (int a = 0; a < dim_; ++a) {
         const int cb = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a], cf = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a + 1];
@@ -1398,6 +1398,9 @@ bool CellFluxEngine::jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const
         q.lo[k] -= w;
         q.hi[k] += w;
     }
+    const double pw = q.phi - q.plo;
+    q.plo -= pw;
+    q.phi += pw;
     return true;
 }
 
@@ -1413,7 +1416,11 @@ State CellFluxEngine::quad_value(const JumpQuad& q, const double* x, double sub,
     return v;
 }
 
-bool CellFluxEngine::quad_inside(const JumpQuad& q, const State& v) {
+bool CellFluxEngine::quad_inside(const JumpQuad& q, const State& v) const {
+    const FourthEos eos4{eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
+    if (!eos4.positive(v)) return false;
+    const double pv = eos4.pressure(v);
+    if (!(pv >= q.plo && pv <= q.phi)) return false;
     for (int k = 0; k < kNVar; ++k)
         if (!(v[k] >= q.lo[k] && v[k] <= q.hi[k])) return false;
     return true;
@@ -1457,7 +1464,7 @@ void CellFluxEngine::eval_interp(const CellMesh& m, const double* u_target) {
             for (int q = 0; q < kNVar; ++q) w[q] = Wc[q] + iv.dn * sn[q] + iv.dt * st[q];
         else
             for (int q = 0; q < kNVar; ++q) w[q] = Wc[q] + iv.dn * sn[q] + iv.dt * st[q] + iv.dt2 * st2[q];
-        if (proto_quad() & 1) {   // PROTOTYPE: the average of the coarse leaf's quadratic over the fine cell that would sit there
+        {   // the average of the coarse leaf's quadratic over the fine cell that would sit there, where it has one in range
             JumpQuad jq;
             if (jump_quadratic(m, C, jq)) {
                 double x[3] = {0.0, 0.0, 0.0};
