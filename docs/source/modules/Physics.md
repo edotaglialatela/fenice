@@ -140,7 +140,8 @@ uses $(1,14,1)/16$ to give one quarter of the test filter's second moment.
 The solver filters density-weighted products before forming Favre moments,
 then averages the cell similarity terms onto faces. The fit reuses the cell
 velocity gradients and adds the cell temperature gradient and test-field
-derivatives. Each filter pass exchanges one plane across strip boundaries.
+derivatives. The three directions of a filter are applied in one sweep over the z planes, and each filtered field exchanges one plane
+across strip boundaries.
 Global sums accumulate vertical columns in mesh order.
 
 ### Periodic decay cases

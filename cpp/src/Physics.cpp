@@ -590,8 +590,9 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
     const double inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
     const double L = length > 0.0 ? length : step_length_3d(m.dx, m.dy, m.dz);
     const double filter_width = les_ ? std::cbrt(m.cell_volume()) : 0.0;
-    detail::DynamicLES model;
-    if (dmm_) model.compute(m, Wp, G, filter_width * filter_width, cg ? cg->decomposition : nullptr);
+    if (dmm_ && !dynamic_) dynamic_ = std::make_shared<detail::DynamicLES>();
+    if (dmm_) dynamic_->compute(m, Wp, G, filter_width * filter_width, cg ? cg->decomposition : nullptr);
+    const detail::DynamicLES* model = dynamic_.get();
     const double cp = dmm_ ? eos_.transport_law().thermal_conductivity(1.0, 1.0) : 0.0;
     const double cp_over_prt = eos_.transport_law().thermal_conductivity(1.0, kPrT);
     const auto speed = [&](const State& w, double mu, double conductivity) {
@@ -726,9 +727,9 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                     double mu_t, conductivity;
                     if (dmm_) {
                         const double scale = rho * filter_width * filter_width * std::sqrt(s2);
-                        model.add_flux(out[i], d, area, cp, scale, dev, vf, dT, xL, xR, slab, mpi_ax && lo, mpi_ax && hi);
-                        mu_t = model.viscosity * scale;
-                        conductivity = k_cond + cp * model.diffusivity * scale;
+                        model->add_flux(out[i], d, area, cp, scale, dev, vf, dT, xL, xR, slab, mpi_ax && lo, mpi_ax && hi);
+                        mu_t = model->viscosity * scale;
+                        conductivity = k_cond + cp * model->diffusivity * scale;
                     } else {
                         mu_t = add_smagorinsky_flux(out[i], d, area, rho, filter_width * filter_width, cp_over_prt, s2, dev, vf, dT);
                         conductivity = k_cond + mu_t * cp_over_prt;

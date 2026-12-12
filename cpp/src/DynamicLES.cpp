@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace fv::detail {
 namespace {
@@ -10,7 +13,24 @@ using Vector = std::array<double, 3>;
 // Symmetric tensors store xx, yy, zz, yz, xz, xy.
 constexpr int ij(int i, int j) { return i == j ? i : 6 - i - j; }
 
-// Each separable pass exchanges one plane, including the results of preceding passes.
+// One plane to each neighbouring rank: `first` goes to the previous one and arrives there as its `hi`, `last` to the next as its `lo`.
+template<class Row>
+void swap_planes(const MPIDecomposition* part, const std::vector<Row>& first, const std::vector<Row>& last,
+                 std::vector<Row>& lo, std::vector<Row>& hi) {
+    lo.resize(first.size());
+    hi.resize(first.size());
+#ifdef FV_USE_MPI
+    const int prev = (part->rank + part->n_ranks - 1) % part->n_ranks;
+    const int next = (part->rank + 1) % part->n_ranks;
+    const int bytes = static_cast<int>(first.size() * sizeof(Row));
+    MPI_Sendrecv(first.data(), bytes, MPI_BYTE, prev, 71, hi.data(), bytes, MPI_BYTE, next, 71, part->comm, MPI_STATUS_IGNORE);
+    MPI_Sendrecv(last.data(), bytes, MPI_BYTE, next, 72, lo.data(), bytes, MPI_BYTE, prev, 72, part->comm, MPI_STATUS_IGNORE);
+#else
+    (void)part; (void)last;
+#endif
+}
+
+// The planes of `v` next to the strip boundaries, to the neighbouring ranks.
 template<class Row>
 void exchange(const Mesh& m, const MPIDecomposition* part, const std::vector<Row>& v,
               std::vector<Row>& lo, std::vector<Row>& hi) {
@@ -20,21 +40,20 @@ void exchange(const Mesh& m, const MPIDecomposition* part, const std::vector<Row
     const int count = (x ? m.ny : m.nx) * m.nz;
     const int offset = x ? m.nx - 1 : (m.ny - 1) * m.nx;
     std::vector<Row> first(count), last(count);
-    lo.resize(count);
-    hi.resize(count);
     for (int s = 0; s < count; ++s) {
         const int c = x ? s * m.nx : (s / m.nx) * m.nx * m.ny + s % m.nx;
         first[s] = v[c];
         last[s] = v[c + offset];
     }
-    const int prev = (part->rank + part->n_ranks - 1) % part->n_ranks;
-    const int next = (part->rank + 1) % part->n_ranks;
-    const int bytes = count * static_cast<int>(sizeof(Row));
-    MPI_Sendrecv(first.data(), bytes, MPI_BYTE, prev, 71, hi.data(), bytes, MPI_BYTE, next, 71, part->comm, MPI_STATUS_IGNORE);
-    MPI_Sendrecv(last.data(), bytes, MPI_BYTE, next, 72, lo.data(), bytes, MPI_BYTE, prev, 72, part->comm, MPI_STATUS_IGNORE);
+    swap_planes(part, first, last, lo, hi);
 #else
     (void)m; (void)part; (void)v; (void)lo; (void)hi;
 #endif
+}
+
+// out[i] = centre[i] + w ((left[i] - centre[i]) + (right[i] - centre[i])): one direction of the three-point filter.
+void filter_line(const double* left, const double* centre, const double* right, double w, size_t n, double* out) {
+    for (size_t i = 0; i < n; ++i) out[i] = centre[i] + w * ((left[i] - centre[i]) + (right[i] - centre[i]));
 }
 
 struct Box {
@@ -53,19 +72,81 @@ struct Box {
         return v[c - sign * (width[d] - 1) * stride[d]];
     }
 
-    template<class Row>
-    void filter(std::vector<Row>& v, double w = 0.25) const {
-        std::vector<Row> tmp(n), lo, hi;
-        for (int d = 0; d < 3; ++d) {
-            if (d == split) exchange(m, part, v, lo, hi);
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-            for (int c = 0; c < n; ++c) {
-                const auto& l = neighbor(v, lo, c, d, -1);
-                const auto& r = neighbor(v, hi, c, d, 1);
-                for (size_t q = 0; q < l.size(); ++q)
-                    tmp[c][q] = v[c][q] + w * ((l[q] - v[c][q]) + (r[q] - v[c][q]));
+    // sink(c, value) receives, for every cell, source(c) filtered with (w, 1 - 2w, w) in x, then y, then z. One sweep over
+    // the z planes: each thread keeps three planes filtered in x and y. `source` must not read what `sink` writes.
+    template<size_t N, class Source, class Sink>
+    void filter(const Source& source, const Sink& sink, double w, std::vector<std::vector<double>>& scratch) const {
+        using Row = std::array<double, N>;
+        static_assert(sizeof(Row) == N * sizeof(double), "rows are contiguous");
+        const int nx = m.nx, ny = m.ny, nz = m.nz, plane = nx * ny;
+        const size_t line = static_cast<size_t>(nx) * N, size = static_cast<size_t>(plane) * N;
+
+        // Strip halos: the source itself across x strips, its x-filtered rows across y strips.
+        std::vector<Row> first, last, lo, hi;
+        const auto x_line = [&](int j, int k, double* out) {   // the source row (j, k), filtered in x
+            thread_local std::vector<Row> src;
+            src.resize(nx + 2);
+            for (int i = 0; i < nx; ++i) src[i + 1] = source((k * ny + j) * nx + i);
+            if (split == 0) {
+                src[0] = lo[k * ny + j];
+                src[nx + 1] = hi[k * ny + j];
+            } else {
+                src[0] = src[nx];
+                src[nx + 1] = src[1];
             }
-            v.swap(tmp);
+            const double* v = src[0].data();
+            filter_line(v, v + N, v + 2 * N, w, line, out);
+        };
+        if (split >= 0) {
+            const int count = (split == 0 ? ny : nx) * nz;
+            first.resize(count);
+            last.resize(count);
+            if (split == 0) {
+                for (int s = 0; s < count; ++s) {
+                    first[s] = source(s * nx);
+                    last[s] = source(s * nx + nx - 1);
+                }
+            } else {
+                for (int k = 0; k < nz; ++k) {
+                    x_line(0, k, first[k * nx].data());
+                    x_line(ny - 1, k, last[k * nx].data());
+                }
+            }
+            swap_planes(part, first, last, lo, hi);
+        }
+
+        int chunks = 1;
+#ifdef _OPENMP
+        if (n >= kOmpMinWork) chunks = std::min(omp_get_max_threads(), nz);
+#endif
+        if (scratch.size() < static_cast<size_t>(chunks)) scratch.resize(chunks);
+#pragma omp parallel for schedule(static, 1) if (chunks > 1)
+        for (int chunk = 0; chunk < chunks; ++chunk) {
+            const int k0 = nz * chunk / chunks, k1 = nz * (chunk + 1) / chunks;
+            std::vector<double>& buffer = scratch[chunk];
+            if (buffer.size() < 4 * size) buffer.resize(4 * size);
+            double* x = buffer.data() + 3 * size;
+            double* ring[3] = {buffer.data(), buffer.data() + size, buffer.data() + 2 * size};
+            const auto make_plane = [&](int k, double* out) {   // plane k (periodic), filtered in x and y
+                k = (k + nz) % nz;
+                for (int j = 0; j < ny; ++j) x_line(j, k, x + j * line);
+                for (int j = 0; j < ny; ++j) {
+                    const double* below = j > 0 ? x + (j - 1) * line : split == 1 ? lo[k * nx].data() : x + (ny - 1) * line;
+                    const double* above = j < ny - 1 ? x + (j + 1) * line : split == 1 ? hi[k * nx].data() : x;
+                    filter_line(below, x + j * line, above, w, line, out + j * line);
+                }
+            };
+            make_plane(k0 - 1, ring[0]);
+            make_plane(k0, ring[1]);
+            std::vector<Row> out(nx);
+            for (int k = k0; k < k1; ++k) {
+                make_plane(k + 1, ring[2]);
+                for (int j = 0; j < ny; ++j) {
+                    filter_line(ring[0] + j * line, ring[1] + j * line, ring[2] + j * line, w, line, out[0].data());
+                    for (int i = 0; i < nx; ++i) sink(k * plane + j * nx + i, out[i]);
+                }
+                std::rotate(ring, ring + 1, ring + 3);
+            }
         }
     }
 };
@@ -192,6 +273,13 @@ Fit sum_columns(const Box& box, std::vector<Fit>& columns) {
 }
 }  // namespace
 
+struct DynamicLES::Work {
+    std::vector<Raw> raw, test;              // moments of the cells, and filtered at the test width
+    std::vector<Packed> grid;                // grid-level terms, filtered
+    std::vector<Similarity> twice;           // similarity terms of the refiltered test field
+    std::vector<std::vector<double>> scratch;
+};
+
 void DynamicLES::compute(const Mesh& m, const Field& padded, double* const (*G)[3], double delta2, const MPIDecomposition* part) {
     Box box{m, part};
 #ifdef FV_USE_MPI
@@ -199,65 +287,66 @@ void DynamicLES::compute(const Mesh& m, const Field& padded, double* const (*G)[
 #endif
     const int n = box.n;
     cells.resize(n);
-    std::vector<Raw> raw(n);
-    std::vector<Packed> grid;
+    if (!work) work = std::make_shared<Work>();
+    auto& raw = work->raw;
+    auto& test = work->test;
+    auto& grid = work->grid;
+    auto& twice = work->twice;
+    auto& scratch = work->scratch;
+    raw.resize(n);
+    test.resize(n);
+    grid.resize(n);
+    twice.resize(n);
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
     for (int c = 0; c < n; ++c) {
         const int i = c%m.nx, j = (c/m.nx)%m.ny, k = c/box.stride[2];
         const State& w = padded[((k+1)*(m.ny+2)+j+1)*(m.nx+2)+i+1];
         raw[c] = moments(w[0], {w[1], w[2], w[4]}, w[3]/w[0]);
     }
+    box.filter<17>([&](int c) -> const Raw& { return raw[c]; },
+                   [&](int c, const Raw& v) { cells[c] = similarity(v, raw[c][0]); }, 1.0/16.0, scratch);
     {
-        auto smooth = raw;
-        box.filter(smooth, 1.0/16.0);
         const Gradients grad(box, raw);
-        grid.resize(n);
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-        for (int c = 0; c < n; ++c) {
-            cells[c] = similarity(smooth[c], raw[c][0]);
-            grid[c] = pack(grad.model(c, cells[c], delta2, G));
-        }
+        box.filter<27>([&](int c) { return pack(grad.model(c, cells[c], delta2, G)); },
+                       [&](int c, const Packed& v) { grid[c] = v; }, 0.25, scratch);
     }
-    box.filter(grid);
-    box.filter(raw);
-    std::vector<Raw> twice(n);
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-    for (int c = 0; c < n; ++c)
-        twice[c] = moments(raw[c][0], velocity(raw[c]), raw[c][4]/raw[c][0]);
-    box.filter(twice);
-    const Gradients test(box, raw);
+    box.filter<17>([&](int c) -> const Raw& { return raw[c]; }, [&](int c, const Raw& v) { test[c] = v; }, 0.25, scratch);
+    box.filter<17>([&](int c) { return moments(test[c][0], velocity(test[c]), test[c][4]/test[c][0]); },
+                   [&](int c, const Raw& v) { twice[c] = similarity(v, test[c][0]); }, 0.25, scratch);
+    const Gradients grad(box, test);
     const int plane = box.stride[2];
-    std::vector<Fit> columns(plane);
+    std::vector<Fit> columns(plane, Fit{});
+    // Plane by plane in z: each column still accumulates its cells in ascending k.
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-    for (int xy = 0; xy < plane; ++xy) {
-        Fit f{};
-        for (int c = xy; c < n; c += plane) {
-            const auto& r = raw[c];
-            const auto& h = grid[c];
-            const auto l = similarity(r, r[0]);
-            const auto b = test.model(c, similarity(twice[c], r[0]), 4*delta2, nullptr);
-            // Eq. 22, including both copies of each off-diagonal entry.
-            for (int q = 0; q < 6; ++q) {
-                const double M = b.alpha[q]-h[6+q];
-                const double weight = q < 3 ? 1 : 2;
-                f[0] += weight*M*(l.stress[q]-b.a.stress[q]+h[q]);
-                f[1] += weight*M*M;
+    for (int j = 0; j < m.ny; ++j)
+        for (int k = 0; k < m.nz; ++k)
+            for (int xy = j * m.nx; xy < (j + 1) * m.nx; ++xy) {
+                const int c = k * plane + xy;
+                Fit& f = columns[xy];
+                const auto& r = test[c];
+                const auto& h = grid[c];
+                const auto l = similarity(r, r[0]);
+                const auto b = grad.model(c, twice[c], 4*delta2, nullptr);
+                // Eq. 22, including both copies of each off-diagonal entry.
+                for (int q = 0; q < 6; ++q) {
+                    const double M = b.alpha[q]-h[6+q];
+                    const double weight = q < 3 ? 1 : 2;
+                    f[0] += weight*M*(l.stress[q]-b.a.stress[q]+h[q]);
+                    f[1] += weight*M*M;
+                }
+                const auto u = velocity(r);
+                const double v2 = u[0]*u[0]+u[1]*u[1]+u[2]*u[2];
+                for (int i = 0; i < 3; ++i) {
+                    // Eq. 27 for C/Pr_t and Eqs. 45-47 for C_J.
+                    const double T = b.heat[i]-h[15+i];
+                    f[2] += T*(l.heat[i]-b.a.heat[i]+h[12+i]);
+                    f[3] += T*T;
+                    const double P = b.a.triple[i]-h[18+i];
+                    f[4] += P*(r[14+i]-r[1+i]*v2-b.work_a[i]+h[21+i]);
+                    f[5] += P*(b.work_alpha[i]-h[24+i]);
+                    f[6] += P*P;
+                }
             }
-            const auto u = velocity(r);
-            const double v2 = u[0]*u[0]+u[1]*u[1]+u[2]*u[2];
-            for (int j = 0; j < 3; ++j) {
-                // Eq. 27 for C/Pr_t and Eqs. 45-47 for C_J.
-                const double T = b.heat[j]-h[15+j];
-                f[2] += T*(l.heat[j]-b.a.heat[j]+h[12+j]);
-                f[3] += T*T;
-                const double P = b.a.triple[j]-h[18+j];
-                f[4] += P*(r[14+j]-r[1+j]*v2-b.work_a[j]+h[21+j]);
-                f[5] += P*(b.work_alpha[j]-h[24+j]);
-                f[6] += P*P;
-            }
-        }
-        columns[xy] = f;
-    }
     const auto f = sum_columns(box, columns);
     viscosity = f[1] > 0 ? std::max(0.0, f[0]/f[1]) : 0;
     diffusivity = f[3] > 0 ? std::max(0.0, f[2]/f[3]) : 0;

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <unordered_set>
 #include <vector>
@@ -16,6 +17,9 @@ namespace fv {
 
 class CellMesh;
 class MPIDecomposition;
+namespace detail {
+struct DynamicLES;
+}
 
 // Contribution to the right-hand side of dU/dt = R.  A term is called once per mesh/range; its implementation owns the cell loop,
 // so adding new source types does not add virtual dispatch inside a face or cell kernel.
@@ -130,6 +134,7 @@ private:
     bool bface2_ = false;
     bool fused3d_ = true;
     mutable Field W_, W_pad_;
+    mutable std::shared_ptr<detail::DynamicLES> dynamic_;   // dmm1: the model and its work arrays
     mutable std::vector<double> scratch_;
 };
 

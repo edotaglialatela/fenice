@@ -41,8 +41,8 @@ normalized units of each panel. The script linearly interpolates the reference t
 At four turnover times, the remaining kinetic energy is 31.4% with Smagorinsky, 32.1% with DMM-1,
 33.2% without LES and 27.1% in the filtered DNS. The DNS starts from a different realization: its first value of the
 normalized enstrophy is 18.43, against 14.90 in the Fenice runs (15 for this spectrum), so the errors include a
-difference at the initial time. On 8 threads a time step with DMM-1 took about ten times as long as one of the other
-two runs.
+difference at the initial time. On an 8-core desktop a time step with DMM-1
+takes about 2.5 times as long as one with Smagorinsky.
 
 ## Setup and diagnostics
 

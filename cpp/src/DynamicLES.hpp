@@ -1,6 +1,8 @@
 #pragma once
 #include "fv/Physics.hpp"
 
+#include <memory>
+
 namespace fv::detail {
 struct Similarity {
     std::array<double, 6> stress;
@@ -16,5 +18,8 @@ struct DynamicLES {
     // Add the mixed stress, heat flux and turbulent diffusion to one viscous face.
     void add_flux(State& flux, int d, double area, double cp, double scale, const double dev[3],
                   const double vf[3], double dT, int left, int right, int slab, bool low, bool high) const;
+
+    struct Work;                  // the arrays of compute(), kept between stages
+    std::shared_ptr<Work> work;
 };
 }  // namespace fv::detail
