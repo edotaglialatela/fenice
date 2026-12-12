@@ -83,7 +83,7 @@ def main():
     fenice.write_summary(STUDY, out)
 
     plt = study.use_style()
-    fig, ax = plt.subplots(figsize=(study.HALF, 3.6))   # drawn half-width: shown beside another study
+    fig, ax = plt.subplots(figsize=(2.3, 2.45))   # as high as the implosions figure: shown beside it
     shades = ["#6aa8ee", "#0b3a75"]   # coarse light, fine dark
     for k, (nx, (t, K)) in enumerate(series.items()):
         ax.semilogy(t, K, "o-", ms=2.2, lw=0.9, color=shades[min(k, len(shades) - 1)], label=f"{nx} cells")
@@ -93,7 +93,7 @@ def main():
                 label=r"linear theory, $2\sigma = 0.3794\,U/\delta$")
     ax.set_xlabel("$t$")
     ax.set_title(r"transverse kinetic energy $\sum \rho v^2$", loc="left")
-    fig.legend(loc="outside lower center", ncol=2, frameon=False, columnspacing=0.8, handlelength=1.8)
+    fig.legend(loc="outside lower center", ncol=1, frameon=False, columnspacing=0.8, handlelength=1.8)
     study.save(fig, STUDY, "kelvin_helmholtz.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1
