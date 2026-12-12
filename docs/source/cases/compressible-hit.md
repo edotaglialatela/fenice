@@ -4,6 +4,7 @@ nav: Compressible HIT
 section: Test cases
 order: 91
 group: Vortices, instabilities and turbulence
+thumb: img/compressible_hit_128.png
 summary: How the Smagorinsky closure changes kinetic energy, enstrophy, temperature variance and dilatation.
 ---
 
