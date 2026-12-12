@@ -166,7 +166,7 @@ build\release\fenice.exe --case "LES Compressible HIT" --set use_les=false --set
   $\lambda_0/u_{\rm rms,0}$ with $\lambda_0=0.5$. It uses MUSCL with Superbee and
   SSP-RK2 at CFL 0.35. Run `python cases/validation/benchmarks/compressible_hit.py`
   for a $128^3$ comparison with and without LES from the same initial field.
-  Add `--dynamic` for DMM-1 and `--grid 32` for the smaller three-way comparison.
+  Add `--dynamic` to include DMM-1, and `--grid 32` for a quick comparison below LES resolution.
   The reference is the filtered $512^3$ DNS digitized from Figure 3 of the DLES study.
   Its initial velocity field is a different realization. The script compares normalized
   mean square velocity, enstrophy, temperature variance and mean square dilatation at

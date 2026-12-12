@@ -36,7 +36,7 @@ validation scripts and full documentation.
   immersed boundary method (cylinder, sphere, or an airfoil from the NACA 4-digit formulas or a coordinate file; a sharp cut-cell
   wall that conserves mass and energy to roundoff) with lift / drag / moment monitoring. Slip and no-slip walls, moving walls, velocity and mass-flow
   inlets, pressure outlets, transmissive and periodic boundaries.
-- **Compressible LES** uses the Smagorinsky model on uniform 3-D ideal-gas meshes without immersed bodies. The periodic cases cover
+- **Compressible LES** uses the Smagorinsky or the dynamic mixed model on uniform 3-D ideal-gas meshes without immersed bodies. The periodic cases cover
   Taylor-Green transition and decaying homogeneous isotropic turbulence.
 - **Moving bodies:** the immersed wall can translate and rotate on a prescribed schedule (a rotation that rests, turns and holds) or be driven
   by the flow (mass, spring, damper, gravity), on uniform and adaptive meshes and in MPI runs: cylinders and airfoils in 2-D, spheres in 3-D

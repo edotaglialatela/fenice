@@ -5,23 +5,23 @@ section: Test cases
 order: 91
 group: Vortices, instabilities and turbulence
 thumb: img/compressible_hit_128_dynamic.png
-summary: How the Smagorinsky closure changes kinetic energy, enstrophy, temperature variance and dilatation.
+summary: How the Smagorinsky and dynamic mixed closures change kinetic energy, enstrophy, temperature variance and dilatation.
 ---
 
 The [Smagorinsky model]({{root}}modules/Physics.html#compressible-les) brings the peak
-enstrophy from **30.04 to 26.96**, close to the filtered DNS value of **26.56**.
-The model also improves kinetic energy decay. Both runs underestimate the early
-peaks of temperature variance and mean square dilatation, and LES increases those errors.
+enstrophy from **29.90 to 26.86**, close to the filtered DNS value of **26.56**.
+The [dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model) (DMM-1) reaches 27.84.
+Both models also improve kinetic energy decay. All three runs underestimate the early peaks of temperature variance
+and mean square dilatation, and the models increase those errors, Smagorinsky more than DMM-1.
 
-## Comparing the two runs
+## Comparing the three runs
 
-Both $128^3$ runs use HLLC, MUSCL with Superbee and SSP-RK2 at CFL 0.35.
-They start from the same velocity field and differ only in `use_les`. The run without
-LES retains molecular viscosity and heat conduction.
+The $128^3$ runs use HLLC, MUSCL with Superbee and SSP-RK2 at CFL 0.35. They start from the same velocity field and
+differ only in the subgrid model. The run without LES retains molecular viscosity and heat conduction.
 
 <figure>
-<img src="{{root}}img/compressible_hit_128.svg" style="width:100%" alt="LES follows the reference enstrophy peak closely. Both runs retain excess kinetic energy and underestimate early dilatation.">
-<figcaption>Blue and orange show the two Fenice runs. Black shows the filtered
+<img src="{{root}}img/compressible_hit_128_dynamic.svg" style="width:100%" alt="Smagorinsky follows the reference enstrophy peak closely, DMM-1 lies between it and the run without a model. All three retain excess kinetic energy and underestimate early dilatation.">
+<figcaption>Blue, green and orange show the three Fenice runs. Black shows the filtered
 512<sup>3</sup> direct numerical simulation (DNS) digitized from Figure 3 of Taglialatela,
 De Stefano and Schmidmayer, <em>Towards Large Eddy Simulations of Multiphase
 Compressible Flows</em>.</figcaption>
@@ -31,17 +31,18 @@ The table gives the root-mean-square difference from the filtered DNS in the
 normalized units of each panel. The script linearly interpolates the reference to
 41 equally spaced times from $t/\tau=0$ to $4$.
 
-| Quantity | Without LES | With LES | Change in error |
+| Quantity | Without LES | Smagorinsky | DMM-1 |
 |---|---:|---:|---:|
-| Kinetic energy | 0.0717 | 0.0470 | 34% lower |
-| Enstrophy | 3.73 | 1.04 | 72% lower |
-| Temperature variance | 0.0168 | 0.0194 | 16% higher |
-| Mean square dilatation | 0.358 | 0.434 | 21% higher |
+| Kinetic energy | 0.0730 | 0.0483 | 0.0590 |
+| Enstrophy | 3.53 | 0.93 | 1.83 |
+| Temperature variance | 0.0213 | 0.0249 | 0.0220 |
+| Mean square dilatation | 0.396 | 0.472 | 0.439 |
 
-At four turnover times, the remaining kinetic energy is 30.9% with LES,
-32.6% without LES and 27.1% in the filtered DNS. The DNS starts from a different
-realization with normalized enstrophy 18.43, compared with 14.80 in both Fenice runs.
-The errors therefore include differences in the initial field.
+At four turnover times, the remaining kinetic energy is 31.4% with Smagorinsky, 32.1% with DMM-1,
+33.2% without LES and 27.1% in the filtered DNS. The DNS starts from a different realization: its first value of the
+normalized enstrophy is 18.43, against 14.90 in the Fenice runs (15 for this spectrum), so the errors include a
+difference at the initial time. On 8 threads a time step with DMM-1 took about ten times as long as one of the other
+two runs.
 
 ## Setup and diagnostics
 
@@ -91,7 +92,7 @@ configurations and saves the curves, errors and figure under
 
 ```powershell
 build\release\fenice.exe --case "LES Compressible HIT"
-python cases/validation/benchmarks/compressible_hit.py --threads 8
+python cases/validation/benchmarks/compressible_hit.py --dynamic --threads 8
 python cases/validation/benchmarks/compressible_hit.py --grid 32 --dynamic --threads 8
 ```
 

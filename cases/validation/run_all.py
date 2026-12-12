@@ -70,7 +70,7 @@ GROUPS = {
         "taylor_green_3d_schemes": (["benchmarks/taylor_green_3d_schemes.py"], "long", None),   # MUSCL / WENO5-Z at 32^3 and 64^3, spectra to Nyquist, WENO5 box images
         "vv20": (["benchmarks/vv20.py"], "long", None),   # validation uncertainty (needs the runs of gci.py)
         "gci": (["benchmarks/gci.py"], "long", None),   # grid convergence index of the cavity, airfoil and 3-D TG results
-        "compressible_hit": (["benchmarks/compressible_hit.py"], "long", None),   # LES against filtered DNS, 128^3, with and without the model
+        "compressible_hit": (["benchmarks/compressible_hit.py", "--dynamic"], "long", None),   # LES against filtered DNS, 128^3: no model, Smagorinsky, DMM-1
         "cylinder_loads": (["benchmarks/ibm_loads.py", "cylinder"], "long", None),
         "cylinder_spectrum": (["benchmarks/cylinder_spectrum.py"], "long", None),   # spectra of the cylinder_loads run
         "cylinder_low_blockage": (["benchmarks/cylinder_low_blockage.py"], "long", None),   # Re 100, 1.7 % blockage, AMR l3 / l4 to t = 60 (l4 on 8 MPI ranks); the runs of cylinder_modal
