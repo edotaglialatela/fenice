@@ -694,6 +694,32 @@ TEST(forced_box_refines_the_leaves_it_overlaps_and_only_those_regions) {
     CHECK(m.num_leaves() < 16 * 8 * 4 * 4 / 4);
 }
 
+TEST(forced_box_on_a_cell_face_gives_the_same_mesh_at_every_remesh) {
+    // 48 cells over 10: the box edge 2.5 is a face whose position differs in the last bit between a cell and its children; the
+    // cell beyond it must not be refined, and no row may be refined at one remesh and joined at the next
+    CellSetup su(false);
+    CellMesh m(10.0, 10.0, 48, 48, 1);
+    CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+    CellIndicator ind;
+    CellAdaptor ad(m, eng, su.eos, ind);
+    ad.set_force_box(2.5, 9.5, 2.5, 9.5);
+    const auto fill = [&](CellMesh& mm) {
+        mm.U.resize(mm.num_leaves());
+        for (int c = 0; c < mm.num_leaves(); ++c) mm.U[c] = su.eos.prim_to_cons({1.0, 0.0, 0.0, 1.0});
+    };
+    fill(m);
+    eng.build(m);
+    CHECK(ad.remesh());
+    for (int k = 0; k < 4; ++k) {
+        fill(m);
+        CHECK(!ad.remesh());
+    }
+    double lo = 10.0;
+    for (int c = 0; c < m.num_leaves(); ++c)
+        if (m.level[c] == 1) lo = std::min(lo, m.xc(c) - 0.5 * m.dx(1));
+    CHECK_NEAR(lo, 2.5, 1e-12);
+}
+
 TEST(dilate_cells_equals_a_brute_force_dilation) {
     // The box of cells within r (Chebyshev distance, wrapping on a periodic axis) of the seeds, against a plain loop over the cells; the
     // wrap must happen on a periodic axis only, also when the box spans the whole axis (seeds at both edges of a walled one).
