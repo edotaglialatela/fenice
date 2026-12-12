@@ -18,6 +18,8 @@ struct LeafHistory {
         bool have = false;           // the level has a history: the same on every rank
         std::vector<uint64_t> key;   // the leaves P belongs to
         Field P;                     // one state per key
+        long long version = -1;      // key and P are those of the leaves [b, e) of this version of the mesh (-1: not known)
+        int b = 0, e = 0;
     };
     std::vector<Level> level;
 
@@ -31,21 +33,39 @@ struct LeafHistory {
     void align(const CellMesh& m, int l, int b, int e) {
         Level& h = level[static_cast<size_t>(l)];
         const size_t n = static_cast<size_t>(e - b);
+        if (h.version == m.version && h.b == b && h.e == e && h.P.size() == n) return;   // (every step between two remeshes)
+        h.version = m.version;
+        h.b = b;
+        h.e = e;
         std::vector<uint64_t> now(n);
         for (size_t c = 0; c < n; ++c) {
             const size_t q = static_cast<size_t>(b) + c;
             now[c] = m.key_of(m.ci[q], m.cj[q], m.dim == 3 ? m.ck[q] : 0);
         }
+        if (now == h.key && h.P.size() == n) return;   // the remesh left the level as it was
         if (now == h.key && h.P.size() == n) return;
-        std::vector<std::pair<uint64_t, size_t>> old(h.key.size());
-        for (size_t c = 0; c < h.key.size(); ++c) old[c] = {h.key[c], c};
-        std::sort(old.begin(), old.end());
+        if (!std::is_sorted(h.key.begin(), h.key.end())) sort(h);   // records from several ranks
+        // the leaves of a level are in key order, so one pass over the old keys finds them all (a key out of order is searched for)
         Field P(n, State{});
+        size_t o = 0;
         for (size_t c = 0; c < n; ++c) {
-            const auto it = std::lower_bound(old.begin(), old.end(), std::make_pair(now[c], size_t(0)));
-            if (it != old.end() && it->first == now[c]) P[c] = h.P[it->second];
+            if (c > 0 && now[c] < now[c - 1]) o = 0;
+            while (o < h.key.size() && h.key[o] < now[c]) ++o;
+            if (o < h.key.size() && h.key[o] == now[c]) P[c] = h.P[o];
         }
         h.key.swap(now);
+        h.P.swap(P);
+    }
+
+    static void sort(Level& h) {   // key and P in key order
+        std::vector<std::pair<uint64_t, size_t>> order(h.key.size());
+        for (size_t c = 0; c < h.key.size(); ++c) order[c] = {h.key[c], c};
+        std::sort(order.begin(), order.end());
+        Field P(h.P.size());
+        for (size_t c = 0; c < order.size(); ++c) {
+            h.key[c] = order[c].first;
+            P[c] = h.P[order[c].second];
+        }
         h.P.swap(P);
     }
 
@@ -63,6 +83,7 @@ struct LeafHistory {
             if (h.have) {
                 h.key.clear();
                 h.P.clear();
+                h.version = -1;
             }
         for (const std::vector<double>& a : parts)
             for (size_t e = 0; e + kRecord <= a.size(); e += kRecord) {

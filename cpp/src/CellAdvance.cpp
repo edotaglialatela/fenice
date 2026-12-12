@@ -181,6 +181,7 @@ void CellAdvance::set_time_history(int l, double tp, Field P) {
     if (P.size() != static_cast<size_t>(e - b)) throw std::logic_error("CellAdvance::set_time_history: one state per owned leaf of the level");
     LeafHistory::Level& H = hist_.level[static_cast<size_t>(l)];
     H.key.clear();
+    H.version = -1;
     hist_.align(mesh_, l, b, e);   // the keys of the leaves
     H.P = std::move(P);
     H.have = true;
