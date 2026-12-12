@@ -351,7 +351,7 @@ A few analytic fields stay in C++ (`cpp/src/TestCases.cpp`) and are selected by 
 | `"taylor_green"` | 2-D Taylor-Green vortex at t = 0 (periodic square, U₀ = 1, ρ₀ = 1, p₀ = 100) |
 | `"isentropic_vortex"` | Isentropic vortex of strength β = 5 in a (1, 1) free stream |
 | `"taylor_green_3d"` | 3-D Taylor-Green vortex (also written with expressions in its case file) |
-| `"compressible_hit"` | Solenoidal random Fourier field with a fixed seed in a periodic cube of side $2\pi$, initial turbulent Mach number 0.6 |
+| `"compressible_hit"` | Solenoidal random Fourier field (Saad et al.) with a fixed seed in a periodic cube of side $2\pi$, turbulent Mach number 0.6, averaged over each cell |
 
 Regions can be added on top of a profile. Cells outside every region keep the profile's
 state exactly.

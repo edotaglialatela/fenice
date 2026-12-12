@@ -34,7 +34,7 @@ def statistics(field):
     omega2 = (d(w, 1) - d(v, 0))**2 + (d(u, 0) - d(w, 2))**2 + (d(v, 2) - d(u, 1))**2
     div = d(u, 2) + d(v, 1) + d(w, 0)
     rt = field["Pressure"] / field["Density"]
-    return (np.mean(u * u + v * v + w * w) / (3 * URMS**2),
+    return (np.mean(u * u + v * v + w * w),
             np.mean(omega2) * TAU**2,
             np.var(rt) / ((GAMMA - 1) * RT0 * MT**2)**2,
             np.mean(div**2) * TAU**2)
@@ -50,6 +50,7 @@ def history(folder, n):
             raise ValueError(f"Nonphysical state in {path}")
         samples.append((t / TAU, *statistics(field)))
     data = np.array(samples)
+    data[:, 1] /= data[0, 1]   # kinetic energy over its initial value
     if len(samples) < 2 or not np.isfinite(data).all() or not np.all(np.diff(data[:, 0]) > 0):
         raise ValueError(f"Invalid time series in {folder}")
     if not np.allclose(data[[0, -1], 0], [0, 4], atol=1e-6):

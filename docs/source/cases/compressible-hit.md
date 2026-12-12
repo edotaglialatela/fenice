@@ -45,10 +45,14 @@ The errors therefore include differences in the initial field.
 
 ## Setup and diagnostics
 
-The `compressible_hit` profile creates a solenoidal field in a periodic cube of side
-$2\pi$. Its Fourier modes have a fixed random seed and a shell spectrum proportional
-to $k^4\exp[-2(k/4)^2]$ up to $k=12$. The initial turbulent Mach number is 0.6
-and the Taylor-scale Reynolds number is 100. The turnover time is
+The `compressible_hit` profile follows the Fourier synthesis of Saad et al. (*AIAA Journal*, 2017) in a periodic cube
+of side $2\pi$. It draws 8000 modes with a fixed seed, one on each of 8000 log-spaced shells from $k=1$ to 32, with
+random direction, polarisation and phase, and amplitudes $\sqrt{E(k)\,\Delta k}$ for
+$E(k)\propto k^4\exp[-2(k/4)^2]$. Each wave vector is moved to the nearest integer one, so that the field is periodic in
+the box, and its velocity is taken normal to that vector. The turbulent Mach number of this field is 0.6 and the
+Taylor-scale Reynolds number is 100. A cell holds the exact average of the field over it: every grid starts from the
+same field, filtered to its cells, and runs that differ only in the model start identically. On the $128^3$ grid the
+initial kinetic energy is 99.6% of that of the unfiltered field and the normalized enstrophy 14.9. The turnover time is
 $\tau=\lambda_0/u_{\rm rms,0}$ with $\lambda_0=0.5$ and
 $u_{\rm rms,0}^2=\langle u_i u_i\rangle_0/3$.
 

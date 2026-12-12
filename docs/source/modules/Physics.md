@@ -118,9 +118,10 @@ build\release\fenice.exe --case "LES Compressible HIT" --set use_les=false --set
 * **Taylor-Green** uses the [3-D vortex]({{root}}cases/taylor-green-3d.html) at
   $\mathrm{Re}=1600$ and $\mathrm{Ma}=0.1$. Compare resolved kinetic energy through transition.
 * **[Compressible HIT]({{root}}cases/compressible-hit.html)** starts at $M_t=0.6$ and $\mathrm{Re}_\lambda=100$.
-  The `compressible_hit` profile uses transverse Fourier modes with a fixed seed,
-  shell spectrum proportional to $k^4\exp[-2(k/4)^2]$ and a cutoff at $k=12$ or
-  just below Nyquist on coarser grids. The initial pressure is 101320 Pa,
+  The `compressible_hit` profile is the Fourier synthesis of Saad et al. (AIAA Journal, 2017) with a fixed seed: 8000
+  modes on log-spaced shells from $k=1$ to 32, $E(k)\propto k^4\exp[-2(k/4)^2]$, each wave vector moved to the nearest
+  integer one so that the field is periodic. Each cell holds the average of the field over it, so every grid starts from
+  the same field. The initial pressure is 101320 Pa,
   temperature 1200 K and $C_p=1173$ J/(kg K). The run covers four turnover times
   $\lambda_0/u_{\rm rms,0}$ with $\lambda_0=0.5$. It uses MUSCL with Superbee and
   SSP-RK2 at CFL 0.35. Run `python cases/validation/benchmarks/compressible_hit.py`

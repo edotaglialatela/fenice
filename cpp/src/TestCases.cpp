@@ -52,44 +52,78 @@ Field taylor_green_3d_profile(const Mesh& m, const EOS& eos, const Params&) {
     return U;
 }
 
-// Periodic, solenoidal Fourier synthesis. One random phase and transverse polarization
-// per pair +/-k. The number of modes per shell grows as k^2, so the amplitude
-// k exp(-(k/k0)^2) gives the shell spectrum k^4 exp(-2(k/k0)^2).
+// Decaying compressible HIT: the solenoidal Fourier synthesis of Saad et al. (AIAA J. 2017) for
+// E(k) ~ k^4 exp(-2 (k/k0)^2), with M log-spaced shells from k = 1 to kmax, one mode per shell of random direction,
+// polarisation and phase. Each wave vector is moved to the nearest integer one, so the field is periodic in the box.
+// A cell holds the exact average of the field over it: every grid starts from the same field, filtered to its cells.
 Field compressible_hit_profile(const Mesh& m, const EOS& eos, const Params&) {
     constexpr double pi = 3.14159265358979323846, k0 = 4.0, Mt = 0.6;
     constexpr double p0 = 101320.0, T0 = 1200.0, Cp = 1173.0;
+    constexpr int M = 8000, kmax = 32;
     const double rho = p0 / (T0 * Cp * (eos.gamma - 1.0) / eos.gamma);
     if (std::abs(m.Lx - 2 * pi) > 1e-10 || std::abs(m.Ly - 2 * pi) > 1e-10 || std::abs(m.Lz - 2 * pi) > 1e-10)
         throw std::invalid_argument("compressible_hit needs a periodic box of side 2 pi");
-    const int limit = std::min(12, (std::min({m.nx, m.ny, m.nz}) - 1) / 2);
-    if (limit < 1) throw std::invalid_argument("compressible_hit needs at least three cells per axis");
     using Complex = std::complex<double>;
     using Vector = std::array<Complex, 3>;
     struct Mode {
         int x, y, z;
         Vector amplitude;
     };
+    // Uniform in [0, 1) from two raw draws: the same numbers with every standard library.
+    std::mt19937 rng(42);
+    const auto uniform = [&]() {
+        const double lo = static_cast<double>(rng());
+        const double hi = static_cast<double>(rng());
+        return (lo + hi * 4294967296.0) / 18446744073709551616.0;
+    };
+    // Amplitudes by lattice wave vector (one of each pair +/-n), since several shells can share one.
+    constexpr int limit = kmax, width = 2 * limit + 1;
+    std::vector<Vector> table(static_cast<size_t>(limit + 1) * width * width, Vector{});
+    for (int s = 0; s < M; ++s) {
+        const double left = std::pow(kmax, static_cast<double>(s) / M), right = std::pow(kmax, static_cast<double>(s + 1) / M);
+        const double kappa = std::sqrt(left * right), ratio = kappa / k0;
+        const double q = std::sqrt(std::pow(kappa, 4) * std::exp(-2.0 * ratio * ratio) * (right - left));
+        const double phi = 2 * pi * uniform();
+        const double theta = std::acos(2 * uniform() - 1);
+        const double alfa = 2 * pi * uniform();
+        const double psi = pi * uniform() - 0.5 * pi;
+        int x = static_cast<int>(std::lround(kappa * std::sin(theta) * std::cos(phi)));
+        int y = static_cast<int>(std::lround(kappa * std::sin(theta) * std::sin(phi)));
+        int z = static_cast<int>(std::lround(kappa * std::cos(theta)));
+        // the polarisation normal to the lattice vector, with the same angle alfa
+        const double tn = std::acos(z / std::sqrt(static_cast<double>(x * x + y * y + z * z)));
+        const double fn = std::atan2(static_cast<double>(y), static_cast<double>(x));
+        const double sigma[3] = {std::cos(fn) * std::cos(tn) * std::cos(alfa) - std::sin(fn) * std::sin(alfa),
+                                 std::sin(fn) * std::cos(tn) * std::cos(alfa) + std::cos(fn) * std::sin(alfa),
+                                 -std::sin(tn) * std::cos(alfa)};
+        Complex amplitude = std::polar(2.0 * q, psi);
+        if (z < 0 || (z == 0 && (y < 0 || (y == 0 && x < 0)))) {   // Re(A e^{-inx}) = Re(conj(A) e^{inx})
+            x = -x;
+            y = -y;
+            z = -z;
+            amplitude = std::conj(amplitude);
+        }
+        Vector& sum = table[(static_cast<size_t>(z) * width + y + limit) * width + x + limit];
+        for (int a = 0; a < 3; ++a) sum[a] += amplitude * sigma[a];
+    }
+    // The amplitudes set the turbulent Mach number of the unfiltered field (Parseval); a cell average multiplies
+    // each mode by the sinc of its half wave across the cell, per axis.
+    const auto sinc = [](double t) { return t == 0.0 ? 1.0 : std::sin(t) / t; };
     std::vector<Mode> modes;
-    std::mt19937 rng(105);
-    const auto uniform = [&]() { return (rng() + 0.5) / 4294967296.0; };
     double mean_square = 0.0;
     for (int z = 0; z <= limit; ++z)
         for (int y = -limit; y <= limit; ++y)
             for (int x = -limit; x <= limit; ++x) {
-                if (z == 0 && (y < 0 || (y == 0 && x <= 0))) continue;
-                const double k2 = x * x + y * y + z * z;
-                if (k2 > limit * limit) continue;
-                const double az = 2 * pi * uniform(), nz = 2 * uniform() - 1;
-                const double r = std::sqrt(1.0 - nz * nz), nx = r * std::cos(az), ny = r * std::sin(az);
-                const double a = y * nz - z * ny, b = z * nx - x * nz, c = x * ny - y * nx;
-                const double amplitude = std::sqrt(k2) * std::exp(-k2 / (k0 * k0));
-                const Complex phase = std::polar(amplitude / std::sqrt(a * a + b * b + c * c), 2 * pi * uniform());
-                modes.push_back({x + limit, y + limit, z, {a * phase, b * phase, c * phase}});
-                mean_square += 0.5 * amplitude * amplitude;
+                Vector A = table[(static_cast<size_t>(z) * width + y + limit) * width + x + limit];
+                const double energy = std::norm(A[0]) + std::norm(A[1]) + std::norm(A[2]);
+                if (energy == 0.0) continue;
+                mean_square += 0.5 * energy;
+                const double filter = sinc(0.5 * x * m.dx) * sinc(0.5 * y * m.dy) * sinc(0.5 * z * m.dz);
+                for (Complex& c : A) c *= filter;
+                modes.push_back({x + limit, y + limit, z, A});
             }
-    // Parseval normalization is independent of the window and the thread count.
+    // The scale does not depend on the window or the thread count.
     const double scale = Mt * eos.sound_speed(p0, rho) / std::sqrt(mean_square);
-    const int width = 2 * limit + 1;
     Field U(static_cast<size_t>(m.window_cells()));
     // Sum z first, then y, then x so each cell only needs one short trigonometric series.
     std::vector<Complex> ex(static_cast<size_t>(m.nx) * width);

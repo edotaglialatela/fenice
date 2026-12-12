@@ -584,9 +584,11 @@ TEST(les_periodic_decay_conserves_total_energy) {
         const Field U = sim.initial_field();
         const double ke = kinetic_energy(U);
         if (sp.test_case == "LES Compressible HIT") {
-            const double rho = U[0][0], rms = std::sqrt(2 * ke / (3 * rho * U.size()));
-            CHECK_NEAR(std::sqrt(3.0) * rms / sim.fluid.sound_speed(101320.0, rho), 0.6, 1e-13);
+            // mu is set for Re_lambda = 100 at Mt = 0.6; the cell averages hold a little less than that Mach number
+            const double rho = U[0][0], rms = 0.6 * sim.fluid.sound_speed(101320.0, rho) / std::sqrt(3.0);
             CHECK_NEAR(rho * 0.5 * rms / sp.mu, 100.0, 1e-10);
+            const double mt = std::sqrt(2 * ke / (rho * U.size())) / sim.fluid.sound_speed(101320.0, rho);
+            CHECK(mt > 0.45 && mt < 0.6);
         }
         // Compare at equal physical time, keeping molecular diffusion and numerical dissipation in both runs.
         SimParams short_run = sp;
@@ -604,6 +606,33 @@ TEST(les_periodic_decay_conserves_total_energy) {
             CHECK_NEAR(change, 0.0, 1e-12 * std::max(scale, 1.0));
         }
     }
+}
+
+// Every grid starts from the same field: a cell holds its average, so it is the mean of the eight cells of the twice
+// finer grid, to roundoff.
+TEST(compressible_hit_coarse_grids_start_from_the_filtered_fine_field) {
+    const auto field = [](int n) {
+        const std::string s = std::to_string(n);
+        Simulation sim;
+        sim.setup(params_for("LES Compressible HIT", {{"nx", s.c_str()}, {"ny", s.c_str()}, {"nz", s.c_str()}}), false);
+        return sim.initial_field();
+    };
+    constexpr int n = 16;
+    const Field c = field(n), f = field(2 * n);
+    double d = 0.0, scale = 0.0;
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                for (const int q : {1, 2, 4}) {
+                    double mean = 0.0;
+                    for (int o = 0; o < 8; ++o)
+                        mean += f[((2 * k + (o >> 2)) * 2 * n + 2 * j + ((o >> 1) & 1)) * 2 * n + 2 * i + (o & 1)][q] / 8;
+                    const double v = c[(k * n + j) * n + i][q];
+                    d += (v - mean) * (v - mean);
+                    scale += v * v;
+                }
+    CHECK(c == field(n));
+    CHECK(std::sqrt(d / scale) < 1e-12);
 }
 
 TEST(les_rejects_unsupported_configurations) {
