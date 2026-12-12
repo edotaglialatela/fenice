@@ -172,7 +172,7 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
                 if (sp.remesh && (k + 1) % 2 == 0 && par && dist_remesh) {
                     if (par->remesh(ad)) {   // the topology-free remesh of the shares
                         S = wave_speed();
-                        adv.reset_time_history();   // as Simulation does after a remesh that changed leaves
+                        adv.follow_mesh();   // as Simulation does after a remesh that changed leaves
                     }
                 } else if (sp.remesh && (k + 1) % 2 == 0) {
                     if (par && local) par->globalize();
@@ -180,10 +180,10 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
                     const bool changed = ad.remesh();
                     if (changed) {
                         S = wave_speed();
-                        adv.reset_time_history();
                     } else if (par && local) eng.build(m);   // the localized tables are gone
                     if (par) par->partition();
                     if (par && local) par->localize();
+                    if (changed) adv.follow_mesh();
                 }
             }
             if (sp.band > 0) CHECK(eng.cut_ready());   // (the wall stayed active through the remeshes: else the test proves nothing)

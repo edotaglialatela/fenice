@@ -1,5 +1,6 @@
 // AMR: CellMesh topology, the face-list flux engine, subcycling
 // Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
+#include <map>
 #include "test_amr_common.hpp"
 
 // ---------------------------------------------------------------------------
@@ -786,6 +787,81 @@ TEST(celladvance_time_history_survives_saves_and_resumes_bitwise) {
     CHECK(saved == plain);
     CHECK(resumed == plain);
     CHECK(forgotten.size() == plain.size() && forgotten != plain);
+}
+
+TEST(celladvance_time_history_follows_the_leaves_through_a_remesh) {
+    // After a remesh a leaf that stayed keeps its previous state, a child or a parent has none (rho = 0, so rate 0 for one step).
+    CellSetup su(true);
+    CellMesh m = random_adapted_mesh(true, true, 41u, 6);
+    m.U.resize(m.num_leaves());
+    for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+    CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+    eng.build(m);
+    std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.4);
+    CellAdvance adv(m, eng, *ts);
+    Field R;
+    double S = eng.residual(m, m.U, R);
+    for (int k = 0; k < 2; ++k) S = adv.step(0.4 * m.dx(0) / S, k * 0.01);
+    using Id = std::array<int, 3>;
+    std::map<Id, State> before;
+    for (int l = 0; l < m.max_level; ++l) {
+        double tp = 0.0;
+        const Field* P = nullptr;
+        if (!adv.time_history(l, tp, P)) continue;   // (a level with no leaf has none)
+        for (int c = m.level_begin[l]; c < m.level_begin[l + 1]; ++c) before[{l, m.ci[c], m.cj[c]}] = (*P)[c - m.level_begin[l]];
+    }
+    std::vector<char> r(m.num_leaves(), 0), coarsen(m.num_leaves(), 0);
+    r[m.level_begin[1]] = 1;   // one level-1 leaf is split (the balance may split a few coarser ones with it)
+    CHECK(m.adapt(r, coarsen));
+    eng.build(m);
+    adv.follow_mesh();
+    int kept = 0, made = 0;
+    for (int l = 0; l < m.max_level; ++l) {
+        double tp = 0.0;
+        const Field* P = nullptr;
+        if (!adv.time_history(l, tp, P)) continue;
+        CHECK(static_cast<int>(P->size()) == m.level_begin[l + 1] - m.level_begin[l]);
+        for (int c = m.level_begin[l]; c < m.level_begin[l + 1]; ++c) {
+            const auto it = before.find({l, m.ci[c], m.cj[c]});
+            const State& p = (*P)[c - m.level_begin[l]];
+            if (it != before.end()) {
+                CHECK(p == it->second);
+                ++kept;
+            } else {
+                CHECK(p == State{});
+                ++made;
+            }
+        }
+    }
+    CHECK(kept > 0 && made > 0);
+    S = eng.residual(m, m.U, R);
+    adv.step(0.4 * m.dx(0) / S, 0.02);
+}
+
+TEST(celladvance_time_history_resumes_bitwise_across_remeshes) {
+    // A run that remeshes every 1 or 3 steps, saves at step 6 (a remesh step) and is resumed there ends in the bits of the run that
+    // never saved: the checkpoint holds the history of the leaves that stayed and the mark of the new ones.
+    const fs::path root = tmp_dir() / "amr_resume_remesh";
+    for (const char* every : {"1", "3"}) {
+        fs::remove_all(root);
+        const auto run = [&](const char* dir, const char* steps, const char* save, const char* resume) {
+            Simulation sim;
+            const std::string r = (root / dir).string();
+            sim.setup(params_for("Sod Shock Tube", {{"use_amr", "true"}, {"nx", "40"}, {"ny", "4"}, {"amr_max_level", "2"}, {"amr_refine_every", every},
+                                                    {"reconstruction", "muscl"}, {"max_steps", steps}, {"save_interval", save},
+                                                    {"monitor_interval", "0"}, {"resume", resume}, {"use_mpi", "false"}, {"output_root", r.c_str()}}),
+                      false);
+            sim.initialize_field();
+            sim.solve();
+            return std::make_pair(sim.cells->U, sim.cells->level);
+        };
+        const auto plain = run("a", "14", "1000000000", "false");
+        const auto first = run("b", "6", "6", "false");
+        const auto resumed = run("b", "8", "1000000000", "true");   // (max_steps counts the steps of this run)
+        CHECK(first.second != plain.second);   // the mesh moved after the save: remeshes on both sides of it
+        CHECK(resumed.second == plain.second);
+        CHECK(resumed.first == plain.first);
+    }
 }
 
 TEST(celladvance_conserves_across_level_jumps_and_the_control_fails) {

@@ -19,6 +19,7 @@
 #include "fv/CellFlux.hpp"
 #include "fv/CellMesh.hpp"
 #include "fv/CellParallel.hpp"
+#include "fv/LeafHistory.hpp"
 #include "fv/TimeScheme.hpp"
 
 namespace fv {
@@ -77,29 +78,36 @@ private:
     Field reg_conv_, reg_visc_;   // the registers of the level before its current stage
     // Time at the jumps (with a reconstruction, CellFluxEngine::reconstructs): while the finer levels of level k advance, the leaves of level k they read hold
     // S + (tau - t) R, S the state at the start t of level k's step and R = (S - P) / (t - tp) its rate over its previous step (P the
-    // state at that step's start tp), tau the time of the finer stage: the finer levels read their coarse neighbours at their own stage
+    // state at that step's start tp, hist_), tau the time of the finer stage: the finer levels read their coarse neighbours at their own stage
     // times (a leaf whose extrapolated state is not admissible keeps S). Restored before level k advances. No history (first step,
-    // after reset_time_history): the leaves keep S. A checkpoint holds the history (time_history / set_time_history).
+    // a leaf a remesh has just made): the leaf keeps S. A checkpoint holds the history (time_history / set_time_history).
     struct Extrap {
-        bool on = false, have = false;
+        bool on = false;
         double t = 0.0, tp = 0.0;
         long long version = -1;
         int b = 0, n = 0;        // the owned leaves of the level
         std::vector<int> band;   // the leaves (offsets from b) the finer levels read; every owned leaf with a partition
-        Field S, P, R;           // S, P: every owned leaf of the level (a checkpoint holds P, whatever the rank count); R: the band
+        Field S, R;              // S: every owned leaf of the level; R: the band
     };
     std::vector<Extrap> ext_;
+    // P per level, every owned leaf (a checkpoint holds it, whatever the rank count); with ranks, CellParallel moves it with the leaves
+    LeafHistory hist_;
+    void size_levels();
     void extrapolate_coarser(int l, double tau);
     void time_band(int k, Extrap& X);
 
 public:
-    // Forget the rates of the coarse levels (after a remesh that changed leaves: the same on every rank).
+    // Forget the rates of the coarse levels (the same on every rank).
     void reset_time_history() {
-        for (Extrap& X : ext_) X.have = false;
+        for (LeafHistory::Level& h : hist_.level) h.have = false;
     }
+    // Call after a remesh (and, with ranks, after the new partition): the history takes the order of the new leaves. A leaf that
+    // stayed keeps its previous state; a new one has none and keeps S for one step.
+    void follow_mesh();
     // The history of level l for a checkpoint: false without one; else the time tp of the start of its previous step and the state P
-    // of its owned leaves then (in leaf order). With it a resume continues as the run that wrote the checkpoint, bit for bit.
-    bool time_history(int l, double& tp, const Field*& P) const;
+    // of its owned leaves then (in leaf order; rho = 0: none). With it a resume continues as the run that wrote the checkpoint, bit
+    // for bit.
+    bool time_history(int l, double& tp, const Field*& P);
     // A resume: the history of level l (P: one state per owned leaf of level l, in leaf order, at time tp).
     void set_time_history(int l, double tp, Field P);
 

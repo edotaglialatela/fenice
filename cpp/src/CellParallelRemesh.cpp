@@ -234,6 +234,25 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
     for (std::vector<uint64_t>& kl : keys) std::sort(kl.begin(), kl.end());
     // 6) the facts of the new mesh (counts and splitters), then every new leaf goes to its owner
     const GlobalFacts gf = global_facts(keys);
+    if (history && history->any()) {   // (the same on every rank) the previous states of the leaves that stay, to their new owners
+        for (int l = 0; l <= M; ++l)
+            if (history->level[static_cast<size_t>(l)].have) history->align(mesh_, l, engine_.owned_begin(l), engine_.owned_end(l));
+        std::vector<std::vector<double>> hs(static_cast<size_t>(R)), hr;
+        std::vector<double> kept;
+        for (size_t k = 0; k < owned.size(); ++k) {
+            const int c = owned[k], l = mesh_.level[static_cast<size_t>(c)];
+            const LeafHistory::Level& H = history->level[static_cast<size_t>(l)];
+            if (role[k] != Keep || !H.have) continue;
+            const State& P = H.P[static_cast<size_t>(c - engine_.owned_begin(l))];
+            if (!(P[0] > 0.0)) continue;
+            const int i = mesh_.ci[static_cast<size_t>(c)], j = mesh_.cj[static_cast<size_t>(c)], z = dim == 3 ? mesh_.ck[static_cast<size_t>(c)] : 0;
+            const int o = owner_in(gf.split, l, detail::cell_morton(dim, i, j, z));
+            LeafHistory::pack(o == me ? kept : hs[static_cast<size_t>(o)], l, i, j, z, P);
+        }
+        exchange_sized(hs, hr);
+        hr[static_cast<size_t>(me)] = std::move(kept);
+        history->unpack(dim, hr);
+    }
     const long long nr = static_cast<long long>(reduce_sum(static_cast<double>(nr_local)));
     const long long before = static_cast<long long>(reduce_sum(static_cast<double>(owned.size())));
     long long after = 0;

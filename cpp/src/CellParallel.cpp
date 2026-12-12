@@ -60,6 +60,23 @@ void CellParallel::partition(const CellMesh* whole, const GlobalFacts* facts) {
     if (!partition_local(whole, facts))
         throw std::logic_error("CellParallel::partition: the leaves this rank keeps do not cover what its faces read");
     partition_exchange();
+    if (!whole && history && history->any()) {   // ownership may have moved and no message says so: every rank gets every entry
+        std::vector<double> mine;
+        for (int l = 0; l <= mesh_.max_level; ++l) {
+            const LeafHistory::Level& H = history->level[static_cast<size_t>(l)];
+            for (size_t c = 0; H.have && c < H.key.size(); ++c) {
+                if (!(H.P[c][0] > 0.0)) continue;
+                int i, j, k;
+                cell_of_key(mesh_.dim, H.key[c], i, j, k);
+                LeafHistory::pack(mine, l, i, j, k, H.P[c]);
+            }
+        }
+        std::vector<std::vector<double>> send(static_cast<size_t>(comm_.size), mine), recv;
+        send[static_cast<size_t>(comm_.rank)].clear();
+        exchange_sized(send, recv);
+        recv[static_cast<size_t>(comm_.rank)] = std::move(mine);
+        history->unpack(mesh_.dim, recv);
+    }
 }
 
 bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* facts) {

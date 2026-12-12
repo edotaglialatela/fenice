@@ -98,6 +98,7 @@ def check(ranks):
     ok = check_restart(RESTART_3D_GHOST, ranks) and ok
     ok = check_restart(RESTART_HISTORY, ranks) and ok
     ok = check_restart(RESTART_HISTORY_3D, ranks) and ok
+    ok = check_restart(RESTART_REMESH, ranks) and ok
     ok = check_hot_start_3d() and ok
     ok = check_forces_3d(ranks) and ok
     print("ALL MATCH (bitwise)" if ok else "MISMATCH")
@@ -150,6 +151,9 @@ RESTART_HISTORY = ("restart_hist", "Sod Shock Tube", ["use_amr=true", "nx=64", "
 RESTART_HISTORY_3D = ("restart_hist3d", "Manufactured Solution 3D", ["use_amr=true", "nx=8", "ny=8", "nz=8", "amr_max_level=1",
                                                                      "amr_criterion=1e9", "amr_force_box=0.3 0.7 0.3 0.7 0.3 0.7",
                                                                      "reconstruction=muscl"])
+# a remesh after every step: the history follows the leaves that stay, also to another rank
+RESTART_REMESH = ("restart_remesh", "Sod Shock Tube", ["use_amr=true", "nx=64", "ny=8", "Ly=0.125", "amr_max_level=2", "amr_refine_every=1",
+                                                       "reconstruction=muscl"])
 
 
 def check_restart(spec=RESTART_2D, ranks=7):

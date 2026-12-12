@@ -151,8 +151,8 @@ fine levels run: they hold $S + (\tau - t)\,(S - P)/(t - t_p)$, with $S$ the sta
 the coarse step, $P$ the state at the start $t_p$ of the previous coarse step and $\tau$ the time of
 the fine stage (a leaf whose extrapolated state has no density or pressure keeps $S$). They are put
 back to $S$ before the coarse level advances, so the coarse update and the conservation are
-unchanged. The rates are forgotten after a remesh that changed leaves (the next coarse step holds
-the coarse state). The checkpoint holds $P$ and $t_p$ (`U_prev`, `t_prev`), so a resumed run, on any
+unchanged. A remesh keeps $P$ for the leaves that stay, also when they move to another rank; a leaf it
+has just made has none and holds $S$ for one coarse step. The checkpoint holds $P$ and $t_p$ (`U_prev`, `t_prev`), so a resumed run, on any
 number of ranks, makes the steps of the run that never stopped. With the first-order scheme the
 coarse leaves are held at their value at the start of the coarse step.
 At a coarse-fine face the fine side accumulates its

@@ -25,6 +25,7 @@
 
 #include "fv/CellFlux.hpp"
 #include "fv/CellMesh.hpp"
+#include "fv/LeafHistory.hpp"
 
 namespace fv {
 
@@ -110,6 +111,9 @@ public:
     // on the whole mesh, bit for bit; returns whether the leaves changed (if not, nothing was touched). Collective.
     // rebuild: the shares are built again (the engine, the halo) even if no leaf changes (the body moved); returns true then.
     bool remesh(CellAdaptor& ad, bool rebuild = false, bool flow = true);
+    // Per-leaf data of the stepper that follows the leaves to their owners (CellAdvance sets it): remesh() sends the entries of the
+    // leaves that stay, and partition() gives every rank the entries of all (the whole mesh on every rank).
+    LeafHistory* history = nullptr;
     // Test switches of remesh(ad): `flag_hook` replaces the indicator (it gets the fetched region, the indices of the owned leaves in it,
     // and fills their refine / coarsen flags); `region_shrink` adds that many rings to the region (a negative one must make it fail).
     std::function<void(const CellMesh&, const std::vector<int>&, std::vector<char>&, std::vector<char>&)> flag_hook;

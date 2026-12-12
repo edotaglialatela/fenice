@@ -216,7 +216,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                 if (sp.remesh && (k + 1) % 2 == 0 && dist_remesh) {
                     if (par->remesh(ad)) {
                         S = wave_speed();
-                        adv.reset_time_history();   // as Simulation does after a remesh that changed leaves
+                        adv.follow_mesh();   // as Simulation does after a remesh that changed leaves
                     }
                 } else if (sp.remesh && (k + 1) % 2 == 0) {
                     if (par && local) par->globalize();
@@ -224,11 +224,11 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                     const bool changed = ad.remesh();
                     if (changed) {
                         S = wave_speed();   // every leaf is valid here
-                        adv.reset_time_history();
                     }
                     else if (par && local) eng.build(m);        // the localized tables are gone
                     if (par) par->partition();
                     if (par && local) par->localize();
+                    if (changed) adv.follow_mesh();
                 }
             }
             if (par) {

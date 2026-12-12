@@ -515,7 +515,7 @@ void Simulation::solve_amr() {
     if (cell_par) adv.par = cell_par.get();
     // the checkpoints write the stepper's time history at the level jumps (no dangling pointer once solve_amr returns)
     struct HistoryLink {
-        const CellAdvance*& slot;
+        CellAdvance*& slot;
         ~HistoryLink() { slot = nullptr; }
     } history_link{ckpt_adv_};
     ckpt_adv_ = &adv;
@@ -755,7 +755,7 @@ void Simulation::solve_amr() {
         }
         if (!eng.cut_band_holds(cm) || !eng.cut_ready()) throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
         ++cut_band_remeshes;
-        adv.reset_time_history();
+        adv.follow_mesh();
         S = wave_speed();
         cell_speed_ = S;
         remesh_wall += seconds_since(r0);
@@ -816,7 +816,7 @@ void Simulation::solve_amr() {
                 }
             }
             if (changed) {
-                adv.reset_time_history();
+                adv.follow_mesh();
                 const auto r1 = Clock::now();
                 S = wave_speed();   // the wave-speed bound follows the new leaves (each rank's leaves, then the maximum)
                 cell_speed_ = S;

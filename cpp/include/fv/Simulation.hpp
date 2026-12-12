@@ -369,7 +369,7 @@ private:
     // The time history at the level jumps (CellAdvance::time_history) in a checkpoint: the keys t_prev (per level, NaN without one) and
     // U_prev (per leaf, as U). ckpt_adv_: the stepper of the running solve_amr; resume_tp_ / resume_prev_: what load_checkpoint read
     // (per level: the time and the states by leaf key), handed to the stepper by restore_time_history before the first step.
-    const CellAdvance* ckpt_adv_ = nullptr;
+    CellAdvance* ckpt_adv_ = nullptr;
     std::vector<double> resume_tp_;
     std::vector<std::unordered_map<uint64_t, State>> resume_prev_;
     std::vector<double> history_times() const;   // collective: a level's time where every rank has its history, else NaN

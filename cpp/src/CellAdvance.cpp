@@ -60,6 +60,19 @@ void CellAdvance::enable_positivity_fallback(std::function<bool(const State&)> a
 
 CellAdvance::~CellAdvance() {
     if (admissible_) scheme_.set_guard(nullptr);
+    if (par && par->history == &hist_) par->history = nullptr;
+}
+
+void CellAdvance::size_levels() {
+    const size_t n = static_cast<size_t>(mesh_.max_level) + 1;
+    if (ext_.size() != n) ext_.assign(n, Extrap{});
+    if (hist_.level.size() != n) hist_.level.assign(n, LeafHistory::Level{});
+    if (par) par->history = &hist_;
+}
+
+void CellAdvance::follow_mesh() {
+    for (int l = 0; l < static_cast<int>(hist_.level.size()); ++l)
+        if (hist_.level[static_cast<size_t>(l)].have) hist_.align(mesh_, l, engine_.owned_begin(l), engine_.owned_end(l));
 }
 
 double CellAdvance::step(double dt, double t) {
@@ -80,36 +93,40 @@ double CellAdvance::advance(int l, double dt, double t) {
     // leaves a rank keeps
     const auto present = [&](int k) { return par ? par->level_present(k) : mesh_.level_begin[k + 1] > mesh_.level_begin[k]; };
     if (l < max_l && present(l + 1)) {
-        if (ext_.size() != static_cast<size_t>(max_l) + 1) ext_.assign(static_cast<size_t>(max_l) + 1, Extrap{});
+        size_levels();
         Extrap& X = ext_[static_cast<size_t>(l)];
+        LeafHistory::Level& H = hist_.level[static_cast<size_t>(l)];
         bool ex = false;
         if (engine_.reconstructs() && present(l)) {   // the rate of level l over its previous step (first order: the frozen state)
             const int b = engine_.owned_begin(l), e = engine_.owned_end(l);
-            // (the rate is kept across a remesh that changed nothing: the reset after a changed one is the same on every rank)
-            bool same = X.have && X.b == b && X.n == e - b && t > X.tp;
-            if (!same || X.version != mesh_.version) {
+            // the same on every rank (not the owned range): X.on leads to the collective exchange_final of extrapolate_coarser
+            const bool rate = H.have && t > X.tp;
+            if (X.version != mesh_.version || X.b != b || X.n != e - b) {
                 X.b = b;
                 X.n = e - b;
                 X.version = mesh_.version;
                 time_band(l, X);
             }
-            same = same && X.P.size() == static_cast<size_t>(X.n);
+            hist_.align(mesh_, l, b, e);
             X.S.assign(mesh_.U.begin() + b, mesh_.U.begin() + e);
             X.t = t;
-            if (same) {
+            if (rate) {
                 const size_t nb = X.band.size();
                 X.R.resize(nb);
                 const double inv = 1.0 / (t - X.tp);
                 for (size_t i = 0; i < nb; ++i) {
                     const size_t c = static_cast<size_t>(X.band[i]);
-                    for (int q = 0; q < kNVar; ++q) X.R[i][q] = (X.S[c][q] - X.P[c][q]) * inv;
+                    const bool held = H.P[c][0] > 0.0;   // (a new leaf has no previous state)
+                    for (int q = 0; q < kNVar; ++q) X.R[i][q] = held ? (X.S[c][q] - H.P[c][q]) * inv : 0.0;
                 }
                 X.on = true;
                 ex = true;
             }
-            X.P = X.S;   // the start of this step, for the next one (every owned leaf: a checkpoint holds it whatever the rank count)
+            H.P = X.S;   // the start of this step, for the next one (every owned leaf: a checkpoint holds it whatever the rank count)
             X.tp = t;
-            X.have = true;
+            H.have = true;
+        } else {
+            H.have = false;
         }
         {
             ProfileScope ps(Section::AmrRegisters);
@@ -124,6 +141,8 @@ double CellAdvance::advance(int l, double dt, double t) {
             ProfileScope ps(Section::AmrExchange);
             par->exchange_registers(l + 1);   // the coarse owners get the fine fluxes of their coarse-fine faces
         }
+    } else if (static_cast<size_t>(l) < hist_.level.size()) {
+        hist_.level[static_cast<size_t>(l)].have = false;   // no finer level: a later one starts without a rate
     }
     if (present(l)) S = std::max(S, advance_own(l, dt, t));
     return S;
@@ -148,26 +167,24 @@ void CellAdvance::extrapolate_coarser(int l, double tau) {
     }
 }
 
-bool CellAdvance::time_history(int l, double& tp, const Field*& P) const {
-    if (l < 0 || static_cast<size_t>(l) >= ext_.size()) return false;
-    const Extrap& X = ext_[static_cast<size_t>(l)];
-    if (!X.have || X.b != engine_.owned_begin(l) || X.n != engine_.owned_end(l) - engine_.owned_begin(l) || X.P.size() != static_cast<size_t>(X.n))
-        return false;
-    tp = X.tp;
-    P = &X.P;
+bool CellAdvance::time_history(int l, double& tp, const Field*& P) {
+    if (l < 0 || static_cast<size_t>(l) >= hist_.level.size() || !hist_.level[static_cast<size_t>(l)].have) return false;
+    hist_.align(mesh_, l, engine_.owned_begin(l), engine_.owned_end(l));
+    tp = ext_[static_cast<size_t>(l)].tp;
+    P = &hist_.level[static_cast<size_t>(l)].P;
     return true;
 }
 
 void CellAdvance::set_time_history(int l, double tp, Field P) {
-    if (ext_.size() != static_cast<size_t>(mesh_.max_level) + 1) ext_.assign(static_cast<size_t>(mesh_.max_level) + 1, Extrap{});
-    Extrap& X = ext_[static_cast<size_t>(l)];
-    X.b = engine_.owned_begin(l);
-    X.n = engine_.owned_end(l) - X.b;
-    if (P.size() != static_cast<size_t>(X.n)) throw std::logic_error("CellAdvance::set_time_history: one state per owned leaf of the level");
-    X.P = std::move(P);
-    X.tp = tp;
-    X.have = true;
-    X.version = -1;   // the band is computed again at the first step
+    size_levels();
+    const int b = engine_.owned_begin(l), e = engine_.owned_end(l);
+    if (P.size() != static_cast<size_t>(e - b)) throw std::logic_error("CellAdvance::set_time_history: one state per owned leaf of the level");
+    LeafHistory::Level& H = hist_.level[static_cast<size_t>(l)];
+    H.key.clear();
+    hist_.align(mesh_, l, b, e);   // the keys of the leaves
+    H.P = std::move(P);
+    H.have = true;
+    ext_[static_cast<size_t>(l)].tp = tp;
 }
 
 void CellAdvance::time_band(int k, Extrap& X) {
