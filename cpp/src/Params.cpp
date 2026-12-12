@@ -113,6 +113,7 @@ const std::vector<ParamSpec>& parameter_table() {
     {"p_inf", "thermo", "0.0"},
 
     {"use_viscous", "physics", "false"},
+    {"use_les", "physics", "false"},
     {"mu", "physics", "1e-3"},
     {"reynolds", "physics", "0"},
     {"pr", "physics", "0.72"},
@@ -261,6 +262,7 @@ SimParams SimParams::from(const Params& p) {
     s.write_interval_time = p.num("write_interval_time", 0.0);
     s.dt_max = p.num("dt_max", 0.0);
     s.use_viscous = p.flag("use_viscous");
+    s.use_les = p.flag("use_les");
     s.mu = p.num("mu", 1e-3);
     s.pr = p.num("pr", 0.72);
     Mesh expression_mesh;
@@ -489,6 +491,13 @@ SimParams SimParams::from(const Params& p) {
     const std::string eos = lower(s.eos_type);
     if (eos != "ideal gas" && eos != "stiffened gas")
         throw std::invalid_argument("Unknown eos_type: '" + s.eos_type + "' (use Ideal Gas or Stiffened Gas)");
+    if (s.use_les) {
+        if (!s.use_viscous) throw std::invalid_argument("use_les requires use_viscous = true (mu may be zero)");
+        if (s.nz <= 1) throw std::invalid_argument("use_les requires a 3-D mesh");
+        if (s.use_amr) throw std::invalid_argument("use_les requires a uniform filter width, disable use_amr");
+        if (s.use_ibm) throw std::invalid_argument("use_les is unavailable at immersed cut-cell walls");
+        if (eos != "ideal gas") throw std::invalid_argument("use_les requires Ideal Gas");
+    }
     const std::pair<const std::string*, const std::string*> sides[] = {
         {&s.bc_xmin, &s.bc_xmax}, {&s.bc_ymin, &s.bc_ymax}, {&s.bc_zmin, &s.bc_zmax}};
     const char* axis = "xyz";

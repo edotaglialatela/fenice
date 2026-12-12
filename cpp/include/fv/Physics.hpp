@@ -67,6 +67,11 @@ struct CrossGhosts {
     const double* hi_b = nullptr;
     const double* hi_c = nullptr;
     const double* hi_d = nullptr;
+    // LES also needs the shear in the tangential plane, dw/dt and du_t/dz (t = x for y strips, y for x strips).
+    const double* lo_e = nullptr;
+    const double* lo_f = nullptr;
+    const double* hi_e = nullptr;
+    const double* hi_f = nullptr;
     // Periodic axes inside this (sub)domain: boundary faces take the opposite edge cell.
     bool periodic_x = false, periodic_y = false, periodic_z = false;
 };
@@ -75,8 +80,8 @@ struct CrossGhosts {
 // stress tensor (Stokes hypothesis) and Fourier heat flux, k = mu gamma / (Pr (gamma-1)).
 class NavierStokes {
 public:
-    // Dynamic viscosity `mu` [Pa s] and Prandtl number `Pr`.
-    NavierStokes(const EOS& eos, double mu, double Pr) : eos_(eos), mu_(mu), Pr_(Pr) {}
+    // Molecular viscosity [Pa s], Prandtl number and optional compressible Smagorinsky closure for the 3-D sweep.
+    NavierStokes(const EOS& eos, double mu, double Pr, bool les = false) : eos_(eos), mu_(mu), Pr_(Pr), les_(les) {}
 
     // Writes the viscous residual into R_visc and returns the wave speed that bounds the explicit time
     // step: the maximum over cells of |u| + c + 2 L D sum 1/h^2, with D = max(4/3 nu, kappa / (rho c_v))
@@ -118,6 +123,7 @@ public:
 private:
     EOS eos_;
     double mu_, Pr_;
+    bool les_;
     bool bface2_ = false;
     bool fused3d_ = true;
     mutable Field W_, W_pad_;

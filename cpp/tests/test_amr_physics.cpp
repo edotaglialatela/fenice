@@ -631,7 +631,7 @@ TEST(cellflux_interpolated_jump_values_are_exact_for_a_linear_field) {
     const auto prim = [&](double x, double y) {
         return State{1.0 + 0.05 * x + 0.02 * y, 0.3 + 0.04 * x - 0.01 * y, -0.2 + 0.03 * y, 2.0 - 0.06 * x + 0.05 * y, 0.0};
     };
-    for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren}) {
+    for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee}) {
         CellMesh m(8.0, 8.0, 8, 8, 2);
         std::vector<char> r(static_cast<size_t>(m.num_leaves()), 0);
         r[m.find(0, 3, 3)] = 1;   // one interior block refined: its coarse neighbours have same-level neighbours only

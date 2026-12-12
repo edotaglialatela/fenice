@@ -40,8 +40,8 @@ accuracy are measured, not estimated.
 
 | Script | Compares |
 |---|---|
-| `sod.py` | Sod vs the exact Riemann solution; 1st vs 2nd order; the four limiters |
-| `sod_schemes.py` | Sod on 100 / 200 / 400 cells for every scheme (first order, four limiters, WENO5-Z, adaptive) against the exact solution and a published table ([page]({{root}}cases/sod.html)) |
+| `sod.py` | Sod vs the exact Riemann solution; 1st vs 2nd order; four limiters |
+| `sod_schemes.py` | Sod on 100 / 200 / 400 cells for first order, four limiters, WENO5-Z and adaptive runs against the exact solution and a published table ([page]({{root}}cases/sod.html)) |
 | `shock_order.py` | order of accuracy at a shock: Sod's problem on 100 to 1600 cells, $L_1$, $L_2$, $L_\infty$, shock position |
 | `isentropic_vortex.py` | isentropic-vortex convergence and limiter comparison |
 | `flux_quadrature_order.py` | order of the flux quadrature: the vortex with exact cell-averaged data, `midpoint` against `fourth` (bands set after the first run; `--check`) ([Schemes]({{root}}modules/Schemes.html)) |
@@ -77,6 +77,7 @@ uncertainty of the reference too.
 | `shu_osher.py` | Shu-Osher density, MC vs Minmod, convergence against a 6400-cell reference |
 | `shu_osher_schemes.py` | Shu-Osher with MUSCL-MC and WENO5-Z, two references (the page's figures) |
 | `cavity.py` | cavity centrelines and vortex vs Ghia (1982), 32²-128², both orders |
+| `compressible_hit.py` | MUSCL with Superbee and SSP-RK2 at $128^3$, with and without LES, against filtered $512^3$ DNS for kinetic energy, enstrophy, temperature variance and dilatation |
 | `taylor_green_3d.py` | 3-D Taylor-Green energy, dissipation, vorticity, Q-criterion animation |
 | `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL and WENO5-Z at 32³ and 64³: dissipation, spectra to the Nyquist wavenumber and their decay, WENO5 vorticity images |
 | `vv20.py` | validation uncertainty (V&V 20): $E = S - D$ and $U_{val}$ of the cavity extrema against Ghia and the 3-D Taylor-Green peak against the DNS |

@@ -47,8 +47,8 @@ from 1.1e-2 to 3.0e-3, mostly at the contact and the rarefaction corners.</figca
 
 <figure>
 <img src="{{root}}img/sod_limiters.svg" style="width:100%">
-<figcaption>The four MUSCL limiters (L1 density error in the legend): Minmod is the most
-diffusive, MC the sharpest, with a small temperature overshoot at the contact.</figcaption>
+<figcaption>Among the four MUSCL limiters shown, Minmod is the most diffusive and MC the sharpest,
+with a small temperature overshoot at the contact. The legend gives the L1 density error.</figcaption>
 </figure>
 
 The same case validates [AMR]({{root}}modules/AMR.html): `cases/validation/amr/sod_amr.py` runs it

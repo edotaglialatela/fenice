@@ -29,13 +29,15 @@ validation scripts and full documentation.
 ## Features
 
 - **Numerics:** HLLC and Low-Mach HLLC (Thornber) Riemann solvers; first order, 2nd-order MUSCL
-  (Minmod, Van Leer, MC, Koren) or WENO5-Z reconstruction (optionally with a fourth-order face flux, on uniform and adaptive meshes,
+  (Minmod, Van Leer, MC, Koren, Superbee) or WENO5-Z reconstruction (optionally with a fourth-order face flux, on uniform and adaptive meshes,
   without immersed bodies), with `boundary_order = 2` for second-order walls and outflows;
   Explicit Euler, SSP-RK2 (the default with MUSCL) and SSP-RK3.
 - **Physics:** ideal and stiffened-gas equations of state, Navier-Stokes viscous and heat fluxes, body forces, source terms, and an
   immersed boundary method (cylinder, sphere, or an airfoil from the NACA 4-digit formulas or a coordinate file; a sharp cut-cell
   wall that conserves mass and energy to roundoff) with lift / drag / moment monitoring. Slip and no-slip walls, moving walls, velocity and mass-flow
   inlets, pressure outlets, transmissive and periodic boundaries.
+- **Compressible LES** uses the Smagorinsky model on uniform 3-D ideal-gas meshes without immersed bodies. The periodic cases cover
+  Taylor-Green transition and decaying homogeneous isotropic turbulence.
 - **Moving bodies:** the immersed wall can translate and rotate on a prescribed schedule (a rotation that rests, turns and holds) or be driven
   by the flow (mass, spring, damper, gravity), on uniform and adaptive meshes and in MPI runs: cylinders and airfoils in 2-D, spheres in 3-D
   (translation and spin). MPI runs reproduce the serial run bit for bit.

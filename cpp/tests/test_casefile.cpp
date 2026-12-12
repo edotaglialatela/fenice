@@ -310,9 +310,10 @@ TEST(parameter_validation) {
     CHECK(error_of({{"amr_derefine_threshold", "0.3"}, {"amr_refine_threshold", "0.2"}}).find("derefine") != std::string::npos);
     CHECK(error_of({{"use_amr", "true"}, {"amr_criterion", "0"}}).find("amr_criterion") != std::string::npos);
     CHECK(error_of({{"use_amr", "true"}, {"nx", "96"}, {"ny", "96"}}).empty());
+    CHECK(parse_limiter("sUpErBeE") == Limiter::Superbee);
     bool threw = false;
     try {
-        parse_limiter("superbee");
+        parse_limiter("unknown");
     } catch (const std::invalid_argument&) { threw = true; }
     CHECK(threw);
 }

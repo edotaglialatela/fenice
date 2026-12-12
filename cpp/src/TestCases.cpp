@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <random>
 #include <stdexcept>
 
 #ifndef FV_PROJECT_ROOT
@@ -50,11 +52,80 @@ Field taylor_green_3d_profile(const Mesh& m, const EOS& eos, const Params&) {
     return U;
 }
 
+// Periodic, solenoidal Fourier synthesis. One random phase and transverse polarization
+// per pair +/-k. The number of modes per shell grows as k^2, so the amplitude
+// k exp(-(k/k0)^2) gives the shell spectrum k^4 exp(-2(k/k0)^2).
+Field compressible_hit_profile(const Mesh& m, const EOS& eos, const Params&) {
+    constexpr double pi = 3.14159265358979323846, k0 = 4.0, Mt = 0.6;
+    constexpr double p0 = 101320.0, T0 = 1200.0, Cp = 1173.0;
+    const double rho = p0 / (T0 * Cp * (eos.gamma - 1.0) / eos.gamma);
+    if (std::abs(m.Lx - 2 * pi) > 1e-10 || std::abs(m.Ly - 2 * pi) > 1e-10 || std::abs(m.Lz - 2 * pi) > 1e-10)
+        throw std::invalid_argument("compressible_hit needs a periodic box of side 2 pi");
+    const int limit = std::min(12, (std::min({m.nx, m.ny, m.nz}) - 1) / 2);
+    if (limit < 1) throw std::invalid_argument("compressible_hit needs at least three cells per axis");
+    using Complex = std::complex<double>;
+    using Vector = std::array<Complex, 3>;
+    struct Mode {
+        int x, y, z;
+        Vector amplitude;
+    };
+    std::vector<Mode> modes;
+    std::mt19937 rng(105);
+    const auto uniform = [&]() { return (rng() + 0.5) / 4294967296.0; };
+    double mean_square = 0.0;
+    for (int z = 0; z <= limit; ++z)
+        for (int y = -limit; y <= limit; ++y)
+            for (int x = -limit; x <= limit; ++x) {
+                if (z == 0 && (y < 0 || (y == 0 && x <= 0))) continue;
+                const double k2 = x * x + y * y + z * z;
+                if (k2 > limit * limit) continue;
+                const double az = 2 * pi * uniform(), nz = 2 * uniform() - 1;
+                const double r = std::sqrt(1.0 - nz * nz), nx = r * std::cos(az), ny = r * std::sin(az);
+                const double a = y * nz - z * ny, b = z * nx - x * nz, c = x * ny - y * nx;
+                const double amplitude = std::sqrt(k2) * std::exp(-k2 / (k0 * k0));
+                const Complex phase = std::polar(amplitude / std::sqrt(a * a + b * b + c * c), 2 * pi * uniform());
+                modes.push_back({x + limit, y + limit, z, {a * phase, b * phase, c * phase}});
+                mean_square += 0.5 * amplitude * amplitude;
+            }
+    // Parseval normalization is independent of the window and the thread count.
+    const double scale = Mt * eos.sound_speed(p0, rho) / std::sqrt(mean_square);
+    const int width = 2 * limit + 1;
+    Field U(static_cast<size_t>(m.window_cells()));
+    // Sum z first, then y, then x so each cell only needs one short trigonometric series.
+    std::vector<Complex> ex(static_cast<size_t>(m.nx) * width);
+    for (int i = m.win_i0; i < m.window_i1(); ++i)
+        for (int x = 0; x < width; ++x) ex[i * width + x] = std::polar(1.0, (x - limit) * m.xc(i));
+#pragma omp parallel for schedule(static) if (m.window_cells() >= kOmpMinWork)
+    for (int k = 0; k < m.nz; ++k) {
+        std::vector<Vector> xy(width * width), row(width);
+        for (const Mode& mode : modes) {
+            const Complex ez = std::polar(1.0, mode.z * m.zc(k));
+            for (int a = 0; a < 3; ++a) xy[mode.y * width + mode.x][a] += mode.amplitude[a] * ez;
+        }
+        for (int j = m.win_j0; j < m.window_j1(); ++j) {
+            std::fill(row.begin(), row.end(), Vector{});
+            for (int y = 0; y < width; ++y) {
+                const Complex ey = std::polar(1.0, (y - limit) * m.yc(j));
+                for (int x = 0; x < width; ++x)
+                    for (int a = 0; a < 3; ++a) row[x][a] += xy[y * width + x][a] * ey;
+            }
+            for (int i = m.win_i0; i < m.window_i1(); ++i) {
+                double v[3] = {};
+                for (int x = 0; x < width; ++x)
+                    for (int a = 0; a < 3; ++a) v[a] += (row[x][a] * ex[i * width + x]).real();
+                U[m.window_cell(i, j, k)] = eos.prim_to_cons({rho, scale * v[0], scale * v[1], p0, scale * v[2]});
+            }
+        }
+    }
+    return U;
+}
+
 const std::map<std::string, Profile>& profiles() {
     static const std::map<std::string, Profile> p = {
         {"taylor_green", taylor_green_profile},
         {"isentropic_vortex", isentropic_vortex_profile},
         {"taylor_green_3d", taylor_green_3d_profile},
+        {"compressible_hit", compressible_hit_profile},
     };
     return p;
 }

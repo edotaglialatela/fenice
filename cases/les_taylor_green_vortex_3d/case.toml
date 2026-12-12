@@ -1,0 +1,47 @@
+# 3-D Taylor-Green vortex at Re = 1600, Ma = 0.1: transition to turbulence.
+[case]
+name = "LES Taylor-Green Vortex 3D"
+description = "Smagorinsky LES of transition and decay at Re = 1600, Ma = 0.1"
+order = 91
+requires_viscous = true
+requires_3d = true
+
+[mesh]
+Lx = 6.283185307179586
+Ly = 6.283185307179586
+Lz = 6.283185307179586
+nx = 32
+ny = 32
+nz = 32
+
+[physics]
+use_viscous = true
+use_les = true
+mu = 6.25e-4
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "periodic"
+bc_xmax = "periodic"
+bc_ymin = "periodic"
+bc_ymax = "periodic"
+bc_zmin = "periodic"
+bc_zmax = "periodic"
+
+[numerics]
+riemann_solver = "HLLC (Low-Mach Thornber)"
+reconstruction = "muscl"
+muscl_limiter = "Van Leer"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+
+[run]
+monitor_interval = 5
+t_end = 20.0
+save_interval = 100
+
+[parallel]
+use_mpi = false
+
+[initial]
+profile = "taylor_green_3d"

@@ -1,0 +1,52 @@
+# Decaying compressible homogeneous isotropic turbulence, Mt = 0.6 and Re_lambda = 100.
+[case]
+name = "LES Compressible HIT"
+description = "Decay of homogeneous isotropic turbulence in a periodic cube (Mt = 0.6)"
+order = 92
+requires_viscous = true
+requires_3d = true
+
+[mesh]
+Lx = 6.283185307179586
+Ly = 6.283185307179586
+Lz = 6.283185307179586
+nx = 32
+ny = 32
+nz = 32
+
+[thermo]
+gamma = 1.4
+
+[physics]
+use_viscous = true
+use_les = true
+# rho0 lambda0 u_rms / Re_lambda, lambda0 = 2/k0 = 0.5
+mu = 0.32742679677506037
+pr = 0.71
+
+[boundaries]
+bc_xmin = "periodic"
+bc_xmax = "periodic"
+bc_ymin = "periodic"
+bc_ymax = "periodic"
+bc_zmin = "periodic"
+bc_zmax = "periodic"
+
+[numerics]
+riemann_solver = "HLLC"
+reconstruction = "muscl"
+muscl_limiter = "Superbee"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.35
+
+[run]
+monitor_interval = 5
+# Four initial eddy turnover times
+t_end = 0.00769431120577568
+save_interval = 10
+
+[parallel]
+use_mpi = false
+
+[initial]
+profile = "compressible_hit"

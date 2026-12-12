@@ -75,6 +75,61 @@ equation. The limit enters the CFL estimate as an equivalent speed
 $S_{\rm visc} = \mathrm{CFL}\,h/\Delta t_{\rm visc}$, with the same length $h$ as the
 convective step (see [How Fenice works]({{root}}modules/overview.html#one-time-step)).
 
+## Compressible LES
+
+Set `use_viscous = true` and `use_les = true` in `[physics]` for the compressible
+Smagorinsky model. It applies to a uniform 3-D ideal gas without immersed bodies.
+The molecular `mu` can be zero. There is no wall damping or explicit filtering.
+
+The cell volume sets the filter width $\Delta=(\Delta x\Delta y\Delta z)^{1/3}$.
+At each stage the viscous sweep uses its existing velocity and temperature derivatives
+and averages the two remaining tangential derivatives at each face. With Favre velocity
+$\tilde{\mathbf u}$, strain $S=(\nabla\tilde{\mathbf u}+\nabla\tilde{\mathbf u}^\top)/2$
+and $|S|=\sqrt{2S:S}$, the dynamic eddy viscosity and subgrid stress are
+
+$$\mu_t = \bar\rho(0.18\Delta)^2 |S|,\qquad
+\tau_{\rm sgs} = -2\mu_t\left(S-\tfrac13\mathrm{tr}(S)I\right)
+ + \tfrac{0.09}{3}\bar\rho\Delta^2 |S|^2 I.$$
+
+Here $\bar\rho$ is the arithmetic face density. On a face normal to axis $j$, the added
+diffusive momentum flux is $-\tau_{{\rm sgs},ij}$. The added energy flux is
+
+$$\frac{\gamma\mu_t}{0.71(\gamma-1)}\partial_j(p/\rho)
+ -\tfrac12\sum_i \tilde u_i\tau_{{\rm sgs},ij}.$$
+
+This uses the Knight approximation for turbulent diffusion and neglects subgrid viscous
+diffusion, following Taglialatela, De Stefano and Schmidmayer, *Towards Large Eddy Simulations
+of Multiphase Compressible Flows*, Eqs. (2)-(3), and Pino Martin, Piomelli and Candler,
+*Subgrid-scale models for compressible large-eddy simulations*, Eqs. (6), (16), (23) and (37).
+Each cell's CFL estimate uses its largest face eddy viscosity in both the momentum and
+heat diffusivities, together with molecular transport.
+
+### Periodic decay cases
+
+Both cases run on a $32^3$ grid and write kinetic and total energy to the monitor file.
+Use separate output directories for comparisons at equal physical time.
+
+```powershell
+build\release\fenice.exe --case "LES Taylor-Green Vortex 3D"
+build\release\fenice.exe --case "LES Compressible HIT"
+build\release\fenice.exe --case "LES Compressible HIT" --set use_les=false --set output_root=results/unmodelled
+```
+
+* **Taylor-Green** uses the [3-D vortex]({{root}}cases/taylor-green-3d.html) at
+  $\mathrm{Re}=1600$ and $\mathrm{Ma}=0.1$. Compare resolved kinetic energy through transition.
+* **[Compressible HIT]({{root}}cases/compressible-hit.html)** starts at $M_t=0.6$ and $\mathrm{Re}_\lambda=100$.
+  The `compressible_hit` profile uses transverse Fourier modes with a fixed seed,
+  shell spectrum proportional to $k^4\exp[-2(k/4)^2]$ and a cutoff at $k=12$ or
+  just below Nyquist on coarser grids. The initial pressure is 101320 Pa,
+  temperature 1200 K and $C_p=1173$ J/(kg K). The run covers four turnover times
+  $\lambda_0/u_{\rm rms,0}$ with $\lambda_0=0.5$. It uses MUSCL with Superbee and
+  SSP-RK2 at CFL 0.35. Run `python cases/validation/benchmarks/compressible_hit.py`
+  for a $128^3$ comparison with and without LES from the same initial field.
+  The reference is the filtered $512^3$ DNS digitized from Figure 3 of the DLES study.
+  Its initial velocity field is a different realization. The script compares normalized
+  mean square velocity, enstrophy, temperature variance and mean square dilatation at
+  equal times. It uses periodic central differences for vorticity and dilatation.
+
 ## Body forces
 
 `ConstantBodyForce` adds a uniform acceleration $\mathbf g = (g_x, g_y, g_z)$ (gravity or an

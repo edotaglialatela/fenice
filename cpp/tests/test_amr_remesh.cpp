@@ -186,7 +186,7 @@ TEST(muscl_batch_planar_equals_the_full_reconstruction_bit_for_bit) {
         for (int c = 0; c < 4; ++c) st[4 * k + c] = b + c;
         axis[k] = k % 2;
     }
-    for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren})
+    for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee})
         for (const RiemannType type : {RiemannType::HLLC, RiemannType::LowMachHLLC})
             for (const double blend : {0.0, 0.2}) {
                 const RiemannSolver rs(eos, type, blend);

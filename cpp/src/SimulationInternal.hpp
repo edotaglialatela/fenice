@@ -197,8 +197,7 @@ inline Field adjacent_slab(const Field& halo, char dir, bool lo, const Mesh& m) 
 //   dir 'y' (slab nx x nz): a = du/dx, b = dv/dx, c = dw/dz, d = dv/dz
 //   dir 'x' (slab ny x nz): a = du/dy, b = dv/dy, c = dw/dz, d = du/dz
 inline void slab_tangential_derivs(const EOS& eos, const BoundaryManager& bm, const Mesh& m, char dir, const Field& slab,
-                            std::vector<double>& a, std::vector<double>& b, std::vector<double>& c,
-                            std::vector<double>& d) {
+                                   std::vector<double> (&out)[6], bool les) {
     const bool ydec = (dir == 'y');
     // One-cell-thick mesh across the decomposition direction, same spacing and side BCs
     Mesh m1 = ydec ? generate_cartesian_mesh_3d(m.Lx, m.dy, m.Lz, m.nx, 1, m.nz)
@@ -219,36 +218,32 @@ inline void slab_tangential_derivs(const EOS& eos, const BoundaryManager& bm, co
     const int PX = m1.nx + 2, PY = m1.ny + 2;
     auto at = [&](int ii, int jj, int kk) -> const State& { return P[(static_cast<size_t>(kk) * PY + jj) * PX + ii]; };
     const int ns = static_cast<int>(slab.size());
-    a.resize(ns);
-    b.resize(ns);
-    c.resize(ns);
-    d.resize(ns);
+    for (int q = 0; q < (les ? 6 : 4); ++q) out[q].resize(ns);
     for (int k = 0; k < m.nz; ++k) {
         const int nt = ydec ? m.nx : m.ny;
         for (int t = 0; t < nt; ++t) {
             const int ii = ydec ? t + 1 : 1, jj = ydec ? 1 : t + 1, kk = k + 1;
             const int s = k * nt + t;
             const State W = eos.cons_to_prim(slab[s]);
-            auto deriv = [&](int comp, int axis) {   // d(vel comp)/dx_axis via the conservative chain rule
+            // One density difference per tangential direction, shared by every velocity component.
+            auto derivatives = [&](int axis, int first, int second, int extra, int slot) {
                 const State& hi =
                     axis == 0 ? at(ii + 1, jj, kk) : (axis == 1 ? at(ii, jj + 1, kk) : at(ii, jj, kk + 1));
                 const State& lo =
                     axis == 0 ? at(ii - 1, jj, kk) : (axis == 1 ? at(ii, jj - 1, kk) : at(ii, jj, kk - 1));
                 const double h2 = 2.0 * (axis == 0 ? m.dx : (axis == 1 ? m.dy : m.dz));
-                const double g_rho = (hi[0] - lo[0]) / h2, g_mom = (hi[kMom[comp]] - lo[kMom[comp]]) / h2;
-                return (g_mom - W[kMom[comp]] * g_rho) / W[0];
+                const double g_rho = (hi[0] - lo[0]) / h2;
+                const auto deriv = [&](int comp) {
+                    const double g_mom = (hi[kMom[comp]] - lo[kMom[comp]]) / h2;
+                    return (g_mom - W[kMom[comp]] * g_rho) / W[0];
+                };
+                out[slot][s] = deriv(first);
+                out[slot + 1][s] = deriv(second);
+                if (les) out[4 + slot / 2][s] = deriv(extra);
             };
-            if (ydec) {
-                a[s] = deriv(0, 0);
-                b[s] = deriv(1, 0);
-                c[s] = deriv(2, 2);
-                d[s] = deriv(1, 2);
-            } else {
-                a[s] = deriv(0, 1);
-                b[s] = deriv(1, 1);
-                c[s] = deriv(2, 2);
-                d[s] = deriv(0, 2);
-            }
+            const int tangent = ydec ? 0 : 1;
+            derivatives(tangent, 0, 1, 2, 0);
+            derivatives(2, 2, 1 - tangent, tangent, 2);
         }
     }
 }

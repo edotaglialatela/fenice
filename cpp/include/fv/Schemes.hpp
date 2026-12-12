@@ -94,8 +94,8 @@ private:
 // TVD limiters  phi(a, b): a = upwind delta, b = downwind delta
 // ---------------------------------------------------------------------------
 
-// TVD slope limiters, from most diffusive (Minmod) to most compressive (MC).
-enum class Limiter { Minmod = 0, VanLeer = 1, MC = 2, Koren = 3 };
+// TVD slope limiters for MUSCL reconstruction.
+enum class Limiter { Minmod = 0, VanLeer = 1, MC = 2, Koren = 3, Superbee = 4 };
 
 // Limiter from its name (case-insensitive); unknown names throw std::invalid_argument.
 Limiter parse_limiter(const std::string& s);
@@ -126,12 +126,18 @@ inline double lim_koren(double a, double b) {
     if (!(a * b > 0)) return 0.0;
     return std::fmin(std::fmin(2.0 * std::abs(a), std::abs(2.0 * a + b) / 3.0), 2.0 * std::abs(b)) * sgn(a);
 }
+// Superbee: maxmod(minmod(2a, b), minmod(a, 2b)).
+inline double lim_superbee(double a, double b) {
+    const double x = std::abs(a), y = std::abs(b);
+    return 0.5 * (sgn(a) + sgn(b)) * std::min(2.0 * std::min(x, y), std::max(x, y));
+}
 // Dispatch phi(a, b) to the chosen limiter.
 inline double apply_limiter(Limiter l, double a, double b) {
     switch (l) {
     case Limiter::Minmod: return lim_minmod(a, b);
     case Limiter::VanLeer: return lim_vanleer(a, b);
     case Limiter::MC: return lim_mc(a, b);
+    case Limiter::Superbee: return lim_superbee(a, b);
     default: return lim_koren(a, b);
     }
 }

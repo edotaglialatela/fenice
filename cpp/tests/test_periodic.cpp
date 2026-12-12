@@ -30,7 +30,7 @@ Field roll(const Field& U, int nx, int ny, int sx, int sy) {
 
 double kinetic_energy(const Field& U) {
     double ke = 0.0;
-    for (const State& c : U) ke += 0.5 * (c[1] * c[1] + c[2] * c[2]) / c[0];
+    for (const State& c : U) ke += 0.5 * (c[1] * c[1] + c[2] * c[2] + c[4] * c[4]) / c[0];
     return ke;
 }
 
@@ -533,6 +533,90 @@ TEST(uniform_flow_is_preserved_3d) {
             sim.residual(U, R);
             CHECK(max_abs(R) < 1e-11);
         }
+}
+
+TEST(les_smagorinsky_stress_heat_and_knight_work) {
+    // An affine velocity with div u = 3, 2 S:S = 77 and all three shears nonzero.
+    // Isolate each positive face of the centre cell by omitting it in a second sweep.
+    const EOS eos = EOS::ideal(1.4);
+    const Mesh m = generate_cartesian_mesh_3d(2.5, 5.0, 10.0, 5, 5, 5);
+    const double h[3] = {m.dx, m.dy, m.dz};
+    const double g[3][3] = {{1, 2, -1}, {3, -2, 2}, {4, -1, 4}};
+    const double dev[3][3] = {{0, 5, 3}, {5, -6, 1}, {3, 1, 6}};
+    const double dT[3] = {2, -1, 3};
+    Field U(m.num_cells()), P, R, without;
+    for (int k = 0; k < 5; ++k)
+        for (int j = 0; j < 5; ++j)
+            for (int i = 0; i < 5; ++i) {
+                const double x = (i - 2) * h[0], y = (j - 2) * h[1], z = (k - 2) * h[2];
+                U[m.cell(i, j, k)] = eos.prim_to_cons({2, 1 + x + 2*y - z, 2 + 3*x - 2*y + 2*z,
+                                                       2 * (50 + 2*x - y + 3*z), 3 + 4*x - y + 4*z});
+            }
+    BoundaryManager(m, eos).get_padded_U(U, P);
+    NavierStokes les(eos, 0.0, 0.72, true);
+    const double speed = les.viscous_residual_3d(U, m, P, R);
+    CHECK(speed > NavierStokes(eos, 0.0, 0.72).viscous_residual_3d(U, m, P, without));
+    const double mu_t = 2 * 0.18 * 0.18 * std::sqrt(77.0);   // rho = 2, filter width = 1
+    const int cell = m.cell(2, 2, 2);
+    for (int d = 0; d < 3; ++d) {
+        std::array<std::vector<std::vector<int>>, 3> skip;
+        const int row = d == 0 ? 12 : (d == 1 ? 15 : 17);
+        skip[d].resize(row + 1);
+        skip[d][row].push_back(d == 0 ? 3 : 2);
+        les.viscous_residual_3d(U, m, P, without, nullptr, 0.0, false, &skip);
+        double work = 0.0;
+        CHECK(R[cell][0] == 0.0);
+        for (int a = 0; a < 3; ++a) {
+            const double stress = mu_t * dev[a][d] - (a == d ? 0.09 * 2 * 77 / 3 : 0.0);
+            CHECK_NEAR((R[cell][kMom[a]] - without[cell][kMom[a]]) * h[d], stress, 1e-12);
+            work += (a + 1 + 0.5 * h[d] * g[a][d]) * stress;
+        }
+        CHECK_NEAR((R[cell][3] - without[cell][3]) * h[d], 0.5 * work + 3.5 * mu_t * dT[d] / 0.71, 1e-11);
+    }
+}
+
+TEST(les_periodic_decay_conserves_total_energy) {
+    for (const char* name : {"LES Taylor-Green Vortex 3D", "LES Compressible HIT"}) {
+        const SimParams sp = params_for(name, {{"nx", "16"}, {"ny", "16"}, {"nz", "16"}});
+        CHECK(sp.use_les && sp.use_viscous);
+        Simulation sim;
+        sim.setup(sp, false);
+        const Field U = sim.initial_field();
+        const double ke = kinetic_energy(U);
+        if (sp.test_case == "LES Compressible HIT") {
+            const double rho = U[0][0], rms = std::sqrt(2 * ke / (3 * rho * U.size()));
+            CHECK_NEAR(std::sqrt(3.0) * rms / sim.fluid.sound_speed(101320.0, rho), 0.6, 1e-13);
+            CHECK_NEAR(rho * 0.5 * rms / sp.mu, 100.0, 1e-10);
+        }
+        // Compare at equal physical time, keeping molecular diffusion and numerical dissipation in both runs.
+        SimParams short_run = sp;
+        short_run.t_end = sp.test_case == "LES Compressible HIT" ? 1e-4 : 0.02;
+        const auto result = run_case(short_run, 20);
+        short_run.use_les = false;
+        CHECK(kinetic_energy(result.U) < kinetic_energy(run_case(short_run, 20).U));
+        CHECK(kinetic_energy(result.U) < ke);
+        for (int q = 0; q < kNVar; ++q) {
+            double change = 0.0, scale = 0.0;
+            for (size_t i = 0; i < U.size(); ++i) {
+                change += result.U[i][q] - U[i][q];
+                scale += std::abs(U[i][q]);
+            }
+            CHECK_NEAR(change, 0.0, 1e-12 * std::max(scale, 1.0));
+        }
+    }
+}
+
+TEST(les_rejects_unsupported_configurations) {
+    for (const auto& kv : std::map<std::string, std::string>{{"use_amr", "true"}, {"use_viscous", "false"}, {"nz", "1"},
+                                                             {"use_ibm", "true"}, {"eos_type", "Stiffened Gas"}}) {
+        bool refused = false;
+        try {
+            params_for("LES Taylor-Green Vortex 3D", {{kv.first.c_str(), kv.second.c_str()}});
+        } catch (const std::invalid_argument& e) {
+            refused = std::string(e.what()).find("use_les") != std::string::npos;
+        }
+        CHECK(refused);
+    }
 }
 
 TEST(taylor_green_3d_default_is_stable) {

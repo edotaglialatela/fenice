@@ -260,6 +260,10 @@ inline V vlimiter(Limiter l, V a, V b) {
         const V v = mul(vmin(vmin(mul(two, vabs(a)), mul(half, vabs(add(a, b)))), mul(two, vabs(b))), vsgn(a));
         return blend(zero, v, lt(zero, ab));
     }
+    case Limiter::Superbee: {
+        const V x = vabs(a), y = vabs(b);
+        return mul(mul(half, add(vsgn(a), vsgn(b))), vmin(mul(two, vmin(x, y)), vmax(x, y)));
+    }
     default: {   // Koren; fmin of positive finite numbers is the smaller of the two
         const V ab = mul(a, b);
         const V v = mul(vmin(vmin(mul(two, vabs(a)), dv(vabs(add(mul(two, a), b)), set1(3.0))), mul(two, vabs(b))), vsgn(a));

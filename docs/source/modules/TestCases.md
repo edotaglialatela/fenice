@@ -30,6 +30,8 @@ overrides those (see [Parameters]({{root}}guide/parameters.html)).
 | `Isentropic Vortex` | 2nd-order accuracy on smooth advection, periodic BCs | [Isentropic vortex]({{root}}cases/isentropic-vortex.html) |
 | `IBM Sphere` | 3-D sphere in a channel, Re = 100, octree AMR | [Sphere]({{root}}cases/sphere.html) |
 | `Taylor-Green Vortex 3D` | 3-D solver: vortex stretching, transition, dissipation peak (Re = 1600) | [Taylor-Green 3-D]({{root}}cases/taylor-green-3d.html) |
+| `LES Taylor-Green Vortex 3D` | Subgrid dissipation during transition at Re = 1600 | [Compressible LES]({{root}}modules/Physics.html#compressible-les) |
+| `LES Compressible HIT` | Decay in a periodic cube at initial turbulent Mach 0.6 | [Compressible HIT]({{root}}cases/compressible-hit.html) |
 | `IBM Airfoil`, `IBM Airfoil AMR` | NACA 0012 at 10° incidence, Re = 1000: IBM, non-reflecting outlet, lift and drag | [Airfoil]({{root}}cases/airfoil.html) |
 | `Manufactured Solution`, `... Euler`, `... 3D`, `... Walls`, `... Outflow`, `... Unsteady Euler`, `... Box` | Code verification: source terms, observed orders of accuracy, wall and outflow boundary conditions (generated cases) | [Manufactured solutions]({{root}}cases/manufactured-solution.html) |
 
@@ -43,8 +45,8 @@ reproduces the 2-D solution, which `fenice_tests` checks.
 the case pages are generated from that output.
 
 A few analytic initial fields stay in C++ as **profiles** (`find_profile`), which a case
-file selects with `[initial] profile = "NAME"`: `taylor_green`, `isentropic_vortex` and
-`taylor_green_3d`. Everything else (uniform states, regions, analytic expressions) is
+file selects with `[initial] profile = "NAME"`: `taylor_green`, `isentropic_vortex`,
+`taylor_green_3d` and `compressible_hit`. Everything else (uniform states, regions, analytic expressions) is
 written in the case file.
 
 **Adding a case.** Copy an existing one or a starter template (`cases/templates/`, `--from template:NAME`),

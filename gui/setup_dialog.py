@@ -26,7 +26,7 @@ from gui.solver import (BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, 
                         case_defaults, check_run, is_airfoil, save_case)
 from gui.theme import COLORS, brand_icon
 
-_BOOL_KEYS = {"use_viscous", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
+_BOOL_KEYS = {"use_viscous", "use_les", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
 
 
 def _gui_values(params):
@@ -293,6 +293,7 @@ class SetupDialog(QDialog):
         g2b = QGroupBox("Diffusive physics")
         f2b = QFormLayout()
         self.check_viscous = QCheckBox("Enable Viscous Fluxes (Navier-Stokes)")
+        self.check_les = QCheckBox("Smagorinsky LES (uniform 3-D ideal gas)")
         self.input_mu = QLineEdit("1e-3")
         self.input_pr = QLineEdit("0.72")
         self.label_mu = QLabel("Dynamic viscosity (mu):")
@@ -300,6 +301,7 @@ class SetupDialog(QDialog):
         f2b.addRow("", self.check_viscous)
         f2b.addRow(self.label_mu, self.input_mu)
         f2b.addRow(self.label_pr, self.input_pr)
+        f2b.addRow("", self.check_les)
         g2b.setLayout(f2b)
         add_group("Case and physics", g2b)
 
@@ -354,7 +356,7 @@ class SetupDialog(QDialog):
         self.combo_time.addItems(["Explicit Euler", "SSP Runge-Kutta 2", "SSP Runge-Kutta 3"])
         self.input_cfl = QLineEdit("0.5")
         self.combo_limiter = QComboBox()
-        self.combo_limiter.addItems(["Van Leer", "MC", "Koren", "Minmod"])
+        self.combo_limiter.addItems(["Van Leer", "MC", "Koren", "Minmod", "Superbee"])
         self.label_limiter = QLabel("Slope Limiter:")
         self.combo_recon = QComboBox()
         self.combo_recon.addItems(list(self._RECON_LABELS))
@@ -624,6 +626,7 @@ class SetupDialog(QDialog):
 
     def _toggle_viscous_inputs(self, checked):
         self.label_mu.setVisible(checked); self.input_mu.setVisible(checked)
+        self.check_les.setVisible(checked)
         self.label_pr.setVisible(checked); self.input_pr.setVisible(checked)
 
     def _toggle_bodyforce_inputs(self, checked):
@@ -799,6 +802,7 @@ class SetupDialog(QDialog):
             'gamma': lambda v: self.input_gamma.setText(str(v)), 'mu': lambda v: self.input_mu.setText(str(v)),
             'pr': lambda v: self.input_pr.setText(str(v)), 'cfl': lambda v: self.input_cfl.setText(str(v)),
             't_end': lambda v: self.input_t_end.setText(str(v)), 'save_interval': lambda v: self.input_save_interval.setText(str(v)),
+            'use_les': lambda v: self.check_les.setChecked(bool(v)),
             'use_viscous': lambda v: self.check_viscous.setChecked(bool(v)), 'bc_xmin': lambda v: set_combo(self.bc_xmin, v),
             'bc_xmax': lambda v: set_combo(self.bc_xmax, v), 'bc_ymin': lambda v: set_combo(self.bc_ymin, v),
             'bc_ymax': lambda v: set_combo(self.bc_ymax, v), 'riemann_solver': lambda v: set_combo(self.combo_riemann, v),
@@ -874,7 +878,7 @@ class SetupDialog(QDialog):
             if key in values:
                 widget.setText(str(values[key]))
 
-        bool_fields = {"use_viscous": self.check_viscous, "use_bodyforce": self.check_bodyforce, "resume": self.check_resume,
+        bool_fields = {"use_les": self.check_les, "use_viscous": self.check_viscous, "use_bodyforce": self.check_bodyforce, "resume": self.check_resume,
                        "use_mpi": self.check_mpi, "use_ibm": self.check_ibm, "use_hot_start": self.check_hot_start,
                        "use_amr": self.check_amr}
         for key, widget in bool_fields.items():
@@ -1061,6 +1065,7 @@ class SetupDialog(QDialog):
                 'time_scheme': self.combo_time.currentText(),
                 'cfl': float(self.input_cfl.text()), 't_end': float(self.input_t_end.text()),
                 'save_interval': int(self.input_save_interval.text()),
+                'use_les': self.check_viscous.isChecked() and self.check_les.isChecked(),
                 'use_viscous': self.check_viscous.isChecked(), 'mu': float(self.input_mu.text()),
                 'pr': float(self.input_pr.text()), 'u_in': _number_or_expression(self.input_u_in.text()),
                 'rho_in': float(self.input_rho_in.text()), 'p_out': float(self.input_p_out.text()),

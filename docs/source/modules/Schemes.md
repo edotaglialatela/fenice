@@ -78,9 +78,10 @@ difference $a = W_i - W_{i-1}$ and the downwind difference $b = W_{i+1} - W_i$:
 | Minmod | $\tfrac12(\operatorname{sgn}a + \operatorname{sgn}b)\min(\lvert a\rvert, \lvert b\rvert)$ | most diffusive, unconditionally TVD |
 | Van Leer | $\dfrac{2ab}{a+b}$ if $ab > 0$, else 0 | harmonic mean, smooth and symmetric (default) |
 | Koren | $\operatorname{minmod}\bigl(2a, \tfrac{2a+b}{3}, 2b\bigr)$ | 3rd order in smooth regions |
-| MC | $\operatorname{minmod}\bigl(2a, \tfrac{a+b}{2}, 2b\bigr)$ | most compressive, sharpest |
+| MC | $\operatorname{minmod}\bigl(2a, \tfrac{a+b}{2}, 2b\bigr)$ | centered slope clipped by the TVD bounds |
+| Superbee | $\tfrac12(\operatorname{sgn}a+\operatorname{sgn}b)\min(2\min(\lvert a\rvert,\lvert b\rvert),\max(\lvert a\rvert,\lvert b\rvert))$ | compressive, can steepen smooth gradients |
 
-All four return zero at extrema ($ab \le 0$) and stay inside the TVD region
+All five return zero at extrema ($ab \le 0$) and stay inside the TVD region
 $|\phi| \le 2\min(|a|, |b|)$.
 
 {{widget:limitersTVD}}

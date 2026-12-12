@@ -181,7 +181,7 @@ case file: `fenice --case "Shock Hot Spot" --set nx=600 --set ny=300`.
 |---|---|
 | `[mesh]` | `Lx`, `Ly`, `Lz`, `nx`, `ny`, `nz` |
 | `[thermo]` | `eos_type`, `gamma`, `p_inf` |
-| `[physics]` | `use_viscous`, `mu`, `pr`, `use_bodyforce`, `gx`, `gy`, `gz` |
+| `[physics]` | `use_viscous`, `use_les`, `mu`, `pr`, `use_bodyforce`, `gx`, `gy`, `gz` |
 | `[source]` | `source_rho`, `source_mx`, `source_my`, `source_mz`, `source_E` (expressions, for manufactured solutions) |
 | `[boundaries]` | `bc_xmin`, `bc_xmax`, `bc_ymin`, `bc_ymax`, `bc_zmin`, `bc_zmax`, `u_in`, `v_in`, `rho_in`, `p_out`, `*_table` |
 | `[numerics]` | `riemann_solver`, `reconstruction`, `muscl_limiter`, `weno_epsilon`, `boundary_order`, `time_scheme`, `cfl` |
@@ -351,6 +351,7 @@ A few analytic fields stay in C++ (`cpp/src/TestCases.cpp`) and are selected by 
 | `"taylor_green"` | 2-D Taylor-Green vortex at t = 0 (periodic square, U₀ = 1, ρ₀ = 1, p₀ = 100) |
 | `"isentropic_vortex"` | Isentropic vortex of strength β = 5 in a (1, 1) free stream |
 | `"taylor_green_3d"` | 3-D Taylor-Green vortex (also written with expressions in its case file) |
+| `"compressible_hit"` | Solenoidal random Fourier field with a fixed seed in a periodic cube of side $2\pi$, initial turbulent Mach number 0.6 |
 
 Regions can be added on top of a profile. Cells outside every region keep the profile's
 state exactly.

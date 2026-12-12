@@ -479,6 +479,28 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
     return s_max;
 }
 
+namespace {
+
+// Compressible Smagorinsky model, DLES Eqs. (2)-(3). Add -tau_sgs and
+// -Cp Q - J/2 to the diffusive flux. Return the dynamic eddy viscosity for the CFL estimate.
+constexpr double kPrT = 0.71;
+double add_smagorinsky_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt,
+                            double s2, const double dev[3], const double vf[3], double dT) {
+    constexpr double Cs = 0.18, Ci = 0.09;
+    const double mu_t = rho * (Cs * Cs * delta2) * std::sqrt(s2);
+    const double trace = Ci * rho * delta2 * s2;
+    double work = 0.0;
+    for (int a = 0; a < 3; ++a) {
+        const double stress = mu_t * dev[a] - (a == d ? trace / 3.0 : 0.0);
+        flux[kMom[a]] += stress * area;
+        work += vf[a] * stress;
+    }
+    flux[3] += (0.5 * work + mu_t * cp_over_prt * dT) * area;
+    return mu_t;
+}
+
+}  // namespace
+
 // 3-D viscous residual.  For a face normal to axis d the velocity-gradient tensor
 // G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
 // face averages of the cell-centre gradients otherwise (the "cross" terms).
@@ -559,13 +581,25 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
     };
     const bool periodic[3] = {cg && cg->periodic_x, cg && cg->periodic_y, cg && cg->periodic_z};
 #ifdef FV_SIMD
-    const bool simd3 = detail::simd_available();
+    const bool simd3 = !les_ && detail::simd_available();   // the vector face kernel uses constant transport coefficients
 #endif
+
+    // Speed that bounds the explicit time step, as in the 2-D version: D = max(4/3 nu, kappa / (rho c_v)), the
+    // convective length is L = 2 / sum(1/h), and the viscous part of the speed is 2 L D sum 1/h^2.
+    const double inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
+    const double L = length > 0.0 ? length : step_length_3d(m.dx, m.dy, m.dz);
+    const double filter_width = les_ ? std::cbrt(m.cell_volume()) : 0.0;
+    const double cp_over_prt = eos_.transport_law().thermal_conductivity(1.0, kPrT);
+    const auto speed = [&](const State& w, double mu, double conductivity) {
+        const double rho = w[0];
+        const double nu_eff = viscous_nu_eff(mu, conductivity, gamma, rho);
+        return viscous_speed_bound(std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])}), eos_.sound_speed(w[3], rho), L, inv_h2, nu_eff);
+    };
 
     // The viscous fluxes of one row of faces normal to axis d: out[i], i = 0 .. ni - 1, for the faces (i, j, k) of the face grid of
     // axis d (x faces: ni = nx + 1, j < ny, k < nz; y faces: ni = nx, j <= ny, k < nz; z faces: ni = nx, j < ny, k <= nz), from the
     // cell quantities above. Both sweeps below (all faces first, or a plane at a time) call this: the same bits.
-    const auto face_row = [&](int d, int j, int k, State* out) {
+    const auto face_row = [&](int d, int j, int k, State* out, double& local) {
         const int ni = nx + (d == 0);
         const int n_d = d == 0 ? nx : (d == 1 ? ny : nz);
         const double area = m.face_area(d);
@@ -611,7 +645,7 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                 const int slab = d == 0 ? k * ny + j : k * nx + i;
                 // physical boundary face: d u_a / d x_b from the tangential difference of the face values
                 const bool phys = bface2_ && !periodic[d] && ((lo && !(mpi_ax && cg->lo_a)) || (hi && !(mpi_ax && cg->hi_a)));
-                auto cross = [&](int a, int b, int which) {   // which: index into CrossGhosts a/b/c/d
+                auto cross = [&](int a, int b, int which) {   // which: index into CrossGhosts a through f
                     if (phys) {
                         int pg[3] = {i + 1, j + 1, k + 1}, pc[3] = {i + 1, j + 1, k + 1};
                         pg[d] = lo ? 0 : n_d + 1;
@@ -626,8 +660,8 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                     }
                     double l = G[a][b][xL], r = G[a][b][xR];
                     if (mpi_ax) {
-                        const double* gl[4] = {cg->lo_a, cg->lo_b, cg->lo_c, cg->lo_d};
-                        const double* gr[4] = {cg->hi_a, cg->hi_b, cg->hi_c, cg->hi_d};
+                        const double* gl[6] = {cg->lo_a, cg->lo_b, cg->lo_c, cg->lo_d, cg->lo_e, cg->lo_f};
+                        const double* gr[6] = {cg->hi_a, cg->hi_b, cg->hi_c, cg->hi_d, cg->hi_e, cg->hi_f};
                         if (lo && gl[which]) l = gl[which][slab];
                         if (hi && gr[which]) r = gr[which][slab];
                     }
@@ -660,20 +694,37 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                     Gc[2][0] = cross(2, 0, 2);
                     Gc[2][1] = cross(2, 1, 3);
                 }
-                double tau[3];
+                double dev[3], tau[3];   // shared column of 2 dev(S) and molecular traction
                 for (int a = 0; a < 3; ++a) {
                     if (a == d) {
                         double others = 0.0;
                         for (int o = 0; o < 3; ++o)
                             if (o != d) others += Gc[o][o];
-                        tau[a] = mu_ * (MU_DIAG * Gn[d] - MU_OFF * others);
+                        dev[a] = MU_DIAG * Gn[d] - MU_OFF * others;
                     } else {
-                        tau[a] = mu_ * (Gn[a] + Gc[d][a]);   // du_a/dx_d + du_d/dx_a
+                        dev[a] = Gn[a] + Gc[d][a];   // du_a/dx_d + du_d/dx_a
                     }
+                    tau[a] = mu_ * dev[a];
                 }
                 const double q_d = -k_cond * dT;
                 out[i] = {0.0, tau[0] * area, tau[1] * area,
                           (vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] - q_d) * area, tau[2] * area};
+                if (les_) {
+                    // Only the shear in the tangential plane is missing from 2 S:S.
+                    const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
+                    const double shear = cross(c, b, 4) + cross(b, c, 5);
+                    const auto sq = [](double x) { return x * x; };
+                    const double s2 = 2.0 * (sq(Gn[d]) + sq(Gc[b][b]) + sq(Gc[c][c]))
+                                    + sq(dev[b]) + sq(dev[c]) + sq(shear);
+                    const State& left = W(i - (d == 0), j - (d == 1), k - (d == 2));
+                    const State& right = W(i, j, k);
+                    const double rho = 0.5 * (left[0] + right[0]);
+                    const double mu_t = add_smagorinsky_flux(out[i], d, area, rho, filter_width * filter_width, cp_over_prt, s2, dev, vf, dT);
+                    // Each cell uses the largest diffusivity of its six faces, including across rank boundaries.
+                    const double conductivity = k_cond + mu_t * cp_over_prt;
+                    if (!lo) local = std::max(local, speed(left, mu_ + mu_t, conductivity));
+                    if (!hi) local = std::max(local, speed(right, mu_ + mu_t, conductivity));
+                }
             };
             // faces with a cell on both sides and no boundary rule: four at a time (detail::viscous_faces3d_simd, the arithmetic of
             // `face` for such a face); the others (ends of an x row, the first and last y / z row, leftovers) go through `face`
@@ -715,16 +766,6 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
 
     if (!accumulate) Rv.assign(n, State{});
     const double inv_vol = 1.0 / m.cell_volume();
-    // Speed that bounds the explicit time step, as in the 2-D version: D = max(4/3 nu, kappa / (rho c_v)), the
-    // convective length is L = 2 / sum(1/h), and the viscous part of the speed is 2 L D sum 1/h^2.
-    const double inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
-    const double L = length > 0.0 ? length : step_length_3d(m.dx, m.dy, m.dz);
-    const auto cell_speed = [&](int i, int j, int k) {
-        const State& w = W(i, j, k);
-        const double rho = w[0];
-        const double nu_eff = viscous_nu_eff(mu_, k_cond, gamma, rho);
-        return viscous_speed_bound(std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])}), eos_.sound_speed(w[3], rho), L, inv_h2, nu_eff);
-    };
     // The balance of a cell from the fluxes on its six faces (left / right in x, bottom / top in y, back / front in z)
     const auto balance = [&](const State& fl, const State& fr, const State& fb, const State& ft, const State& ff, const State& fk,
                              State& r) {
@@ -763,18 +804,18 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                 fx.resize(static_cast<size_t>(nx) + 1);
                 below.resize(static_cast<size_t>(nx));
                 above.resize(static_cast<size_t>(nx));
-                for (int j = 0; j < ny; ++j) face_row(2, j, k0, &zlow[static_cast<size_t>(j) * nx]);
+                for (int j = 0; j < ny; ++j) face_row(2, j, k0, &zlow[static_cast<size_t>(j) * nx], local);
                 for (int k = k0; k < k1; ++k) {
-                    for (int j = 0; j < ny; ++j) face_row(2, j, k + 1, &zhigh[static_cast<size_t>(j) * nx]);
-                    face_row(1, 0, k, below.data());
+                    for (int j = 0; j < ny; ++j) face_row(2, j, k + 1, &zhigh[static_cast<size_t>(j) * nx], local);
+                    face_row(1, 0, k, below.data(), local);
                     for (int j = 0; j < ny; ++j) {
-                        face_row(0, j, k, fx.data());
-                        face_row(1, j + 1, k, above.data());
+                        face_row(0, j, k, fx.data(), local);
+                        face_row(1, j + 1, k, above.data(), local);
                         for (int i = 0; i < nx; ++i) {
                             balance(fx[static_cast<size_t>(i)], fx[static_cast<size_t>(i) + 1], below[static_cast<size_t>(i)],
                                     above[static_cast<size_t>(i)], zlow[static_cast<size_t>(j) * nx + i],
                                     zhigh[static_cast<size_t>(j) * nx + i], Rv[m.cell(i, j, k)]);
-                            local = std::max(local, cell_speed(i, j, k));
+                            if (!les_) local = std::max(local, speed(W(i, j, k), mu_, k_cond));
                         }
                         below.swap(above);
                     }
@@ -796,12 +837,18 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
     for (int d = 0; d < 3; ++d) {
         const int nj = ny + (d == 1), nk = nz + (d == 2);
         Field& F = Fax[d];
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-        for (int kj = 0; kj < nj * nk; ++kj) {
-            const int j = kj % nj, k = kj / nj;
-            const size_t row = d == 0 ? (static_cast<size_t>(k) * ny + j) * (nx + 1)
-                                      : (d == 1 ? (static_cast<size_t>(k) * (ny + 1) + j) * nx : (static_cast<size_t>(k) * ny + j) * nx);
-            face_row(d, j, k, &F[row]);
+#pragma omp parallel if (n >= kOmpMinWork)
+        {
+            double local = 0.0;
+#pragma omp for schedule(static) nowait
+            for (int kj = 0; kj < nj * nk; ++kj) {
+                const int j = kj % nj, k = kj / nj;
+                const size_t row = d == 0 ? (static_cast<size_t>(k) * ny + j) * (nx + 1)
+                                          : (d == 1 ? (static_cast<size_t>(k) * (ny + 1) + j) * nx : (static_cast<size_t>(k) * ny + j) * nx);
+                face_row(d, j, k, &F[row], local);
+            }
+#pragma omp critical(fv_viscous_speed)
+            s_max = std::max(s_max, local);
         }
     }
 
@@ -818,13 +865,14 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                     Rv[m.cell(i, j, k)]);
     }
 
+    if (les_) return s_max;
 #pragma omp parallel if (n >= kOmpMinWork)
     {
         double local = 0.0;
 #pragma omp for schedule(static) nowait
         for (int kj = 0; kj < ny * nz; ++kj) {
             const int j = kj % ny, k = kj / ny;
-            for (int i = 0; i < nx; ++i) local = std::max(local, cell_speed(i, j, k));
+            for (int i = 0; i < nx; ++i) local = std::max(local, speed(W(i, j, k), mu_, k_cond));
         }
 #pragma omp critical(fv_viscous_speed)
         s_max = std::max(s_max, local);

@@ -34,7 +34,7 @@ TEST(mesh_topology) {
 }
 
 TEST(limiters) {
-    for (Limiter l : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren}) {
+    for (Limiter l : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee}) {
         CHECK(apply_limiter(l, 1.0, -2.0) == 0.0);
         CHECK(apply_limiter(l, 0.0, 3.0) == 0.0);
         CHECK_NEAR(apply_limiter(l, 0.7, 0.7), 0.7, 1e-15);
@@ -43,6 +43,10 @@ TEST(limiters) {
     CHECK_NEAR(lim_minmod(1.0, 2.0), 1.0, 1e-15);
     CHECK_NEAR(lim_vanleer(1.0, 3.0), 1.5, 1e-15);
     CHECK_NEAR(lim_mc(1.0, 3.0), 2.0, 1e-15);
+    CHECK(lim_superbee(1.0, 3.0) == 2.0);
+    CHECK(lim_superbee(-3.0, -1.0) == -2.0);
+    CHECK(lim_superbee(1.5, 1.0) == 1.5);
+    CHECK(lim_superbee(-1.0, -1.5) == -1.5);
     CHECK_NEAR(lim_koren(1.0, 3.0), 5.0 / 3.0, 1e-15);
 }
 
@@ -556,7 +560,7 @@ TEST(muscl_linear_field_exact) {
         for (int i = 0; i < m.nx; ++i) U[j * m.nx + i] = eos.prim_to_cons({1.0 + 0.1 * i + 0.05 * j, 0.0, 0.0, 1.0});
     BoundaryManager bm(m, eos);
     bm.set_boundary_types(BCType::Transmissive, BCType::Transmissive, BCType::Transmissive, BCType::Transmissive);
-    for (Limiter l : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren}) {
+    for (Limiter l : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee}) {
         Field UL, UR;
         bm.apply_boundary_conditions(U, UL, UR);
         MusclReconstruction(eos, l).reconstruct(UL, UR, U, m.nx, m.ny);
@@ -585,7 +589,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
         bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Transmissive, BCType::Periodic);
         for (const RiemannType rt : {RiemannType::HLLC, RiemannType::LowMachHLLC}) {
             const RiemannSolver rs(eos, rt, 0.2);
-            for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren}) {
+            for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee}) {
                 const MusclReconstruction mu(eos, lim);
                 // periodic wrap-around halos on y (and on z in 3-D), as Simulation::assemble builds them
                 Field perB, perT, perF, perK;
@@ -1270,8 +1274,6 @@ TEST(viscous_3d_plane_sweep_equals_the_passes_bit_for_bit) {
             bp.v_in = 0.3;
             bp.boundary_order = variant >= 2 ? 2 : 1;
             bm.set_params(bp);
-            NavierStokes ns(eos, 0.02, 0.72);
-            ns.set_second_order_boundary(variant >= 2);
             Field P;
             bm.get_padded_U(U, P);
             const int PX = m.nx + 2, PY = m.ny + 2;
@@ -1291,21 +1293,24 @@ TEST(viscous_3d_plane_sweep_equals_the_passes_bit_for_bit) {
             }
             bm.fix_padded_corners(P, mpi_axis, mpi_axis >= 0, mpi_axis >= 0);
             // the cross-derivative slabs of the neighbour strips (x strip: slab index k * ny + j, y strip: k * nx + i)
-            std::vector<double> slab[8];
+            std::vector<double> slab[12];
             CrossGhosts cg;
             cg.periodic_x = cg.periodic_y = cg.periodic_z = (variant == 0);
             if (variant == 3) cg.periodic_z = true;
             if (mpi_axis >= 0) {
                 cg.dir = mpi_axis == 0 ? 'x' : 'y';
                 const size_t len = static_cast<size_t>(m.nz) * (mpi_axis == 0 ? m.ny : m.nx);
-                const double** slots[8] = {&cg.lo_a, &cg.lo_b, &cg.lo_c, &cg.lo_d, &cg.hi_a, &cg.hi_b, &cg.hi_c, &cg.hi_d};
-                for (int s = 0; s < 8; ++s) {
+                const double** slots[12] = {&cg.lo_a, &cg.lo_b, &cg.lo_c, &cg.lo_d, &cg.hi_a, &cg.hi_b, &cg.hi_c, &cg.hi_d,
+                                            &cg.lo_e, &cg.lo_f, &cg.hi_e, &cg.hi_f};
+                for (int s = 0; s < 12; ++s) {
                     slab[s].resize(len);
                     for (auto& v : slab[s]) v = rnd() - 0.5;
                     *slots[s] = slab[s].data();
                 }
             }
-            for (const bool accumulate : {false, true}) {
+            for (const auto& [les, accumulate] : {std::pair{false, false}, {false, true}, {true, false}, {true, true}}) {
+                NavierStokes ns(eos, 0.02, 0.72, les);
+                ns.set_second_order_boundary(variant >= 2);
                 Field Rb(m.num_cells());
                 size_t cc = 0;
                 for (auto& r : Rb) {
@@ -1788,7 +1793,7 @@ TEST(limiter_tvd_bounds) {
     const double vals[] = {-3.0, -1.0, -0.25, 0.1, 0.5, 2.0, 4.0};
     for (double a : vals)
         for (double b : vals)
-            for (Limiter l : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren}) {
+            for (Limiter l : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee}) {
                 const double phi = apply_limiter(l, a, b);
                 CHECK(std::abs(phi) <= 2.0 * std::abs(a) + 1e-14);
                 CHECK(std::abs(phi) <= 2.0 * std::abs(b) + 1e-14);

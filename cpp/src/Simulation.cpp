@@ -385,9 +385,10 @@ void Simulation::setup(const SimParams& params, bool verbose) {
     }
 
     if (p.use_viscous) {
-        ns = std::make_unique<NavierStokes>(fluid, p.mu, p.pr);
+        ns = std::make_unique<NavierStokes>(fluid, p.mu, p.pr, p.use_les);
         ns->set_second_order_boundary(p.boundary_order == 2);
         ns->set_fused_sweep(fused_enabled());
+        if (verbose && p.use_les) std::printf("[PHYSICS] Compressible Smagorinsky LES enabled\n");
         if (verbose) std::printf("[PHYSICS] Viscous fluxes enabled (Navier-Stokes)\n");
     } else {
         ns.reset();
@@ -1772,7 +1773,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         cg.periodic_x = per[0];
         cg.periodic_y = per[1];
         cg.periodic_z = per[2];
-        std::vector<double> gh[8];   // MPI cross ghosts: lo a, b, c, d, hi a, b, c, d
+        std::vector<double> gh[2][6];   // four tangential derivatives per side, six with LES
         if (halos) {
             const int PX = nx + 2, PY = ny + 2;
             auto P = [&](int ii, int jj, int kk) -> State& {
@@ -1792,13 +1793,14 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
                     }
             }
             cg.dir = halos->dir;
-            const double** slots[8] = {&cg.lo_a, &cg.lo_b, &cg.lo_c, &cg.lo_d, &cg.hi_a, &cg.hi_b, &cg.hi_c, &cg.hi_d};
+            const double** slots[2][6] = {{&cg.lo_a, &cg.lo_b, &cg.lo_c, &cg.lo_d, &cg.lo_e, &cg.lo_f},
+                                          {&cg.hi_a, &cg.hi_b, &cg.hi_c, &cg.hi_d, &cg.hi_e, &cg.hi_f}};
             for (int side = 0; side < 2; ++side) {
                 const Field* hal = side == 0 ? halos->lo : halos->hi;
                 if (!hal) continue;
                 slab_tangential_derivs(fluid, bm, m, halos->dir, adjacent_slab(*hal, halos->dir, side == 0, m),
-                                       gh[4 * side], gh[4 * side + 1], gh[4 * side + 2], gh[4 * side + 3]);
-                for (int q = 0; q < 4; ++q) *slots[4 * side + q] = gh[4 * side + q].data();
+                                       gh[side], p.use_les);
+                for (int q = 0; q < (p.use_les ? 6 : 4); ++q) *slots[side][q] = gh[side][q].data();
             }
         }
         {

@@ -1,0 +1,71 @@
+---
+title: Decaying compressible homogeneous isotropic turbulence
+nav: Compressible HIT
+section: Test cases
+order: 91
+group: Vortices, instabilities and turbulence
+summary: How the Smagorinsky closure changes kinetic energy, enstrophy, temperature variance and dilatation.
+---
+
+The [Smagorinsky model]({{root}}modules/Physics.html#compressible-les) brings the peak
+enstrophy from **30.04 to 26.96**, close to the filtered DNS value of **26.56**.
+The model also improves kinetic energy decay. Both runs underestimate the early
+peaks of temperature variance and mean square dilatation, and LES increases those errors.
+
+## Comparing the two runs
+
+Both $128^3$ runs use HLLC, MUSCL with Superbee and SSP-RK2 at CFL 0.35.
+They start from the same velocity field and differ only in `use_les`. The run without
+LES retains molecular viscosity and heat conduction.
+
+<figure>
+<img src="{{root}}img/compressible_hit_128.svg" style="width:100%" alt="LES follows the reference enstrophy peak closely. Both runs retain excess kinetic energy and underestimate early dilatation.">
+<figcaption>Blue and orange show the two Fenice runs. Black shows the filtered
+512<sup>3</sup> direct numerical simulation (DNS) digitized from Figure 3 of Taglialatela,
+De Stefano and Schmidmayer, <em>Towards Large Eddy Simulations of Multiphase
+Compressible Flows</em>.</figcaption>
+</figure>
+
+The table gives the root-mean-square difference from the filtered DNS in the
+normalized units of each panel. The script linearly interpolates the reference to
+41 equally spaced times from $t/\tau=0$ to $4$.
+
+| Quantity | Without LES | With LES | Change in error |
+|---|---:|---:|---:|
+| Kinetic energy | 0.0717 | 0.0470 | 34% lower |
+| Enstrophy | 3.73 | 1.04 | 72% lower |
+| Temperature variance | 0.0168 | 0.0194 | 16% higher |
+| Mean square dilatation | 0.358 | 0.434 | 21% higher |
+
+At four turnover times, the remaining kinetic energy is 30.9% with LES,
+32.6% without LES and 27.1% in the filtered DNS. The DNS starts from a different
+realization with normalized enstrophy 18.43, compared with 14.80 in both Fenice runs.
+The errors therefore include differences in the initial field.
+
+## Setup and diagnostics
+
+The `compressible_hit` profile creates a solenoidal field in a periodic cube of side
+$2\pi$. Its Fourier modes have a fixed random seed and a shell spectrum proportional
+to $k^4\exp[-2(k/4)^2]$ up to $k=12$. The initial turbulent Mach number is 0.6
+and the Taylor-scale Reynolds number is 100. The turnover time is
+$\tau=\lambda_0/u_{\rm rms,0}$ with $\lambda_0=0.5$ and
+$u_{\rm rms,0}^2=\langle u_i u_i\rangle_0/3$.
+
+The kinetic energy panel uses volume-averaged squared velocity divided by its
+initial value. The monitor file instead records the volume average of
+$\rho u_i u_i/2$. The script computes curl and divergence with periodic
+centered differences. The temperature variance uses $p/\rho$ and the same gas
+constant in the initial temperature scale, so the gas constant cancels.
+
+## Reproduce the comparison
+
+The case defaults to $32^3$ for a quick run. The benchmark runs both $128^3$
+configurations and saves the curves, errors and figure under
+`results/validation/compressible_hit/ssp_rk2/`. Use `--force` to repeat cached runs.
+
+```powershell
+build\release\fenice.exe --case "LES Compressible HIT"
+python cases/validation/benchmarks/compressible_hit.py --threads 8
+```
+
+{{defaults:LES Compressible HIT}}

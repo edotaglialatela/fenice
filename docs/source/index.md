@@ -46,8 +46,9 @@ Every benchmark, with the command that reproduces it, is in the [gallery]({{root
 ## What it can do
 
 * **Equations.** Euler and Navier-Stokes, with ideal-gas or stiffened-gas equations of state, body forces and user-defined
-  source terms (`[source]` expressions of x, y, z and t).
-* **Numerical schemes.** HLLC and low-Mach HLLC Riemann solvers; first order, MUSCL (four TVD limiters) or WENO5-Z
+  source terms (`[source]` expressions of x, y, z and t). Uniform 3-D ideal-gas runs without immersed bodies also support
+  [Smagorinsky LES]({{root}}modules/Physics.html#compressible-les). See the [turbulence comparison]({{root}}cases/compressible-hit.html).
+* **Numerical schemes.** HLLC and low-Mach HLLC Riemann solvers; first order, MUSCL (five TVD limiters) or WENO5-Z
   reconstruction; explicit Euler, SSP-RK2 and SSP-RK3 in time. See [Schemes]({{root}}modules/Schemes.html) and
   [TimeScheme]({{root}}modules/TimeScheme.html).
 * **Bodies in the flow.** A cylinder, a sphere or an airfoil (polygon) placed on the Cartesian grid with a conservative
