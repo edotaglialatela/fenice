@@ -1,7 +1,7 @@
 """Order of the manufactured solutions with non-periodic sides on an adaptive mesh with a static refined region.
 
     python cases/validation/verification/mms_amr_boundary.py                       # both boundary closures
-    python cases/validation/verification/mms_amr_boundary.py --boundary-order 2 --schemes muscl,weno3
+    python cases/validation/verification/mms_amr_boundary.py --boundary-order 2 --schemes muscl,weno5
 
 The solutions and the boundary closures of `mms_boundary.py`, run with `use_amr`, one level of refinement, and a refined
 region that does not change in time (`amr_force_box`; the indicator thresholds are set so high that nothing else is refined or
@@ -30,7 +30,7 @@ STUDY = "mms_amr_boundary"
 GRIDS = (16, 32, 64)
 SCHEMES = {
     "muscl": ("MUSCL VL, SSP-RK2", ["reconstruction=muscl", "muscl_limiter=Van Leer", "time_scheme=SSP Runge-Kutta 2"]),
-    "weno3": ("WENO3-Z, SSP-RK3", ["reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3"]),
+    "weno5": ("WENO5-Z, SSP-RK3", ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"]),
 }
 BAND_L2, BAND_LINF = 1.5, 1.0
 BOX = {"walls": "0.25 0.75 0 1", "outflow": "0 1 0.25 0.75", "box": "0 0.5 0 0.5"}
@@ -61,7 +61,7 @@ def errors(sol, n, key, sets, args):
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--boundary-order", type=int, default=0, choices=(0, 1, 2), help="0: both")
-    ap.add_argument("--schemes", default="muscl,weno3")
+    ap.add_argument("--schemes", default="muscl,weno5")
     ap.add_argument("--euler-only", action="store_true")
     args = ap.parse_args()
     h = [1.0 / n for n in GRIDS]

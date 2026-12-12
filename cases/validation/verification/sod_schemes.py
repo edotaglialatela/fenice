@@ -5,8 +5,8 @@
 
 Standard Sod problem (left rho = 1, u = 0, p = 1; right 0.125, 0, 0.1; gamma = 1.4; diaphragm at 0.5; t = 0.2), solved on N x 4
 square cells (N = 100, 200, 400) with HLLC (the case's default Riemann solver) and the shock-face dissipation at its default:
-first order, MUSCL with each limiter (SSP-RK2), WENO3-Z and WENO5-Z (SSP-RK3), and the adaptive mesh (base N / 2 plus one level, the
-indicator of the case, so the finest cells are those of N) with MUSCL Van Leer and WENO3-Z.
+first order, MUSCL with each limiter (SSP-RK2), WENO5-Z (SSP-RK3), and the adaptive mesh (base N / 2 plus one level, the
+indicator of the case, so the finest cells are those of N) with MUSCL Van Leer and WENO5-Z.
 
 Reported per run: the L1 error of density, velocity and pressure against the exact solution at the cell centres, absolute (mean) and
 relative (sum |q - q_exact| / sum |q_exact|, the normalisation of the published table below), and the observed order between
@@ -35,10 +35,9 @@ SCHEMES = [
     ("MUSCL Van Leer", ["reconstruction=muscl", "muscl_limiter=Van Leer", RK2], False),
     ("MUSCL MC", ["reconstruction=muscl", "muscl_limiter=MC", RK2], False),
     ("MUSCL Koren", ["reconstruction=muscl", "muscl_limiter=Koren", RK2], False),
-    ("WENO3-Z", ["reconstruction=weno3", RK3], False),
     ("WENO5-Z", ["reconstruction=weno5", RK3], False),
     ("AMR MUSCL Van Leer", ["reconstruction=muscl", "muscl_limiter=Van Leer", RK2], True),
-    ("AMR WENO3-Z", ["reconstruction=weno3", RK3], True),
+    ("AMR WENO5-Z", ["reconstruction=weno5", RK3], True),
 ]
 
 
@@ -66,12 +65,12 @@ def run(label, sets, amr, n, args):
     return out, len(rho), prof
 
 
-FIGURE_SCHEMES = [("WENO5-Z", "#c0392b", "o"), ("MUSCL MC", "#8e44ad", "^"), ("WENO3-Z", "#16a085", "s")]
+FIGURE_SCHEMES = [("WENO5-Z", "#c0392b", "o"), ("MUSCL MC", "#8e44ad", "^")]
 
 
 def figure(table, pub, args):
     """Left: relative L1 error of the density against the number of cells, the published second-order scheme and the three
-    best-performing reconstructions (one per family: WENO5-Z, the sharpest MUSCL limiter, WENO3-Z); right: their density at
+    best-performing reconstructions (one per family: WENO5-Z, the sharpest MUSCL limiter); right: their density at
     100 cells around the contact and the shock against the exact solution."""
     plt = study.use_style()
     fig, (a, b) = plt.subplots(1, 2, figsize=(study.FULL, 2.52))

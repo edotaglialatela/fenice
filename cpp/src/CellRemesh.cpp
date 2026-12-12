@@ -655,10 +655,14 @@ void CellAdaptor::decide(int max_level, int level, int i, int j, int k, double x
         coarsen = 0;
     }
     if (has_box_) {   // the leaf (level, i, j) overlaps the forced box
-        const double xa = mesh_.x0 + i * mesh_.dx(level), xb = xa + mesh_.dx(level);
-        const double ya = mesh_.y0 + j * mesh_.dy(level), yb = ya + mesh_.dy(level);
-        const bool zin = mesh_.dim != 3 || (mesh_.z0 + (k + 1) * mesh_.dz(level) > box_[4] && mesh_.z0 + k * mesh_.dz(level) < box_[5]);
-        if (xb > box_[0] && xa < box_[1] && yb > box_[2] && ya < box_[3] && zin) {
+        // The edges come from finest-level indices: a leaf and its children share them bit for bit, so a leaf is forced exactly when one of
+        // its children is (never refined and joined in turn). A box edge on a cell face, to rounding, does not reach the cell beyond it.
+        const int r = 1 << (max_level - level);
+        const auto meets = [r](int c, double origin, double h, double lo, double hi) {   // h: the finest width along the axis
+            return origin + (c + 1) * r * h > lo + 1e-9 * h && origin + c * r * h < hi - 1e-9 * h;
+        };
+        if (meets(i, mesh_.x0, mesh_.dx(max_level), box_[0], box_[1]) && meets(j, mesh_.y0, mesh_.dy(max_level), box_[2], box_[3]) &&
+            (mesh_.dim != 3 || meets(k, mesh_.z0, mesh_.dz(max_level), box_[4], box_[5]))) {
             refine = level < max_level;
             coarsen = 0;
         }

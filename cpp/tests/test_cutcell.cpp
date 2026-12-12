@@ -1308,14 +1308,14 @@ TEST(cutcell_moving_wall_keeps_a_uniform_state_moving_with_the_body) {
 
 TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
     // ibm_wall = cut in 2-D: the fused residual takes the wall's face states in place of the reconstructed ones and keeps the fluxes the
-    // wall reads; it gives the two-pass residual and wave speed bit for bit (MUSCL with the viscous wall, WENO3-Z, first order; 1, 3, 7
+    // wall reads; it gives the two-pass residual and wave speed bit for bit (MUSCL with the viscous wall, WENO5-Z, first order; 1, 3, 7
     // threads), and the same bits whatever the thread count
     struct Run {
         const char* recon;
         const char* visc;
         const char* scheme;
     };
-    for (const Run run : {Run{"muscl", "true", "SSP Runge-Kutta 2"}, Run{"weno3", "false", "SSP Runge-Kutta 3"}, Run{"none", "false", "SSP Runge-Kutta 2"}}) {
+    for (const Run run : {Run{"muscl", "true", "SSP Runge-Kutta 2"}, Run{"weno5", "false", "SSP Runge-Kutta 3"}, Run{"none", "false", "SSP Runge-Kutta 2"}}) {
         Simulation s;
         s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
                                                        {"use_viscous", run.visc}, {"reconstruction", run.recon}, {"time_scheme", run.scheme}}),
@@ -1362,7 +1362,7 @@ TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
 
 TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
     // ibm_wall = cut in 3-D: as in 2-D, the fused residual with the wall's face states gives the two-pass residual and wave speed bit for
-    // bit (a sphere with the viscous wall and MUSCL, an extruded cylinder on a periodic z axis with WENO3-Z, a sphere with WENO5-Z; 1, 3, 7
+    // bit (a sphere with the viscous wall and MUSCL, an extruded cylinder on a periodic z axis with WENO5-Z, a sphere with WENO5-Z; 1, 3, 7
     // threads, so the planes of a seam are solved by two threads)
     struct Run {
         const char* name;
@@ -1372,9 +1372,9 @@ TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
                                                                      {"ny", "24"},          {"nz", "16"},     {"Lz", "1.0"},        {"bc_zmin", "wall"},
                                                                      {"bc_zmax", "wall"}};
     std::vector<Run> runs = {{"sphere, MUSCL (viscous)", sphere}, {"sphere, WENO5-Z", sphere},
-                             {"extruded, periodic z, WENO3-Z",
+                             {"extruded, periodic z, WENO5-Z",
                               {{"nx", "60"}, {"ny", "30"}, {"nz", "7"}, {"Lz", "0.1"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"use_viscous", "false"},
-                               {"reconstruction", "weno3"}, {"time_scheme", "SSP Runge-Kutta 3"}}}};
+                               {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}}};
     runs[0].sets.push_back({"reconstruction", "muscl"});
     runs[1].sets.insert(runs[1].sets.end(), {{"use_viscous", "false"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}});
     for (Run& run : runs) {
@@ -1427,7 +1427,7 @@ TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
 }
 
 TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_scheme) {
-    // positivity_fallback on the cut wall: with every cell flagged, WENO3-Z gives the residual of the first-order scheme bit for bit (the
+    // positivity_fallback on the cut wall: with every cell flagged, WENO5-Z gives the residual of the first-order scheme bit for bit (the
     // regular faces and the band's sides of its faces take the cell values, the wall state is the cell's own), round a cylinder and a sphere
     for (const bool sphere : {false, true}) {
         const auto make = [&](const char* recon, bool fallback) {
@@ -1441,7 +1441,7 @@ TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_sche
             s->setup(sp, false);
             return s;
         };
-        auto hi = make("weno3", true), lo = make("none", false);
+        auto hi = make("weno5", true), lo = make("none", false);
         const Mesh& m = hi->mesh;
         Field U(static_cast<size_t>(m.num_cells()));
         for (int c = 0; c < m.num_cells(); ++c) {   // a smooth state with gradients everywhere

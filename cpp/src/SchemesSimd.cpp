@@ -405,24 +405,6 @@ inline V weno3z_v(V c0, V c1, V c2, V eps_rel) {
 
 }   // namespace
 
-void weno3_line_simd(const EOS& eos, double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL,
-                     State* UR) {
-    const V we = set1(eps_rel);
-    const VEos E(eos);
-    for (int k = 0; k < n; k += 4) {
-        Vec5 wl, wr;
-        for (int q = 0; q < 5; ++q) {
-            const double* c = planes[q] + base + k;
-            const V c0 = load(c), c1 = load(c + stride), c2 = load(c + 2 * stride), c3 = load(c + 3 * stride);
-            wl.q[q] = weno3z_v(c0, c1, c2, we);
-            wr.q[q] = weno3z_v(c3, c2, c1, we);
-        }
-        store4(UL + k, E.prim_to_cons(wl));
-        store4(UR + k, E.prim_to_cons(wr));
-    }
-    end_batch();
-}
-
 void cons_to_prim_planes_simd(const EOS& eos, const State* U, int n, double* const* out) {
     const VEos E(eos);
     for (int k = 0; k < n; k += 4) {
@@ -432,37 +414,36 @@ void cons_to_prim_planes_simd(const EOS& eos, const State* U, int n, double* con
     end_batch();
 }
 
+namespace {
+// The twin of keep_positive (Schemes.hpp) on four faces: a face state below the floor of its cell takes the cell's primitive state.
+inline void keep_positive_v(const VEos& E, Vec5& w, const V* own) {
+    const V fl = set1(kFaceFloor);
+    const V ok = band(ge(w.q[0], mul(fl, own[0])), ge(add(w.q[3], E.pinf), mul(fl, add(own[3], E.pinf))));
+    const V bad = andnot(ok, mask_all(true));
+    for (int q = 0; q < 5; ++q) w.q[q] = blend(w.q[q], own[q], bad);
+}
+}   // namespace
+
 void weno5_line_simd(const EOS& eos, double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL,
                      State* UR) {
     const V we = set1(eps_rel);
     const VEos E(eos);
     for (int k = 0; k < n; k += 4) {
         Vec5 wl, wr;
+        V ol[5], orr[5];
         for (int q = 0; q < 5; ++q) {
             const double* c = planes[q] + base + k;
             const V c0 = load(c), c1 = load(c + stride), c2 = load(c + 2 * stride), c3 = load(c + 3 * stride),
                     c4 = load(c + 4 * stride), c5 = load(c + 5 * stride);
             wl.q[q] = weno5z_v(c0, c1, c2, c3, c4, we);
             wr.q[q] = weno5z_v(c5, c4, c3, c2, c1, we);
+            ol[q] = c2;
+            orr[q] = c3;
         }
+        keep_positive_v(E, wl, ol);
+        keep_positive_v(E, wr, orr);
         store4(UL + k, E.prim_to_cons(wl));
         store4(UR + k, E.prim_to_cons(wr));
-    }
-    end_batch();
-}
-
-void weno3_line_cons_simd(double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL, State* UR) {
-    const V we = set1(eps_rel);
-    for (int k = 0; k < n; k += 4) {
-        Vec5 wl, wr;
-        for (int q = 0; q < 5; ++q) {
-            const double* c = planes[q] + base + k;
-            const V c0 = load(c), c1 = load(c + stride), c2 = load(c + 2 * stride), c3 = load(c + 3 * stride);
-            wl.q[q] = weno3z_v(c0, c1, c2, we);
-            wr.q[q] = weno3z_v(c3, c2, c1, we);
-        }
-        store4(UL + k, wl);
-        store4(UR + k, wr);
     }
     end_batch();
 }
@@ -491,18 +472,25 @@ void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W,
     for (int k = 0; k < n; k += 4) {
         const int *s0 = st + ns * k, *s1 = s0 + ns, *s2 = s1 + ns, *s3 = s2 + ns;
         Vec5 wl, wr;
+        V ol[5], orr[5];
         for (int q = 0; q < 5; ++q) {
             const auto cell = [&](int p) { return set4(W[s0[p]][q], W[s1[p]][q], W[s2[p]][q], W[s3[p]][q]); };
             if (five) {
                 const V c0 = cell(0), c1 = cell(1), c2 = cell(2), c3 = cell(3), c4 = cell(4), c5 = cell(5);
                 wl.q[q] = weno5z_v(c0, c1, c2, c3, c4, we);
                 wr.q[q] = weno5z_v(c5, c4, c3, c2, c1, we);
+                ol[q] = c2;
+                orr[q] = c3;
             } else {
                 const V c0 = cell(0), c1 = cell(1), c2 = cell(2), c3 = cell(3);
                 wl.q[q] = weno3z_v(c0, c1, c2, we);
                 wr.q[q] = weno3z_v(c3, c2, c1, we);
+                ol[q] = c1;
+                orr[q] = c2;
             }
         }
+        keep_positive_v(E, wl, ol);
+        keep_positive_v(E, wr, orr);
         store4(UL + k, E.prim_to_cons(wl));
         store4(UR + k, E.prim_to_cons(wr));
     }

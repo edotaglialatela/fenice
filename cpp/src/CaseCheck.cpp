@@ -60,9 +60,9 @@ const std::vector<Dependency>& dependencies() {
         {{"weno_epsilon"},
          [](const Params& p) {
              const std::string r = lower(p.str("reconstruction"));
-             return r == "weno3" || r == "weno5";
+             return r == "weno5";
          },
-         "reconstruction is not weno3 or weno5"},
+         "reconstruction is not weno5"},
         {{"boundary_order"}, [](const Params& p) { return lower(p.str("reconstruction")) != "none"; },
          "reconstruction is none (first order: boundary faces always keep the ghost states)"},
     };

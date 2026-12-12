@@ -27,6 +27,16 @@ struct FaceOverride {
 };
 
 // HLLC-family face-flux solver (stateless, thread-safe).
+// The faces whose wave speed counts in the maximum a flux routine returns: the faces of the cells i0 <= i < i1, j0 <= j < j1, k0 <= k < k1
+// (x faces i0 .. i1, y faces j0 .. j1, z faces k0 .. k1 along their own axis). An MPI strip that computes the flux balance on its cells and the
+// halo layers around them counts only its own faces: the others are partly reconstructed and are the neighbour's.
+struct SpeedBox {
+    int i0 = 0, i1 = 0, j0 = 0, j1 = 0, k0 = 0, k1 = 1;
+    bool counts(int axis, int i, int j, int k) const {
+        return i >= i0 && i < i1 + (axis == 0) && j >= j0 && j < j1 + (axis == 1) && k >= k0 && k < k1 + (axis == 2);
+    }
+};
+
 class RiemannSolver {
 public:
     RiemannSolver() = default;
@@ -34,7 +44,8 @@ public:
     RiemannSolver(const EOS& eos, RiemannType type, double shock_blend = 0.0) : eos_(eos), type_(type), shock_blend_(shock_blend) {}
 
     // Numerical flux at every face of `mesh`; returns the maximum wave speed.
-    double compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F) const;
+    // `box` (optional): only the faces of the box count in the returned speed.
+    double compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F, const SpeedBox* box = nullptr) const;
 
     // Flux through one face normal to xis (0 = x, 1 = y, 2 = z); smax receives max(|S_L|, |S_R|).
     State face_flux(const State& UL, const State& UR, int axis, double& smax) const;
@@ -91,8 +102,8 @@ Limiter parse_limiter(const std::string& s);
 
 // Face reconstruction of the second-order path: the limited linear MUSCL profile, or a WENO reconstruction (3 or 5 point
 // stencil per side).
-enum class Reconstruction { Muscl, Weno3, Weno5 };
-// Scheme from its parameter value ("muscl", "weno3", "weno5"; case-insensitive).
+enum class Reconstruction { Muscl, Weno5 };
+// Scheme from its parameter value ("muscl", "weno5"; case-insensitive).
 Reconstruction parse_reconstruction(const std::string& s);
 
 // Sign of x (0 for 0).
@@ -150,6 +161,12 @@ struct Halos {
     // WENO5-Z only: cells (row-major, 1 = solid cell of an immersed body). A face with such a cell among its six takes the
     // four-cell WENO3-Z stencil: the wall's ghost cells are two deep, the third cell would be a cell at rest inside the body.
     const std::vector<char>* narrow = nullptr;
+    // The same flags (1 = solid) for the cells of the MPI halos l, r, b, t, in the layout of the state halos: a face at a strip interface
+    // reads three cells across it. Null on a side without such a halo.
+    const std::vector<char>* narrow_l = nullptr;
+    const std::vector<char>* narrow_r = nullptr;
+    const std::vector<char>* narrow_b = nullptr;
+    const std::vector<char>* narrow_t = nullptr;
     // WENO only, two-pass path (positivity_fallback): cells (row-major, 1 = flagged) whose update left the admissible set. Every face with
     // a flagged cell on one side takes the two cell values as its states (first order). Null: nothing is overridden.
     const std::vector<char>* fallback = nullptr;
@@ -164,6 +181,93 @@ struct Halos {
 };
 
 // Face states by MUSCL (limited slopes) or WENO3-Z / WENO5-Z, and the fused residuals built on them.
+// Face-state positivity of the WENO reconstructions (primitive variables): a face state whose density, or whose pressure plus p_inf, falls
+// below kFaceFloor times that of the cell it belongs to (or is not a number) is replaced by the cell's own primitive state. Where the
+// reconstruction keeps a face near its cell it changes nothing; at the edge of a vacuum it stops a face from reaching the floor of
+// cons_to_prim, whose velocity (momentum over the floored density) would set the time step.
+constexpr double kFaceFloor = 1e-2;
+inline void keep_positive(State& w, const State& own, double p_inf) {
+    if (!(w[0] >= kFaceFloor * own[0]) || !(w[3] + p_inf >= kFaceFloor * (own[3] + p_inf))) w = own;
+}
+
+// flux_quadrature = fourth: the arithmetic of one face, shared by the uniform two-pass path and the adaptive engine (the same bits).
+// `g1` = gamma - 1 and `gp` = gamma p_inf (0 for an ideal gas): positive density and pressure without a division, the pressure, and the shock
+// sensor of the Riemann solver on the two states of a face.
+struct FourthEos {
+    double g1 = 0.0, gp = 0.0;
+    bool positive(const State& u) const {
+        return u[0] > 0.0 && g1 * (u[3] * u[0] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4])) > gp * u[0];
+    }
+    double pressure(const State& u) const { return g1 * (u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0]) - gp; }
+    // a face whose states are positive and, with the shock blend sb > 0, whose pressure jump is below sb times the smaller pressure
+    bool quiet(const State& l, const State& r, double sb) const {
+        if (!positive(l) || !positive(r)) return false;
+        if (sb > 0.0) {
+            const double pL = pressure(l), pR = pressure(r);
+            if (std::abs(pR - pL) > sb * std::min(pL, pR)) return false;
+        }
+        return true;
+    }
+};
+// The point values of a face from its averaged states ul / ur and those of its two neighbours along each of the `cnt` transverse axes
+// (n[u][0] below, n[u][1] above): U - (1/24) sum_t d2_t U. False (pl, pr undefined) when a point value is not positive.
+inline bool fourth_point_values(const FourthEos& e, const State& ul, const State& ur, int cnt, const State* const nl[2][2],
+                                const State* const nr[2][2], State& pl, State& pr) {
+    pl = ul;
+    pr = ur;
+    for (int q = 0; q < kNVar; ++q) {
+        double dl = 0.0, dr = 0.0;
+        for (int u = 0; u < cnt; ++u) {
+            dl += (*nl[u][1])[q] - 2.0 * ul[q] + (*nl[u][0])[q];
+            dr += (*nr[u][1])[q] - 2.0 * ur[q] + (*nr[u][0])[q];
+        }
+        pl[q] -= dl / 24.0;
+        pr[q] -= dr / 24.0;
+    }
+    return e.positive(pl) && e.positive(pr);
+}
+// The flux of a face average from the flux of its point values fp and those of its neighbours: F + (1/24) sum_t d2_t F.
+inline State fourth_corrected_flux(const State& fp, int cnt, const State* const nf[2][2]) {
+    State out;
+    for (int q = 0; q < kNVar; ++q) {
+        double d = 0.0;
+        for (int u = 0; u < cnt; ++u) d += (*nf[u][1])[q] - 2.0 * fp[q] + (*nf[u][0])[q];
+        out[q] = fp[q] + d / 24.0;
+    }
+    return out;
+}
+// The conserved WENO5-Z face states ul, ur (from the cells 2 | 3 of the six cells cell(0) .. cell(5)) as reconstruct_conserved gives them, once the six-cell
+// WENO5-Z values are in ul / ur: where a state is not admissible (not positive, or density or pressure beyond the range of the six cells widened
+// by its own width) both take the states of the two cells next to the face.
+template <class Cell>
+inline void fourth_admissible(const FourthEos& e, Cell cell, State& ul, State& ur) {
+    bool ok = e.positive(ul) && e.positive(ur);
+    if (ok) {
+        double rlo = 1e300, rhi = -1e300, plo = 1e300, phi = -1e300;
+        for (int k = 0; k < 6; ++k) {
+            const State u = cell(k);
+            const double pc = e.g1 * (u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0]) - e.gp;
+            rlo = std::min(rlo, u[0]);
+            rhi = std::max(rhi, u[0]);
+            plo = std::min(plo, pc);
+            phi = std::max(phi, pc);
+        }
+        // a smooth extremum puts the face value a little beyond the cell averages: the range is widened by its own width
+        const double rw = rhi - rlo, pw = phi - plo;
+        rlo -= rw;
+        rhi += rw;
+        plo -= pw;
+        phi += pw;
+        for (const State* st : {&ul, &ur}) {
+            const double pf = e.g1 * ((*st)[3] - 0.5 * ((*st)[1] * (*st)[1] + (*st)[2] * (*st)[2] + (*st)[4] * (*st)[4]) / (*st)[0]) - e.gp;
+            ok = ok && (*st)[0] >= rlo && (*st)[0] <= rhi && pf >= plo && pf <= phi;
+        }
+    }
+    if (ok) return;
+    ul = cell(2);
+    ur = cell(3);
+}
+
 class MusclReconstruction {
 public:
     // Reconstruction with limiter `lim`.
@@ -209,15 +313,15 @@ public:
     // for a few rows only. R gets what reconstruct_conserved, fourth_order_fluxes and the divergence of the face fluxes give, bit for bit; returns the
     // maximum wave speed. UL / UR must hold the faces of the sides (BoundaryManager::apply_boundary_conditions); `periodic` flags the x and y axes.
     double fourth_order_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
-                                    const bool periodic[2], Field& R) const;
+                                    const bool periodic[2], Field& R, const SpeedBox* box = nullptr) const;
     // The same for a 3-D mesh (nz > 1), in tiles (a strip of rows times a block of planes, streamed plane by plane, with a ring of planes for the
     // transverse correction along z); the balance is ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume). `periodic` flags x, y, z.
     double fourth_order_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
-                                    const bool periodic[3], Field& R) const;
+                                    const bool periodic[3], Field& R, const SpeedBox* box = nullptr) const;
 
-    // The WENO3-Z value at the face on the right of c1 from the cells (c0, c1, c2) (the right-hand state of the same face is
-    // weno3_value(c3, c2, c1)): the very function the uniform reconstruction calls, so another engine (the adaptive face
-    // list) gets the same bits. `weno_eps`: the relative regularisation of the scheme.
+    // The WENO3-Z value (the four-cell fallback stencil of WENO5-Z) at the face on the right of c1 from the cells (c0, c1, c2) (the
+    // right-hand state of the same face is weno3_value(c3, c2, c1)): the very function the uniform reconstruction calls, so another
+    // engine (the adaptive face list) gets the same bits. `weno_eps`: the relative regularisation of the scheme.
     double weno3_value(double c0, double c1, double c2) const;
     // The WENO5-Z value at the face on the right of c2 from the cells (c0 .. c4); the right-hand state of the same face is
     // weno5_value(c5, c4, c3, c2, c1) of the six cells c0 .. c5. The function the uniform reconstruction calls, as weno3_value.
@@ -235,9 +339,9 @@ public:
 private:
     // WENO3-Z (`five` false: four cells per face, a primitive state padded by 2 cells) and WENO5-Z (six cells, padded by 3) on the
     // uniform mesh: a side with a halo (periodic wrap, physical ghost layers or an MPI neighbour) reads it and its boundary faces
-    // are reconstructed, a side without one replicates the edge cell (first-order boundary face). WENO5-Z is serial only: an MPI
-    // halo is two cells deep. Faces of the 2-D layout when nz = 1. Vector kernels (SchemesSimd.cpp) where the CPU has them.
-    void reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h, bool five) const;
+    // are reconstructed, a side without one replicates the edge cell (first-order boundary face). With MPI the halo is
+    // three cells deep for WENO5-Z. Faces of the 2-D layout when nz = 1. Vector kernels (SchemesSimd.cpp) where the CPU has them.
+    void reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h) const;
 
     EOS eos_;
     Limiter lim_;
@@ -252,6 +356,6 @@ private:
 // the shock sensor of the Riemann solver firing on it or on them, or a non-positive density or pressure of a point value. Returns the maximum wave
 // speed. `h` tells which sides have a halo (their boundary faces are reconstructed).
 double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const Field& UL, const Field& UR, const Mesh& m, const Halos& h,
-                           const bool periodic[3], Field& F);
+                           const bool periodic[3], Field& F, const SpeedBox* box = nullptr);
 
 }   // namespace fv

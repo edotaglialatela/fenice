@@ -1,5 +1,6 @@
 // AMR: CellMesh topology, the face-list flux engine, subcycling
 // Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
+#include <map>
 #include "test_amr_common.hpp"
 
 // ---------------------------------------------------------------------------
@@ -347,54 +348,11 @@ TEST(celladvance_level0_second_order_boundary_steps_match_uniform_steps_bitwise)
         for (const BCs& bc : sets)
             for (int sc = 0; sc < 3; ++sc)
               for (int rec = 0; rec < 2; ++rec) {
-                if (rec == 1 && sc != 2) continue;   // WENO3-Z runs with SSP-RK3 only
+                if (rec == 1 && sc != 2) continue;   // WENO5-Z runs with SSP-RK3 only
                 Simulation sim;
                 sim.setup(cell_flux_params({{"nx", big ? "96" : "9"}, {"ny", big ? "64" : "7"}, {"bc_xmin", bc.l},
                                             {"bc_xmax", bc.r}, {"bc_ymin", bc.b}, {"bc_ymax", bc.t},
-                                            {"boundary_order", "2"}, {"reconstruction", rec ? "weno3" : "muscl"}, {"time_scheme", kSchemeNames[sc]}}),
-                          false);
-                const Mesh& u = sim.mesh;
-                const bool px = sim.boundaries.type(Face::Left) == BCType::Periodic;
-                const bool py = sim.boundaries.type(Face::Bottom) == BCType::Periodic;
-                for (int max_level : {0, 2}) {   // 2: the recursion with nothing to recurse into
-                    CellMesh cm(u.Lx, u.Ly, u.nx, u.ny, max_level, px, py, u.x0, u.y0);
-                    Field Uu(static_cast<size_t>(u.num_cells()));
-                    for (int j = 0; j < u.ny; ++j)
-                        for (int i = 0; i < u.nx; ++i) Uu[j * u.nx + i] = test_state(sim.fluid, u.xc(i), u.yc(j));
-                    cm.U.resize(cm.num_leaves());
-                    for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[cm.cj[c] * u.nx + cm.ci[c]];
-                    CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
-                    eng.build(cm);
-                    std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[sc]), 0.4);
-                    CellAdvance adv(cm, eng, *ts);
-                    const double dt = 2e-3;
-                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-                    bool same = true;
-                    for (int k = 0; k < 4; ++k) {
-                        sim.scheme->advance_fixed_dt(Uu, res, dt);
-                        adv.step(dt, k * dt);
-                    }
-                    for (int c = 0; c < cm.num_leaves(); ++c)
-                        for (int q = 0; q < kNVar; ++q) same = same && cm.U[c][q] == Uu[cm.cj[c] * u.nx + cm.ci[c]][q];
-                    CHECK(same);
-                    if (!same) std::printf("    %s %s/%s/%s/%s big %d max_level %d\n", kSchemeNames[sc], bc.l, bc.r, bc.b, bc.t, big, max_level);
-                }
-            }
-}
-
-TEST(celladvance_level0_weno3_steps_match_uniform_steps_bitwise) {
-    struct BCs {
-        const char *l, *r, *b, *t;
-    };
-    const BCs sets[] = {{"wall", "outlet", "no_slip", "moving_wall"}, {"periodic", "periodic", "wall", "wall"},
-                        {"transmissive", "vel_inlet", "periodic", "periodic"}};
-    for (int big = 0; big < 2; ++big)
-        for (const BCs& bc : sets)
-            for (int sc = 2; sc < 3; ++sc) {   // WENO3-Z runs with SSP-RK3 only
-                Simulation sim;
-                sim.setup(cell_flux_params({{"nx", big ? "96" : "9"}, {"ny", big ? "64" : "7"}, {"bc_xmin", bc.l},
-                                            {"bc_xmax", bc.r}, {"bc_ymin", bc.b}, {"bc_ymax", bc.t},
-                                            {"reconstruction", "weno3"}, {"time_scheme", kSchemeNames[sc]}}),
+                                            {"boundary_order", "2"}, {"reconstruction", rec ? "weno5" : "muscl"}, {"time_scheme", kSchemeNames[sc]}}),
                           false);
                 const Mesh& u = sim.mesh;
                 const bool px = sim.boundaries.type(Face::Left) == BCType::Periodic;
@@ -480,6 +438,432 @@ TEST(celladvance_level0_weno5_steps_match_uniform_steps_bitwise) {
     CHECK(cases == 32);
 }
 
+TEST(celladvance_level0_fourth_flux_steps_match_uniform_steps_bitwise) {
+    // flux_quadrature = fourth on a level-0 adaptive mesh: the conserved WENO5-Z states, the transverse faces of the same level and the
+    // correction give the bits of the uniform fourth-order flux, for walls (slip, no-slip, moving), inlets, outlets and periodic axes,
+    // with and without ghost layers.
+    struct BCs {
+        const char *l, *r, *b, *t;
+    };
+    const BCs sets[] = {{"wall", "outlet", "no_slip", "moving_wall"}, {"periodic", "periodic", "wall", "wall"},
+                        {"transmissive", "vel_inlet", "periodic", "periodic"},
+                        {"massflow_inlet", "outlet", "wall", "no_slip"}, {"periodic", "periodic", "periodic", "periodic"}};
+    int cases = 0;
+    for (const char* order : {"1", "2"})
+        for (int big = 0; big < 2; ++big)
+            for (const BCs& bc : sets) {
+                Simulation sim;
+                sim.setup(cell_flux_params({{"nx", big ? "96" : "9"}, {"ny", big ? "64" : "7"}, {"bc_xmin", bc.l},
+                                            {"bc_xmax", bc.r}, {"bc_ymin", bc.b}, {"bc_ymax", bc.t},
+                                            {"boundary_order", order}, {"reconstruction", "weno5"}, {"flux_quadrature", "fourth"},
+                                            {"time_scheme", kSchemeNames[2]}}),
+                          false);
+                const Mesh& u = sim.mesh;
+                const bool px = sim.boundaries.type(Face::Left) == BCType::Periodic;
+                const bool py = sim.boundaries.type(Face::Bottom) == BCType::Periodic;
+                for (int max_level : {0, 2}) {
+                    CellMesh cm(u.Lx, u.Ly, u.nx, u.ny, max_level, px, py, u.x0, u.y0);
+                    Field Uu(static_cast<size_t>(u.num_cells()));
+                    for (int j = 0; j < u.ny; ++j)
+                        for (int i = 0; i < u.nx; ++i) Uu[j * u.nx + i] = test_state(sim.fluid, u.xc(i), u.yc(j));
+                    cm.U.resize(cm.num_leaves());
+                    for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[cm.cj[c] * u.nx + cm.ci[c]];
+                    CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+                    eng.fourth_flux = true;
+                    eng.build(cm);
+                    std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[2]), 0.4);
+                    CellAdvance adv(cm, eng, *ts);
+                    const double dt = 2e-3;
+                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                    // the residual and the wave speed of the first state, then four steps
+                    Field Ru, Rc;
+                    const double su = sim.residual(Uu, Ru), scell = eng.residual(cm, cm.U, Rc);
+                    bool same = su == scell;
+                    for (int c = 0; c < cm.num_leaves(); ++c)
+                        for (int q = 0; q < kNVar; ++q) same = same && Rc[c][q] == Ru[cm.cj[c] * u.nx + cm.ci[c]][q];
+                    if (big && max_level == 0) {   // negative control: the midpoint flux of the same engine is not the uniform fourth-order flux
+                        CellFluxEngine mid(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+                        mid.build(cm);
+                        Field Rm;
+                        mid.residual(cm, cm.U, Rm);
+                        double diff = 0.0;
+                        for (int c = 0; c < cm.num_leaves(); ++c)
+                            for (int q = 0; q < kNVar; ++q) diff = std::max(diff, std::abs(Rm[c][q] - Rc[c][q]));
+                        CHECK(diff > 1e-8);
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        sim.scheme->advance_fixed_dt(Uu, res, dt);
+                        adv.step(dt, k * dt);
+                    }
+                    for (int c = 0; c < cm.num_leaves(); ++c)
+                        for (int q = 0; q < kNVar; ++q) same = same && cm.U[c][q] == Uu[cm.cj[c] * u.nx + cm.ci[c]][q];
+                    CHECK(same);
+                    ++cases;
+                    if (!same) std::printf("    boundary_order %s %s/%s/%s/%s big %d max_level %d (speed %.17g vs %.17g)\n", order, bc.l, bc.r, bc.b,
+                                           bc.t, big, max_level, scell, su);
+                }
+            }
+    CHECK(cases == 40);
+}
+
+TEST(cellflux_fourth_flux_on_adapted_meshes_conserves_keeps_a_free_stream_and_is_thread_independent) {
+    // flux_quadrature = fourth on meshes with two refined levels (a refined disc, and random refinements): the corrected faces sit inside the
+    // levels, the coarse-fine faces keep the flux of the averaged states. Conservation to roundoff with the flux registers, a uniform flow stays
+    // uniform, the residual does not depend on the thread count, and it differs from the midpoint flux (the correction is on).
+    for (int cfg = 0; cfg < 4; ++cfg) {
+        const bool periodic = cfg & 1, disc = (cfg & 2) == 0;
+        CellSetup su(periodic, Limiter::VanLeer, Reconstruction::Weno5);
+        CellMesh m(1.5, 1.0, 48, 32, 2, periodic, periodic);
+        std::mt19937 rng(7u + static_cast<unsigned>(cfg));
+        for (int round = 0; round < 2; ++round) {
+            std::vector<char> r(m.num_leaves()), c(m.num_leaves(), 0);
+            for (int k = 0; k < m.num_leaves(); ++k) {
+                const double x = m.xc(k) - 0.7, y = m.yc(k) - 0.5;
+                r[k] = disc ? (x * x + y * y < 0.09 ? 1 : 0) : (rng() % 100 < 12 ? 1 : 0);
+            }
+            m.adapt(r, c);
+        }
+        CHECK(m.level_begin[2] < m.num_leaves());   // two refined levels
+        m.U.resize(static_cast<size_t>(m.num_leaves()));
+        for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+        CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+        eng.fourth_flux = true;
+        eng.build(m);
+        // the correction is on, and the residual does not depend on the thread count
+        Field R1, Rn, Rm;
+#ifdef _OPENMP
+        omp_set_num_threads(1);
+#endif
+        const double s1 = eng.residual(m, m.U, R1);
+#ifdef _OPENMP
+        omp_set_num_threads(omp_get_num_procs());
+#endif
+        const double sn = eng.residual(m, m.U, Rn);
+        CHECK(bits_equal(R1, Rn) && s1 == sn);
+        CellFluxEngine mid(su.eos, su.rs, &su.mu, su.bm);
+        mid.build(m);
+        mid.residual(m, m.U, Rm);
+        double diff = 0.0;
+        for (int c = 0; c < m.num_leaves(); ++c)
+            for (int q = 0; q < kNVar; ++q) diff = std::max(diff, std::abs(Rm[c][q] - R1[c][q]));
+        CHECK(diff > 1e-8);
+        // a uniform flow stays uniform
+        {
+            CellMesh mf = m;
+            const State u0 = su.eos.prim_to_cons({1.3, 0.4, periodic ? -0.25 : 0.0, 0.9, 0.0});   // (along the walls of the walled box)
+            for (State& u : mf.U) u = u0;
+            Field Rf;
+            eng.residual(mf, mf.U, Rf);
+            double worst = 0.0;
+            for (const State& r : Rf)
+                for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(r[q]));
+            CHECK(worst < 1e-12);
+            if (!(worst < 1e-12)) std::printf("    cfg %d: free-stream residual %.3e\n", cfg, worst);
+        }
+        // conservation with subcycling and the flux registers (periodic: every side closed)
+        if (periodic) {
+            std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[2]), 0.4);
+            CellAdvance adv(m, eng, *ts);
+            double before[4], mag[4], worst = 0.0;
+            for (int q = 0; q < 4; ++q) {
+                before[q] = cell_total(m, q);
+                mag[q] = 0.0;
+                for (int c = 0; c < m.num_leaves(); ++c) mag[q] += std::abs(m.U[c][q]) * m.area(c);
+            }
+            double S = s1;
+            for (int k = 0; k < 6; ++k) S = adv.step(0.4 * m.dx(0) / S, k * 0.01);
+            for (int q = 0; q < 4; ++q) worst = std::max(worst, std::abs(cell_total(m, q) - before[q]) / mag[q]);
+            CHECK(worst < 1e-13);
+            if (!(worst < 1e-13)) std::printf("    cfg %d: conservation error %.3e\n", cfg, worst);
+        }
+    }
+}
+
+TEST(cellflux_fourth_flux_fully_refined_mesh_equals_the_finer_level0_mesh) {
+    // Every leaf at level 1: the fourth-order residual is that of the level-0 mesh of the same spacing (twice the base cells), bit for bit:
+    // the transverse faces and the correction do not depend on the level.
+    for (int periodic = 0; periodic < 2; ++periodic) {
+        CellSetup su(periodic != 0, Limiter::VanLeer, Reconstruction::Weno5);
+        CellMesh coarse(1.5, 1.0, 12, 8, 1, periodic != 0, periodic != 0), fine(1.5, 1.0, 24, 16, 0, periodic != 0, periodic != 0);
+        coarse.adapt(std::vector<char>(static_cast<size_t>(coarse.num_leaves()), 1), std::vector<char>(static_cast<size_t>(coarse.num_leaves()), 0));
+        CHECK(coarse.num_leaves() == fine.num_leaves() && coarse.level_begin[1] == 0);
+        fine.U.resize(static_cast<size_t>(fine.num_leaves()));
+        for (int c = 0; c < fine.num_leaves(); ++c) fine.U[c] = test_state(su.eos, fine.xc(c), fine.yc(c));
+        coarse.U.resize(static_cast<size_t>(coarse.num_leaves()));
+        std::vector<int> to_fine(static_cast<size_t>(coarse.num_leaves()));
+        for (int c = 0; c < coarse.num_leaves(); ++c) {
+            to_fine[c] = fine.find(0, coarse.ci[c], coarse.cj[c], 0);
+            coarse.U[c] = fine.U[static_cast<size_t>(to_fine[c])];
+        }
+        CellFluxEngine ec(su.eos, su.rs, &su.mu, su.bm), ef(su.eos, su.rs, &su.mu, su.bm);
+        ec.fourth_flux = ef.fourth_flux = true;
+        ec.build(coarse);
+        ef.build(fine);
+        Field Rc, Rf;
+        const double sc = ec.residual(coarse, coarse.U, Rc), sf = ef.residual(fine, fine.U, Rf);
+        int bad = 0;
+        double worst = 0.0;
+        for (int c = 0; c < coarse.num_leaves(); ++c)
+            for (int q = 0; q < kNVar; ++q) {
+                const double d = std::abs(Rc[c][q] - Rf[static_cast<size_t>(to_fine[c])][q]);
+                if (d != 0.0) ++bad;
+                worst = std::max(worst, d);
+            }
+        CHECK(bad == 0 && sc == sf);
+        if (bad) std::printf("    periodic %d: %d residual entries differ (worst %.3e), speed %.17g vs %.17g\n", periodic, bad, worst, sc, sf);
+    }
+}
+
+TEST(cellflux_level_jump_is_exact_for_a_linear_field) {
+    // A density linear in x, y (and z) with constant velocity and pressure: the conserved and the primitive variables are both linear, so
+    // every reconstruction above first order is exact and the flux of every coarse-fine face must be the exact flux at the centre of that
+    // fine face, to roundoff, with the fine leaf on either side, in 2-D and 3-D. The coarse side of such a face is evaluated at the centre of
+    // the fine face (the coarse leaf's tangential slopes); at the coarse face's centre it was off by the tangential gradient times a quarter
+    // of the coarse cell.
+    const EOS eos = EOS::ideal(1.4);
+    RiemannSolver rs(eos, RiemannType::HLLC);
+    const double g[3] = {0.05, -0.03, 0.04};
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+        for (int dim : {2, 3}) {
+            const auto W = [&](double x, double y, double z) { return State{1.0 + g[0] * x + g[1] * y + g[2] * z, 0.3, -0.2, 1.0, dim == 3 ? 0.1 : 0.0}; };
+            MusclReconstruction mu(eos, Limiter::VanLeer, rec);
+            CellMesh m = dim == 2 ? CellMesh(1.0, 1.0, 16, 16, 1) : CellMesh::make_3d(1.0, 1.0, 1.0, 12, 12, 12, 1);
+            BoundaryManager bm(dim == 2 ? generate_cartesian_mesh(1.0, 1.0, 16, 16) : generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 12, 12, 12), eos);
+            for (Face f : {Face::Left, Face::Right, Face::Bottom, Face::Top, Face::Front, Face::Back}) bm.set_type(f, BCType::Transmissive);
+            // a refined box in the middle: every coarse leaf at the jump has its tangential neighbours (no physical side in the slopes)
+            std::vector<char> r(static_cast<size_t>(m.num_leaves())), c(static_cast<size_t>(m.num_leaves()), 0);
+            for (int k = 0; k < m.num_leaves(); ++k) {
+                const bool in = std::abs(m.xc(k) - 0.5) < 0.2 && std::abs(m.yc(k) - 0.5) < 0.2 && (dim == 2 || std::abs(m.zc(k) - 0.5) < 0.2);
+                r[static_cast<size_t>(k)] = in ? 1 : 0;
+            }
+            m.adapt(r, c);
+            m.U.resize(static_cast<size_t>(m.num_leaves()));
+            for (int k = 0; k < m.num_leaves(); ++k) m.U[k] = eos.prim_to_cons(W(m.xc(k), m.yc(k), dim == 3 ? m.zc(k) : 0.0));
+            CellFluxEngine eng(eos, rs, &mu, bm);
+            eng.build(m);
+            Field R;
+            eng.residual(m, m.U, R);
+            int n_cf = 0;
+            double worst = 0.0;
+            for (int f = 0; f < static_cast<int>(m.faces.size()); ++f) {
+                const CellFace& face = m.faces[static_cast<size_t>(f)];
+                if (face.kind != CellFaceKind::CoarseFine) continue;
+                const int fine = m.level[static_cast<size_t>(face.left)] > m.level[static_cast<size_t>(face.right)] ? face.left : face.right;
+                const double h[3] = {m.dx(1), m.dy(1), dim == 3 ? m.dz(1) : 0.0};
+                double x[3] = {m.xc(fine), m.yc(fine), dim == 3 ? m.zc(fine) : 0.0};
+                x[face.axis] += (fine == face.left ? 0.5 : -0.5) * h[face.axis];
+                const State u = eos.prim_to_cons(W(x[0], x[1], x[2]));
+                double sm = 0.0;
+                const State exact = rs.face_flux(u, u, face.axis, sm);
+                for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(eng.face_flux(f)[q] - exact[q]));
+                ++n_cf;
+            }
+            CHECK(n_cf > 0);
+            CHECK(worst < 1e-13);
+            if (!(worst < 1e-13)) std::printf("    %s %d-D: %d coarse-fine faces, worst flux error %.3e\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", dim, n_cf, worst);
+        }
+}
+
+TEST(cellflux_level_jump_is_exact_for_a_quadratic_field) {
+    // The conserved variables quadratic in x, y (and z) with cross terms, the leaves holding their exact averages: the coarse leaf's quadratic
+    // (from its axis and diagonal neighbours, all leaves of its level or means of finer leaves around a refined box in the middle) is the field
+    // itself, so the interpolated virtual cell a fine leaf sees across a jump is the exact average over the fine cell that would sit there, to
+    // roundoff, with the fine leaf on either side, in 2-D and 3-D. Not a linear field: the curvature changes a fine cell's average by far more
+    // than the tolerance, so the limited linear interpolation (the fallback) would fail.
+    const EOS eos = EOS::ideal(1.4);
+    RiemannSolver rs(eos, RiemannType::HLLC);
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+        for (int dim : {2, 3}) {
+            const double A[kNVar] = {1.0, 0.3, -0.2, 2.5, dim == 3 ? 0.1 : 0.0};
+            const double B[3] = {0.05, -0.03, 0.04}, C[3] = {0.2, -0.15, 0.1}, D = 0.08;
+            // the average of component k over the box of widths h centred at x (h = 0: the value; the products average to their value)
+            const auto avg = [&](const double* x, const double* h) {
+                State u{};
+                for (int k = 0; k < kNVar; ++k) {
+                    if (k == 4 && dim == 2) continue;
+                    const double s = 1.0 + 0.5 * k;
+                    u[k] = A[k];
+                    for (int a = 0; a < dim; ++a) u[k] += s * (B[a] * x[a] + C[a] * (x[a] * x[a] + h[a] * h[a] / 12.0));
+                    u[k] += s * D * (x[0] * x[1] + (dim == 3 ? x[0] * x[2] + x[1] * x[2] : 0.0));
+                }
+                return u;
+            };
+            MusclReconstruction mu(eos, Limiter::VanLeer, rec);
+            CellMesh m = dim == 2 ? CellMesh(1.0, 1.0, 16, 16, 1) : CellMesh::make_3d(1.0, 1.0, 1.0, 12, 12, 12, 1);
+            BoundaryManager bm(dim == 2 ? generate_cartesian_mesh(1.0, 1.0, 16, 16) : generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 12, 12, 12), eos);
+            for (Face f : {Face::Left, Face::Right, Face::Bottom, Face::Top, Face::Front, Face::Back}) bm.set_type(f, BCType::Transmissive);
+            std::vector<char> r(static_cast<size_t>(m.num_leaves())), c(static_cast<size_t>(m.num_leaves()), 0);
+            for (int k = 0; k < m.num_leaves(); ++k)
+                r[static_cast<size_t>(k)] = std::abs(m.xc(k) - 0.5) < 0.2 && std::abs(m.yc(k) - 0.5) < 0.2 && (dim == 2 || std::abs(m.zc(k) - 0.5) < 0.2);
+            m.adapt(r, c);
+            const auto centre = [&](int k, double* x) {
+                x[0] = m.xc(k);
+                x[1] = m.yc(k);
+                x[2] = dim == 3 ? m.zc(k) : 0.0;
+            };
+            const auto widths = [&](int l, double* h) {
+                h[0] = m.dx(l);
+                h[1] = m.dy(l);
+                h[2] = dim == 3 ? m.dz(l) : 0.0;
+            };
+            m.U.resize(static_cast<size_t>(m.num_leaves()));
+            for (int k = 0; k < m.num_leaves(); ++k) {
+                double x[3], h[3];
+                centre(k, x);
+                widths(m.level[static_cast<size_t>(k)], h);
+                m.U[k] = avg(x, h);
+            }
+            CellFluxEngine eng(eos, rs, &mu, bm);
+            eng.build(m);
+            Field R;
+            eng.residual(m, m.U, R);
+            const std::vector<CellFluxEngine::InterpVirtual>& iv = eng.interpolated();
+            int sides[2] = {0, 0};
+            double worst = 0.0, curv = 0.0;
+            for (size_t k = 0; k < iv.size(); ++k) {
+                const int s = static_cast<int>(iv[k].side), axis = s / 2;
+                double x[3], h[3], hc[3];
+                centre(iv[k].fine, x);
+                widths(m.level[static_cast<size_t>(iv[k].fine)], h);
+                widths(m.level[static_cast<size_t>(iv[k].coarse)], hc);
+                x[axis] += (s % 2 ? 1.0 : -1.0) * h[axis];   // the centre of the fine cell that would sit across the side
+                const State exact = avg(x, h), got = eos.prim_to_cons(eng.interpolated_state(static_cast<int>(k)));
+                double xm[3] = {x[0], x[1], x[2]}, xp[3] = {x[0], x[1], x[2]};   // the second difference at the coarse spacing
+                xm[axis] -= hc[axis];
+                xp[axis] += hc[axis];
+                const State um = avg(xm, h), up = avg(xp, h);
+                for (int q = 0; q < kNVar; ++q) {
+                    worst = std::max(worst, std::abs(got[q] - exact[q]));
+                    curv = std::max(curv, std::abs(up[q] - 2.0 * exact[q] + um[q]));
+                }
+                ++sides[s % 2];
+            }
+            CHECK(sides[0] > 0 && sides[1] > 0);
+            CHECK(worst < 1e-13);
+            CHECK(curv > 1e-4);
+            if (!(worst < 1e-13) || !(curv > 1e-4))
+                std::printf("    %s %d-D: %zu virtual cells, worst error %.3e (curvature term %.3e)\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", dim,
+                            iv.size(), worst, curv);
+        }
+}
+
+TEST(celladvance_time_history_survives_saves_and_resumes_bitwise) {
+    // With a reconstruction the finer levels read the coarse state extrapolated in time with its rate over its previous step. The checkpoint
+    // holds that history (t_prev, U_prev): a run that saves halfway, and a run resumed from that checkpoint, end in the bits of the run that
+    // never saved. A static mesh (a forced box with a jump at the diaphragm, no refinement by the indicator): no remesh forgets the history
+    // near the stop. Control: the same checkpoint without the history keys resumes with the frozen coarse state for one step and differs.
+    const fs::path root = tmp_dir() / "amr_resume_rates";
+    fs::remove_all(root);
+    const auto setup = [&](Simulation& sim, const char* dir, const char* steps, const char* save, const char* resume) {
+        const std::string r = (root / dir).string();
+        sim.setup(params_for("Sod Shock Tube", {{"use_amr", "true"}, {"nx", "40"}, {"ny", "4"}, {"amr_max_level", "1"}, {"amr_force_box", "0.2 0.5 -1 1"},
+                                                {"amr_criterion", "1e9"}, {"reconstruction", "muscl"}, {"max_steps", steps}, {"save_interval", save},
+                                                {"monitor_interval", "0"}, {"resume", resume}, {"use_mpi", "false"}, {"output_root", r.c_str()}}),
+                  false);
+    };
+    const auto run = [&](const char* dir, const char* steps, const char* save, const char* resume) {
+        Simulation sim;
+        setup(sim, dir, steps, save, resume);
+        sim.initialize_field();
+        sim.solve();
+        CHECK(sim.cells->max_level == 1 && sim.cells->level_begin[2] > sim.cells->level_begin[1]);
+        return sim.cells->U;
+    };
+    const Field plain = run("a", "12", "1000000000", "false");
+    const Field saved = run("b", "12", "6", "false");
+    run("c", "6", "6", "false");
+    // the control's checkpoint: the one of step 6 without the history
+    Simulation c, d;
+    setup(c, "c", "6", "1000000000", "true");
+    setup(d, "d", "6", "1000000000", "true");
+    NpzArchive z = read_npz(c.checkpoint_path());
+    CHECK(z.count("U_prev") == 1 && z.count("t_prev") == 1);
+    z.erase("U_prev");
+    z.erase("t_prev");
+    fs::create_directories(fs::path(d.checkpoint_path()).parent_path());
+    write_npz(d.checkpoint_path(), z);
+    const Field resumed = run("c", "6", "1000000000", "true");
+    const Field forgotten = run("d", "6", "1000000000", "true");
+    CHECK(saved == plain);
+    CHECK(resumed == plain);
+    CHECK(forgotten.size() == plain.size() && forgotten != plain);
+}
+
+TEST(celladvance_time_history_follows_the_leaves_through_a_remesh) {
+    // After a remesh a leaf that stayed keeps its previous state, a child or a parent has none (rho = 0, so rate 0 for one step).
+    CellSetup su(true);
+    CellMesh m = random_adapted_mesh(true, true, 41u, 6);
+    m.U.resize(m.num_leaves());
+    for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+    CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+    eng.build(m);
+    std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.4);
+    CellAdvance adv(m, eng, *ts);
+    Field R;
+    double S = eng.residual(m, m.U, R);
+    for (int k = 0; k < 2; ++k) S = adv.step(0.4 * m.dx(0) / S, k * 0.01);
+    using Id = std::array<int, 3>;
+    std::map<Id, State> before;
+    for (int l = 0; l < m.max_level; ++l) {
+        double tp = 0.0;
+        const Field* P = nullptr;
+        if (!adv.time_history(l, tp, P)) continue;   // (a level with no leaf has none)
+        for (int c = m.level_begin[l]; c < m.level_begin[l + 1]; ++c) before[{l, m.ci[c], m.cj[c]}] = (*P)[c - m.level_begin[l]];
+    }
+    std::vector<char> r(m.num_leaves(), 0), coarsen(m.num_leaves(), 0);
+    r[m.level_begin[1]] = 1;   // one level-1 leaf is split (the balance may split a few coarser ones with it)
+    CHECK(m.adapt(r, coarsen));
+    eng.build(m);
+    adv.follow_mesh();
+    int kept = 0, made = 0;
+    for (int l = 0; l < m.max_level; ++l) {
+        double tp = 0.0;
+        const Field* P = nullptr;
+        if (!adv.time_history(l, tp, P)) continue;
+        CHECK(static_cast<int>(P->size()) == m.level_begin[l + 1] - m.level_begin[l]);
+        for (int c = m.level_begin[l]; c < m.level_begin[l + 1]; ++c) {
+            const auto it = before.find({l, m.ci[c], m.cj[c]});
+            const State& p = (*P)[c - m.level_begin[l]];
+            if (it != before.end()) {
+                CHECK(p == it->second);
+                ++kept;
+            } else {
+                CHECK(p == State{});
+                ++made;
+            }
+        }
+    }
+    CHECK(kept > 0 && made > 0);
+    S = eng.residual(m, m.U, R);
+    adv.step(0.4 * m.dx(0) / S, 0.02);
+}
+
+TEST(celladvance_time_history_resumes_bitwise_across_remeshes) {
+    // A run that remeshes every 1 or 3 steps, saves at step 6 (a remesh step) and is resumed there ends in the bits of the run that
+    // never saved: the checkpoint holds the history of the leaves that stayed and the mark of the new ones.
+    const fs::path root = tmp_dir() / "amr_resume_remesh";
+    for (const char* every : {"1", "3"}) {
+        fs::remove_all(root);
+        const auto run = [&](const char* dir, const char* steps, const char* save, const char* resume) {
+            Simulation sim;
+            const std::string r = (root / dir).string();
+            sim.setup(params_for("Sod Shock Tube", {{"use_amr", "true"}, {"nx", "40"}, {"ny", "4"}, {"amr_max_level", "2"}, {"amr_refine_every", every},
+                                                    {"reconstruction", "muscl"}, {"max_steps", steps}, {"save_interval", save},
+                                                    {"monitor_interval", "0"}, {"resume", resume}, {"use_mpi", "false"}, {"output_root", r.c_str()}}),
+                      false);
+            sim.initialize_field();
+            sim.solve();
+            return std::make_pair(sim.cells->U, sim.cells->level);
+        };
+        const auto plain = run("a", "14", "1000000000", "false");
+        const auto first = run("b", "6", "6", "false");
+        const auto resumed = run("b", "8", "1000000000", "true");   // (max_steps counts the steps of this run)
+        CHECK(first.second != plain.second);   // the mesh moved after the save: remeshes on both sides of it
+        CHECK(resumed.second == plain.second);
+        CHECK(resumed.first == plain.first);
+    }
+}
+
 TEST(celladvance_conserves_across_level_jumps_and_the_control_fails) {
     for (int sc = 0; sc < 3; ++sc) {
         CellSetup su(true);
@@ -533,7 +917,7 @@ TEST(positivity_fallback_level0_steps_equal_the_uniform_steps_bitwise) {
     for (int max_level : {0, 2}) {
         Simulation sim;
         sim.setup(cell_flux_params({{"nx", "120"}, {"ny", "4"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"},
-                                    {"bc_ymax", "periodic"}, {"reconstruction", "weno3"}, {"riemann_solver", "HLLC"},
+                                    {"bc_ymax", "periodic"}, {"reconstruction", "weno5"}, {"riemann_solver", "HLLC"},
                                     {"time_scheme", "SSP Runge-Kutta 3"}, {"positivity_fallback", "true"}, {"use_viscous", "false"}}),
                   false);
         const Mesh& u = sim.mesh;
@@ -569,7 +953,7 @@ TEST(positivity_fallback_conserves_across_level_jumps_while_it_repairs) {
     // the repair fires (a stage that added its registers twice would not conserve). The opening of the vacuum sits in the middle of
     // the finest level; its coarse-fine faces are far from it for the few steps taken (a coarse leaf that loses positivity next to a
     // jump keeps the register flux of the fine stage: see CellAdvance::enable_positivity_fallback).
-    CellSetup su(true, Limiter::VanLeer, Reconstruction::Weno3);
+    CellSetup su(true, Limiter::VanLeer, Reconstruction::Weno5);
     CellMesh mm(1.2, 0.08, 60, 4, 2, true, true);
     for (int round = 0; round < 2; ++round) {
         std::vector<char> r(static_cast<size_t>(mm.num_leaves())), c(static_cast<size_t>(mm.num_leaves()), 0);
@@ -608,7 +992,7 @@ TEST(positivity_fallback_conserves_across_level_jumps_while_it_repairs) {
 TEST(celladvance_second_order_wall_faces_conserve_mass_and_energy_in_a_closed_box) {
     // Four slip walls with ghost layers (boundary_order = 2), three levels with jumps that meet the walls: the mirrored face states
     // carry no mass and no energy through a wall, so the totals stay constant to roundoff. Momentum is not conserved (wall pressure).
-    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno3}) {
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5}) {
         const int sc = 2;
         CellSetup su(false, Limiter::VanLeer, rec);
         su.bm.set_boundary_types(BCType::Wall, BCType::Wall, BCType::Wall, BCType::Wall);
@@ -630,41 +1014,7 @@ TEST(celladvance_second_order_wall_faces_conserve_mass_and_energy_in_a_closed_bo
         const double dm = std::abs(cell_total(mm, 0) - m0) / m0, de = std::abs(cell_total(mm, 3) - e0) / e0;
         CHECK(dm < 1e-13);
         CHECK(de < 1e-13);
-        if (!(dm < 1e-13) || !(de < 1e-13)) std::printf("    %s: mass error %.3e, energy error %.3e\n", rec == Reconstruction::Muscl ? "MUSCL" : "WENO3-Z", dm, de);
-    }
-}
-
-TEST(celladvance_weno3_conserves_across_level_jumps_and_the_control_fails) {
-    for (int sc = 2; sc < 3; ++sc) {
-        CellSetup su(true, Limiter::VanLeer, Reconstruction::Weno3);
-        CellMesh m = random_adapted_mesh(true, true, 41u + static_cast<unsigned>(sc), 6);
-        CHECK(m.level_begin[3] < m.num_leaves());   // three levels in play
-        const auto run = [&](bool replace) {
-            CellMesh mm = m;
-            mm.U.resize(mm.num_leaves());
-            for (int c = 0; c < mm.num_leaves(); ++c) mm.U[c] = test_state(su.eos, mm.xc(c), mm.yc(c));
-            CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
-            eng.build(mm);
-            std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[sc]), 0.4);
-            CellAdvance adv(mm, eng, *ts);
-            adv.flux_replacement = replace;
-            Field R;
-            double S = eng.residual(mm, mm.U, R);
-            double before[4], mag[4], worst = 0.0;
-            for (int q = 0; q < 4; ++q) {
-                before[q] = cell_total(mm, q);
-                mag[q] = 0.0;
-                for (int c = 0; c < mm.num_leaves(); ++c) mag[q] += std::abs(mm.U[c][q]) * mm.area(c);
-            }
-            for (int k = 0; k < 6; ++k) S = adv.step(0.4 * mm.dx(0) / S, k * 0.01);
-            for (int q = 0; q < 4; ++q) worst = std::max(worst, std::abs(cell_total(mm, q) - before[q]) / mag[q]);
-            return worst;
-        };
-        const double with = run(true), without = run(false);
-        CHECK(with < 1e-13);
-        CHECK(without > 1e-8);   // negative control: the register is what conserves
-        if (!(with < 1e-13) || !(without > 1e-8))
-            std::printf("    %s: conservation error with replacement %.3e, without %.3e\n", kSchemeNames[sc], with, without);
+        if (!(dm < 1e-13) || !(de < 1e-13)) std::printf("    %s: mass error %.3e, energy error %.3e\n", rec == Reconstruction::Muscl ? "MUSCL" : "WENO5-Z", dm, de);
     }
 }
 
@@ -699,40 +1049,6 @@ TEST(celladvance_weno5_conserves_across_level_jumps_and_the_control_fails) {
         CHECK(without > 1e-8);   // negative control: the register is what conserves
         if (!(with < 1e-13) || !(without > 1e-8))
             std::printf("    %s: conservation error with replacement %.3e, without %.3e\n", kSchemeNames[sc], with, without);
-    }
-}
-
-TEST(cellflux_weno5_seam_faces_equal_weno3) {
-    // The defining property of the WENO5-Z engine on a mesh with level jumps: a face that is not wide (a coarse-fine face, or a
-    // same-level face with a virtual cell, a coarser leaf or the edge of a refined region among its six cells) has the flux of the
-    // WENO3-Z engine on the same state, bit for bit; the wide faces differ.
-    for (int per = 0; per < 2; ++per) {
-        CellSetup s5(per == 1, Limiter::VanLeer, Reconstruction::Weno5), s3(per == 1, Limiter::VanLeer, Reconstruction::Weno3);
-        CellMesh m = random_adapted_mesh(per == 1, per == 1, 91u + static_cast<unsigned>(per), 6);
-        m.U.resize(m.num_leaves());
-        for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(s5.eos, m.xc(c), m.yc(c));
-        CellFluxEngine e5(s5.eos, s5.rs, &s5.mu, s5.bm), e3(s3.eos, s3.rs, &s3.mu, s3.bm);
-        e5.build(m);
-        e3.build(m);
-        Field R5, R3;
-        e5.residual(m, m.U, R5);
-        e3.residual(m, m.U, R3);
-        int wide = 0, wide_same = 0, narrow = 0, narrow_differ = 0, jumps = 0;
-        for (int f = 0; f < static_cast<int>(m.faces.size()); ++f) {
-            const bool same = std::memcmp(&e5.face_flux(f), &e3.face_flux(f), sizeof(State)) == 0;
-            jumps += m.faces[static_cast<size_t>(f)].kind == CellFaceKind::CoarseFine;
-            if (e5.wide_face(f)) {
-                ++wide;
-                wide_same += same ? 1 : 0;
-            } else {
-                ++narrow;
-                narrow_differ += same ? 0 : 1;
-            }
-        }
-        CHECK(jumps > 10 && wide > 10 && narrow > jumps);
-        CHECK(narrow_differ == 0);
-        CHECK(wide_same < wide / 2);   // (a smooth state: the two reconstructions differ on almost every wide face)
-        if (narrow_differ) std::printf("    periodic %d: %d of %d faces that are not wide differ from WENO3-Z\n", per, narrow_differ, narrow);
     }
 }
 
@@ -849,91 +1165,12 @@ TEST(celladvance_sod_on_a_static_refined_band) {
     CHECK(w_b < 1.6 * w_fine);
 }
 
-TEST(celladvance_weno3_sod_on_a_static_refined_band) {
-    // Bands fixed before the first run: the adaptive run (base 50, two levels, equivalent to 200) is within
-    // 1.6 x of the uniform 200 error against the exact density, and below half the uniform 50 error.
-    CellSetup su(false, Limiter::VanLeer, Reconstruction::Weno3);   // same bands as the MUSCL test, written before the first run
-    const auto run = [&](int nx, int max_level, bool band, double xlo = 0.2, double xhi = 0.92,
-                         double* win_err = nullptr, double* rho_max_out = nullptr) {
-        CellMesh m(1.0, 0.08, nx, nx / 12 > 0 ? std::max(4, nx / 12) : 4, max_level);   // square cells
-        if (band)
-            for (int pass = 0; pass < max_level; ++pass) {
-                std::vector<char> r(m.num_leaves(), 0);
-                for (int c = 0; c < m.num_leaves(); ++c) r[c] = m.xc(c) > xlo && m.xc(c) < xhi;
-                m.adapt(r);
-            }
-        m.U.resize(m.num_leaves());
-        for (int c = 0; c < m.num_leaves(); ++c)
-            m.U[c] = m.xc(c) < 0.5 ? su.eos.prim_to_cons({1.0, 0.0, 0.0, 1.0}) : su.eos.prim_to_cons({0.125, 0.0, 0.0, 0.1});
-        CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
-        eng.build(m);
-        std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK3, 0.4);
-        CellAdvance adv(m, eng, *ts);
-        const double mass0 = cell_total(m, 0);
-        Field R;
-        double S = eng.residual(m, m.U, R), t = 0.0;
-        while (t < 0.2) {
-            const double dt = std::min(0.4 * m.dx(0) / S, 0.2 - t);
-            S = adv.step(dt, t);
-            t += dt;
-        }
-        // the transmissive ends leak the tails of the WENO waves (1e-10 of the mass even on the uniform 50-cell grid, no seam involved);
-        // conservation to roundoff across the jumps is checked on a periodic mesh by celladvance_weno3_conserves_across_level_jumps...
-        CHECK_NEAR(cell_total(m, 0), mass0, 1e-8 * mass0);
-        double err = 0.0, area = 0.0, rho_min = 1e9, rho_max = 0.0, werr = 0.0, warea = 0.0;
-        for (int c = 0; c < m.num_leaves(); ++c) {
-            rho_min = std::min(rho_min, m.U[c][0]);
-            rho_max = std::max(rho_max, m.U[c][0]);
-            if (m.xc(c) > 0.55 && m.xc(c) < 0.75) {
-                werr += std::abs(m.U[c][0] - sod_exact_density(m.xc(c), 0.2)) * m.area(c);
-                warea += m.area(c);
-            }
-            err += std::abs(m.U[c][0] - sod_exact_density(m.xc(c), 0.2)) * m.area(c);
-            area += m.area(c);
-        }
-        CHECK(rho_min > 0.1 && std::isfinite(err));
-        if (win_err) *win_err = werr / warea;
-        if (rho_max_out) {
-            *rho_max_out = rho_max;
-            *win_err = werr / warea;
-            CHECK(rho_min > 0.125 - 0.01 && rho_max < 1.0 + 0.01);   // TVD: no overshoot born at a jump
-        }
-        return std::make_pair(err / area, m.num_leaves());
-    };
-    const auto coarse = run(50, 0, false), fine = run(200, 0, false), amr = run(50, 2, true);
-    std::printf("    Sod L1(rho): uniform 50 %.4e (%d cells), uniform 200 %.4e (%d), AMR %.4e (%d)\n", coarse.first,
-                coarse.second, fine.first, fine.second, amr.first, amr.second);
-    CHECK(amr.first < 1.6 * fine.first);
-    CHECK(amr.first < 0.5 * coarse.first);
-    CHECK(amr.second < fine.second);
-
-    // Narrow bands, so that waves cross the coarse-fine jumps (mass to 1e-12 is checked in run; density in
-    // [0.115, 1.01], i.e. no overshoot born at a jump; global error below the uniform-50 error).
-    //  (a) band [0.55, 0.75], fixed first: the shock enters it at t ~ 0.03 and leaves at ~ 0.14, the contact
-    //      enters at ~ 0.05 after being smeared on the coarse grid, the rarefaction stays coarse. Window error
-    //      in [0.55, 0.75] required below the uniform-50 one (the contact smear made on the coarse grid stays).
-    //  (b) band [0.4, 0.8], the contact is fine from t = 0 and the rarefaction head (t ~ 0.085) and the shock
-    //      (t ~ 0.17) cross the jumps moving out: window error within 1.6 x of the uniform-200 one there.
-    double w_a = 0.0, w_b = 0.0, w_fine = 0.0, w_coarse = 0.0, rmax = 0.0, unused = 0.0;
-    const auto a = run(50, 2, true, 0.55, 0.75, &w_a, &rmax);
-    const auto b = run(50, 2, true, 0.4, 0.8, &w_b, &unused);
-    run(200, 0, false, 0.2, 0.92, &w_fine, &unused);
-    run(50, 0, false, 0.2, 0.92, &w_coarse, &unused);
-    std::printf("    Sod, waves crossing the jumps: L1 (a) %.4e (%d cells), (b) %.4e (%d cells); error in [0.55, 0.75]: (a) %.4e, (b) %.4e, "
-                "uniform 200 %.4e, uniform 50 %.4e\n",
-                a.first, a.second, b.first, b.second, w_a, w_b, w_fine, w_coarse);
-    CHECK(a.first < coarse.first && b.first < coarse.first);
-    CHECK(w_a < w_coarse);
-    CHECK(w_b < 1.6 * w_fine);
-}
-
 TEST(celladvance_weno5_sod_on_a_static_refined_band) {
     // Bands fixed before the first run: the adaptive run (base 50, two levels, equivalent to 200) is within
     // 1.6 x of the uniform 200 error against the exact density, and below half the uniform 50 error.
-    // The bands of the MUSCL and WENO3-Z tests, except one: with the narrow band (a) the global error is compared with the WENO3-Z
-    // run on the same mesh instead of the uniform 50-cell run of the scheme (measured at the first run: 8.38e-3 against 7.77e-3 on
-    // the uniform 50-cell grid, which gains more from WENO5-Z than a mesh whose seams keep the four-cell stencil; WENO3-Z 1.05e-2).
-    CellSetup su5(false, Limiter::VanLeer, Reconstruction::Weno5), su3(false, Limiter::VanLeer, Reconstruction::Weno3);
+    // The bands of the MUSCL test, except one: with the narrow band (a) the global error is not compared with the uniform 50-cell run
+    // of the scheme (the uniform grid gains more from WENO5-Z than a mesh whose seams keep the four-cell stencil).
+    CellSetup su5(false, Limiter::VanLeer, Reconstruction::Weno5);
     const CellSetup* cur = &su5;
     const auto run = [&](int nx, int max_level, bool band, double xlo = 0.2, double xhi = 0.92,
                          double* win_err = nullptr, double* rho_max_out = nullptr) {
@@ -1004,12 +1241,7 @@ TEST(celladvance_weno5_sod_on_a_static_refined_band) {
     std::printf("    Sod, waves crossing the jumps: L1 (a) %.4e (%d cells), (b) %.4e (%d cells); error in [0.55, 0.75]: (a) %.4e, (b) %.4e, "
                 "uniform 200 %.4e, uniform 50 %.4e\n",
                 a.first, a.second, b.first, b.second, w_a, w_b, w_fine, w_coarse);
-    cur = &su3;
-    double w3 = 0.0;
-    const auto a3 = run(50, 2, true, 0.55, 0.75, &w3, &unused);
-    cur = &su5;
-    std::printf("    band (a) with WENO3-Z on the same mesh: L1 %.4e\n", a3.first);
-    CHECK(a.first < a3.first && b.first < coarse.first);
+    CHECK(b.first < coarse.first);
     CHECK(w_a < w_coarse);
     CHECK(w_b < 1.6 * w_fine);
 }

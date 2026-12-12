@@ -28,9 +28,12 @@ from fenice import study
 
 STUDY = "ibm_wall"
 CHECK_CASES = {   # name: (case, overrides)
-    # WENO3-Z next to the wall (the strips exchange two layers; WENO5-Z is serial on a uniform mesh)
-    "cylinder_weno3": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30", "reconstruction=weno3",
+    # WENO5-Z next to the wall (three-cell strip halos; the faces beside the wall take the four-cell stencil)
+    "cylinder_weno5": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30", "reconstruction=weno5",
                                                   "time_scheme=SSP Runge-Kutta 3"]),
+    # WENO5-Z with the body on x strips (4 ranks: ny = 10 gives strips along x; the interface at x = 1 cuts the body)
+    "cylinder_weno5_x": ("IBM Flow over Cylinder", ["nx=100", "ny=10", "ibm_radius=0.35", "max_steps=30", "reconstruction=weno5",
+                                                    "time_scheme=SSP Runge-Kutta 3"]),
     # a slip airfoil (the curved-wall ghost values the stencils read inside the body; slivers at the trailing edge)
     "airfoil_slip": ("IBM Airfoil", ["use_viscous=false", "reynolds=0", "nx=192", "ny=96", "max_steps=20"]),
     # prescribed motion (uniform mesh): thin strips, a slip cylinder, a rotation that holds; the body crosses 1 to 3 cells
@@ -368,7 +371,7 @@ RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the fir
 # down the table (a row named in PER_PUSH_RANKS takes the count its comment asks for), the resume of one case per family with a
 # checkpoint written serially and read by 3 ranks and one written by 2 ranks and read by 4; the two comparisons of the adaptive and the
 # uniform mesh (bands, not bits) are weekly only
-PER_PUSH_RANKS = {"amr_dynamic_pitch_airfoil": 4}   # np 2, 4 and 6 cut its body band
+PER_PUSH_RANKS = {"amr_dynamic_pitch_airfoil": 4, "cylinder_weno5_x": 4}   # np 2, 4 and 6 cut its body band
 PER_PUSH_RESUME_PAIRS = ((None, 3), (2, 4))
 PER_PUSH_RESUME_CASES = (
     "cut_moving_cylinder",              # 2-D uniform, prescribed translation

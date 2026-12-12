@@ -35,7 +35,7 @@ bc_ymin = "periodic"
 bc_ymax = "periodic"
 [numerics]
 riemann_solver = "HLLC"
-reconstruction = "weno3"
+reconstruction = "weno5"
 time_scheme = "SSP Runge-Kutta 3"
 cfl = 0.8
 positivity_fallback = true
@@ -87,7 +87,7 @@ bc_zmin = "periodic"
 bc_zmax = "periodic"
 [numerics]
 riemann_solver = "HLLC"
-reconstruction = "weno3"
+reconstruction = "weno5"
 time_scheme = "SSP Runge-Kutta 3"
 cfl = 0.6
 positivity_fallback = true
@@ -114,7 +114,7 @@ CUT_RUNS = {"cut": [], "cut_moving": MOVE, "cut3_sphere": SPHERE, "cut3_moving_s
             "cut_amr": ["use_amr=true", "amr_max_level=2", "nx=30", "ny=30"],
             "cut3_amr": ["use_amr=true", "amr_max_level=2"] + SPHERE[:3] + ["nx=20", "ny=20", "nz=10", "Lz=0.5"]}
 # a run with the key on and no repair has the bits of the key off (the cut wall's checks and redistribution in the guarded stages)
-QUIET = ["use_viscous=false", "reconstruction=weno3", "time_scheme=SSP Runge-Kutta 3", "max_steps=20"]
+QUIET = ["use_viscous=false", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "max_steps=20"]
 QUIET_RUNS = {"cylinder": ["nx=200", "ny=100"], "moving_cylinder": ["nx=200", "ny=100", "ibm_vx=2.0", "ibm_vy=0.7"],
               "amr_cylinder": ["use_amr=true", "amr_max_level=2", "nx=100", "ny=50"],
               "amr_moving_cylinder": ["use_amr=true", "amr_max_level=2", "nx=50", "ny=25", "ibm_vx=0.5", "ibm_vy=0.2"],

@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <unordered_map>
 
 #include "fv/Boundaries.hpp"
 #include "fv/CellAdvance.hpp"
@@ -41,6 +42,12 @@ struct StripHalos {
     // positivity_fallback: the flags of the cells of those two halos (slot 0 of each State), exchanged like the states; nullptr when off
     const Field* flag_lo = nullptr;
     const Field* flag_hi = nullptr;
+    int depth = kHaloDepth;      // slices of every halo above (2; 3 with WENO5-Z)
+    // WENO5-Z with an immersed body (the strip has no ImmersedBoundary of its own in the residual): the solid flags (1 = solid) of the
+    // strip's cells and of the cells of the two halos, in their layout; nullptr when not needed
+    const std::vector<char>* solid = nullptr;
+    const std::vector<char>* solid_lo = nullptr;
+    const std::vector<char>* solid_hi = nullptr;
 };
 
 // Owns every solver object of a run and drives the time loop (serial, AMR or MPI).
@@ -138,6 +145,14 @@ public:
     // Shared residual assembly for a (sub)domain, optionally with MPI halos.
     double assemble(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib, const MusclReconstruction* mu,
                     const Field& U_in, Field& R, const StripHalos* halos);
+    // flux_quadrature = fourth on an MPI strip: the residual of the strip's cells together with the three cell layers of its halos as one
+    // serial sub-domain (the corrections of a face next to the interface read faces up to two cells across it), then the owned cells.
+    double assemble_fourth_strip(const Mesh& m, const BoundaryManager& bm, const MusclReconstruction* mu, const Field& U_in, Field& R,
+                                 const StripHalos& halos);
+    struct FourthBox {
+        bool on = false;
+        SpeedBox box;
+    } fourth_box_;   // the faces that count in the wave speed of the strip's extended sub-domain
     // 3-D counterpart (called by assemble when m.is3d()).
     double assemble_3d(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib,
                        const MusclReconstruction* mu, const Field& U_in, Field& R, const StripHalos* halos);
@@ -351,6 +366,14 @@ private:
     Field hot_src_;                              // the hot-start source at its own resolution (set by load_hot_start)
     int hot_src_nx_ = 0, hot_src_ny_ = 0, hot_src_nz_ = 1;   // its size (nx 0: none)
     bool share_resumed_ = false;                 // the AMR state came from the checkpoint straight into each rank's share
+    // The time history at the level jumps (CellAdvance::time_history) in a checkpoint: the keys t_prev (per level, NaN without one) and
+    // U_prev (per leaf, as U). ckpt_adv_: the stepper of the running solve_amr; resume_tp_ / resume_prev_: what load_checkpoint read
+    // (per level: the time and the states by leaf key), handed to the stepper by restore_time_history before the first step.
+    CellAdvance* ckpt_adv_ = nullptr;
+    std::vector<double> resume_tp_;
+    std::vector<std::unordered_map<uint64_t, State>> resume_prev_;
+    std::vector<double> history_times() const;   // collective: a level's time where every rank has its history, else NaN
+    void restore_time_history(CellAdvance& adv);
     double cell_speed_ = 0.0;                    // wave-speed bound the next AMR time step is taken from
     MemoryUsage mem_setup_, mem_init_;           // resident memory after setup and after the initial adaptation (AMR report)
     // FENICE_REPLICATED_REMESH=1: every rank keeps the whole AMR mesh (the storage before the distributed one)

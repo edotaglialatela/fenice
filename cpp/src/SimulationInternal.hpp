@@ -168,7 +168,7 @@ inline BCParams bc_params(const SimParams& p) {
 
 // Cells of the halo slice adjacent to the interface (lo: last slice, hi: first).
 inline Field adjacent_strip(const Field& halo, char dir, bool lo, int nx, int ny) {
-    constexpr int D = kHaloDepth;
+    const int D = static_cast<int>(halo.size()) / (dir == 'y' ? nx : ny);   // the depth of the halo (2, or 3 with WENO5-Z)
     Field s;
     if (dir == 'y')
         for (int i = 0; i < nx; ++i) s.push_back(halo[(lo ? D - 1 : 0) * nx + i]);
@@ -180,7 +180,7 @@ inline Field adjacent_strip(const Field& halo, char dir, bool lo, int nx, int ny
 // 3-D halo slab adjacent to the interface: y-decomposition -> nz*nx cells
 // [k*nx + i]; x-decomposition -> nz*ny cells [k*ny + j].
 inline Field adjacent_slab(const Field& halo, char dir, bool lo, const Mesh& m) {
-    constexpr int D = kHaloDepth;
+    const int D = static_cast<int>(halo.size()) / (m.nz * (dir == 'y' ? m.nx : m.ny));   // the depth of the halo
     Field s;
     if (dir == 'y') {
         for (int k = 0; k < m.nz; ++k)

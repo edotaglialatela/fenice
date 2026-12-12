@@ -60,6 +60,23 @@ void CellParallel::partition(const CellMesh* whole, const GlobalFacts* facts) {
     if (!partition_local(whole, facts))
         throw std::logic_error("CellParallel::partition: the leaves this rank keeps do not cover what its faces read");
     partition_exchange();
+    if (!whole && history && history->any()) {   // ownership may have moved and no message says so: every rank gets every entry
+        std::vector<double> mine;
+        for (int l = 0; l <= mesh_.max_level; ++l) {
+            const LeafHistory::Level& H = history->level[static_cast<size_t>(l)];
+            for (size_t c = 0; H.have && c < H.key.size(); ++c) {
+                if (!(H.P[c][0] > 0.0)) continue;
+                int i, j, k;
+                cell_of_key(mesh_.dim, H.key[c], i, j, k);
+                LeafHistory::pack(mine, l, i, j, k, H.P[c]);
+            }
+        }
+        std::vector<std::vector<double>> send(static_cast<size_t>(comm_.size), mine), recv;
+        send[static_cast<size_t>(comm_.rank)].clear();
+        exchange_sized(send, recv);
+        recv[static_cast<size_t>(comm_.rank)] = std::move(mine);
+        history->unpack(mesh_.dim, recv);
+    }
 }
 
 bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* facts) {
@@ -544,9 +561,10 @@ void CellParallel::collect_field(const Field& values, Field& out, bool root_only
 }
 
 void CellParallel::stream_owned(const std::function<void(const std::vector<std::vector<long long>>& counts)>& plan,
-                                const std::function<void(int r, const std::vector<double>& records)>& visit) const {
+                                const std::function<void(int r, const std::vector<double>& records)>& visit,
+                                const std::function<State(int c)>& extra) const {
     const int R = comm_.size, M = mesh_.max_level, me = comm_.rank;
-    const size_t rec = static_cast<size_t>(3 + (mesh_.dim == 3 ? 1 : 0) + kNVar), NL = static_cast<size_t>(M) + 1;
+    const size_t rec = static_cast<size_t>(3 + (mesh_.dim == 3 ? 1 : 0) + (extra ? 2 : 1) * kNVar), NL = static_cast<size_t>(M) + 1;
     // the leaves each rank owns at each level
     std::vector<double> mine(NL), all(NL * static_cast<size_t>(R));
     for (int l = 0; l <= M; ++l) mine[static_cast<size_t>(l)] = engine_.owned_end(l) - engine_.owned_begin(l);
@@ -576,6 +594,10 @@ void CellParallel::stream_owned(const std::function<void(const std::vector<std::
             if (mesh_.dim == 3) records.push_back(mesh_.ck[static_cast<size_t>(c)]);
             const State& u = mesh_.U[static_cast<size_t>(c)];
             records.insert(records.end(), u.begin(), u.end());
+            if (extra) {
+                const State x = extra(c);
+                records.insert(records.end(), x.begin(), x.end());
+            }
         }
     if (me == 0) {
         visit(0, records);

@@ -32,11 +32,11 @@ representations:
 
 With `boundary_order = 2` (the default with a reconstruction) the physical sides also get **ghost layers**: `fill_ghost_slab` builds, in the halo layout of
 `Schemes`, the ghost state of the interior cell $l$ cells from the boundary (layer $l$), two layers deep for MUSCL and
-WENO3-Z and three for WENO5-Z, and the boundary faces are reconstructed through them. Periodic, MPI-interface and
+three for WENO5-Z, and the boundary faces are reconstructed through them. Periodic, MPI-interface and
 non-reflecting sides keep their treatment. For the viscous terms, `fix_frame_corners` (2-D, on the ghost ring) and
 `fix_padded_corners` (3-D) rebuild the corner (2-D) and edge (3-D) entries of the padded state as the boundary ghost of the neighbouring ghost entry, so the tangential differences on a
 boundary face see the wrapped, neighbour-rank or mirrored value; and the moving-wall ghost keeps the interior internal
-energy. The adaptive mesh does the same (MUSCL and WENO3-Z, viscous terms included): a leaf on a side takes its first ghost layer from its own state and the second from the leaf or virtual cell behind it. Measured in [manufactured solutions]({{root}}cases/manufactured-solution.html).
+energy. The adaptive mesh does the same (MUSCL and WENO5-Z, viscous terms included): a leaf on a side takes its first ghost layer from its own state and the second from the leaf or virtual cell behind it. Measured in [manufactured solutions]({{root}}cases/manufactured-solution.html).
 
 </details>
 
@@ -126,7 +126,7 @@ identical to serial ones.
 ## Accuracy at the boundary
 
 * **Corners of two walls** need no special rule: a manufactured solution with all four wall combinations (no-slip and slip on the four sides,
-  `mms_boundary.py --kinds box`) reaches L2 order 1.9 to 2.7 and L-infinity order 1.4 to 2.9 with `boundary_order = 2` for MUSCL, WENO3-Z and
+  `mms_boundary.py --kinds box`) reaches L2 order 1.9 to 2.7 and L-infinity order 1.4 to 2.9 with `boundary_order = 2` for MUSCL and
   WENO5-Z, Euler and Navier-Stokes. A lid that meets a wall has a velocity discontinuity at the corner, which no ghost rule restores.
 * **Inlets and outlets with a normal gradient** are first order in the free variables. A velocity inlet prescribes the velocity at the face (second
   order) and copies rho and p from the cell (zero gradient); a pressure outlet fixes p and copies the velocity; the non-reflecting outlet corrects

@@ -71,24 +71,10 @@ A body driven by the flow (`ibm_mass > 0`) moves the same way. With subcycling t
 
 `reconstruction = weno5` runs on the adaptive mesh in 2-D and 3-D, also on MPI ranks: a face whose six cells along its normal are fluid leaves
 of its level (replicated or mirrored at a physical side, wrapped on a periodic axis) takes the WENO5-Z stencil; every other face (a coarse-fine face,
-a face within two cells of a level jump or of the immersed body) keeps the four-cell stencil with the WENO3-Z formula, so the seams are those of a WENO3-Z run.
+a face within two cells of a level jump or of the immersed body) keeps the four-cell stencil with the WENO3-Z formula.
 A periodic axis needs at least three base cells. The level-0 mesh equals the uniform solver bit for bit. The open item is the remesh cost on MPI.
 
-Against WENO3-Z on the same adaptive mesh (`cases/validation/amr/weno5_amr.py`, SSP-RK3, the indicator of each case):
-
-| case | quantity | WENO3-Z | WENO5-Z | ratio |
-|---|---|---:|---:|---:|
-| isentropic vortex, one period, base 40 + 1 level | $L_2$ density error | 1.01e-2 | 8.12e-3 | 0.80 |
-| Sod, base 100 + 1 level | $L_1$ density error | 3.60e-3 | 3.15e-3 | 0.88 |
-| Shu-Osher, base 200 + 1 level | $L_1$ density error (reference: uniform WENO5-Z, 3200 cells) | 7.38e-2 | 2.99e-2 | 0.40 |
-| cavity Re 400, base 32 + 1 level | RMS of centreline $u$ / $v$ against the tabulated values | 4.15e-3 / 4.28e-3 | 3.58e-3 / 3.43e-3 | 0.86 / 0.80 |
-| cylinder Re 40, 20 finest cells per diameter | $C_d$ (uniform 400×200: 1.9047 / 1.9041) | 1.9422 | 1.8918 | 0.974 |
-| cost per step, 1 thread / 16 threads / 4 ranks | wall time | 37.8 / 8.8 / 14.8 ms | 47.8 / 9.5 / 18.5 ms | 1.26 / 1.07 / 1.25 |
-
-The bands fixed before the runs are met (vortex: not above WENO3-Z; the tubes: within 5 % of WENO3-Z and no new over- or undershoot above $10^{-3}$ of the
-jump); the cavity, the cylinder and the cost are reported. The gain is largest where smooth structure is carried through the fine leaves (Shu-Osher) and
-small where the seam or a shock sets the error. On the vortex the adaptive error stays about 32 times that of the uniform WENO5-Z run on the finest grid:
-the seam, not the reconstruction, limits a smooth solution (see the [manufactured solutions]({{root}}cases/manufactured-solution.html)).
+On a smooth solution the seam, not the reconstruction, limits the adaptive error (see the [manufactured solutions]({{root}}cases/manufactured-solution.html)).
 
 ## Faces and the residual
 
@@ -121,9 +107,22 @@ solver.
 At a coarse-fine face the fine side is evaluated with the fine leaf's own (second order)
 reconstruction against the interpolated coarse state, and the coarse side with a second-order
 reconstruction from the virtual cells under it (`interpolate_jumps`, `coarse_side_second_order`,
-both on). With the unreconstructed coarse state the scheme loses an order of accuracy
+both on), taken to the centre of each fine face by the coarse leaf's limited tangential slopes
+(a coarse face is two fine faces, four in 3-D: the value at the coarse face's centre would put an
+error of the order of the cell size into every fine face, which cancels in the coarse leaf only). With the unreconstructed coarse state the scheme loses an order of accuracy
 across every level jump (the manufactured-solution test would not reach the bound on the
 adaptive mesh); this closure keeps it.
+
+With a reconstruction the jump is closed at the next order where the coarse leaf allows it. The
+quadratic of the coarse leaf in conserved variables is fitted to its own average, its neighbours along
+every axis and its diagonal neighbours (leaves of its level, or means of the finer leaves there). The
+interpolated cell a fine leaf sees is that quadratic averaged over the fine cell that would sit
+across the face. The coarse side of each fine face is the fine side's own formula applied to two
+virtual fine cells of the coarse leaf on the normal through that face (the quadratic averaged over
+them) and the fine leaf. The slope version above stays wherever a neighbour is missing (a physical
+side, an injected coarser leaf) or a value of the quadratic leaves the range of the cells it reads
+widened by that range. A quadratic field is then exact across the jump, and the seam error of WENO5-Z
+falls from first to second order.
 
 The viscous flux of a coarse-fine face takes its normal derivatives (velocity and temperature)
 between the fine leaf and the same interpolated value: it lies on the normal through the fine
@@ -147,8 +146,16 @@ advance(L, dt):
 
 *The order of `advance` for three levels in one coarse step: the finest level takes four steps of $\Delta t_0/4$ and the middle one two, the coarsest level last.*
 
-Time is not interpolated: the coarse leaves are held at their value at the start of the
-coarse step while the fine levels run. At a coarse-fine face the fine side accumulates its
+With a reconstruction the coarse leaves the finer levels read are extrapolated in time while the
+fine levels run: they hold $S + (\tau - t)\,(S - P)/(t - t_p)$, with $S$ the state at the start $t$ of
+the coarse step, $P$ the state at the start $t_p$ of the previous coarse step and $\tau$ the time of
+the fine stage (a leaf whose extrapolated state has no density or pressure keeps $S$). They are put
+back to $S$ before the coarse level advances, so the coarse update and the conservation are
+unchanged. A remesh keeps $P$ for the leaves that stay, also when they move to another rank; a leaf it
+has just made has none and holds $S$ for one coarse step. The checkpoint holds $P$ and $t_p$ (`U_prev`, `t_prev`), so a resumed run, on any
+number of ranks, makes the steps of the run that never stopped. With the first-order scheme the
+coarse leaves are held at their value at the start of the coarse step.
+At a coarse-fine face the fine side accumulates its
 flux over the sub-steps with the time scheme's stage weights; when the coarse level advances
 it **replaces** the flux it would have used by that accumulated one (the registers), so the
 coarse cell and the fine cells exchange exactly the same amount. Mass, momentum and energy are
@@ -229,6 +236,14 @@ Navier-Stokes + IBM path.
 two finest levels (<code>cases/validation/amr/sod_amr.py</code>): the error of the 160×32 mesh with
 47 % of its cells.</figcaption>
 </figure>
+
+## Fourth-order face flux
+
+`flux_quadrature = fourth` ([Schemes]({{root}}modules/Schemes.html)) runs on the adaptive mesh with `weno5` and OpenMP threads (not with MPI).
+A face takes the correction where its six cells along the normal are leaves of its level and the faces next to it along every transverse
+direction exist at that level; faces next to a level jump and coarse-fine faces keep the `midpoint` flux, so the error at a jump stays
+second order. A fully refined mesh gives the uniform fourth-order result bit for bit, and the scheme stays conservative. The gain over
+`midpoint` therefore depends on where the jumps lie: it is large when they are where the flow is flat, small when a feature crosses one.
 
 ## Output, checkpoints, restart
 

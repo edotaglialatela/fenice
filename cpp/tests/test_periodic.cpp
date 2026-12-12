@@ -595,7 +595,7 @@ TEST(positivity_fallback_is_exact_across_a_periodic_seam) {
     s.setup(sp, false);
     Field U(nx * ny);
     for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) U[j * nx + i] = s.fluid.prim_to_cons({1.0, i < nx / 2 ? 20.0 : -20.0, 0.0, 0.4});
+        for (int i = 0; i < nx; ++i) U[j * nx + i] = s.fluid.prim_to_cons({1.0, i < nx / 2 ? 160.0 : -160.0, 0.0, 0.4});
     const auto run = [&](Field U0, long long* repairs) {
         Simulation sim;
         sim.setup(sp, false);
@@ -622,7 +622,7 @@ TEST(positivity_fallback_is_exact_across_a_periodic_seam) {
 TEST(positivity_fallback_extruded_3d_equals_2d) {
     // The jets of the seam test (vacuum opening, repair firing) in 2-D and extruded along a periodic z: every layer of the 3-D run must
     // be the 2-D run, bit for bit up to roundoff, and the 3-D run must repair too (the 3-D override of the faces is the code under test).
-    // The jets are not symmetric (+20 / -16, p 0.40 / 0.45): with a symmetric pair of cells across the seam, roundoff alone decides which
+    // The jets are not symmetric (+80 / -64, p 0.40 / 0.45): with a symmetric pair of cells across the seam, roundoff alone decides which
     // of the two goes negative first, the two runs then repair different cells, and the comparison means nothing.
     const int nx = 100, ny = 8, nz = 3, steps = 25;
     const auto make = [&](bool three, const char* fb = "true") {
@@ -647,7 +647,7 @@ TEST(positivity_fallback_extruded_3d_equals_2d) {
         for (int k = 0; k < layers; ++k)
             for (int j = 0; j < ny; ++j)
                 for (int i = 0; i < nx; ++i)
-                    sim.U[(static_cast<size_t>(k) * ny + j) * nx + i] = sim.fluid.prim_to_cons({1.0, i < nx / 2 ? 20.0 : -16.0, 0.0, i < nx / 2 ? 0.4 : 0.45, 0.0});
+                    sim.U[(static_cast<size_t>(k) * ny + j) * nx + i] = sim.fluid.prim_to_cons({1.0, i < nx / 2 ? 80.0 : -64.0, 0.0, i < nx / 2 ? 0.4 : 0.45, 0.0});
         const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
         if (layers == 1) *md = std::min(sim.mesh.dx, sim.mesh.dy);
         double t = 0.0;
@@ -685,10 +685,10 @@ TEST(positivity_fallback_extruded_3d_equals_2d) {
 
 TEST(positivity_fallback_leaves_a_smooth_flow_untouched) {
     // Where no cell loses density or pressure the key must change nothing: smooth WENO runs with the fallback on and off give the same bits
-    // and count no repair (2-D vortex and 3-D Taylor-Green, WENO3-Z and WENO5-Z).
+    // and count no repair (2-D vortex and 3-D Taylor-Green, WENO5-Z).
     struct Case { const char* name; const char* n; const char* nz; };
     for (const Case& cs : {Case{"Isentropic Vortex", "48", "1"}, Case{"Taylor-Green Vortex 3D", "16", "16"}})
-        for (const char* rec : {"weno3", "weno5"}) {
+        for (const char* rec : {"weno5"}) {
             long long repairs = -1;
             const auto run = [&](const char* fb) {
                 std::vector<std::pair<const char*, const char*>> kv = {{"nx", cs.n}, {"ny", cs.n}, {"nz", cs.nz}, {"reconstruction", rec},

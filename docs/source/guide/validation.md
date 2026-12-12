@@ -41,7 +41,7 @@ accuracy are measured, not estimated.
 | Script | Compares |
 |---|---|
 | `sod.py` | Sod vs the exact Riemann solution; 1st vs 2nd order; the four limiters |
-| `sod_schemes.py` | Sod on 100 / 200 / 400 cells for every scheme (first order, four limiters, WENO3-Z, WENO5-Z, adaptive) against the exact solution and a published table ([page]({{root}}cases/sod.html)) |
+| `sod_schemes.py` | Sod on 100 / 200 / 400 cells for every scheme (first order, four limiters, WENO5-Z, adaptive) against the exact solution and a published table ([page]({{root}}cases/sod.html)) |
 | `shock_order.py` | order of accuracy at a shock: Sod's problem on 100 to 1600 cells, $L_1$, $L_2$, $L_\infty$, shock position |
 | `isentropic_vortex.py` | isentropic-vortex convergence and limiter comparison |
 | `flux_quadrature_order.py` | order of the flux quadrature: the vortex with exact cell-averaged data, `midpoint` against `fourth` (bands set after the first run; `--check`) ([Schemes]({{root}}modules/Schemes.html)) |
@@ -55,9 +55,9 @@ accuracy are measured, not estimated.
 | `kelvin_helmholtz.py` | linear growth rate of a smooth shear layer against the analytic value ([page]({{root}}cases/kelvin-helmholtz.html)) |
 | `riemann_2d.py` | four 2-D Riemann configurations: positivity, symmetry, self-convergence, AMR against uniform ([page]({{root}}cases/riemann-2d.html)) |
 | `stress_shocks.py` | strong-shock robustness: pressure ratio 1000, vacuum, Mach 10-100, Mach 10 cylinder, odd-even test, also with `flux_quadrature = fourth` ([page]({{root}}guide/studies.html)) |
-| `mms_weno.py` | the periodic manufactured solutions (Euler 2-D, Navier-Stokes 2-D / 3-D) with WENO3-Z and WENO5-Z: observed orders, bands fixed beforehand, WENO3-Z reported above the band ([page]({{root}}cases/manufactured-solution.html)) |
-| `mms_time_weno.py` | time order of the unsteady manufactured solution with WENO3-Z and WENO5-Z (SSP-RK3); the default-epsilon WENO5-Z row is reported, not banded ([page]({{root}}cases/manufactured-solution.html)) |
-| `mms_amr_weno.py` | periodic manufactured solutions on an adaptive mesh with a static refined square (interior level jumps and corners), WENO3-Z, WENO5-Z and MUSCL; `--full` adds the grid 128, where several $L_\infty$ orders fall below their band (the seam converges at first order in $L_\infty$) ([page]({{root}}cases/manufactured-solution.html)) |
+| `mms_weno.py` | the periodic manufactured solutions (Euler 2-D, Navier-Stokes 2-D / 3-D) with WENO5-Z: observed orders, bands fixed beforehand ([page]({{root}}cases/manufactured-solution.html)) |
+| `mms_time_weno.py` | time order of the unsteady manufactured solution with WENO5-Z (SSP-RK3); the default-epsilon WENO5-Z row is reported, not banded ([page]({{root}}cases/manufactured-solution.html)) |
+| `mms_amr_weno.py` | periodic manufactured solutions on an adaptive mesh with a static refined square (interior level jumps and corners), WENO5-Z and MUSCL; `--full` adds the grid 128, where several $L_\infty$ orders fall below their band (the seam converges at first order in $L_\infty$) ([page]({{root}}cases/manufactured-solution.html)) |
 | `mms_boundary.py` | order of the manufactured solutions with walls / outflow (Euler and Navier-Stokes) per reconstruction, with `--boundary-order 1` or 2; the tables are committed next to it ([page]({{root}}cases/manufactured-solution.html)) |
 | `mms_amr_boundary.py` | the same solutions on an adaptive mesh with a static refined region (`amr_force_box`) whose seams meet the walls, boundary orders 1 and 2 ([page]({{root}}cases/manufactured-solution.html)); the table is committed next to it |
 | `ibm_wedge.py` | Mach 2 flow along a 10 degree wedge against the exact oblique shock (order 3.6), and the curvature variant on a flat wall ([page]({{root}}modules/Physics.html)) |
@@ -75,10 +75,10 @@ uncertainty of the reference too.
 | Script | Compares |
 |---|---|
 | `shu_osher.py` | Shu-Osher density, MC vs Minmod, convergence against a 6400-cell reference |
-| `shu_osher_schemes.py` | Shu-Osher with MUSCL-MC and WENO3-Z / WENO5-Z, two references (the page's figures) |
+| `shu_osher_schemes.py` | Shu-Osher with MUSCL-MC and WENO5-Z, two references (the page's figures) |
 | `cavity.py` | cavity centrelines and vortex vs Ghia (1982), 32²-128², both orders |
 | `taylor_green_3d.py` | 3-D Taylor-Green energy, dissipation, vorticity, Q-criterion animation |
-| `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL, WENO3-Z and WENO5-Z at 32³ and 64³: dissipation, spectra to the Nyquist wavenumber and their decay, WENO5 vorticity images |
+| `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL and WENO5-Z at 32³ and 64³: dissipation, spectra to the Nyquist wavenumber and their decay, WENO5 vorticity images |
 | `vv20.py` | validation uncertainty (V&V 20): $E = S - D$ and $U_{val}$ of the cavity extrema against Ghia and the 3-D Taylor-Green peak against the DNS |
 | `gci.py` | observed order, Grid Convergence Index and Richardson extrapolation of the cavity, airfoil and 3-D Taylor-Green results |
 | `ibm_loads.py cylinder` / `airfoil` | IBM loads from the monitor, Strouhal number |
@@ -91,7 +91,6 @@ uncertainty of the reference too.
 | Script | Compares |
 |---|---|
 | `sod_amr.py` | AMR vs uniform meshes at the two finest levels (cells and L1 error) |
-| `weno5_amr.py` | WENO5-Z against WENO3-Z on the same adaptive meshes: isentropic vortex, Sod, Shu-Osher, cavity, Re 40 cylinder, cost per step |
 | `sod_amr_animation.py` | animation of the AMR leaves following the waves of the Sod tube |
 | `airfoil_amr.py` | AMR airfoil against uniform 192×96 and 768×384 meshes (cells, time, rms error of Cd and Cl) |
 | `amr_advantage.py` | AMR airfoil against the uniform solver on the same finest mesh, 1 to 16 threads: time and memory |

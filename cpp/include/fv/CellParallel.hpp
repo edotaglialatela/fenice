@@ -25,6 +25,7 @@
 
 #include "fv/CellFlux.hpp"
 #include "fv/CellMesh.hpp"
+#include "fv/LeafHistory.hpp"
 
 namespace fv {
 
@@ -110,6 +111,9 @@ public:
     // on the whole mesh, bit for bit; returns whether the leaves changed (if not, nothing was touched). Collective.
     // rebuild: the shares are built again (the engine, the halo) even if no leaf changes (the body moved); returns true then.
     bool remesh(CellAdaptor& ad, bool rebuild = false, bool flow = true);
+    // Per-leaf data of the stepper that follows the leaves to their owners (CellAdvance sets it): remesh() sends the entries of the
+    // leaves that stay, and partition() gives every rank the entries of all (the whole mesh on every rank).
+    LeafHistory* history = nullptr;
     // Test switches of remesh(ad): `flag_hook` replaces the indicator (it gets the fetched region, the indices of the owned leaves in it,
     // and fills their refine / coarsen flags); `region_shrink` adds that many rings to the region (a negative one must make it fail).
     std::function<void(const CellMesh&, const std::vector<int>&, std::vector<char>&, std::vector<char>&)> flag_hook;
@@ -170,9 +174,10 @@ public:
     // are called on rank 0 only. `plan(counts)` comes first, with counts[r][l] = the leaves of level l that rank r owns; then
     // `visit(r, records)` for r = 0, 1, ..., with the records (level, i, j, [k,] the state: 3 + kNVar doubles, one more in 3-D)
     // of rank r's leaves, level after level, each level in key order. The whole mesh in (level, key) order is, level by level,
-    // the blocks of the ranks 0, 1, ...
+    // the blocks of the ranks 0, 1, ... With `extra` every record is followed by extra(c) of its leaf c (kNVar more doubles).
     void stream_owned(const std::function<void(const std::vector<std::vector<long long>>& counts)>& plan,
-                      const std::function<void(int r, const std::vector<double>& records)>& visit) const;
+                      const std::function<void(int r, const std::vector<double>& records)>& visit,
+                      const std::function<State(int c)>& extra = nullptr) const;
 
     // Test switch: after partition() the state of the leaves this rank does not hold is set to NaN, so that a missing halo
     // cell cannot go unnoticed.

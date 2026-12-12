@@ -176,7 +176,7 @@ TEST(weno5_combinations) {
     CHECK(ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"use_mpi", "true"}}));
     CHECK(ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"nz", "4"}, {"use_mpi", "false"}}));
     CHECK(!ok({{"time_scheme", "SSP Runge-Kutta 2"}, {"use_amr", "true"}, {"use_mpi", "false"}}));
-    CHECK(!ok({{"time_scheme", rk3}, {"use_mpi", "true"}}));
+    CHECK(ok({{"time_scheme", rk3}, {"use_mpi", "true"}}));
     CHECK(!ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"use_mpi", "false"}, {"ny", "2"}, {"bc_ymin", "periodic"}, {"bc_ymax", "periodic"}}));
     CHECK(ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"use_mpi", "false"}, {"ny", "3"}, {"bc_ymin", "periodic"}, {"bc_ymax", "periodic"}}));
 }
@@ -189,7 +189,6 @@ TEST(boundary_order_default) {
         return SimParams::from(p).boundary_order;
     };
     CHECK(order_of({{"reconstruction", "muscl"}}) == 2);
-    CHECK(order_of({{"reconstruction", "weno3"}, {"time_scheme", "SSP Runge-Kutta 3"}}) == 2);
     CHECK(order_of({{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}) == 2);
     CHECK(order_of({{"reconstruction", "muscl"}, {"use_amr", "true"}}) == 2);
     CHECK(order_of({{"reconstruction", "muscl"}, {"boundary_order", "1"}}) == 1);
@@ -203,7 +202,7 @@ TEST(boundary_order_default) {
     CHECK(threw);
 }
 
-// reconstruction is the one key of the face reconstruction (none, muscl, weno3, weno5); the retired use_muscl is read as an alias
+// reconstruction is the one key of the face reconstruction (none, muscl, weno5); the retired use_muscl is read as an alias
 // with its old meaning, so every old input means what it meant: false (with reconstruction absent or its old default muscl) is first
 // order, true with reconstruction absent is muscl, true with a reconstruction keeps it, false with a WENO scheme is an error as before.
 TEST(retired_ibm_keys_are_read_and_refuse_the_removed_choices) {
@@ -243,7 +242,6 @@ TEST(use_muscl_is_read_as_reconstruction) {
     };
     bool alias = true;
     CHECK(rec({}, &alias) == "none" && !alias);
-    CHECK(rec({{"reconstruction", "WENO3"}}, &alias) == "weno3" && !alias);
     CHECK(rec({{"use_muscl", "false"}}, &alias) == "none" && alias);
     CHECK(rec({{"use_muscl", "false"}, {"reconstruction", "muscl"}}) == "none");
     CHECK(rec({{"use_muscl", "true"}}) == "muscl");
@@ -257,8 +255,9 @@ TEST(use_muscl_is_read_as_reconstruction) {
         }
         return false;
     };
-    CHECK(throws({{"use_muscl", "false"}, {"reconstruction", "weno3"}}));
+    CHECK(throws({{"use_muscl", "false"}, {"reconstruction", "weno5"}}));
     CHECK(throws({{"reconstruction", "muscl3"}}));
+    CHECK(throws({{"reconstruction", "weno3"}}));   // retired
     CHECK(!throws({{"reconstruction", "none"}}));
     // the reconstruction (not the alias) decides the scheme the solver builds
     Simulation sim;

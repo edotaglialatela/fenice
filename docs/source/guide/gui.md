@@ -173,11 +173,11 @@ It validates the selected parameters, writes a temporary config file and runs `f
 output streams there. Ctrl+C reaches the solver, which writes its checkpoint and `.pvd` before exiting.
 
 * **Configuration.** Test case, mesh, thermodynamics (ideal / stiffened gas), viscous
-  fluxes, body forces, boundary conditions, numerical schemes (spatial reconstruction: 1st order, MUSCL with a limiter, WENO3-Z or WENO5-Z, and the order of the
+  fluxes, body forces, boundary conditions, numerical schemes (spatial reconstruction: 1st order, MUSCL with a limiter, WENO5-Z, and the order of the
   faces on the physical boundaries; the face flux, midpoint or fourth order; the positivity fallback; Riemann solver,
   time integration), output, and MPI rank count. Choosing a WENO reconstruction sets the time integration
   to SSP Runge-Kutta 3 and colours, with a tooltip, the integrators that do not suit it; a combination the solver refuses
-  (WENO with SSP Runge-Kutta 2, WENO5 with MPI on the uniform mesh, the fourth-order face flux without WENO or with AMR, MPI or a body,
+  (WENO with SSP Runge-Kutta 2, the fourth-order face flux without WENO, with AMR and MPI together or with a body,
   the positivity fallback without WENO) is explained under the list and
   blocked when the run is started. Explicit Euler with WENO is allowed with a warning.
   Setting **Nz > 1** makes the run 3-D and shows the z inputs: Lz, the front/back BCs and,

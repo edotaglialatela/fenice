@@ -79,17 +79,10 @@ CASES = {
     "amr_square_rk3":      ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.4, use_amr=True,
                                                    amr_max_level=3, amr_refine_every=2, amr_init_levels=1,
                                                    reconstruction="muscl", time_scheme="SSP Runge-Kutta 3")),
-    "amr_weno3_rk3":       ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.4, use_amr=True,
-                                                   amr_max_level=3, amr_refine_every=2, amr_init_levels=1,
-                                                   reconstruction="weno3", time_scheme="SSP Runge-Kutta 3")),
     # second-order boundary faces on the adaptive mesh: walls on all four sides, the reflected shock refines against them
     "amr_bo2_walls":       ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.4, use_amr=True, bc_xmin="wall", bc_xmax="wall",
                                                    bc_ymin="wall", bc_ymax="wall", amr_max_level=3, amr_refine_every=2,
                                                    amr_init_levels=1, reconstruction="muscl", boundary_order=2,
-                                                   time_scheme="SSP Runge-Kutta 3")),
-    "amr_bo2_weno3":       ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.4, use_amr=True, bc_xmin="wall", bc_xmax="wall",
-                                                   bc_ymin="wall", bc_ymax="wall", amr_max_level=3, amr_refine_every=2,
-                                                   amr_init_levels=1, reconstruction="weno3", boundary_order=2,
                                                    time_scheme="SSP Runge-Kutta 3")),
     # WENO5-Z on the adaptive mesh (six cells where they are leaves of the level, WENO3-Z at the level jumps), open and walled
     "amr_weno5_rk3":       ("Sod Shock Tube", dict(Lx=1.0, Ly=1.0, nx=32, ny=32, t_end=0.4, use_amr=True,
@@ -167,14 +160,10 @@ CASES = {
                                                time_scheme="SSP Runge-Kutta 2")),
     "riemann2d_c6_32":     ("riemann2d:6", dict(nx=32, ny=32, reconstruction="muscl", muscl_limiter="MC",
                                                time_scheme="SSP Runge-Kutta 2")),
-    # WENO-Z reconstruction (order checked by the entropy-wave study; these pin the implementation): WENO3 in 2-D and 3-D
-    # (also on MPI ranks: the stencil is as deep as MUSCL's) and WENO5 (serial), with the SSP-RK3 integrator
-    "vortex_weno3_rk3":    ("Isentropic Vortex", dict(nx=48, ny=48, t_end=1.0, reconstruction="weno3",
-                                                  time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
+    # WENO-Z reconstruction (order checked by the entropy-wave study; these pin the implementation): WENO5 in 2-D and 3-D
+    # (also on MPI ranks: the halo is three cells deep), with the SSP-RK3 integrator
     "vortex_weno5_rk3":    ("Isentropic Vortex", dict(nx=48, ny=48, t_end=1.0, reconstruction="weno5",
-                                                  time_scheme="SSP Runge-Kutta 3", cfl=0.4, use_mpi=False)),
-    "tgv3d_weno3_rk3":     ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, t_end=1.0, 
-                                                       reconstruction="weno3", time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
+                                                  time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
     "tgv3d_weno5_rk3":     ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, t_end=0.5, 
                                                        reconstruction="weno5", time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
     # boundary_order = 2: ghost layers on the physical sides, the faces on the boundary reconstructed (the x strip decomposition
@@ -183,18 +172,32 @@ CASES = {
     "mms_outflow_xdecomp_b2": ("Manufactured Solution Outflow", dict(nx=32, ny=6, t_end=0.1, reconstruction="muscl", boundary_order=2)),
     "sod3d_walls_z_b2":    ("Sod Shock Tube", dict(nx=40, ny=4, nz=4, Lz=0.1, t_end=0.05, bc_zmin="wall", bc_zmax="wall",
                                                 reconstruction="muscl", time_scheme="SSP Runge-Kutta 2", boundary_order=2)),
-    "cavity_weno3_b2":     ("Lid Driven Cavity", dict(nx=20, ny=20, t_end=0.2, reconstruction="weno3",
-                                                  time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
     "cavity3d_noslip_z_b2": ("Lid Driven Cavity", dict(nx=10, ny=10, nz=6, Lz=1.0, t_end=0.1, bc_zmin="no_slip",
                                                   bc_zmax="no_slip", reconstruction="muscl", boundary_order=2)),
     "cavity_weno5_b2":    ("Lid Driven Cavity", dict(nx=20, ny=20, t_end=0.2, reconstruction="weno5",
-                                                 time_scheme="SSP Runge-Kutta 3", boundary_order=2, use_mpi=False)),
+                                                 time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
     "cavity3d_weno5_b2":  ("Lid Driven Cavity", dict(nx=12, ny=12, nz=8, Lz=1.0, t_end=0.1, bc_zmin="no_slip", bc_zmax="no_slip",
                                                  reconstruction="weno5", time_scheme="SSP Runge-Kutta 3",
-                                                 boundary_order=2, use_mpi=False)),
+                                                 boundary_order=2)),
     "cavity_xdecomp_b2":   ("Lid Driven Cavity", dict(nx=40, ny=6, t_end=0.1, reconstruction="muscl", boundary_order=2)),
     "cavity3d_xdecomp_b2": ("Lid Driven Cavity", dict(nx=24, ny=6, nz=6, Lz=1.0, t_end=0.1, bc_zmin="no_slip",
                                                  bc_zmax="no_slip", reconstruction="muscl", boundary_order=2)),
+    # WENO5-Z on x strips (ny < 3 ranks x ... : the three-deep halos cut along x), walls with ghost layers
+    "cavity_xdecomp_weno5_b2": ("Lid Driven Cavity", dict(nx=40, ny=6, t_end=0.1, reconstruction="weno5",
+                                                 time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
+    # flux_quadrature = fourth (the transverse corrections read faces two cells across a rank interface: the strips compute them on their
+    # cells with the halo layers): periodic vortex, walls with ghost layers on y and x strips, 3-D box with walls
+    "vortex_fourth_weno5": ("Isentropic Vortex", dict(nx=48, ny=48, t_end=0.5, reconstruction="weno5", flux_quadrature="fourth",
+                                                  time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
+    "tgv3d_fourth_weno5":  ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, t_end=0.3, reconstruction="weno5", flux_quadrature="fourth",
+                                                       time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
+    "cavity_fourth_weno5_b2": ("Lid Driven Cavity", dict(nx=24, ny=24, t_end=0.2, reconstruction="weno5", flux_quadrature="fourth",
+                                                     time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
+    "cavity_xdecomp_fourth_b2": ("Lid Driven Cavity", dict(nx=40, ny=6, t_end=0.1, reconstruction="weno5", flux_quadrature="fourth",
+                                                       time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
+    "cavity3d_fourth_b2":  ("Lid Driven Cavity", dict(nx=12, ny=12, nz=8, Lz=1.0, t_end=0.1, bc_zmin="no_slip", bc_zmax="no_slip",
+                                                  reconstruction="weno5", flux_quadrature="fourth", time_scheme="SSP Runge-Kutta 3",
+                                                  boundary_order=2)),
     # 3-D adaptive meshes (octree leaves): the Sod tube along x with periodic transverse axes (three levels,
     # the shocks refined), the viscous manufactured solution with sources (two levels, level jumps), Taylor-Green with a forced box
     # that is off-axis in every direction (refinement varies along z, w != 0), and a sphere with its body band
@@ -216,9 +219,9 @@ MPI_CASES = ["sod_muscl_vl_rk2", "shu_osher", "cavity_rk3_visc", "cavity_periodi
              "tgv3d_16", "tgv3d_xdecomp", "cavity3d_noslip_z", "sod3d_walls_z",
              "vortex_nrbc", "vortex_nrbc_xdecomp", "tgv3d_nrbc",
              "cylinder_ibm", "supersonic_ibm", "naca0012_ibm", "sphere3d_ibm",
-             "amr_sod_1st", "amr_sod_muscl_init", "amr_square_rk2", "amr_square_rk3", "amr_weno3_rk3", "amr_bo2_walls", "amr_bo2_weno3", "amr_weno5_rk3", "amr_bo2_weno5", "amr_cavity_b2", "amr_naca0012", "amr_sod_few_roots", "amr_hot_start", "amr_hot_start_from_amr", "hot_start_from_amr", "mms_ns_2d", "mms_euler_xdecomp", "mms_ns_3d", "mms_walls", "mms_outflow_xdecomp", "mms_unsteady_rk3", "mms_unsteady_rk2",
+             "amr_sod_1st", "amr_sod_muscl_init", "amr_square_rk2", "amr_square_rk3", "amr_bo2_walls", "amr_weno5_rk3", "amr_bo2_weno5", "amr_cavity_b2", "amr_naca0012", "amr_sod_few_roots", "amr_hot_start", "amr_hot_start_from_amr", "hot_start_from_amr", "mms_ns_2d", "mms_euler_xdecomp", "mms_ns_3d", "mms_walls", "mms_outflow_xdecomp", "mms_unsteady_rk3", "mms_unsteady_rk2",
              "blast_waves_100", "kelvin_helmholtz_32", "noh_40", "riemann2d_c3_32", "riemann2d_c6_32",
-             "vortex_weno3_rk3", "tgv3d_weno3_rk3", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity_weno3_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
+             "vortex_weno5_rk3", "tgv3d_weno5_rk3", "cavity_weno5_b2", "cavity3d_weno5_b2", "cavity_xdecomp_weno5_b2", "vortex_fourth_weno5", "tgv3d_fourth_weno5", "cavity_fourth_weno5_b2", "cavity_xdecomp_fourth_b2", "cavity3d_fourth_b2", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
              "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere", "amr_forced_rk2"]
 
 

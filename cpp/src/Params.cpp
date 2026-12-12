@@ -1,5 +1,6 @@
 #include "fv/Params.hpp"
 
+#include "fv/Boundaries.hpp"
 #include "fv/CaseFile.hpp"
 #include "fv/Geometry.hpp"
 
@@ -360,7 +361,7 @@ SimParams SimParams::from(const Params& p) {
     if (p.has("use_muscl")) {   // the retired switch of the second-order path, read with its old meaning
         s.use_muscl_alias = true;
         if (!p.flag("use_muscl")) {
-            if (s.reconstruction == "weno3" || s.reconstruction == "weno5")
+            if (s.reconstruction == "weno5")
                 throw std::invalid_argument("use_muscl = false contradicts reconstruction = " + s.reconstruction +
                                             " (use_muscl is retired: remove it and set reconstruction alone)");
             s.reconstruction = "none";   // use_muscl = false with reconstruction = muscl (its old default) was first order
@@ -436,13 +437,14 @@ SimParams SimParams::from(const Params& p) {
                                         "'+' (e.g. density+velocity); got '" + ind + "'");
     }
     if (!(s.weno_epsilon >= 0.0)) throw std::invalid_argument("weno_epsilon must be >= 0");
-    if (s.reconstruction != "none" && s.reconstruction != "muscl" && s.reconstruction != "weno3" && s.reconstruction != "weno5")
-        throw std::invalid_argument("reconstruction must be none, muscl, weno3 or weno5; got '" + s.reconstruction + "'");
-    if (s.reconstruction == "weno3" || s.reconstruction == "weno5") {
+    // a retired value: WENO5-Z is the one WENO scheme
+    if (s.reconstruction == "weno3")
+        throw std::invalid_argument("reconstruction = weno3: the scheme is retired, use weno5 (WENO5-Z, which keeps the four-cell WENO3-Z "
+                                    "stencil where its six cells are not available) or muscl");
+    if (s.reconstruction != "none" && s.reconstruction != "muscl" && s.reconstruction != "weno5")
+        throw std::invalid_argument("reconstruction must be none, muscl or weno5; got '" + s.reconstruction + "'");
+    if (s.reconstruction == "weno5") {
         const std::string ts = lower(s.time_scheme);
-        if (s.reconstruction == "weno5" && s.use_mpi && !s.use_amr)
-            throw std::invalid_argument("reconstruction = weno5 is serial on the uniform mesh (its MPI halo is two cells deep, WENO5 "
-                                        "reads three): use weno3 with MPI, or AMR (weno5 runs on MPI ranks there)");
         if (s.reconstruction == "weno5" && s.use_amr) {
             // the adaptive stencil wraps around a periodic axis; the uniform solver replicates when the axis has fewer than three cells
             const std::pair<const std::string*, int> axes[] = {{&s.bc_xmin, s.nx}, {&s.bc_ymin, s.ny}, {&s.bc_zmin, s.nz}};
@@ -457,11 +459,16 @@ SimParams SimParams::from(const Params& p) {
     if (s.flux_quadrature != "midpoint" && s.flux_quadrature != "fourth")
         throw std::invalid_argument("flux_quadrature must be midpoint or fourth; got '" + s.flux_quadrature + "'");
     if (s.fourth_flux()) {
-        if (s.reconstruction != "weno3" && s.reconstruction != "weno5")
-            throw std::invalid_argument("flux_quadrature = fourth needs reconstruction = weno3 or weno5");
-        if (s.use_amr) throw std::invalid_argument("flux_quadrature = fourth is not available with AMR yet");
-        if (s.use_mpi) throw std::invalid_argument("flux_quadrature = fourth is serial yet (its corrections read faces two cells across a rank interface)");
+        if (s.reconstruction != "weno5")
+            throw std::invalid_argument("flux_quadrature = fourth needs reconstruction = weno5");
+        if (s.use_amr && s.use_mpi) throw std::invalid_argument("flux_quadrature = fourth with AMR is serial yet (use OpenMP threads)");
         if (s.use_ibm) throw std::invalid_argument("flux_quadrature = fourth is not available with an immersed body yet");
+        if (s.use_mpi)
+            for (const std::string* side : {&s.bc_xmin, &s.bc_xmax, &s.bc_ymin, &s.bc_ymax, &s.bc_zmin, &s.bc_zmax}) {
+                const BCType t = parse_bc(*side);
+                if (t == BCType::MassflowInlet || t == BCType::NonReflecting)
+                    throw std::invalid_argument("flux_quadrature = fourth with MPI does not support the mass-flow inlet or the non-reflecting outlet yet");
+            }
     }
     // a retired value: the second-order default is MUSCL with SSP-RK2
     if (const std::string ts = lower(s.time_scheme); ts == "muscl-hancock" || ts == "hancock")
@@ -469,8 +476,8 @@ SimParams SimParams::from(const Params& p) {
                                     "default with reconstruction = muscl)");
     if (s.boundary_order != 1 && s.boundary_order != 2) throw std::invalid_argument("boundary_order must be 1 or 2");
     if (s.positivity_fallback) {
-        if (s.reconstruction != "weno3" && s.reconstruction != "weno5")
-            throw std::invalid_argument("positivity_fallback needs reconstruction = weno3 or weno5 (the other schemes keep their reconstructed states between the cells)");
+        if (s.reconstruction != "weno5")
+            throw std::invalid_argument("positivity_fallback needs reconstruction = weno5 (the other schemes keep their reconstructed states between the cells)");
         if (s.flux_quadrature != "midpoint") throw std::invalid_argument("positivity_fallback needs flux_quadrature = midpoint");
     }
     // a first-order scheme has no reconstruction to extend to the boundary faces: the order is then 1 whatever was asked

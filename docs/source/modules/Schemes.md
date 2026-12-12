@@ -7,9 +7,8 @@ order: 30
 
 > **In short.** The scheme decides how sharp and how robust the solution is. The Riemann solver (`riemann_solver`) computes the flux
 > at each face; the reconstruction (`reconstruction`, default `none`) raises the order of the face states: `none` is first order, `muscl`
-> is second order with a limiter (`muscl_limiter`), and `weno3` / `weno5` are the WENO-Z schemes (they need `time_scheme` SSP-RK3).
-> The measurements [below](#measured-behaviour) show what each gains on smooth flow and what it costs; `weno5` runs on MPI ranks only with AMR
-> (it is serial on the uniform mesh). `shock_blend` (default 0.2) blends the flux toward the more dissipative HLL on any face whose pressure jump
+> is second order with a limiter (`muscl_limiter`), and `weno5` is the WENO5-Z scheme (it needs `time_scheme` SSP-RK3).
+> The measurements [below](#measured-behaviour) show what each gains on smooth flow and what it costs. `shock_blend` (default 0.2) blends the flux toward the more dissipative HLL on any face whose pressure jump
 > exceeds that fraction of the lower pressure.
 
 ## Riemann solvers
@@ -110,7 +109,7 @@ With limiting it is TVD and drops locally to 1st order at extrema.
 
 ## WENO-Z reconstruction
 
-`reconstruction = weno3` or `weno5` replaces the limited linear reconstruction by a
+`reconstruction = weno5` replaces the limited linear reconstruction by a
 weighted combination of candidate stencils whose weights fall to zero across a discontinuity. The primitive
 variables are reconstructed component by component, as MUSCL does, and the rest of the face update (Riemann solver, shock blend,
 time integration) is unchanged. The WENO-Z weights (Borges et al. 2008) are
@@ -123,8 +122,11 @@ stencils, $p_k$ their face values and $\tau$ a global indicator of the stencil.
 
 | | stencil | candidates | $d_k$ | $\tau$ |
 |---|---|---|---|---|
-| `weno3` | 3 cells $(i-1\ldots i+1)$ | 2 linear, 2 cells each | $\tfrac13, \tfrac23$ | $\lvert\beta_0 - \beta_1\rvert$ |
-| `weno5` | 5 cells $(i-2\ldots i+2)$ | 3 quadratic, 3 cells each | $\tfrac1{10}, \tfrac35, \tfrac3{10}$ | $\lvert\beta_0 - \beta_2\rvert$ |
+| WENO5-Z | 5 cells $(i-2\ldots i+2)$ | 3 quadratic, 3 cells each | $\tfrac1{10}, \tfrac35, \tfrac3{10}$ | $\lvert\beta_0 - \beta_2\rvert$ |
+| WENO3-Z (the four-cell fallback) | 3 cells $(i-1\ldots i+1)$ | 2 linear, 2 cells each | $\tfrac13, \tfrac23$ | $\lvert\beta_0 - \beta_1\rvert$ |
+
+The second row is not a scheme of its own: where the six cells of a face are not all available (next to an immersed body, at a level
+jump of the adaptive mesh) the face takes the WENO3-Z formula on its four central cells.
 
 The right state of the face is the mirror image of the left one. $\varepsilon$ is relative to the data of the stencil,
 $\varepsilon = \texttt{weno\_epsilon}\cdot\overline{c^2}$: a fixed absolute $\varepsilon$ lowers the order at smooth extrema
@@ -137,42 +139,36 @@ one-dimensional order; the higher order shows as a smaller error constant.
 ### Measured behaviour
 
 * **Order of accuracy** (1-D entropy wave with exact cell-average data, one period, SSP-RK3, observed order between successive meshes, $16\to128$ cells):
-  `weno3` with `weno_epsilon = 1e-4` converges at 3.0 on the coarsest pair and 3.4 to 4.3 on the finer ones; `weno5` at 5.0 (CFL 0.1; at CFL 0.5 the time error takes over
-  and the order falls to 3).
-* **2-D isentropic vortex** at $256^2$: density error $6.4\cdot10^{-5}$ with MUSCL (MC),
-  $4.8\cdot10^{-5}$ with `weno3` and $2.1\cdot10^{-6}$ with `weno5`.
+  `weno5` converges at 5.0 (CFL 0.1; at CFL 0.5 the time error takes over and the order falls to 3).
+* **2-D isentropic vortex** at $256^2$: density error $6.4\cdot10^{-5}$ with MUSCL (MC) and $2.1\cdot10^{-6}$ with `weno5`.
 * **3-D Taylor-Green vortex** at $64^3$, Re 1600:
-  peak dissipation $-10.8\,\%$ (MUSCL), $-14.1\,\%$ (`weno3`) and $-0.2\,\%$ (`weno5`) from the reference value 0.0127; at $32^3$ the three
-  give $-13.3\,\%$, $-5.4\,\%$ and $-8.8\,\%$, so the `weno3` error is not monotone in the resolution and a single peak value is a trend, not a convergence
-  result. `weno3` is not more accurate than MUSCL on the turbulent case.
+  peak dissipation $-10.8\,\%$ (MUSCL) and $-0.2\,\%$ (`weno5`) from the reference value 0.0127; at $32^3$ the two
+  give $-13.3\,\%$ and $-8.8\,\%$, so a single peak value is a trend, not a convergence result.
 * **Cost.** `weno5` takes about 3 to 5 times as long as MUSCL on one thread for the same run (it also uses a three-stage time scheme): 2.7 on this case,
   4.8 on the vortex at $256^2$ (table in [Performance]({{root}}guide/performance.html)).
 
 ### Limits
 
-* The stencil is as deep as the MUSCL one for `weno3` (so it runs on MPI ranks, with results identical to the serial run bit
-  for bit and independent of the thread count); `weno5` reads three cells on each side and is serial on the uniform mesh (with AMR it runs on MPI ranks).
+* `weno5` reads three cells on each side: on MPI ranks the strip halos are three cells deep, and the results are identical to the serial run bit
+  for bit and independent of the thread count (a strip needs at least three cells).
 * Faces on a non-periodic physical boundary are reconstructed through ghost layers with `boundary_order = 2` (the default; three layers for `weno5`); with 1 they keep the first-order ghost states, as with MUSCL.
-* Neither WENO scheme runs with SSP-RK2 (rejected when the case is read).
+* `weno5` does not run with SSP-RK2 (rejected when the case is read).
 * `weno5` on the adaptive mesh uses its six cells only where they are fluid leaves of the face's level; the faces at and next to a level jump or the
-  immersed body use the `weno3` formula on four cells ([AMR]({{root}}modules/AMR.html)).
-* `weno3` runs on the adaptive mesh with the same four-cell stencil per face as MUSCL, so the halo, the virtual cells and the
-  flux registers are unchanged. On a coarse-fine face both sides are reconstructed with WENO-Z from the data the limited
-  formula uses: the fine side from its two fine cells and the interpolated coarse value, the coarse side from its own cell,
-  its neighbour away from the face and the mean of the fine leaves. The interpolated value itself still uses the limited
-  slopes of the coarse leaf, and those and the averaged values are second order.
-  * Measured on the Sod tube (base 50 cells, two levels, static refined band, SSP-RK3): the density L1 error is 2.972e-3, against 2.972e-3 on the uniform 200-cell grid and 1.05e-2 on the uniform 50-cell grid; with the band narrowed so that the waves cross the jumps, the error inside the window stays within 1.6 times the uniform-200 one.
-  * Smooth flow across the seams (isentropic vortex, one period, a 40 x 40 base mesh with one level in the strip 2.5 < x < 7.5, so the vortex crosses both seams): the L1 density error is 4.3e-3 with `weno3` (3.1e-3 with MUSCL MC), between the uniform 40 (5.9e-3 and 4.4e-3) and uniform 80 (9.6e-4 and 9.3e-4) grids, in the same ratio to MUSCL as on the uniform grids; no overshoot or loss of order specific to the seam shows, but the error is dominated by the coarse part, so this is a sanity check, not an order measurement.
+  immersed body use the WENO3-Z formula on four cells ([AMR]({{root}}modules/AMR.html)). On a coarse-fine face both sides are reconstructed
+  with WENO-Z from the data the limited formula uses: the fine side from its two fine cells and the interpolated coarse value, the coarse side
+  from its own cell, its neighbour away from the face and the mean of the fine leaves. The interpolated value itself still uses the limited
+  slopes of the coarse leaf, and those and the averaged values are second order; the halo, the virtual cells and the flux registers are those of MUSCL.
   * The transmissive ends of a WENO run leak about 1e-10 of the mass (the tails of the waves), also on a uniform grid.
   * The level-0 mesh equals the uniform solver bit for bit, and the state is the same on any number of ranks.
 
 <details markdown="1">
-<summary>No positivity limiter: the strong-shock and near-vacuum evidence</summary>
+<summary>Positivity: the face floor, the repair, and the strong-shock and near-vacuum evidence</summary>
 
-There is no positivity limiter. Estimate (2026-11-05, 1-D tubes of `stress_shocks.py` on 400 x 4 cells, HLLC, the suite's CFL): no shock is strong enough to need it. A shock of Mach 30000 into gas at rest (pressure ratio about 1e9) and a 1e10 pressure-ratio Sod tube keep rho and p positive and finite with MUSCL, `weno3` and `weno5` (the smallest pressure is 0.88 of the ambient one, an undershoot of `weno5`). What breaks a WENO scheme is an expansion into near-vacuum, not a shock: for two receding rarefactions with speed +-u, vacuum forms at u = 3.7 (for p = 0.4, rho = 1); `weno3` and MUSCL survive u = 20 (5.3 times that), `weno5` survives u = 8 (2.1 times) and diverges at u = 12 and 20 even at CFL 0.3. The strong-shock suite (Sod with a 1000:1 pressure ratio, the 123 problem, the near-vacuum tube,
-Mach 10, 20 and 100 tubes, the Mach 10 cylinder, the odd-even test) is passed by `weno3` at the suite's CFL (0.4 for the tubes and the odd-even test, the case's own value for the cylinder) and by `weno5` at CFL 0.3, the Mach 10 cylinder included (its wake opens to near vacuum next to the wall).
-`weno5` with SSP-RK3 diverges on the near-vacuum tube at CFL 0.4 (it is stable up to 0.3), so
-use a lower CFL for problems that open a vacuum, or set `positivity_fallback = true`. A run whose state diverges stops with an error naming the step.
+Estimate (1-D tubes of `stress_shocks.py` on 400 x 4 cells, HLLC, the suite's CFL): no shock is strong enough to need a limiter. A shock of Mach 30000 into gas at rest (pressure ratio about 1e9) and a 1e10 pressure-ratio Sod tube keep rho and p positive and finite with MUSCL and `weno5` (the smallest pressure is 0.88 of the ambient one, an undershoot of `weno5`).
+
+**Face floor.** A WENO5-Z face state whose density, or whose pressure plus `p_inf`, is below 1 % of that of the cell it belongs to (or is not a number) is replaced by the cell's own primitive state (`keep_positive`, `kFaceFloor`; the four-cell faces and the vector kernels do the same, bit for bit). Where the reconstruction stays near its cell it changes nothing. At the edge of a vacuum it matters for the time step: a face state at the floor of `cons_to_prim` has a velocity of momentum over the floored density (1e9 in the jets case below), and the first residual of a step, from which the time step comes, is evaluated before any repair. Two jets pulling apart at Mach 90 round a cylinder (60 x 60 cells, CFL 0.6, `positivity_fallback`) took 1310 steps and 3878 repairs without the floor and take 25 steps and 30 with it; the same case without a body takes 19 steps. The faces between a coarse and a fine leaf of the adaptive mesh and the conserved reconstruction of `flux_quadrature = fourth` do not apply it.
+
+What breaks a WENO scheme is an expansion into near-vacuum, not a shock. Two receding rarefactions with speed +-u (p = 0.4, rho = 1, 400 x 4 cells, HLLC, SSP-RK3): vacuum forms at u = 3.7. Without the face floor `weno5` ran u = 8 up to CFL 0.3 and diverged at u = 12 and 20 even at 0.3; with it u = 8 runs up to CFL 0.6 and u = 12 and 20 up to CFL 0.4 (0.6 diverges). MUSCL survives u = 20. The strong-shock suite (Sod with a 1000:1 pressure ratio, the 123 problem, the near-vacuum tube, Mach 10, 20 and 100 tubes, the Mach 10 cylinder, the odd-even test) is passed by `weno5` at CFL 0.3, the Mach 10 cylinder included (its wake opens to near vacuum next to the wall). For problems that open a vacuum use a lower CFL, or set `positivity_fallback = true`. A run whose state diverges stops with an error naming the step.
 
 The cells of the wake lose their positivity in the update, not in the reconstruction: the face states around them are still positive when they go negative (HLL does not do it, HLLC does). `positivity_fallback` (experimental, off by default) scans each stage's result; where a cell has a density or a pressure of 0 or less, the stage is repeated with the two cell values as the states of every face of that cell, which is the first-order update, and the scan is repeated until nothing new turns up. The flags of the cells across a periodic seam and across the interface of two MPI strips are taken into account (the strips exchange them like the states, and the ranks decide together whether a stage is repeated), so serial, threaded and MPI runs give the same bits. On the adaptive mesh the same repair runs inside each level's stage (see [AMR](AMR.html)). A run in which no stage leaves the admissible set is bit-identical to one without the key, apart from the scan.
 
@@ -195,7 +191,8 @@ The cost went elsewhere: the vector kernels and the fused residual above.
 
 The Riemann flux of the face-averaged states is a midpoint-type quadrature of the flux over the face: in 2-D and 3-D it makes the flux
 balance second order whatever the reconstruction (the one-dimensional orders of the WENO schemes need exact cell averages and a flux that
-is constant across the face). `flux_quadrature = fourth` removes that limit on uniform meshes with `weno3` or `weno5`, with one Riemann
+is constant across the face). `flux_quadrature = fourth` removes that limit with `weno5` (on uniform meshes; on the
+[adaptive mesh]({{root}}modules/AMR.html) away from the level jumps), with one Riemann
 solve per face (the transverse correction of Buchmüller and Helzel, 2014):
 
 1. the **conserved** variables are reconstructed componentwise to both sides of every face (reconstructing the primitive variables
@@ -212,6 +209,12 @@ reconstructed face whose density or pressure is not positive, or lies outside th
 range, takes the two neighbouring cell states instead (the width is the margin that a smooth extremum needs: with the range itself the guard
 fires at every extremum and the order of the vortex below falls to 1.2).
 
+On MPI ranks the correction of a face next to an interface reads faces up to two cells across it, and the faces that give those states need the
+three-deep halos. A rank therefore computes the whole fourth-order residual on its cells together with the three layers of each halo, as one block, and keeps
+its own cells: the result is the serial one bit for bit for any number of ranks (strips along x or y, 2-D and 3-D). Only the faces of its own cells count
+in its wave speed (the faces of the halo layers are the neighbour's, and are partly reconstructed). The price is the redundant work on six rows (planes) per
+rank. The mass-flow inlet and the non-reflecting outlet are not supported with MPI yet.
+
 Measured on the isentropic vortex with exact cell-averaged initial data (a restart file written from $5 \times 5$ Gauss points per cell,
 `cases/validation/verification/flux_quadrature_order.py`), `weno5` and SSP-RK3, density $L_2$ error at $t = 1$:
 
@@ -224,14 +227,15 @@ Measured on the isentropic vortex with exact cell-averaged initial data (a resta
 
 **Limits.**
 
-* Uniform meshes without MPI and without an immersed body (each is rejected when the case is read). The result does not depend on the thread
+* Not available with an immersed body, on an adaptive mesh under MPI, or under MPI with the mass-flow inlet or the non-reflecting outlet
+  (each is rejected). The result does not depend on the thread
   count, and the key off is bit-identical to the solver without it. Three dimensions run, an extruded field gives its 2-D fluxes layer by layer
   (`fourth_order_flux_properties`), and the order was measured in 2-D only.
 * The viscous terms, the source terms and the body force stay second order, and initial states given at cell centres carry an $O(h^2)$ error
   of their own: the order shows with cell-averaged data.
-* The strong-shock suite (`stress_shocks.py`, also with `weno3_fourth` and `weno5_fourth`) is passed. Its 1-D tubes have walls on the transverse
+* The strong-shock suite (`stress_shocks.py`, also with `weno5_fourth`) is passed. Its 1-D tubes have walls on the transverse
   sides, so the correction is inactive there and only the conserved reconstruction and its guard act. The density $L_1$ error of the 123 problem
-  is larger than with `midpoint` (`weno5` 0.0013 to 0.0029, `weno3` 0.0025 to 0.0037) and that of the Mach 10, 20 and 100 tubes smaller
+  is larger than with `midpoint` (`weno5` 0.0013 to 0.0029) and that of the Mach 10, 20 and 100 tubes smaller
   (`weno5` 0.0127 to 0.0117, 0.0134 to 0.0123, 0.0136 to 0.0125).
 
 
@@ -242,7 +246,7 @@ Cost: a `fourth` step does more work than a `midpoint` one (the reconstruction o
 (reconstruction, point values, Riemann solves, correction and flux balance) runs in one pass, over blocks of rows in 2-D and over tiles (a strip of rows times a block of planes, streamed plane by plane) in 3-D, the face states and fluxes kept for a few rows or planes only
 (`FENICE_NO_FUSED=1` runs the separate passes, with identical bits), so that it scales over threads like the other schemes. Measured on the workstation of the [performance guide]({{root}}guide/performance.html) (`cases/validation/benchmarks/flux_quadrature_cost.py`, vortex and Taylor-Green box, SSP-RK3, ms per step):
 a `fourth` step takes 1.7 to 2.1 times a `midpoint` step on one thread, and 1.3 to 1.8 times on 16 or 48 threads on the larger meshes ($1024^2$ and above, $128^3$ and $256^3$: 1.33 to 1.83; $2048^2$ 1.56 to 1.62), up to 2.4 times on the small $512^2$ mesh on 48 threads.
-It scales better than `midpoint`: at $2048^2$ from 1 to 48 threads `fourth` gains 13.6 times with `weno3` and 14.3 with `weno5`, `midpoint` 10.5 and 12.1. For example `weno5` at $2048^2$: 1073 / 105 / 88 ms with `midpoint` and 1987 / 164 / 139 ms with `fourth` on 1 / 16 / 48 threads;
+It scales better than `midpoint`: at $2048^2$ from 1 to 48 threads `fourth` gains 14.3 times with `weno5`, `midpoint` 12.1. For example `weno5` at $2048^2$: 1073 / 105 / 88 ms with `midpoint` and 1987 / 164 / 139 ms with `fourth` on 1 / 16 / 48 threads;
 at $256^3$: 11.0 / 2.0 / 1.7 s and 19.0 / 3.0 / 2.7 s.
 
 </details>

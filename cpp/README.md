@@ -8,10 +8,10 @@ Navier-Stokes equations, in C++17 with OpenMP and MPI (`nz = 1` is 2-D, `nz > 1`
 
 ```
 cpp/
-  include/fv/   Core (types, mesh, EOS), Boundaries, Schemes (Riemann, limiters, MUSCL),
-                Physics (gradients, Navier-Stokes, body force, IBM), TimeScheme, AMR,
+  include/fv/   Core (types, mesh, EOS), Boundaries, Schemes (Riemann, limiters, MUSCL, WENO5-Z),
+                Physics (gradients, Navier-Stokes, body force, IBM), TimeScheme, Cell* (AMR),
                 SolutionMapping, IO (VTK + npz), Params, TestCases, MPIDecomposition, Simulation
-  src/          implementations (one .cpp per header)
+  src/          implementations
   apps/main.cpp fenice command-line driver
   tests/        test_main.cpp (unit tests), regression.py + reference/ (reference states)
   third_party/  toml++ and TinyExpr (case-file reading and expressions)
@@ -21,23 +21,23 @@ cpp/
 ## Build
 
 ```powershell
-.\cpp\build.ps1 -Test        # Release build + unit tests -> cpp\build\fenice.exe
+.\cpp\build.ps1 -Test        # Release build + unit tests -> build\release\fenice.exe
 .\cpp\build.ps1 -NoMpi       # OpenMP only
 ```
 
 MPI needs the MS-MPI SDK: `winget install Microsoft.msmpisdk`. You can also pass
 `-MpiSdk "<dir with Include and Lib>"` for an unpacked copy. Linux / macOS:
-`cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build`.
+`cmake --preset release && cmake --build build/release` (from the repository root).
 
 ## Run
 
 ```powershell
-cpp\build\fenice.exe --list-cases
-cpp\build\fenice.exe --case "Sod Shock Tube"
-cpp\build\fenice.exe --case "Shu-Osher Test" --set nx=4000 --set muscl_limiter=MC
-cpp\build\fenice.exe --config run.cfg --threads 8
-mpiexec -n 8 cpp\build\fenice.exe --case "IBM Supersonic Flow over Cylinder"
-cpp\build\fenice.exe --case "Taylor-Green Vortex 3D" --set monitor_interval=10   # 32^3
+build\release\fenice.exe --list-cases
+build\release\fenice.exe --case "Sod Shock Tube"
+build\release\fenice.exe --case "Shu-Osher Test" --set nx=4000 --set muscl_limiter=MC
+build\release\fenice.exe --config run.cfg --threads 8
+mpiexec -n 8 build\release\fenice.exe --case "IBM Supersonic Flow over Cylinder"
+build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set monitor_interval=10   # 32^3
 python gui\run.py                                   # GUI front end
 ```
 
@@ -48,19 +48,15 @@ documented on the Parameters page of the docs. With `use_mpi = true`, the solver
 re-launches itself under `mpiexec -n n_cpus`. Ctrl+C stops cleanly, writing the
 checkpoint and the `.pvd` index.
 
-Output goes to `results/<case>/`: ASCII `.vtr` / `.vtm` snapshots, a `.pvd` time series
+Output goes to `results/<case>/`: `.vtr` snapshots (`.vtu` with AMR), a `.pvd` time series
 for ParaView, and a `<case>_restart.npz` checkpoint for `resume` / `use_hot_start`.
 
 ## Tests
 
 ```powershell
-cpp\build\fenice_tests.exe                       # 55 unit tests
-python cpp\tests\regression.py --mpi 4       # 24 serial + 15 MPI runs vs reference states
+build\release\fenice_tests.exe             # unit tests (--list prints the names)
+python cpp\tests\regression.py --mpi 4      # serial and MPI runs against the reference states
 ```
 
-`cpp/tests/reference/` stores final states for 24 configurations. Sixteen come from the
-original Python solver, which was the reference implementation until 2026-10-20; the C++
-solver reproduces them bit for bit (mass-flow cases to ~1e-14). Three more
-(Taylor-Green, isentropic vortex) were added from the C++ solver after validation against
-their exact solutions, and five 3-D ones after the 3-D unit tests. MPI runs reproduce the
-serial runs exactly, in 2-D and 3-D.
+`cpp/tests/reference/` stores the final states of the regression configurations (see the testing page of the docs for what backs each
+group). MPI runs reproduce the serial runs exactly, in 2-D and 3-D.

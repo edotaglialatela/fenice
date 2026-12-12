@@ -13,14 +13,14 @@ Every kernel is native C++. Three levels of parallelism combine:
 
 | Level | Mechanism | Used for |
 |---|---|---|
-| Vector | four faces or cells at a time: AVX2 (x86-64) or NEON (ARM64) | Riemann solvers, the MUSCL, WENO3-Z and WENO5-Z reconstructions (uniform meshes; the interior faces of AMR meshes), the viscous cell quantities and time-step bound of AMR meshes |
+| Vector | four faces or cells at a time: AVX2 (x86-64) or NEON (ARM64) | Riemann solvers, the MUSCL and WENO5-Z reconstructions (uniform meshes; the interior faces of AMR meshes), the viscous cell quantities and time-step bound of AMR meshes |
 | Loop | OpenMP `parallel for` over faces / cells | Riemann fluxes, MUSCL, BCs, gradients, viscous terms, time-scheme updates |
 | AMR faces | OpenMP over the faces and leaves of one refinement level | AMR runs |
 | Domain | MPI strips with halo exchange | large uniform meshes, multiple nodes |
 | AMR leaves | MPI over the leaves of each level, cut along a Morton curve | AMR runs (correct on any rank count; see the limits below) |
 
 **Vector kernels.** On x86-64 CPUs with AVX2 and on ARM64 (NEON) the Riemann solver (the three HLLC variants, ideal and stiffened gas) runs four faces
-at a time, and the MUSCL, WENO3-Z and WENO5-Z reconstructions run four faces at a time too (on AMR meshes for the interior faces whose stencil is made
+at a time, and the MUSCL and WENO5-Z reconstructions run four faces at a time too (on AMR meshes for the interior faces whose stencil is made
 of leaves; MUSCL is fused with the Riemann solver there). Every lane performs the same
 IEEE operations in the same order as the scalar code (no fused multiply-add, no vector min / max, every branch computed and
 selected by a mask), so the results are **bit-identical** with and without it, on any CPU.
@@ -46,7 +46,7 @@ loops.
 face flux stays scalar: its vector version was slower than the scalar loop (1.1 to 1.25 s against 0.88 s), the kernel being dominated
 by scattered loads with three divisions per face.
 
-**Fused passes.** On a uniform mesh the residual is computed in one pass over rows of faces: the reconstruction (MUSCL, WENO3-Z or
+**Fused passes.** On a uniform mesh the residual is computed in one pass over rows of faces: the reconstruction (MUSCL or
 WENO5-Z, or the cell states, first order), the Riemann solver and the flux balance of the cells run on a row at a time, so the face fluxes
 and the left / right states never go to memory. `FENICE_NO_FUSED=1` takes the
 separate passes; the two give the same bits (`fused_residual_passes_equal_the_two_pass_residual_bit_for_bit`).
@@ -66,7 +66,7 @@ threads.
 variables share one reciprocal of the density and the divergence multiplies by the reciprocal of the cell area, so the divisions
 per face are few.
 * Measured on the workstation (ns per cell-stage, 1 / 16 / 48 threads; $2048^2$ to $4096^2$ and $256^3$ meshes, SSP-RK2 for MUSCL and SSP-RK3 for WENO): MUSCL with the Euler equations 46 / 5.0 / 3.8
-(the convective part of the viscous run), viscous Taylor-Green 66 / 8.4 / 6.9, 3-D viscous Taylor-Green 166 / 31 / 32, WENO3-Z 59 / 6.5 / 5.6, WENO5-Z 85 / 8.4 / 7.0,
+(the convective part of the viscous run), viscous Taylor-Green 66 / 8.4 / 6.9, 3-D viscous Taylor-Green 166 / 31 / 32, WENO5-Z 85 / 8.4 / 7.0,
 WENO5-Z with the fourth-order flux 158 / 13 / 11. These are the numbers of the estimator below.
 
 **Loop parallelism.** Loops shorter than `kOmpMinWork` (4096 items) run on one thread,
@@ -98,13 +98,11 @@ MUSCL uses the MC limiter with SSP-RK2, the WENO schemes SSP-RK3, CFL 0.5.
 | Case | scheme | 1 thread | 44 threads | 44 threads vs 1 | $L_2$ density error / peak $\varepsilon$ |
 |---|---|---:|---:|---:|---|
 | vortex $256^2$ | MUSCL (MC) | 21.4 s | 2.6 s | 8.4× | $6.4\cdot10^{-5}$ |
-| vortex $256^2$ | `weno3` | 45.3 s | 4.5 s | 10.0× | $4.8\cdot10^{-5}$ |
 | vortex $256^2$ | `weno5` | 64.0 s | 6.0 s | 10.6× | $2.1\cdot10^{-6}$ |
 | Taylor-Green $64^3$ | MUSCL (MC) | 470 s | 101 s | 4.7× | 0.01133 |
-| Taylor-Green $64^3$ | `weno3` | 834 s | 155 s | 5.4× | 0.01091 |
 | Taylor-Green $64^3$ | `weno5` | 1053 s | 188 s | 5.6× | 0.01267 |
 
-`weno3` costs about 1.8 to 2.1 times and `weno5` about 2.2 to 3.0 times the MUSCL run on one thread (on the 2-D mesh of 65 536 cells the three schemes gain 8 to 11 times on 44 threads, on the 3-D mesh 4.7 to 5.6 times). The error is what the extra cost buys: on the smooth vortex `weno5` reaches at
+`weno5` costs about 2.2 to 3.0 times the MUSCL run on one thread (on the 2-D mesh of 65 536 cells both schemes gain 8 to 11 times on 44 threads, on the 3-D mesh 4.7 to 5.6 times). The error is what the extra cost buys: on the smooth vortex `weno5` reaches at
 $128^2$ (8.1 s on one thread) an error below that of MUSCL at $256^2$ (21.4 s), so for a given error it is the cheaper scheme there;
 the Taylor-Green reference peak is 0.0127. The thread count never changes the result: all runs above are bitwise equal on 1 and 44 threads.
 
@@ -113,8 +111,7 @@ the Taylor-Green reference peak is 0.0127. The thread count never changes the re
 The timings of the studies, here and on the [AMR]({{root}}modules/AMR.html) page, are measured on one workstation, a Threadripper PRO 5965WX (24 cores, 48 hardware threads, gcc, Linux). The solver was also built and run on other x86-64 machines (MSVC and gcc), on Apple M4 and on Linux ARM64, with the tests and the regression references passing, but no timing of those machines is quoted.
 
 Strong scaling of the time loop, minimum of two runs, no output.
-Each case is a fixed number of steps: the viscous Taylor-Green vortex on $4096^2$ (MUSCL, SSP-RK2, 40 steps) and on $2048^2$ (`weno3`,
-SSP-RK3, 40 steps), the 3-D Taylor-Green vortex on $256^3$ (MUSCL, 10 steps), the AMR airfoil on a $1440\times720$ base mesh with 2 levels (50 steps, MUSCL and `weno5`)
+Each case is a fixed number of steps: the viscous Taylor-Green vortex on $4096^2$ (MUSCL, SSP-RK2, 40 steps), the 3-D Taylor-Green vortex on $256^3$ (MUSCL, 10 steps), the AMR airfoil on a $1440\times720$ base mesh with 2 levels (50 steps, MUSCL and `weno5`)
 and the octree sphere of the [sphere case]({{root}}cases/sphere.html) (60 steps). The speed-up is the time loop on one rank (or one thread) over the time loop of the run; ranks are bound to
 physical cores up to 24, and the counts above 24 use both hardware threads of a core.
 
@@ -134,7 +131,6 @@ The measurements, and the error each pair reaches, are on the [AMR]({{root}}modu
 | Case | 1 rank | best MPI | best OpenMP | best ranks x threads |
 |---|---:|---:|---:|---:|
 | uniform 2-D MUSCL $4096^2$ | 89.1 s | 10.1x (48 ranks) | 9.6x (48 threads) | 11.8x (6 x 8) |
-| uniform 2-D `weno3` $2048^2$ | 42.7 s | 10.8x (48 ranks) | 11.3x (48 threads) | 12.3x (4 x 12) |
 | uniform 3-D MUSCL $256^3$ | 53.8 s | 8.7x (16 ranks) | 6.1x (24 threads) | 10.4x (12 x 4) |
 | AMR airfoil, MUSCL | 19.1 s | 5.3x (48 ranks) | 5.7x (24 threads) | 4.9x (24 x 2) |
 | AMR airfoil, `weno5` | 35.8 s | 7.7x (48 ranks) | 7.4x (48 threads) | 6.9x (24 x 2) |

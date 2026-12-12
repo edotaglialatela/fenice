@@ -170,15 +170,20 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
                     if (par) par->exchange_solid();
                 }
                 if (sp.remesh && (k + 1) % 2 == 0 && par && dist_remesh) {
-                    if (par->remesh(ad)) S = wave_speed();   // the topology-free remesh of the shares
+                    if (par->remesh(ad)) {   // the topology-free remesh of the shares
+                        S = wave_speed();
+                        adv.follow_mesh();   // as Simulation does after a remesh that changed leaves
+                    }
                 } else if (sp.remesh && (k + 1) % 2 == 0) {
                     if (par && local) par->globalize();
                     else if (par) par->gather_state();
                     const bool changed = ad.remesh();
-                    if (changed) S = wave_speed();
-                    else if (par && local) eng.build(m);   // the localized tables are gone
+                    if (changed) {
+                        S = wave_speed();
+                    } else if (par && local) eng.build(m);   // the localized tables are gone
                     if (par) par->partition();
                     if (par && local) par->localize();
+                    if (changed) adv.follow_mesh();
                 }
             }
             if (sp.band > 0) CHECK(eng.cut_ready());   // (the wall stayed active through the remeshes: else the test proves nothing)
@@ -281,11 +286,12 @@ TEST(cellparallel3d_halo_reach_lies_within_the_region_rings) {
     // How far the reads of a distributed 3-D run reach (CellParallel::halo_reach: every read from the leaf whose owner makes it, in
     // rings of that leaf's level, by level difference), with every physics of the 3-D engine, on octrees of three and four levels.
     // The region of a rank's share (CellShare.cpp, reach_rings) must hold them: d = owner level - level read, d < 0: 8 rings, 0: 11,
-    // 1: 10, 2: 9, >= 3: 11. A stencil that reaches further must be added there (the retry of a share that is too small would hide it:
+    // 1: 10, 2: 13, >= 3: 11. A stencil that reaches further must be added there (the retry of a share that is too small would hide it:
     // the remesh tests also run with the retry forced). Prints the measured table. History: the first run used the 2-D table
     // (4, 6, 8, 9, 11) and failed: in 3-D the reads reach 7 rings at d = -1, 10 at d = 0 and 9 at d = 1 (coarse-fine faces two levels
-    // apart, the immersed body); the 3-D table is that measurement plus one ring.
-    const auto table = [](int d) { return d < 0 ? 8 : (d == 0 ? 11 : (d == 1 ? 10 : (d == 2 ? 9 : 11))); };
+    // apart, the immersed body); the 3-D table is that measurement plus one ring (d = 2: 12 measured since the quadratic level jump reads the diagonal neighbours of a
+    // coarse leaf).
+    const auto table = [](int d) { return d < 0 ? 8 : (d == 0 ? 11 : (d == 1 ? 10 : (d == 2 ? 13 : 11))); };
     std::map<int, int> measured;   // level difference -> largest ring
     for (const Spec3& sp : kSpecs)
         for (const int max_level : {2, 3}) {

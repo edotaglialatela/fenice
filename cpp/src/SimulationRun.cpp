@@ -513,6 +513,12 @@ void Simulation::solve_amr() {
     const bool root = rank == 0;
     CellAdvance adv(cm, eng, *scheme);
     if (cell_par) adv.par = cell_par.get();
+    // the checkpoints write the stepper's time history at the level jumps (no dangling pointer once solve_amr returns)
+    struct HistoryLink {
+        CellAdvance*& slot;
+        ~HistoryLink() { slot = nullptr; }
+    } history_link{ckpt_adv_};
+    ckpt_adv_ = &adv;
     if (p.positivity_fallback) {
         const double p_inf = fluid.type == EOS::Type::StiffenedGas ? fluid.p_inf : 0.0;
         adv.enable_positivity_fallback([this, p_inf](const State& u) {
@@ -749,6 +755,7 @@ void Simulation::solve_amr() {
         }
         if (!eng.cut_band_holds(cm) || !eng.cut_ready()) throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
         ++cut_band_remeshes;
+        adv.follow_mesh();
         S = wave_speed();
         cell_speed_ = S;
         remesh_wall += seconds_since(r0);
@@ -809,6 +816,7 @@ void Simulation::solve_amr() {
                 }
             }
             if (changed) {
+                adv.follow_mesh();
                 const auto r1 = Clock::now();
                 S = wave_speed();   // the wave-speed bound follows the new leaves (each rank's leaves, then the maximum)
                 cell_speed_ = S;
@@ -839,6 +847,7 @@ void Simulation::solve_amr() {
         const double stop = g_stop_requested.load() ? 1.0 : 0.0;
         return (cell_par ? cell_par->reduce_max(stop) : stop) > 0.0;
     };
+    restore_time_history(adv);   // a resume: the history the checkpoint holds
     profile_reset();   // the profile counts the time loop only
     const LoopResult loop = run_loop(engine);
     step = loop.step;
@@ -959,7 +968,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     const bool root = (rank == 0);
 
     setup(p, root);
-    MPIDecomposition decomp(p.nx, p.ny, comm, p.nz);
+    MPIDecomposition decomp(p.nx, p.ny, comm, p.nz, p.reconstruction == "weno5" ? 3 : kHaloDepth);   // WENO5-Z reads three cells across an interface
 
     // Layout table
     const char dir = decomp.dir;
@@ -1012,6 +1021,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
                                                             p.weno_epsilon);
 
     std::unique_ptr<ImmersedBoundary> local_ibm;   // the strip's solid cells (the loads and the residual norms)
+    std::vector<char> solid_halo_lo, solid_halo_hi;   // the solid flags of the cells of the two halos (WENO5-Z reads three cells across an interface)
     const auto build_local_ibm = [&] {   // again after the body moved
         const std::vector<char>& gm = ibm->mask();   // global mask: identical to the serial run
         auto gmask = [&](int k, int j, int i) {
@@ -1021,6 +1031,25 @@ void Simulation::run_mpi(MPI_Comm comm) {
         for (int k = 0; k < lm.nz; ++k)
             for (int j = 0; j < lm.ny; ++j)
                 for (int i = 0; i < lm.nx; ++i) lmask.push_back(gmask(k, decomp.j_start + j, decomp.i_start + i));
+        // the halos of the strip in the layout of the state halos: y [(d * nz + k) * nx + i], x [(k * ny + j) * D + d] (d = 0 the farthest from the interface)
+        const int D = decomp.halo_depth;
+        const auto halo = [&](bool lo) {
+            std::vector<char> s;
+            if (dir == 'y') {
+                for (int d = 0; d < D; ++d)
+                    for (int k = 0; k < lm.nz; ++k)
+                        for (int i = 0; i < lm.nx; ++i)
+                            s.push_back(gmask(k, lo ? decomp.j_start - D + d : decomp.j_start + decomp.ny_local + d, i));
+            } else {
+                for (int k = 0; k < lm.nz; ++k)
+                    for (int j = 0; j < lm.ny; ++j)
+                        for (int d = 0; d < D; ++d)
+                            s.push_back(gmask(k, j, lo ? decomp.i_start - D + d : decomp.i_start + decomp.nx_local + d));
+            }
+            return s;
+        };
+        solid_halo_lo = halo(true);
+        solid_halo_hi = halo(false);
         local_ibm = std::make_unique<ImmersedBoundary>(lm.nx, lm.ny, std::move(lmask), p.rho_in, p.p_out, lm.nz);
     };
     if (p.use_ibm) {
@@ -1250,6 +1279,12 @@ void Simulation::run_mpi(MPI_Comm comm) {
         bool has_lo, has_hi;
         decomp.exchange_halos(*Uc, periodic, halo_lo, halo_hi, has_lo, has_hi);
         StripHalos h{dir, has_lo ? &halo_lo : nullptr, has_hi ? &halo_hi : nullptr};
+        h.depth = decomp.halo_depth;
+        if (local_ibm && local_muscl && local_muscl->scheme() == Reconstruction::Weno5) {   // the body: faces with a solid cell among their six
+            h.solid = &local_ibm->mask();
+            h.solid_lo = has_lo ? &solid_halo_lo : nullptr;
+            h.solid_hi = has_hi ? &solid_halo_hi : nullptr;
+        }
         if (fb_active_) {
             if (cut_on()) cut_zone_flags();   // (the cut wall's link groups first: their members' flags cross the interface too)
             // positivity_fallback: the flags of the strip's border cells go to the neighbours the way the states do (slot 0 of a State)

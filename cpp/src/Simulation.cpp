@@ -368,7 +368,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
     if (verbose && rt == RiemannType::LowMachHLLC) std::printf("[SOLVER] Low-Mach correction active (Thornber 2008)\n");
 
     if (verbose && p.use_muscl_alias)
-        std::printf("[PARAMS] use_muscl is retired: read as reconstruction = %s (set reconstruction alone: none, muscl, weno3 "
+        std::printf("[PARAMS] use_muscl is retired: read as reconstruction = %s (set reconstruction alone: none, muscl "
                     "or weno5)\n",
                     p.reconstruction.c_str());
     if (p.reconstructs()) {
@@ -489,6 +489,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 };
         }
         cell_engine = std::make_unique<CellFluxEngine>(fluid, riemann, muscl.get(), boundaries);
+        cell_engine->fourth_flux = p.fourth_flux();
         cell_engine->set_physics(cell_physics);
         cell_indicator = CellIndicator{};
         cell_indicator.criterion = p.amr_criterion;
@@ -863,8 +864,78 @@ struct Simulation::InPlaceForcing {
     }
 };
 
+double Simulation::assemble_fourth_strip(const Mesh& m, const BoundaryManager& bm, const MusclReconstruction* mu, const Field& U_in, Field& R,
+                                         const StripHalos& h) {
+    constexpr int E = 3;   // the layers of each halo that the owned fluxes read: reconstruction stencil of the interface faces
+    if (h.depth < E) throw std::logic_error("flux_quadrature = fourth needs strip halos three cells deep");
+    for (Face f : {Face::Left, Face::Right, Face::Bottom, Face::Top, Face::Front, Face::Back})
+        if (bm.type(f) == BCType::MassflowInlet || bm.type(f) == BCType::NonReflecting)
+            throw std::invalid_argument("flux_quadrature = fourth with MPI does not support the mass-flow inlet or the non-reflecting outlet yet");
+    const int D = h.depth, nx = m.nx, ny = m.ny, nz = m.nz;
+    const bool ydir = h.dir == 'y';
+    const int elo = h.lo ? E : 0, ehi = h.hi ? E : 0;
+    Mesh e = m;
+    if (ydir) {
+        e.ny = ny + elo + ehi;
+        e.Ly = e.ny * m.dy;
+        e.y0 = m.y0 - elo * m.dy;
+    } else {
+        e.nx = nx + elo + ehi;
+        e.Lx = e.nx * m.dx;
+        e.x0 = m.x0 - elo * m.dx;
+    }
+    Field Ue(static_cast<size_t>(e.num_cells()));
+    for (int k = 0; k < nz; ++k)
+        for (int je = 0; je < e.ny; ++je)
+            for (int ie = 0; ie < e.nx; ++ie) {
+                State s;
+                if (ydir) {
+                    const int j = je - elo;
+                    if (j < 0) s = (*h.lo)[(static_cast<size_t>(D + j) * nz + k) * nx + ie];
+                    else if (j >= ny) s = (*h.hi)[(static_cast<size_t>(j - ny) * nz + k) * nx + ie];
+                    else s = U_in[m.cell(ie, j, k)];
+                } else {
+                    const int i = ie - elo;
+                    if (i < 0) s = (*h.lo)[(static_cast<size_t>(k) * ny + je) * D + (D + i)];
+                    else if (i >= nx) s = (*h.hi)[(static_cast<size_t>(k) * ny + je) * D + (i - nx)];
+                    else s = U_in[m.cell(i, je, k)];
+                }
+                Ue[e.cell(ie, je, k)] = s;
+            }
+    // the sides of the strip's cut axis that face a neighbour are interior to the sub-domain's data: a zero-gradient side there (its faces are
+    // not owned and the states are those of real cells, so they cannot raise the wave speed above the real maximum)
+    BoundaryManager be(e, fluid);
+    be.set_params(bm.params());
+    for (Face f : {Face::Left, Face::Right, Face::Bottom, Face::Top, Face::Front, Face::Back}) be.set_type(f, bm.type(f));
+    if (ydir) {
+        if (h.lo) be.set_type(Face::Bottom, BCType::Transmissive);
+        if (h.hi) be.set_type(Face::Top, BCType::Transmissive);
+    } else {
+        if (h.lo) be.set_type(Face::Left, BCType::Transmissive);
+        if (h.hi) be.set_type(Face::Right, BCType::Transmissive);
+    }
+    Field Re;
+    // only the owned faces count in the wave speed
+    fourth_box_.on = true;
+    fourth_box_.box = SpeedBox{ydir ? 0 : elo, ydir ? nx : elo + nx, ydir ? elo : 0, ydir ? elo + ny : ny, 0, nz};
+    double S;
+    try {
+        S = assemble(e, be, nullptr, mu, Ue, Re, nullptr);
+    } catch (...) {
+        fourth_box_.on = false;
+        throw;
+    }
+    fourth_box_.on = false;
+    R.resize(U_in.size());
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) R[m.cell(i, j, k)] = Re[e.cell(ydir ? i : i + elo, ydir ? j + elo : j, k)];
+    return S;
+}
+
 double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const ImmersedBoundary* ib,
                             const MusclReconstruction* mu, const Field& U_in, Field& R, const StripHalos* halos) {
+    if (halos && mu && p.fourth_flux()) return assemble_fourth_strip(m, bm, mu, U_in, R, *halos);
     if (m.is3d()) return assemble_3d(m, bm, ib, mu, U_in, R, halos);
     const Field* Uc = &U_in;
     InPlaceForcing guard;
@@ -880,7 +951,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
     // the positivity repairs keep the two passes (the same bits)
     const bool cut_fused = cut_ && cut_fused_ && fused_enabled() && !(mu && p.fourth_flux()) && !fb_active_;
     const bool fused = fused_enabled() && (!cut_ || cut_fused);
-    constexpr int D = kHaloDepth;
+    const int D = halos ? halos->depth : kHaloDepth;   // slices of the strip halos (3 with WENO5-Z)
 
     TangentialHalos th;
     if (halos) th = {halos->dir, D, halos->lo, halos->hi};
@@ -909,10 +980,20 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             mh.r = halos->hi;
         }
     }
-    // WENO5-Z reads three cells: its periodic halos and ghost layers are three deep (serial only)
+    // WENO5-Z reads three cells: its periodic halos and ghost layers are three deep (the strip halos too)
     const int Dh = (mu && mu->scheme() == Reconstruction::Weno5) ? 3 : D;
     mh.depth = Dh;
     if (ib && Dh == 3) mh.narrow = &ib->mask();   // faces near the body: the four-cell stencil
+    if (!ib && halos && halos->solid && Dh == 3) {   // (MPI: the strip's cells and those of the halos)
+        mh.narrow = halos->solid;
+        if (halos->dir == 'y') {
+            mh.narrow_b = halos->solid_lo;
+            mh.narrow_t = halos->solid_hi;
+        } else {
+            mh.narrow_l = halos->solid_lo;
+            mh.narrow_r = halos->solid_hi;
+        }
+    }
     if (fb_active_ && cut_on() && !halos) cut_zone_flags();   // (MPI: before the flags' halo exchange)
     if (fb_active_) mh.fallback = &fb_cells_;     // positivity_fallback: first-order faces around the flagged cells
     if (fb_active_ && halos) {                    // the flags of the cells of the MPI halos (the faces of the interface are computed by both ranks)
@@ -1019,7 +1100,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         // flux_quadrature = fourth: reconstruction, point values, Riemann solves, correction and balance in one pass over rows
         ProfileScope ps(Section::Flux);
         const bool per[2] = {per_x, per_y};
-        S = mu->fourth_order_residual_2d(riemann, UL_, UR_, *Uc, m, mh, per, R);
+        S = mu->fourth_order_residual_2d(riemann, UL_, UR_, *Uc, m, mh, per, R, fourth_box_.on ? &fourth_box_.box : nullptr);
     } else if (!mu && fused) {
         FaceOverride ov;
         if (cut_) ov = cut_face_override(m, false);
@@ -1033,7 +1114,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             }
             ProfileScope ps(Section::Flux);
             const bool per[3] = {per_x, per_y, false};
-            S = fourth_order_fluxes(riemann, fluid, UL_, UR_, m, mh, per, F_);
+            S = fourth_order_fluxes(riemann, fluid, UL_, UR_, m, mh, per, F_, fourth_box_.on ? &fourth_box_.box : nullptr);
         } else {
         if (mu) {
             ProfileScope ps(Section::Reconstruct);
@@ -1561,7 +1642,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     const Field& Uv = *Uc;
     if (cut3_) cut3_load_zone(Uv);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nz = m.nz;
-    constexpr int D = kHaloDepth;
+    const int D = halos ? halos->depth : kHaloDepth;   // slices of the strip halos (3 with WENO5-Z)
 
     TangentialHalos th;
     if (halos) th = {halos->dir, D, halos->lo, halos->hi};
@@ -1594,6 +1675,16 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     const int Dh = (mu && mu->scheme() == Reconstruction::Weno5) ? 3 : D;   // WENO5-Z reads three cells
     mh.depth = Dh;
     if (ib && Dh == 3) mh.narrow = &ib->mask();   // faces near the body: the four-cell stencil
+    if (!ib && halos && halos->solid && Dh == 3) {   // (MPI: the strip's cells and those of the halos)
+        mh.narrow = halos->solid;
+        if (halos->dir == 'y') {
+            mh.narrow_b = halos->solid_lo;
+            mh.narrow_t = halos->solid_hi;
+        } else {
+            mh.narrow_l = halos->solid_lo;
+            mh.narrow_r = halos->solid_hi;
+        }
+    }
     if (fb_active_ && cut_on() && !halos) cut_zone_flags();   // (MPI: before the flags' halo exchange)
     if (fb_active_) mh.fallback = &fb_cells_;     // positivity_fallback: first-order faces around the flagged cells
     if (fb_active_ && halos) {                    // the flags of the cells of the MPI halos (the faces of the interface are computed by both ranks)
@@ -1737,7 +1828,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         S = mu->muscl_residual_3d(riemann, UL_, UR_, Uv, m, mh, R, cut3_ ? &ov : nullptr);
     } else if (fourth && fused_enabled()) {
         ProfileScope ps(Section::Flux);   // flux_quadrature = fourth: the whole step in one pass over tiles
-        S = mu->fourth_order_residual_3d(riemann, UL_, UR_, Uv, m, mh, per, R);
+        S = mu->fourth_order_residual_3d(riemann, UL_, UR_, Uv, m, mh, per, R, fourth_box_.on ? &fourth_box_.box : nullptr);
         fused_balance_4 = true;
     } else if (fourth) {
         {
@@ -1745,7 +1836,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
             mu->reconstruct_conserved(UL_, UR_, Uv, m, mh);
         }
         ProfileScope ps(Section::Flux);
-        S = fourth_order_fluxes(riemann, fluid, UL_, UR_, m, mh, per, F_);
+        S = fourth_order_fluxes(riemann, fluid, UL_, UR_, m, mh, per, F_, fourth_box_.on ? &fourth_box_.box : nullptr);
     } else {
         if (mu) {
             ProfileScope ps(Section::Reconstruct);
