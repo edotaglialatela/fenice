@@ -370,8 +370,8 @@ class SetupDialog(QDialog):
         self.label_bo = QLabel("Boundary faces:")
         self.combo_quadrature = QComboBox()
         self.combo_quadrature.addItems(["midpoint", "fourth"])
-        self.combo_quadrature.setToolTip("Flux of a face on the uniform mesh: midpoint (the Riemann flux of the face-averaged states) or "
-                                         "fourth (fourth order in space with WENO5-Z; WENO only, no AMR or immersed body yet)")
+        self.combo_quadrature.setToolTip("Flux of a face: midpoint (the Riemann flux of the face-averaged states) or "
+                                         "fourth (fourth order in space with WENO5-Z; WENO only; with AMR no MPI; no immersed body yet)")
         self.label_quadrature = QLabel("Face flux:")
         self.check_positivity = QCheckBox("Positivity fallback (experimental)")
         self.check_positivity.setToolTip("WENO only: a stage that leaves a cell without density or pressure is repeated with first-order "
@@ -668,7 +668,8 @@ class SetupDialog(QDialog):
         if self.combo_quadrature.currentText() == "fourth":
             if recon != "weno5":
                 errors.append("The fourth-order face flux needs WENO5-Z.")
-            for on, what in ((self.check_amr.isChecked(), "AMR"), (self.check_ibm.isChecked(), "an immersed body")):
+            for on, what in ((self.check_amr.isChecked() and self.check_mpi.isChecked(), "AMR under MPI"),
+                             (self.check_ibm.isChecked(), "an immersed body")):
                 if on:
                     errors.append(f"The fourth-order face flux is not available with {what} yet: use the midpoint flux.")
         if self.check_positivity.isChecked():

@@ -8,8 +8,7 @@ order: 30
 > **In short.** The scheme decides how sharp and how robust the solution is. The Riemann solver (`riemann_solver`) computes the flux
 > at each face; the reconstruction (`reconstruction`, default `none`) raises the order of the face states: `none` is first order, `muscl`
 > is second order with a limiter (`muscl_limiter`), and `weno5` is the WENO5-Z scheme (it needs `time_scheme` SSP-RK3).
-> The measurements [below](#measured-behaviour) show what each gains on smooth flow and what it costs; `weno5` runs on MPI ranks only with AMR
-> (it is serial on the uniform mesh). `shock_blend` (default 0.2) blends the flux toward the more dissipative HLL on any face whose pressure jump
+> The measurements [below](#measured-behaviour) show what each gains on smooth flow and what it costs. `shock_blend` (default 0.2) blends the flux toward the more dissipative HLL on any face whose pressure jump
 > exceeds that fraction of the lower pressure.
 
 ## Riemann solvers
@@ -192,7 +191,8 @@ The cost went elsewhere: the vector kernels and the fused residual above.
 
 The Riemann flux of the face-averaged states is a midpoint-type quadrature of the flux over the face: in 2-D and 3-D it makes the flux
 balance second order whatever the reconstruction (the one-dimensional orders of the WENO schemes need exact cell averages and a flux that
-is constant across the face). `flux_quadrature = fourth` removes that limit on uniform meshes with `weno5`, with one Riemann
+is constant across the face). `flux_quadrature = fourth` removes that limit with `weno5` (on uniform meshes; on the
+[adaptive mesh]({{root}}modules/AMR.html) away from the level jumps), with one Riemann
 solve per face (the transverse correction of Buchmüller and Helzel, 2014):
 
 1. the **conserved** variables are reconstructed componentwise to both sides of every face (reconstructing the primitive variables
@@ -227,7 +227,8 @@ Measured on the isentropic vortex with exact cell-averaged initial data (a resta
 
 **Limits.**
 
-* Uniform meshes without MPI and without an immersed body (each is rejected when the case is read). The result does not depend on the thread
+* Not available with an immersed body, on an adaptive mesh under MPI, or under MPI with the mass-flow inlet or the non-reflecting outlet
+  (each is rejected). The result does not depend on the thread
   count, and the key off is bit-identical to the solver without it. Three dimensions run, an extruded field gives its 2-D fluxes layer by layer
   (`fourth_order_flux_properties`), and the order was measured in 2-D only.
 * The viscous terms, the source terms and the body force stay second order, and initial states given at cell centres carry an $O(h^2)$ error

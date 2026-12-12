@@ -237,6 +237,14 @@ two finest levels (<code>cases/validation/amr/sod_amr.py</code>): the error of t
 47 % of its cells.</figcaption>
 </figure>
 
+## Fourth-order face flux
+
+`flux_quadrature = fourth` ([Schemes]({{root}}modules/Schemes.html)) runs on the adaptive mesh with `weno5` and OpenMP threads (not with MPI).
+A face takes the correction where its six cells along the normal are leaves of its level and the faces next to it along every transverse
+direction exist at that level; faces next to a level jump and coarse-fine faces keep the `midpoint` flux, so the error at a jump stays
+second order. A fully refined mesh gives the uniform fourth-order result bit for bit, and the scheme stays conservative. The gain over
+`midpoint` therefore depends on where the jumps lie: it is large when they are where the flow is flat, small when a feature crosses one.
+
 ## Output, checkpoints, restart
 
 Each snapshot is one `<case>_<step>.vtu` (an unstructured grid with one quad per leaf, or one hexahedron per leaf of a 3-D octree;
