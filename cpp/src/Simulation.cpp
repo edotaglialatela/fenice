@@ -385,10 +385,10 @@ void Simulation::setup(const SimParams& params, bool verbose) {
     }
 
     if (p.use_viscous) {
-        ns = std::make_unique<NavierStokes>(fluid, p.mu, p.pr, p.use_les);
+        ns = std::make_unique<NavierStokes>(fluid, p.mu, p.pr, p.use_les, p.les_model == "dmm1");
         ns->set_second_order_boundary(p.boundary_order == 2);
         ns->set_fused_sweep(fused_enabled());
-        if (verbose && p.use_les) std::printf("[PHYSICS] Compressible Smagorinsky LES enabled\n");
+        if (verbose && p.use_les) std::printf("[PHYSICS] Compressible LES enabled (%s)\n", p.les_model.c_str());
         if (verbose) std::printf("[PHYSICS] Viscous fluxes enabled (Navier-Stokes)\n");
     } else {
         ns.reset();
@@ -1773,6 +1773,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         cg.periodic_x = per[0];
         cg.periodic_y = per[1];
         cg.periodic_z = per[2];
+        cg.decomposition = halos ? halos->decomposition : nullptr;
         std::vector<double> gh[2][6];   // four tangential derivatives per side, six with LES
         if (halos) {
             const int PX = nx + 2, PY = ny + 2;

@@ -293,7 +293,11 @@ class SetupDialog(QDialog):
         g2b = QGroupBox("Diffusive physics")
         f2b = QFormLayout()
         self.check_viscous = QCheckBox("Enable Viscous Fluxes (Navier-Stokes)")
-        self.check_les = QCheckBox("Smagorinsky LES (uniform 3-D ideal gas)")
+        self.check_les = QCheckBox("LES (uniform 3-D ideal gas)")
+        self.combo_les = QComboBox()
+        self.combo_les.addItems(["smagorinsky", "dmm1"])
+        self.check_les.toggled.connect(self.combo_les.setEnabled)
+        self.combo_les.setEnabled(False)
         self.input_mu = QLineEdit("1e-3")
         self.input_pr = QLineEdit("0.72")
         self.label_mu = QLabel("Dynamic viscosity (mu):")
@@ -301,7 +305,7 @@ class SetupDialog(QDialog):
         f2b.addRow("", self.check_viscous)
         f2b.addRow(self.label_mu, self.input_mu)
         f2b.addRow(self.label_pr, self.input_pr)
-        f2b.addRow("", self.check_les)
+        f2b.addRow(self.check_les, self.combo_les)
         g2b.setLayout(f2b)
         add_group("Case and physics", g2b)
 
@@ -627,6 +631,7 @@ class SetupDialog(QDialog):
     def _toggle_viscous_inputs(self, checked):
         self.label_mu.setVisible(checked); self.input_mu.setVisible(checked)
         self.check_les.setVisible(checked)
+        self.combo_les.setVisible(checked)
         self.label_pr.setVisible(checked); self.input_pr.setVisible(checked)
 
     def _toggle_bodyforce_inputs(self, checked):
@@ -814,6 +819,7 @@ class SetupDialog(QDialog):
             'use_ibm': lambda v: self.check_ibm.setChecked(bool(v)), 'ibm_shape': lambda v: set_combo(self.combo_shape, v),
             'ibm_radius': lambda v: self.input_radius.setText(str(v)), 'ibm_cx': lambda v: self.input_cx.setText(str(v)),
             'ibm_cy': lambda v: self.input_cy.setText(str(v)),
+            'les_model': lambda v: set_combo(self.combo_les, v),
             'muscl_limiter': lambda v: set_combo(self.combo_limiter, v),
             'boundary_order': lambda v: self.combo_bo.setCurrentIndex(0 if int(v) == 2 else 1),
             'shock_blend': lambda v: self.check_blend.setChecked(float(v) > 0),
@@ -888,7 +894,7 @@ class SetupDialog(QDialog):
 
         combo_fields = {"eos_type": self.eos_combo, "bc_xmin": self.bc_xmin, "bc_xmax": self.bc_xmax, "bc_ymin": self.bc_ymin,
                         "bc_ymax": self.bc_ymax, "bc_zmin": self.bc_zmin, "bc_zmax": self.bc_zmax,
-                        "riemann_solver": self.combo_riemann, "time_scheme": self.combo_time, "muscl_limiter": self.combo_limiter,
+                        "riemann_solver": self.combo_riemann, "time_scheme": self.combo_time, "muscl_limiter": self.combo_limiter, "les_model": self.combo_les,
                         "ibm_shape": self.combo_shape}
         for key, combo in combo_fields.items():
             if key in values:
@@ -1076,6 +1082,7 @@ class SetupDialog(QDialog):
                 'ibm_radius': float(self.input_radius.text()), 'ibm_cx': float(self.input_cx.text()),
                 'ibm_cy': float(self.input_cy.text()),
                 'muscl_limiter': self.combo_limiter.currentText(),
+                'les_model': self.combo_les.currentText(),
                 'reconstruction': self._recon_value(),
                 'boundary_order': self._boundary_order(),
                 'shock_blend': 0.2 if self.check_blend.isChecked() else 0.0,

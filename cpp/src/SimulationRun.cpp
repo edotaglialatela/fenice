@@ -1280,6 +1280,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         decomp.exchange_halos(*Uc, periodic, halo_lo, halo_hi, has_lo, has_hi);
         StripHalos h{dir, has_lo ? &halo_lo : nullptr, has_hi ? &halo_hi : nullptr};
         h.depth = decomp.halo_depth;
+        h.decomposition = &decomp;
         if (local_ibm && local_muscl && local_muscl->scheme() == Reconstruction::Weno5) {   // the body: faces with a solid cell among their six
             h.solid = &local_ibm->mask();
             h.solid_lo = has_lo ? &solid_halo_lo : nullptr;

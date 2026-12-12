@@ -62,6 +62,26 @@ $\rho u_i u_i/2$. The script computes curl and divergence with periodic
 centered differences. The temperature variance uses $p/\rho$ and the same gas
 constant in the initial temperature scale, so the gas constant cancels.
 
+## Three runs on a coarser grid
+
+At $32^3$, the [dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model)
+reduces all four RMS differences relative to fixed Smagorinsky. The run with
+molecular transport alone gives the smallest differences on this grid.
+These runs use the same numerical schemes and reference as the $128^3$ pair.
+The coarse-grid ranking does not establish how DMM-1 performs at $128^3$.
+
+<figure>
+<img src="{{root}}img/compressible_hit_32_dynamic.svg" style="width:100%" alt="On the coarse grid all three solutions lose kinetic energy too rapidly and underestimate the enstrophy peak.">
+<figcaption>All three runs start from the same field on a 32<sup>3</sup> grid. The black curve is the filtered 512<sup>3</sup> DNS.</figcaption>
+</figure>
+
+| RMS difference | Without LES | Smagorinsky | DMM-1 |
+|---|---:|---:|---:|
+| Kinetic energy | 0.1157 | 0.1692 | 0.1603 |
+| Enstrophy | 15.56 | 16.49 | 16.38 |
+| Temperature variance | 0.0509 | 0.0614 | 0.0533 |
+| Mean square dilatation | 1.058 | 1.091 | 1.075 |
+
 ## Reproduce the comparison
 
 The case defaults to $32^3$ for a quick run. The benchmark runs both $128^3$
@@ -71,6 +91,7 @@ configurations and saves the curves, errors and figure under
 ```powershell
 build\release\fenice.exe --case "LES Compressible HIT"
 python cases/validation/benchmarks/compressible_hit.py --threads 8
+python cases/validation/benchmarks/compressible_hit.py --grid 32 --dynamic --threads 8
 ```
 
 {{defaults:LES Compressible HIT}}

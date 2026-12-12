@@ -40,7 +40,8 @@ short alias shown in brackets.
 | Key | Default | Meaning |
 |---|---|---|
 | `use_viscous` | `false` | Navier-Stokes viscous and heat fluxes |
-| `use_les` | `false` | [Compressible Smagorinsky LES]({{root}}modules/Physics.html#compressible-les) on a uniform 3-D ideal-gas mesh. Requires `use_viscous` and excludes immersed bodies and AMR. |
+| `use_les` | `false` | [Compressible LES]({{root}}modules/Physics.html#compressible-les) on a uniform 3-D ideal-gas mesh. Requires `use_viscous` and excludes immersed bodies and AMR. |
+| `les_model` | `smagorinsky` | Fixed `smagorinsky` or dynamic mixed `dmm1`. The latter requires periodic boundaries on all axes. |
 | `mu` | `1e-3` | Dynamic viscosity [Pa s] |
 | `reynolds` | `0` | If > 0, sets `mu` = `rho_in` `u_in` L / `reynolds`, with L the IBM chord (airfoil) or diameter (cylinder, sphere); 0 keeps `mu` |
 | `pr` | `0.72` | Prandtl number |

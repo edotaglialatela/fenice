@@ -48,6 +48,7 @@ struct StripHalos {
     const std::vector<char>* solid = nullptr;
     const std::vector<char>* solid_lo = nullptr;
     const std::vector<char>* solid_hi = nullptr;
+    const MPIDecomposition* decomposition = nullptr;
 };
 
 // Owns every solver object of a run and drives the time loop (serial, AMR or MPI).

@@ -15,6 +15,7 @@
 namespace fv {
 
 class CellMesh;
+class MPIDecomposition;
 
 // Contribution to the right-hand side of dU/dt = R.  A term is called once per mesh/range; its implementation owns the cell loop,
 // so adding new source types does not add virtual dispatch inside a face or cell kernel.
@@ -74,14 +75,16 @@ struct CrossGhosts {
     const double* hi_f = nullptr;
     // Periodic axes inside this (sub)domain: boundary faces take the opposite edge cell.
     bool periodic_x = false, periodic_y = false, periodic_z = false;
+    const MPIDecomposition* decomposition = nullptr;  // filter halos and global averages
 };
 
 // Viscous (parabolic) part of the compressible Navier-Stokes residual: Newtonian
 // stress tensor (Stokes hypothesis) and Fourier heat flux, k = mu gamma / (Pr (gamma-1)).
 class NavierStokes {
 public:
-    // Molecular viscosity [Pa s], Prandtl number and optional compressible Smagorinsky closure for the 3-D sweep.
-    NavierStokes(const EOS& eos, double mu, double Pr, bool les = false) : eos_(eos), mu_(mu), Pr_(Pr), les_(les) {}
+    // Molecular viscosity [Pa s], Prandtl number and optional compressible LES closure for the 3-D sweep.
+    NavierStokes(const EOS& eos, double mu, double Pr, bool les = false, bool dmm = false)
+        : eos_(eos), mu_(mu), Pr_(Pr), les_(les), dmm_(les && dmm) {}
 
     // Writes the viscous residual into R_visc and returns the wave speed that bounds the explicit time
     // step: the maximum over cells of |u| + c + 2 L D sum 1/h^2, with D = max(4/3 nu, kappa / (rho c_v))
@@ -123,7 +126,7 @@ public:
 private:
     EOS eos_;
     double mu_, Pr_;
-    bool les_;
+    bool les_, dmm_;
     bool bface2_ = false;
     bool fused3d_ = true;
     mutable Field W_, W_pad_;

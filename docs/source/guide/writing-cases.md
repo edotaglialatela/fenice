@@ -181,7 +181,7 @@ case file: `fenice --case "Shock Hot Spot" --set nx=600 --set ny=300`.
 |---|---|
 | `[mesh]` | `Lx`, `Ly`, `Lz`, `nx`, `ny`, `nz` |
 | `[thermo]` | `eos_type`, `gamma`, `p_inf` |
-| `[physics]` | `use_viscous`, `use_les`, `mu`, `pr`, `use_bodyforce`, `gx`, `gy`, `gz` |
+| `[physics]` | `use_viscous`, `use_les`, `les_model`, `mu`, `pr`, `use_bodyforce`, `gx`, `gy`, `gz` |
 | `[source]` | `source_rho`, `source_mx`, `source_my`, `source_mz`, `source_E` (expressions, for manufactured solutions) |
 | `[boundaries]` | `bc_xmin`, `bc_xmax`, `bc_ymin`, `bc_ymax`, `bc_zmin`, `bc_zmax`, `u_in`, `v_in`, `rho_in`, `p_out`, `*_table` |
 | `[numerics]` | `riemann_solver`, `reconstruction`, `muscl_limiter`, `weno_epsilon`, `boundary_order`, `time_scheme`, `cfl` |

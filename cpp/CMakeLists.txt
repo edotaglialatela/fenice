@@ -29,6 +29,7 @@ add_library(fenice_core STATIC
   src/Schemes.cpp
   src/SchemesSimd.cpp
   src/Physics.cpp
+  src/DynamicLES.cpp
   src/TimeScheme.cpp
   src/SolutionMapping.cpp
   src/CellMesh.cpp

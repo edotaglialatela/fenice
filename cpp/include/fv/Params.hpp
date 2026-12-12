@@ -68,7 +68,8 @@ struct SimParams {
     double write_interval_time;   // > 0: exact-time snapshots; 0: off
     double dt_max;                 // > 0: cap the time step; 0: off
     bool use_viscous;
-    bool use_les = false;   // compressible Smagorinsky closure
+    bool use_les = false;
+    std::string les_model = "smagorinsky";
     double mu, pr;
     double u_in, v_in, rho_in, p_out;
     double nrbc_sigma;   // non-reflecting outlet: relaxation of p towards p_out (0: none)

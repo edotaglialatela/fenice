@@ -114,6 +114,7 @@ const std::vector<ParamSpec>& parameter_table() {
 
     {"use_viscous", "physics", "false"},
     {"use_les", "physics", "false"},
+    {"les_model", "physics", "smagorinsky"},
     {"mu", "physics", "1e-3"},
     {"reynolds", "physics", "0"},
     {"pr", "physics", "0.72"},
@@ -263,6 +264,7 @@ SimParams SimParams::from(const Params& p) {
     s.dt_max = p.num("dt_max", 0.0);
     s.use_viscous = p.flag("use_viscous");
     s.use_les = p.flag("use_les");
+    s.les_model = lower(p.str("les_model", "smagorinsky"));
     s.mu = p.num("mu", 1e-3);
     s.pr = p.num("pr", 0.72);
     Mesh expression_mesh;
@@ -491,7 +493,11 @@ SimParams SimParams::from(const Params& p) {
     const std::string eos = lower(s.eos_type);
     if (eos != "ideal gas" && eos != "stiffened gas")
         throw std::invalid_argument("Unknown eos_type: '" + s.eos_type + "' (use Ideal Gas or Stiffened Gas)");
+    if (s.les_model != "smagorinsky" && s.les_model != "dmm1")
+        throw std::invalid_argument("les_model must be smagorinsky or dmm1");
     if (s.use_les) {
+        if (s.les_model == "dmm1" && (lower(s.bc_xmin) != "periodic" || lower(s.bc_ymin) != "periodic" || lower(s.bc_zmin) != "periodic"))
+            throw std::invalid_argument("les_model = dmm1 requires periodic boundaries in all three directions");
         if (!s.use_viscous) throw std::invalid_argument("use_les requires use_viscous = true (mu may be zero)");
         if (s.nz <= 1) throw std::invalid_argument("use_les requires a 3-D mesh");
         if (s.use_amr) throw std::invalid_argument("use_les requires a uniform filter width, disable use_amr");

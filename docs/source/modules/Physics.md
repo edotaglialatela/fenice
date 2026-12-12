@@ -77,9 +77,11 @@ convective step (see [How Fenice works]({{root}}modules/overview.html#one-time-s
 
 ## Compressible LES
 
-Set `use_viscous = true` and `use_les = true` in `[physics]` for the compressible
-Smagorinsky model. It applies to a uniform 3-D ideal gas without immersed bodies.
-The molecular `mu` can be zero. There is no wall damping or explicit filtering.
+Set `use_viscous = true` and `use_les = true` in `[physics]` on a uniform 3-D
+ideal-gas mesh without immersed bodies. The molecular `mu` can be zero.
+Choose `les_model = "smagorinsky"` (default) or `les_model = "dmm1"`.
+
+### Fixed Smagorinsky model
 
 The cell volume sets the filter width $\Delta=(\Delta x\Delta y\Delta z)^{1/3}$.
 At each stage the viscous sweep uses its existing velocity and temperature derivatives
@@ -104,6 +106,43 @@ of Multiphase Compressible Flows*, Eqs. (2)-(3), and Pino Martin, Piomelli and C
 Each cell's CFL estimate uses its largest face eddy viscosity in both the momentum and
 heat diffusivities, together with molecular transport.
 
+### Dynamic mixed model
+
+`les_model = "dmm1"` assumes a triply periodic box. It uses the one-coefficient
+mixed stress of Martin, Piomelli and Candler (Eqs. 21--22) and the energy
+closures evaluated together in their Figure 12 (Eqs. 26--28 and 42--47).
+Write $T=p/\rho$ in solver units and let $A_{ij}$, $A_{jT}$ and $H_j$ denote
+density times the Favre central moments of $(u_i,u_j)$, $(u_j,T)$ and
+$(u_j,u_k,u_k)$, summed over $k$ in the last expression. Then
+
+$$\tau_{ij}=A_{ij}-2C\rho\Delta^2 |S|\,\mathrm{dev}(S)_{ij},\qquad
+Q_j=A_{jT}-D\rho\Delta^2 |S|\,\partial_j T.$$
+
+The similarity term supplies the stress trace. The added diffusive energy flux is
+$-C_p Q_j-u_i\tau_{ij}-C_J H_j/2$, with $C_p=\gamma/(\gamma-1)$.
+This includes the full stress work and omits subgrid viscous diffusion.
+
+Each stage fits $C$, $D=C/Pr_t$ and $C_J$ by volume-averaged least squares.
+For example, with $\alpha=-2\rho\Delta^2 |S|\,\mathrm{dev}(S)$, a hat denoting
+test filtering, and a superscript $*$ denoting evaluation on the test field at
+$2\Delta$, the stress fit uses
+
+$$M=\alpha^*-\widehat{\alpha},\quad N=A^*-\widehat{A},\quad
+L_{ij}=\widehat{\rho u_i u_j}-\widehat{\rho u_i}\widehat{\rho u_j}/\widehat{\rho},
+\qquad C=\frac{\langle (L-N):M\rangle}{\langle M:M\rangle}.$$
+
+A zero denominator gives zero for that fit. The solver clips negative $C$ and
+$D$ to zero and retains the sign of $C_J$. The CFL estimate uses the two
+diffusive coefficients independently.
+
+The separable test filter uses $(1,2,1)/4$ on each axis. The grid filter
+uses $(1,14,1)/16$ to give one quarter of the test filter's second moment.
+The solver filters density-weighted products before forming Favre moments,
+then averages the cell similarity terms onto faces. The fit reuses the cell
+velocity gradients and adds the cell temperature gradient and test-field
+derivatives. Each filter pass exchanges one plane across strip boundaries.
+Global sums accumulate vertical columns in mesh order.
+
 ### Periodic decay cases
 
 Both cases run on a $32^3$ grid and write kinetic and total energy to the monitor file.
@@ -112,6 +151,7 @@ Use separate output directories for comparisons at equal physical time.
 ```powershell
 build\release\fenice.exe --case "LES Taylor-Green Vortex 3D"
 build\release\fenice.exe --case "LES Compressible HIT"
+build\release\fenice.exe --case "LES Compressible HIT" --set les_model=dmm1 --set output_root=results/dmm1
 build\release\fenice.exe --case "LES Compressible HIT" --set use_les=false --set output_root=results/unmodelled
 ```
 
@@ -126,6 +166,7 @@ build\release\fenice.exe --case "LES Compressible HIT" --set use_les=false --set
   $\lambda_0/u_{\rm rms,0}$ with $\lambda_0=0.5$. It uses MUSCL with Superbee and
   SSP-RK2 at CFL 0.35. Run `python cases/validation/benchmarks/compressible_hit.py`
   for a $128^3$ comparison with and without LES from the same initial field.
+  Add `--dynamic` for DMM-1 and `--grid 32` for the smaller three-way comparison.
   The reference is the filtered $512^3$ DNS digitized from Figure 3 of the DLES study.
   Its initial velocity field is a different realization. The script compares normalized
   mean square velocity, enstrophy, temperature variance and mean square dilatation at

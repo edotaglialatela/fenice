@@ -2,7 +2,7 @@
 
     python cases/validation/benchmarks/compressible_hit.py --threads 8
 
-Both runs use MUSCL with Superbee and SSP-RK2 from the same initial field.
+All runs use MUSCL with Superbee and SSP-RK2 from the same initial field.
 The CSV contains only the filtered 512^3 DNS digitized from the vector paths in
 Fig. 3 of Taglialatela, De Stefano and Schmidmayer, "Towards Large Eddy Simulations
 of Multiphase Compressible Flows". Its initial realization differs from ours.
@@ -66,7 +66,7 @@ def compare(runs, dns, out):
         rms = np.sqrt(np.mean((run[:, 1:] - target)**2, axis=0))
         rows.append(name + "," + ",".join(f"{r:.8g}" for r in rms))
     print("\n".join(rows))
-    (out / "rmse.csv").write_bytes(("\n".join(rows) + "\n").encode())
+    (out / ("rmse_dynamic.csv" if "dmm1" in runs else "rmse.csv")).write_bytes(("\n".join(rows) + "\n").encode())
 
 
 def plot(runs, dns, n, docs):
@@ -79,30 +79,40 @@ def plot(runs, dns, n, docs):
               r"Dilatation  $\tau^2\langle(\nabla\cdot u)^2\rangle$")
     for q, (ax, title) in enumerate(zip(axes.flat, titles), 1):
         ax.plot(dns[:, 0], dns[:, q], color="#222831", lw=1.1, marker=".", ms=3, label=r"Filtered DNS $512^3$")
-        for name, label, color, style in (("les", "LES", "#006da8", "-"), ("no_model", "No model", "#bf511b", "--")):
+        for name, label, color, style in (("les", "Smagorinsky" if "dmm1" in runs else "LES", "#006da8", "-"),
+                                          ("dmm1", "DMM-1", "#21834f", "-."),
+                                          ("no_model", "No model", "#bf511b", "--")):
+            if name not in runs:
+                continue
             run = runs[name]
             ax.plot(run[:, 0], run[:, q], color=color, ls=style, label=label + " $" + str(n) + "^3$")
         ax.set_title(title, loc="left", fontsize=9)
         ax.set_xlim(-0.04, 4.04)
         ax.set_xlabel(r"$t/\tau$")
     handles, labels = axes.flat[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="outside lower center", ncol=3, frameon=False)
-    study.save(fig, STUDY, f"compressible_hit_{n}.png", docs)
+    fig.legend(handles, labels, loc="outside lower center", ncol=2 if "dmm1" in runs else 3, frameon=False)
+    suffix = "_dynamic" if "dmm1" in runs else ""
+    study.save(fig, STUDY, f"compressible_hit_{n}{suffix}.png", docs)
     plt.close(fig)
 
 
 def main():
     parser = study.parser(__doc__)
     parser.add_argument("--grid", type=int, default=128, help="cells per side")
+    parser.add_argument("--dynamic", action="store_true", help="include the DMM-1 mixed model")
     args = parser.parse_args()
     n = args.grid
     out = study.study_dir(STUDY) / f"n{n}"
     out.mkdir(exist_ok=True)
     runs = {}
-    for mode in ("les", "no_model"):
+    modes = ["les", "no_model"]
+    if args.dynamic:
+        modes.append("dmm1")
+    for mode in modes:
+        model = ["les_model=dmm1"] if mode == "dmm1" else []
         run = study.run_cached(STUDY, f"n{n}/{mode}", "LES Compressible HIT", f"nx={n}", f"ny={n}", f"nz={n}",
                                "reconstruction=muscl", "muscl_limiter=Superbee", "time_scheme=SSP Runge-Kutta 2",
-                               "cfl=0.35", f"use_les={mode == 'les'}", "save_interval=1000000", "monitor_interval=10",
+                               "cfl=0.35", f"use_les={mode != 'no_model'}", *model, "save_interval=1000000", "monitor_interval=10",
                                f"write_interval_time={TAU/10:.16g}", force=args.force, mpi=args.mpi)
         folder = study.case_output(run)
         monitor = fenice.read_monitor(folder)

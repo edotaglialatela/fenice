@@ -635,7 +635,64 @@ TEST(compressible_hit_coarse_grids_start_from_the_filtered_fine_field) {
     CHECK(std::sqrt(d / scale) < 1e-12);
 }
 
+TEST(les_dmm1_similarity_flux_and_degenerate_fit) {
+    // Alternating u = 2 +/- 1 and T = 10 +/- 1. The test filter removes
+    // the fluctuation and all cell gradients vanish. The grid filter leaves
+    // amplitude 3/4, so the velocity variance and heat covariance are 7/16.
+    const EOS eos = EOS::ideal(1.4);
+    const Mesh m = generate_cartesian_mesh_3d(6, 4, 4, 6, 4, 4);
+    Field U(m.num_cells()), padded, R;
+    CrossGhosts cg;
+    cg.periodic_x = cg.periodic_y = cg.periodic_z = true;
+    NavierStokes les(eos, 0.0, 0.71, true, true);
+    for (int amplitude : {0, 1}) {
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const double a = (c % 2 ? -1 : 1) * amplitude;
+            U[c] = eos.prim_to_cons({1, 2+a, 0, 10+a, 0});
+        }
+        padded.resize(8*6*6);
+        for (int c = 0; c < 8*6*6; ++c) padded[c] = U[1-c%2];
+        std::array<std::vector<std::vector<int>>, 3> skip;
+        skip[0].resize(6);
+        skip[0][5].push_back(3);
+        les.viscous_residual_3d(U, m, padded, R, &cg, 0.0, false, &skip);
+        const auto& r = R[m.cell(2, 1, 1)];
+        CHECK_NEAR(r[1], amplitude * 7.0/16, 1e-12);
+        CHECK_NEAR(r[3], amplitude * (3.5+2)*7.0/16, 1e-12);
+    }
+}
+
+TEST(les_dmm1_periodic_conservation) {
+    for (const char* name : {"LES Taylor-Green Vortex 3D", "LES Compressible HIT"}) {
+        SimParams sp = params_for(name, {{"nx", "12"}, {"ny", "12"}, {"nz", "12"}, {"les_model", "dmm1"}});
+        sp.t_end = sp.test_case == "LES Compressible HIT" ? 1e-4 : 0.02;
+        Simulation sim;
+        sim.setup(sp, false);
+        const Field U = sim.initial_field();
+        const auto result = run_case(sp, 20);
+        sp.les_model = "smagorinsky";
+        CHECK(result.U != run_case(sp, 20).U);
+        for (int q = 0; q < kNVar; ++q) {
+            double change = 0, scale = 0;
+            for (size_t i = 0; i < U.size(); ++i) {
+                change += result.U[i][q] - U[i][q];
+                scale += std::abs(U[i][q]);
+            }
+            CHECK_NEAR(change, 0.0, 1e-12 * std::max(scale, 1.0));
+        }
+    }
+}
+
 TEST(les_rejects_unsupported_configurations) {
+    for (const auto* model : {"dmm1", "unknown"}) {
+        bool refused = false;
+        try {
+            params_for("LES Compressible HIT", {{"les_model", model}, {"bc_xmin", "outflow"}, {"bc_xmax", "outflow"}});
+        } catch (const std::invalid_argument& e) {
+            refused = std::string(e.what()).find("les_model") != std::string::npos;
+        }
+        CHECK(refused);
+    }
     for (const auto& kv : std::map<std::string, std::string>{{"use_amr", "true"}, {"use_viscous", "false"}, {"nz", "1"},
                                                              {"use_ibm", "true"}, {"eos_type", "Stiffened Gas"}}) {
         bool refused = false;
