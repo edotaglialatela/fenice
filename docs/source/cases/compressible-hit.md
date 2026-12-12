@@ -4,7 +4,7 @@ nav: Compressible HIT
 section: Test cases
 order: 91
 group: Vortices, instabilities and turbulence
-thumb: img/compressible_hit_128.png
+thumb: img/compressible_hit_128_dynamic.png
 summary: How the Smagorinsky closure changes kinetic energy, enstrophy, temperature variance and dilatation.
 ---
 
@@ -64,11 +64,12 @@ constant in the initial temperature scale, so the gas constant cancels.
 
 ## Three runs on a coarser grid
 
-At $32^3$, the [dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model)
-reduces all four RMS differences relative to fixed Smagorinsky. The run with
-molecular transport alone gives the smallest differences on this grid.
-These runs use the same numerical schemes and reference as the $128^3$ pair.
-The coarse-grid ranking does not establish how DMM-1 performs at $128^3$.
+A $32^3$ grid is too coarse for large eddy simulation of this flow: it resolves too little of the energy spectrum for
+a subgrid model to be judged. The comparison is kept as a reference. Its initial field, the average of the same field
+over the larger cells, holds 94% of the kinetic energy and a normalized enstrophy of 11.3 instead of 15. Here the
+[dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model) gives smaller RMS differences than fixed
+Smagorinsky in all four quantities, and the run with molecular transport alone gives the smallest. The runs use the
+same numerical schemes and reference as at $128^3$.
 
 <figure>
 <img src="{{root}}img/compressible_hit_32_dynamic.svg" style="width:100%" alt="On the coarse grid all three solutions lose kinetic energy too rapidly and underestimate the enstrophy peak.">
@@ -77,10 +78,10 @@ The coarse-grid ranking does not establish how DMM-1 performs at $128^3$.
 
 | RMS difference | Without LES | Smagorinsky | DMM-1 |
 |---|---:|---:|---:|
-| Kinetic energy | 0.1157 | 0.1692 | 0.1603 |
-| Enstrophy | 15.56 | 16.49 | 16.38 |
-| Temperature variance | 0.0509 | 0.0614 | 0.0533 |
-| Mean square dilatation | 1.058 | 1.091 | 1.075 |
+| Kinetic energy | 0.1004 | 0.1544 | 0.1447 |
+| Enstrophy | 15.82 | 16.71 | 16.59 |
+| Temperature variance | 0.0618 | 0.0709 | 0.0636 |
+| Mean square dilatation | 1.080 | 1.108 | 1.093 |
 
 ## Reproduce the comparison
 
