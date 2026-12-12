@@ -69,7 +69,8 @@ A body with a prescribed motion (ibm_vx, ibm_vy, ibm_omega, 2-D) is built again 
 
 A body driven by the flow (`ibm_mass > 0`) moves the same way. With subcycling there is no single first stage, so each step starts with one residual of the whole mesh (the partitioned engine's level loop on several ranks); the momentum residual of the solid leaves times their area is the load, the contributions of every rank are exchanged and summed in (level, i, j) order, so the trajectory does not depend on the partition. The wall velocity of the ghost table is refreshed every step, the geometry when the body has moved a quarter of a finest cell.
 
-`reconstruction = weno5` runs on the adaptive mesh in 2-D and 3-D, also on MPI ranks: a face whose six cells along its normal are fluid leaves
+`reconstruction = weno5` runs on the adaptive mesh in 2-D and 3-D, also on MPI ranks.
+With `flux_quadrature = midpoint`, a face whose six cells along its normal are fluid leaves
 of its level (replicated or mirrored at a physical side, wrapped on a periodic axis) takes the WENO5-Z stencil; every other face (a coarse-fine face,
 a face within two cells of a level jump or of the immersed body) keeps the four-cell stencil with the WENO3-Z formula.
 A periodic axis needs at least three base cells. The level-0 mesh equals the uniform solver bit for bit. The open item is the remesh cost on MPI.
@@ -139,7 +140,7 @@ A level $\ell$ advances with $\Delta t_\ell = \Delta t_0/2^\ell$, the finer leve
 ```text
 advance(L, dt):
     if a finer level exists: advance(L+1, dt/2); advance(L+1, dt/2)
-    advance every leaf of level L by dt  (the time scheme's stages, other levels frozen)
+    advance every leaf of level L by dt  using the stages of the time scheme
 ```
 
 <img src="{{root}}img/amr_subcycling.svg" style="width:100%">
@@ -239,11 +240,31 @@ two finest levels (<code>cases/validation/amr/sod_amr.py</code>): the error of t
 
 ## Fourth-order face flux
 
-`flux_quadrature = fourth` ([Schemes]({{root}}modules/Schemes.html)) runs on the adaptive mesh with `weno5` and OpenMP threads (not with MPI).
-A face takes the correction where its six cells along the normal are leaves of its level and the faces next to it along every transverse
-direction exist at that level; faces next to a level jump and coarse-fine faces keep the `midpoint` flux, so the error at a jump stays
-second order. A fully refined mesh gives the uniform fourth-order result bit for bit, and the scheme stays conservative. The gain over
-`midpoint` therefore depends on where the jumps lie: it is large when they are where the flow is flat, small when a feature crosses one.
+`flux_quadrature = fourth` ([Schemes]({{root}}modules/Schemes.html)) runs with `weno5` on quadtrees and octrees with OpenMP and MPI.
+The transverse correction uses faces of the same size, including fine faces along a coarse-fine interface.
+A missing transverse neighbour, a pressure jump detected by the shock sensor or a non-positive point state
+leaves the flux of the averaged states in place.
+
+* Where the four inner cells are leaves of the face's level, the six-cell WENO5-Z reconstruction can use
+  virtual cell averages at either end. A mean of finer cells and a subcell average of a coarser leaf both
+  represent one cell at the face's resolution.
+* At a jump and on the first interior faces beside it, the short stencil uses four consecutive conserved
+  averages $a,b,c,d$ at the same resolution. The upwind quadratics give $(-a+5b+2c)/6$ and
+  $(2b+5c-d)/6$. If the virtual cells cannot be formed at the jump, the inputs or face states have
+  non-positive density or pressure, or the face fails the pressure jump check, the primitive reconstruction applies.
+* Along an axis with one refined neighbour and one same-level neighbour, the two halves of the refined
+  neighbour supply a fourth datum for the coarse split. The difference of their averages and the three
+  whole-cell averages determine a cubic along that axis. Its two half-cell averages preserve the coarse
+  mean. The mixed terms and the range check are those of the quadratic fit above.
+
+For the coarse stages, the solver saves the finer leaves needed by the stencil at the start of each half-step.
+The first stage reads the initial values, the second reads the final values, and the third reads the midpoint
+values. The coarse-fine flux still comes from the fine stages through the register. A fully refined mesh
+gives the uniform result bit for bit. The short stencil and the time coupling limit the order at a level jump.
+
+Each rank keeps the faces up to two transverse steps from the faces it computes, along with the leaves needed to reconstruct their states.
+The first neighbours supply the point fluxes and the second neighbours supply the face averages used to obtain those point fluxes.
+Only the original faces contribute to the rank's flux balance and wave speed. A rank boundary therefore leaves the correction unchanged.
 
 ## Output, checkpoints, restart
 

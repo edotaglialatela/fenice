@@ -27,10 +27,10 @@ namespace {
 // Rings of the owned leaf's level within which a leaf of another level is read, by level difference d = owner level - level read
 // (2-D: a ring more than the airfoil needs; 3-D: halo_reach measured on octrees of three and four levels with every physics, a ring
 // more; guarded by cellparallel3d_halo_reach_lies_within_the_region_rings; d = 2: 13 since the quadratic level jump reads the diagonal
-// neighbours of a coarse leaf, measured 12). `six_cell`: WENO5-Z, whose faces read one more cell on
-// each side (one ring more: halo_reach_with_weno5_is_one_ring_more_than_muscl).
-int reach_rings(int dim, int d, bool six_cell) {
-    const int more = six_cell ? 1 : 0;
+// neighbours of a coarse leaf, measured 12). WENO5-Z adds one ring along the normal. For fourth-order fluxes
+// allow two more rings for the same-level transverse neighbours. The partition keeps only the actual reads.
+int reach_rings(int dim, int d, const CellFluxEngine& engine) {
+    const int more = (engine.six_cell_stencil() ? 1 : 0) + (engine.fourth_flux ? 2 : 0);
     if (dim == 3) return more + (d < 0 ? 8 : (d == 0 ? 11 : (d == 1 ? 10 : (d == 2 ? 13 : 11))));
     return more + (d < 0 ? 4 : (d == 0 ? 6 : (d == 1 ? 8 : (d == 2 ? 9 : 11))));
 }
@@ -61,14 +61,12 @@ void CellParallel::region_mask(const CellMesh& topo, const std::vector<int>& own
     }
     // rings of the owned leaf's level within which a leaf of another level is read (`extra` more rings on a retry)
     const int dim = topo.dim;
-    const bool six = engine_.six_cell_stencil();
-    const auto rings = [dim, six](int d) { return reach_rings(dim, d, six); };
     const bool body = engine_.has_body();
     for (int o = 0; o <= M; ++o) {
         if (seeds[static_cast<size_t>(o)].empty()) continue;
         for (int t = 0; t <= M; ++t) {
             if (topo.level_begin[t + 1] == topo.level_begin[t]) continue;
-            int r = std::max(0, rings(o - t) + extra);
+            int r = std::max(0, reach_rings(dim, o - t, engine_) + extra);
             if (body && t == o && o == M) r = std::max(r, 8 + extra);   // the images of the ghost cells (7 rings)
             CellBox b = detail::dilate_seeds(topo, o, seeds[static_cast<size_t>(o)], r);
             // an owned leaf's own cell holds no leaf of another level, above or below it, and the leaf is kept already: only the
@@ -130,8 +128,6 @@ void CellParallel::build_share_fetched(const std::vector<int>& lv, const std::ve
         ghost_hint = reduce_sum(found) == static_cast<double>(cells.size()) ? 1 : 0;
     }
     // rings of the owned leaf's level within which a leaf of another level is read (see region_mask), by level difference
-    const bool six = engine_.six_cell_stencil();
-    const auto rings = [dim, six](int d) { return reach_rings(dim, d, six); };
     bool reuse = true;   // the first try is built over the share as it was: the tables of the leaves it keeps are copied
     for (int extra = first_extra;; extra += 2) {
         std::vector<RegionItem> items;
@@ -140,7 +136,7 @@ void CellParallel::build_share_fetched(const std::vector<int>& lv, const std::ve
             int r = 0;
             for (int t = 0; t <= M; ++t) {
                 if (gf.count[static_cast<size_t>(t)] == 0) continue;
-                int rt = std::max(0, rings(o - t) + extra);
+                int rt = std::max(0, reach_rings(dim, o - t, engine_) + extra);
                 if (engine_.has_body() && t == o && o == M) rt = std::max(rt, 8 + extra);   // the images of the ghost cells
                 // one cell more than region_mask reads, in the units of the seeds' level, so that the leaves at the border of the
                 // share have the neighbours that make their faces: one cell of the leaf's level, or of the next coarser

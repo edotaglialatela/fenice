@@ -461,7 +461,6 @@ SimParams SimParams::from(const Params& p) {
     if (s.fourth_flux()) {
         if (s.reconstruction != "weno5")
             throw std::invalid_argument("flux_quadrature = fourth needs reconstruction = weno5");
-        if (s.use_amr && s.use_mpi) throw std::invalid_argument("flux_quadrature = fourth with AMR is serial yet (use OpenMP threads)");
         if (s.use_ibm) throw std::invalid_argument("flux_quadrature = fourth is not available with an immersed body yet");
         if (s.use_mpi)
             for (const std::string* side : {&s.bc_xmin, &s.bc_xmax, &s.bc_ymin, &s.bc_ymax, &s.bc_zmin, &s.bc_zmax}) {

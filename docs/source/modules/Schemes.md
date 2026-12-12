@@ -153,7 +153,7 @@ one-dimensional order; the higher order shows as a smaller error constant.
   for bit and independent of the thread count (a strip needs at least three cells).
 * Faces on a non-periodic physical boundary are reconstructed through ghost layers with `boundary_order = 2` (the default; three layers for `weno5`); with 1 they keep the first-order ghost states, as with MUSCL.
 * `weno5` does not run with SSP-RK2 (rejected when the case is read).
-* `weno5` on the adaptive mesh uses its six cells only where they are fluid leaves of the face's level; the faces at and next to a level jump or the
+* With `flux_quadrature = midpoint`, `weno5` on the adaptive mesh uses its six cells only where they are fluid leaves of the face's level; the faces at and next to a level jump or the
   immersed body use the WENO3-Z formula on four cells ([AMR]({{root}}modules/AMR.html)). On a coarse-fine face both sides are reconstructed
   with WENO-Z from the data the limited formula uses: the fine side from its two fine cells and the interpolated coarse value, the coarse side
   from its own cell, its neighbour away from the face and the mean of the fine leaves. The interpolated value itself still uses the limited
@@ -191,8 +191,7 @@ The cost went elsewhere: the vector kernels and the fused residual above.
 
 The Riemann flux of the face-averaged states is a midpoint-type quadrature of the flux over the face: in 2-D and 3-D it makes the flux
 balance second order whatever the reconstruction (the one-dimensional orders of the WENO schemes need exact cell averages and a flux that
-is constant across the face). `flux_quadrature = fourth` removes that limit with `weno5` (on uniform meshes; on the
-[adaptive mesh]({{root}}modules/AMR.html) away from the level jumps), with one Riemann
+is constant across the face). `flux_quadrature = fourth` removes that limit with `weno5` where the full stencil is available, with one Riemann
 solve per face (the transverse correction of Buchmüller and Helzel, 2014):
 
 1. the **conserved** variables are reconstructed componentwise to both sides of every face (reconstructing the primitive variables
@@ -205,11 +204,15 @@ solve per face (the transverse correction of Buchmüller and Helzel, 2014):
 A face keeps the flux of its averaged states (the `midpoint` flux) where the correction cannot be completed: a face on a physical side or
 next to one (a transverse neighbour is missing), a face where the shock sensor of the Riemann solver fires (`shock_blend`), and a face whose
 point value has a non-positive density or pressure. Reconstructing conserved variables does not keep density and pressure positive, so a
-reconstructed face whose density or pressure is not positive, or lies outside the range of its stencil cells by more than the width of that
+six-cell reconstruction whose density or pressure is not positive, or lies outside the range of its stencil cells by more than the width of that
 range, takes the two neighbouring cell states instead (the width is the margin that a smooth extremum needs: with the range itself the guard
 fires at every extremum and the order of the vortex below falls to 1.2).
 
-On MPI ranks the correction of a face next to an interface reads faces up to two cells across it, and the faces that give those states need the
+On an [adaptive mesh]({{root}}modules/AMR.html), virtual cell averages and a short upwind reconstruction
+allow the transverse correction to extend to level jumps. The short reconstruction falls back to primitive
+variables when it fails the positivity or pressure jump check.
+
+On a uniform mesh under MPI the correction of a face next to an interface reads faces up to two cells across it, and the faces that give those states need the
 three-deep halos. A rank therefore computes the whole fourth-order residual on its cells together with the three layers of each halo, as one block, and keeps
 its own cells: the result is the serial one bit for bit for any number of ranks (strips along x or y, 2-D and 3-D). Only the faces of its own cells count
 in its wave speed (the faces of the halo layers are the neighbour's, and are partly reconstructed). The price is the redundant work on six rows (planes) per
@@ -227,7 +230,7 @@ Measured on the isentropic vortex with exact cell-averaged initial data (a resta
 
 **Limits.**
 
-* Not available with an immersed body, on an adaptive mesh under MPI, or under MPI with the mass-flow inlet or the non-reflecting outlet
+* Not available with an immersed body, or under MPI with the mass-flow inlet or the non-reflecting outlet
   (each is rejected). The result does not depend on the thread
   count, and the key off is bit-identical to the solver without it. Three dimensions run, an extruded field gives its 2-D fluxes layer by layer
   (`fourth_order_flux_properties`), and the order was measured in 2-D only.

@@ -1,9 +1,10 @@
 // Recursive subcycled time stepping of a CellMesh with flux replacement at the coarse-fine faces.
 //
 // Level l advances with dt_l = dt_0 / 2^l; before a level advances, the level above it (finer) does its two
-// substeps, so the coarse level reads the final fine state and uses the registered flux of its coarse-fine faces (see
-// below).  The fine level reads its coarse neighbours extrapolated to its own stage times with a reconstruction (see
-// Extrap), at the start of the coarse step with the first-order scheme.  The leaves of one level are one contiguous run
+// substeps, and registers its coarse-fine fluxes (see below). The coarse level reads the final fine state, except with
+// fourth-order quadrature where it reads fine neighbours at its stage times. With reconstruction, the fine level reads
+// coarse neighbours extrapolated to its stage times (see Extrap). First order holds the initial coarse state.
+// The leaves of one level are one contiguous run
 // of the leaf arrays and form one ODE system for TimeScheme::advance_fixed_dt.
 //
 // Flux replacement: every stage of a fine level computes the flux of its coarse-fine faces and adds
@@ -61,7 +62,6 @@ public:
 
 private:
     double advance(int level, double dt, double t);
-    double advance_own(int level, double dt, double t);
 
     CellMesh& mesh_;
     CellFluxEngine& engine_;
@@ -88,8 +88,11 @@ private:
         int b = 0, n = 0;        // the owned leaves of the level
         std::vector<int> band;   // the leaves (offsets from b) the finer levels read; every owned leaf with a partition
         Field S, R;              // S: every owned leaf of the level; R: the band
+        std::vector<int> finer;  // finer leaves read by this level, including halo copies (fourth-order quadrature)
+        Field fine[2];           // their states at the start of each half-step
     };
     std::vector<Extrap> ext_;
+    double advance_own(int level, double dt, double t, Extrap* fine);
     // P per level, every owned leaf (a checkpoint holds it, whatever the rank count); with ranks, CellParallel moves it with the leaves
     LeafHistory hist_;
     void size_levels();

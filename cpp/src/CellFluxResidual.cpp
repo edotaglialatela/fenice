@@ -58,7 +58,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     // boundary condition's own extension of the leaf, as BoundaryManager::fill_ghost_slab builds them). A periodic or non-reflecting
     // side keeps the first-order treatment.
     const bool bo2 = muscl_ && bc_.params().boundary_order == 2;
-    // WENO5-Z: a wide face (wide_) takes the six-cell stencil, every other face the four-cell one with the WENO3-Z formula
+    // The primitive path takes WENO5-Z on a wide face and WENO3-Z on the four-cell stencil.
     const bool weno5 = muscl_ && muscl_->scheme() == Reconstruction::Weno5;
     const bool weno = weno5;   // (the four-cell faces of the adaptive engine take the WENO3-Z formula)
     const auto side_ok = [&](Face side) { return bc_.type(side) != BCType::Periodic && bc_.type(side) != BCType::NonReflecting; };
@@ -96,6 +96,21 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     // flux_quadrature = fourth: the states of a face from six consecutive conserved cells along the normal, with the admissibility guard of
     // the uniform conserved reconstruction; a ghost layer is the boundary condition's conserved ghost state (the uniform ghost slabs)
     const FourthEos eos4{eos.gamma - 1.0, eos.type == EOS::Type::IdealGas ? 0.0 : eos.gamma * eos.p_inf};
+    // A short stencil at a level jump: each side uses its upwind quadratic in conserved cell averages.
+    // Keep the limited primitive reconstruction if the face fails the pressure jump or positivity check.
+    const auto short_face = [&](int f, const State& a, const State& b, const State& c, const State& d) {
+        if (!eos4.positive(a) || !eos4.positive(b) || !eos4.positive(c) || !eos4.positive(d)) return false;
+        const double sb = riemann_.shock_blend();
+        State& left = S4L_[f];
+        State& right = S4R_[f];
+        for (int q = 0; q < kNVar; ++q) {
+            left[q] = (-a[q] + 5.0 * b[q] + 2.0 * c[q]) / 6.0;
+            right[q] = (-d[q] + 5.0 * c[q] + 2.0 * b[q]) / 6.0;
+        }
+        if (!eos4.quiet(left, right, sb)) return false;
+        rec4_[f] = 1;
+        return true;
+    };
     const auto cons6 = [&](const State* const c[6], State& ul, State& ur) {
         for (int q = 0; q < kNVar; ++q) {
             ul[q] = muscl_->weno5_value((*c[0])[q], (*c[1])[q], (*c[2])[q], (*c[3])[q], (*c[4])[q]);
@@ -145,8 +160,13 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             const int* wface = five ? wface6 : wface4;
             const int* wax = five ? wax6 : wax4;
             if (st4) {   // the states pass of fluxes_fourth: the states only
-                muscl_->weno_face_states(five, W_.data(), wst, nw, cL, cR);
+                // Six-cell batches use conserved averages. The fallback four-cell batches still use primitives.
+                muscl_->weno_face_states(five, five ? U.data() : W_.data(), wst, nw, cL, cR, five);
                 for (int k = 0; k < nw; ++k) {
+                    if (five) {
+                        fourth_admissible(eos4, [&](int i) { return U[wst[6 * k + i]]; }, cL[k], cR[k]);
+                        rec4_[wface[k]] = 1;
+                    }
                     S4L_[static_cast<size_t>(wface[k])] = cL[k];
                     S4R_[static_cast<size_t>(wface[k])] = cR[k];
                 }
@@ -274,6 +294,13 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                     // flux_quadrature = fourth: the six cells in conserved variables; with boundary_order = 2 the replicated cells at a physical
                     // side are the conserved ghost layers (those of the primitive path below, as the uniform ghost slabs)
                     const std::array<int, 2>& fr = far_[static_cast<size_t>(f)];
+                    if (!bo2 || (!wall && fr[0] != s[0] && fr[1] != s[3])) {
+                        const int cells[6] = {fr[0], s[0], s[1], s[2], s[3], fr[1]};
+                        for (int k = 0; k < 6; ++k) wst6[6 * nw6 + k] = cells[k];
+                        wface6[nw6] = f;
+                        if (++nw6 == kChunk) flush_weno(true);
+                        continue;
+                    }
                     State c[6] = {U[fr[0]], U[s[0]], U[s[1]], U[s[2]], U[s[3]], U[fr[1]]};
                     if (bo2) {
                         const int ax = face.axis;
@@ -297,6 +324,18 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                     S4L_[static_cast<size_t>(f)] = UL;
                     S4R_[static_cast<size_t>(f)] = UR;
                     continue;
+                }
+                if (st4 && !wall && face.kind == CellFaceKind::Interior) {
+                    if (wide_candidate(m, f)) {
+                        // Only the outermost cells are virtual. They already belong to this face's halo.
+                        const State a = cell_state(far_code(f, face.axis, 0)), b = cell_state(far_code(f, face.axis, 1));
+                        const State* c6[6] = {&a, &U[s[0]], &U[s[1]], &U[s[2]], &U[s[3]], &b};
+                        cons6(c6, S4L_[f], S4R_[f]);
+                        rec4_[f] = 1;
+                        continue;
+                    } else if (short_face(f, cell_state(s[0]), U[s[1]], U[s[2]], cell_state(s[3]))) {
+                        continue;
+                    }
                 }
                 const State &w0 = *p0, &w1 = W_[s[1]], &w2 = W_[s[2]], &w3 = *p3;
                 State wl, wr;
@@ -412,6 +451,8 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             xb[face.axis] = fine_left ? 0.25 : -0.25;
                             const State ua = quad_value(jq, xa, 0.5, dim_), ub = quad_value(jq, xb, 0.5, dim_);
                             if (quad_inside(jq, ua) && quad_inside(jq, ub)) {
+                                if (st4 && !wall && (fine_left ? short_face(f, cell_state(s[0]), U[s[1]], ua, ub)
+                                                               : short_face(f, ub, ua, U[s[2]], cell_state(s[3])))) continue;
                                 const State Wa = eos.cons_to_prim(ua), Wb2 = eos.cons_to_prim(ub);
                                 const State& wfine = fine_left ? w1 : w2;
                                 for (int q = 0; q < kNVar; ++q)
@@ -469,7 +510,7 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
     if (tnb_.size() != NF) throw std::logic_error("CellFluxEngine: the transverse faces of flux_quadrature = fourth are not built for this mesh");
     if (F_.size() != NF) F_.resize(NF);
     if (S4L_.size() != NF) {
-        for (Field* a : {&S4L_, &S4R_, &A4L_, &A4R_, &Fp4_}) a->resize(NF);
+        for (Field* a : {&S4L_, &S4R_, &Fp4_}) a->resize(NF);
         sm4_.resize(NF);
         for (std::vector<char>* a : {&rec4_, &good4_, &pt4_, &in4_}) a->assign(NF, 0);
     }
@@ -485,17 +526,11 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
         in4_[static_cast<size_t>(g)] |= bit;
         v.push_back(g);
     };
-    for (const int f : faces) {
-        add(Es, f, 1);
-        add(Ps, f, 2);
-        for (int k = 0; k < 2 * nt; ++k) {
-            const int g = tnb_[static_cast<size_t>(f)][static_cast<size_t>(k)];
-            if (g < 0) continue;
+    for (const int f : faces)
+        flux_stencil(f, [&](int g, bool point) {
             add(Es, g, 1);
-            add(Ps, g, 2);
-            for (int k2 = 0; k2 < 2 * nt; ++k2) add(Es, tnb_[static_cast<size_t>(g)][static_cast<size_t>(k2)], 1);
-        }
-    }
+            if (point) add(Ps, g, 2);
+        });
     states_only_ = true;
     try {
         fluxes(m, Es, u_target);
@@ -515,34 +550,45 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
         good4_[g] = rec4_[g] && eos4.quiet(S4L_[g], S4R_[g], sb) ? 1 : 0;
     }
     // point values where the faces next to it along every transverse axis are good too, and the Riemann problem of every face of P
+    constexpr int chunk = 128;
 #pragma omp parallel for schedule(static) if (nP >= kOmpMinWork)
-    for (int k = 0; k < nP; ++k) {
-        const size_t g = static_cast<size_t>(Ps[static_cast<size_t>(k)]);
-        A4L_[g] = S4L_[g];
-        A4R_[g] = S4R_[g];
-        pt4_[g] = 0;
-        if (good4_[g]) {
-            const State *nl[2][2] = {}, *nr[2][2] = {};
-            bool ok = true;
-            for (int u = 0; u < nt && ok; ++u)
-                for (int s = 0; s < 2 && ok; ++s) {
-                    const int n = tnb_[g][static_cast<size_t>(2 * u + s)];
-                    ok = n >= 0 && good4_[static_cast<size_t>(n)];
-                    if (ok) {
-                        nl[u][s] = &S4L_[static_cast<size_t>(n)];
-                        nr[u][s] = &S4R_[static_cast<size_t>(n)];
+    for (int first = 0; first < nP; first += chunk) {
+        State left[chunk], right[chunk], flux[chunk];
+        int axis[chunk];
+        double speed[chunk];
+        const int n = std::min(chunk, nP - first);
+        for (int i = 0; i < n; ++i) {
+            const size_t g = static_cast<size_t>(Ps[first + i]);
+            axis[i] = m.faces[g].axis;
+            left[i] = S4L_[g];
+            right[i] = S4R_[g];
+            pt4_[g] = 0;
+            if (good4_[g]) {
+                const State *nl[2][2] = {}, *nr[2][2] = {};
+                bool ok = true;
+                for (int u = 0; u < nt && ok; ++u)
+                    for (int s = 0; s < 2 && ok; ++s) {
+                        const int n = tnb_[g][static_cast<size_t>(2 * u + s)];
+                        ok = n >= 0 && good4_[static_cast<size_t>(n)];
+                        if (ok) {
+                            nl[u][s] = &S4L_[static_cast<size_t>(n)];
+                            nr[u][s] = &S4R_[static_cast<size_t>(n)];
+                        }
                     }
+                State pl, pr;
+                if (ok && fourth_point_values(eos4, S4L_[g], S4R_[g], nt, nl, nr, pl, pr)) {
+                    left[i] = pl;
+                    right[i] = pr;
+                    pt4_[g] = 1;
                 }
-            State pl, pr;
-            if (ok && fourth_point_values(eos4, S4L_[g], S4R_[g], nt, nl, nr, pl, pr)) {
-                A4L_[g] = pl;
-                A4R_[g] = pr;
-                pt4_[g] = 1;
             }
         }
-        double sm = 0.0;
-        Fp4_[g] = riemann_.face_flux(A4L_[g], A4R_[g], m.faces[g].axis, sm);
-        sm4_[g] = sm;
+        riemann_.face_flux_batch(left, right, axis, n, flux, speed);
+        for (int i = 0; i < n; ++i) {
+            const size_t g = static_cast<size_t>(Ps[first + i]);
+            Fp4_[g] = flux[i];
+            sm4_[g] = speed[i];
+        }
     }
     // the flux of the faces of the list: corrected where the faces next to it have point values too
     double smax_all = 0.0;

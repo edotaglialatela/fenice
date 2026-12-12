@@ -119,6 +119,7 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
         std::vector<char> held(static_cast<size_t>(N), 0);
         CellFluxEngine::Partition part;
         part.face_active.assign(mesh_.faces.size(), 0);
+        if (engine_.fourth_flux) face_keep_.assign(mesh_.faces.size(), 0);
         part.leaf_owned.assign(static_cast<size_t>(N), 0);
         for (int c = 0; c < N; ++c)
             if (owner_[static_cast<size_t>(c)] == me) part.leaf_owned[static_cast<size_t>(c)] = held[static_cast<size_t>(c)] = 1;
@@ -150,7 +151,7 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
             if (!mine) continue;
             part.face_active[f] = 1;
             reads.clear();
-            engine_.face_dependencies(mesh_, static_cast<int>(f), reads);
+            engine_.face_dependencies(mesh_, static_cast<int>(f), reads, engine_.fourth_flux ? &face_keep_ : nullptr);
             for (const int c : reads) {
                 held[static_cast<size_t>(c)] = 1;
                 if (mesh_.level[static_cast<size_t>(c)] == face.level) stage[static_cast<size_t>(c)] = 1;
@@ -178,7 +179,7 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
                             if (n >= 0) held[static_cast<size_t>(n)] = 1;
                     }
         part.leaf_held = held;
-        face_active_ = part.face_active;
+        if (!engine_.fourth_flux) face_keep_ = part.face_active;
         held_.swap(held);
         engine_.set_partition(mesh_, part);
     } catch (const std::logic_error&) {
@@ -369,12 +370,11 @@ void CellParallel::exchange_registers(int level) {
 
 void CellParallel::localize() {
     if (localized_) throw std::logic_error("CellParallel::localize: already localized");
-    if (face_active_.size() != mesh_.faces.size() || held_.size() != static_cast<size_t>(mesh_.num_leaves()))
+    if (face_keep_.size() != mesh_.faces.size() || held_.size() != static_cast<size_t>(mesh_.num_leaves()))
         throw std::logic_error("CellParallel::localize: partition() was not called for this mesh");
     const int me = comm_.rank;
-    // the faces to keep: those this rank computes, every face of an owned leaf (the gather of its residual, the registers) and
-    // the faces of the mass-flow inlets
-    std::vector<char> keep_face = face_active_;
+    // Add every face of an owned leaf (residual gather, registers) and the mass-flow inlet faces to the flux stencils.
+    std::vector<char>& keep_face = face_keep_;
     for (size_t f = 0; f < keep_face.size(); ++f) {
         const CellFace& face = mesh_.faces[f];
         if ((face.left >= 0 && owner_[static_cast<size_t>(face.left)] == me) || (face.right >= 0 && owner_[static_cast<size_t>(face.right)] == me))
@@ -414,7 +414,7 @@ void CellParallel::localize() {
         ob_[static_cast<size_t>(me)][static_cast<size_t>(l)] = engine_.owned_begin(l);
         oe_[static_cast<size_t>(me)][static_cast<size_t>(l)] = engine_.owned_end(l);
     }
-    std::vector<char>().swap(face_active_);
+    std::vector<char>().swap(face_keep_);
     localized_ = true;
 }
 

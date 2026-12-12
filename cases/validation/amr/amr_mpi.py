@@ -2,7 +2,7 @@
 
     python cases/validation/amr/amr_mpi.py             # results/validation/amr_mpi/
     python cases/validation/amr/amr_mpi.py --docs      # also docs/img/amr_mpi.png
-    python cases/validation/amr/amr_mpi.py --check     # bitwise equality with serial on 1 to 7 ranks, four cases
+    python cases/validation/amr/amr_mpi.py --check     # bitwise equality with serial on 1 to 7 ranks
 
 Runs "IBM Airfoil AMR" on 720 x 360 (two levels, the airfoil kept at the finest level and the wake
 refined, so the leaves change during the run) for 50 steps: serial on one thread, OpenMP on 2 to 16
@@ -48,6 +48,7 @@ def measure(args, tag, mpi=0, threads=None):
 
 
 SPHERE_GHOST = ["nx=24", "ny=12", "nz=6", "Lz=1.0", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "bc_zmin=wall", "bc_zmax=wall"]
+FOURTH = ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "flux_quadrature=fourth"]
 CHECK_CASES = {   # name: (case, overrides)
     "sod": ("Sod Shock Tube", ["nx=50", "ny=4", "Ly=0.08", "amr_max_level=2", "amr_refine_every=4"]),
     "airfoil": ("IBM Airfoil AMR", ["t_end=0.6"]),
@@ -68,6 +69,10 @@ CHECK_CASES = {   # name: (case, overrides)
     "sod3d_weno5": ("Sod Shock Tube", ["nx=50", "ny=3", "nz=3", "Ly=0.06", "Lz=0.06", "amr_max_level=2", "amr_refine_every=4",
                                        "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "bc_ymin=periodic", "bc_ymax=periodic",
                                        "bc_zmin=periodic", "bc_zmax=periodic"]),
+    # Transverse variation across rank boundaries, including both transverse axes on the octree.
+    "fourth": ("Manufactured Solution", [*FOURTH, "nx=24", "ny=24", "amr_max_level=2", "amr_refine_every=2", "max_steps=6"]),
+    "fourth3d": ("Manufactured Solution 3D", [*FOURTH, "nx=8", "ny=8", "nz=8", "amr_max_level=2", "amr_criterion=0.8",
+                                             "amr_refine_every=2", "max_steps=6"]),
     # MUSCL with SSP-RK2 between walls, second-order boundary faces
     "sod_muscl": ("Sod Shock Tube", ["nx=50", "ny=6", "Ly=0.12", "amr_max_level=2", "amr_refine_every=4", "reconstruction=muscl",
                                      "time_scheme=SSP Runge-Kutta 2", "bc_xmin=wall", "bc_xmax=wall", "boundary_order=2"]),
@@ -99,6 +104,7 @@ def check(ranks):
     ok = check_restart(RESTART_HISTORY, ranks) and ok
     ok = check_restart(RESTART_HISTORY_3D, ranks) and ok
     ok = check_restart(RESTART_REMESH, ranks) and ok
+    ok = check_restart(RESTART_FOURTH, ranks) and ok
     ok = check_hot_start_3d() and ok
     ok = check_forces_3d(ranks) and ok
     print("ALL MATCH (bitwise)" if ok else "MISMATCH")
@@ -154,6 +160,9 @@ RESTART_HISTORY_3D = ("restart_hist3d", "Manufactured Solution 3D", ["use_amr=tr
 # a remesh after every step: the history follows the leaves that stay, also to another rank
 RESTART_REMESH = ("restart_remesh", "Sod Shock Tube", ["use_amr=true", "nx=64", "ny=8", "Ly=0.125", "amr_max_level=2", "amr_refine_every=1",
                                                        "reconstruction=muscl"])
+# A changed partition must preserve the two transverse rings and the time history at the level jump.
+RESTART_FOURTH = ("restart_fourth", "Manufactured Solution", ["use_amr=true", *FOURTH, "nx=16", "ny=16", "amr_max_level=1",
+                                                              "amr_criterion=1e9", "amr_force_box=0.25 0.75 0.25 0.75", "t_end=1"])
 
 
 def check_restart(spec=RESTART_2D, ranks=7):

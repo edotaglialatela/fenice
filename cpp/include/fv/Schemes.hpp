@@ -330,7 +330,8 @@ public:
     // W[st[6k .. 6k+5]]) states of n faces of the adaptive engine, in order along the normal: UL[k] = prim_to_cons of weno3_value(c0, c1, c2)
     // (weno5_value(c0 .. c4)) of every variable, UR[k] that of weno3_value(c3, c2, c1) (weno5_value(c5, c4, c3, c2, c1)). Vector kernels
     // where the CPU has them; the same bits as one scalar call per face.
-    void weno_face_states(bool five, const State* W, const int* st, int n, State* UL, State* UR) const;
+    // With conserved input the outputs are the raw interpolants. The caller applies fourth_admissible to the pair.
+    void weno_face_states(bool five, const State* W, const int* st, int n, State* UL, State* UR, bool conserved = false) const;
     // Active limiter.
     Limiter limiter() const { return lim_; }
     // Active face reconstruction.

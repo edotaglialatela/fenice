@@ -1161,15 +1161,17 @@ TEST(halo_reach_with_weno5_is_one_ring_more_than_muscl) {
         {"viscous, nrbc", false, false, {BCType::Wall, BCType::NonReflecting, BCType::NoSlip, BCType::Outlet}, true, false, false, false, false, 34u, true, 1},
         {"immersed body, viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 33u, true, 1},
     };
-    std::map<int, int> reach[2];   // MUSCL, WENO5-Z: level difference -> largest ring
+    std::map<int, int> reach[3];   // MUSCL, WENO5-Z, WENO5-Z with fourth-order fluxes
     for (DistSpec& sp : specs)
-        for (int w = 0; w < 2; ++w) {
+        for (int w = 0; w < 3; ++w) {
+            if (w == 2 && (sp.body || sp.bc[1] == BCType::NonReflecting)) continue;
             sp.rec = w ? Reconstruction::Weno5 : Reconstruction::Muscl;
             DistEnv env(sp);
             CellMesh m = random_adapted_mesh(sp.px, sp.py, sp.seed, 6);
             m.U.assign(static_cast<size_t>(m.num_leaves()), State{});
             for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(env.eos, m.xc(c), m.yc(c));
             CellFluxEngine eng(env.eos, env.rs, &env.mu, env.bm);
+            eng.fourth_flux = w == 2;
             eng.set_physics(env.ph);
             eng.build(m);
             const CellParallel::HaloReach hr = CellParallel::halo_reach(m, eng);
@@ -1187,6 +1189,13 @@ TEST(halo_reach_with_weno5_is_one_ring_more_than_muscl) {
     }
     std::printf("\n");
     CHECK(reach[1].count(0) && reach[1].count(1) && reach[1].count(-1));
+    std::printf("    fourth-order reach by level difference:");
+    for (const auto& e : reach[2]) {
+        std::printf("  %d: %d", e.first, e.second);
+        CHECK(reach[1].count(e.first) && e.second <= reach[1].at(e.first) + 2);
+    }
+    std::printf("\n");
+    CHECK(reach[2].count(0) && reach[2].count(1) && reach[2].count(-1));
 }
 
 TEST(local_indicator_equals_the_whole_mesh_indicator_for_any_partition) {

@@ -388,13 +388,13 @@ double MusclReconstruction::weno5_value(double c0, double c1, double c2, double 
     return weno5z(c0, c1, c2, c3, c4, weno_eps_);
 }
 
-void MusclReconstruction::weno_face_states(bool five, const State* W, const int* st, int n, State* UL, State* UR) const {
+void MusclReconstruction::weno_face_states(bool five, const State* W, const int* st, int n, State* UL, State* UR, bool conserved) const {
     const int ns = five ? 6 : 4;
     int done = 0;
 #ifdef FV_SIMD
     if (detail::simd_available()) {
         done = n & ~3;
-        if (done > 0) detail::weno_gather_simd(eos_, weno_eps_, five, W, st, done, UL, UR);
+        if (done > 0) detail::weno_gather_simd(eos_, weno_eps_, five, W, st, done, UL, UR, conserved);
     }
 #endif
     for (int k = done; k < n; ++k) {
@@ -408,6 +408,11 @@ void MusclReconstruction::weno_face_states(bool five, const State* W, const int*
                 wl[q] = weno3z(W[s[0]][q], W[s[1]][q], W[s[2]][q], weno_eps_);
                 wr[q] = weno3z(W[s[3]][q], W[s[2]][q], W[s[1]][q], weno_eps_);
             }
+        }
+        if (conserved) {
+            UL[k] = wl;
+            UR[k] = wr;
+            continue;
         }
         keep_positive(wl, W[s[five ? 2 : 1]], eos_.p_inf);
         keep_positive(wr, W[s[five ? 3 : 2]], eos_.p_inf);

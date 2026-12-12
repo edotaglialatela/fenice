@@ -564,7 +564,6 @@ void CellFluxEngine::transverse_faces(const CellMesh& m) {
         std::array<int, 4>& t = tnb_[static_cast<size_t>(f)];
         t = {-1, -1, -1, -1};
         const CellFace& face = m.faces[static_cast<size_t>(f)];
-        if (face.kind == CellFaceKind::CoarseFine) continue;
         const int a = face.axis, l = face.level;
         // a leaf of the face's level on one side of it, and the side of that leaf the face is on
         const bool use_left = face.left >= 0 && face.left < nleaf_ && m.level[static_cast<size_t>(face.left)] == l;
@@ -575,13 +574,15 @@ void CellFluxEngine::transverse_faces(const CellMesh& m) {
             const int tax = u == 0 ? transverse1(a) : transverse2(a);
             for (int s = 0; s < 2; ++s) {
                 const CellNeighbour nb = m.neighbour(c, static_cast<Face>(2 * tax + s));
+                if (nb.kind == CellNeighbour::Kind::Outside) t[2 * u + s] = kOutside;
                 if (nb.kind != CellNeighbour::Kind::Same) continue;
                 const int n = nb.a;
                 const int b0 = m.side_ptr[static_cast<size_t>(S) * n + sd], b1 = m.side_ptr[static_cast<size_t>(S) * n + sd + 1];
-                if (b1 - b0 != 1) continue;   // finer leaves across that side
+                if (b0 == b1) t[2 * u + s] = kOutside;
+                if (b1 - b0 != 1) continue;   // missing side or finer leaves across that side
                 const int g = m.side_face[static_cast<size_t>(b0)];
                 const CellFace& gf = m.faces[static_cast<size_t>(g)];
-                if (gf.kind == CellFaceKind::CoarseFine || gf.level != l || gf.axis != a) continue;
+                if (gf.level != l || gf.axis != a) continue;
                 t[static_cast<size_t>(2 * u + s)] = g;
             }
         }
@@ -617,8 +618,8 @@ void CellFluxEngine::level_need(const CellMesh& m, size_t sl, std::vector<char>&
     if (!muscl_) return;
     std::vector<int>& v = need_[sl];
     v.clear();
-    for (const int f : lface_[sl]) {
-        if (m.faces[f].kind == CellFaceKind::Boundary) continue;
+    const auto need_face = [&](int f) {
+        if (m.faces[f].kind == CellFaceKind::Boundary) return;
         v.insert(v.end(), stencil_[f].begin(), stencil_[f].end());
         if (wide_face(f))
             for (const int code : far_[static_cast<size_t>(f)])
@@ -628,6 +629,18 @@ void CellFluxEngine::level_need(const CellMesh& m, size_t sl, std::vector<char>&
             for (int s = 0; s < ns_; ++s)
                 if (nbr_raw_[static_cast<size_t>(ns_) * C + s] >= 0) v.push_back(nbr_raw_[static_cast<size_t>(ns_) * C + s]);
         }
+    };
+    if (tnb_.empty()) {
+        for (const int f : lface_[sl]) need_face(f);
+    } else {
+        // The extra faces only reconstruct states. They do not contribute a flux to this rank's registers.
+        std::vector<char> used(static_cast<size_t>(m.face_level_begin[sl + 1] - m.face_level_begin[sl]), 0);
+        for (const int f : lface_[sl])
+            flux_stencil(f, [&](int g, bool) {
+                char& flag = used[static_cast<size_t>(g - m.face_level_begin[sl])];
+                if (!flag) need_face(g);
+                flag = 1;
+            });
     }
     sort_unique(v, seen);
 }
@@ -928,7 +941,19 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     for (Field* a : {&W_, &F_, &Fv_, &Vc_, &Wint_, &forced_}) Field().swap(*a);
     if (has_body()) forced_.resize(static_cast<size_t>(new_n));
     far_cells(m);   // from the tables of the kept leaves and faces, as a build of the share gives them
-    transverse_faces(m);
+    // The faces linking two transverse neighbours need not themselves be kept. Preserve the links
+    // found before keep_partial instead of looking them up through the trimmed side lists.
+    if (!tnb_.empty()) {
+        std::vector<std::array<int, 4>> local(m.faces.size());
+        for (size_t f = 0; f < face_map.size(); ++f) {
+            if (face_map[f] < 0) continue;
+            auto& t = local[face_map[f]];
+            t = tnb_[f];
+            for (int& g : t)
+                if (g >= 0) g = face_map[g] >= 0 ? face_map[g] : kOutside;
+        }
+        tnb_.swap(local);
+    }
     size_work_arrays(m);
     built_mesh_ = &m;
     built_version_ = m.version;
@@ -998,6 +1023,7 @@ void CellFluxEngine::mark_diagonals(int C, const Mark& mark) const {
 template <class Mark>
 void CellFluxEngine::mark_face(const CellMesh& m, int f, const Mark& mark) const {
     const CellFace& face = m.faces[static_cast<size_t>(f)];
+    if (face.left == kOutside || face.right == kOutside) throw std::logic_error("CellFluxEngine: incomplete face in the share");
     const auto cell = [&](int c) {
         mark(c);
         for (int s = 0; s < ns_; ++s) mark_code(nbr_[static_cast<size_t>(ns_) * c + s], mark);   // gradients, tangential differences
@@ -1043,11 +1069,17 @@ void CellFluxEngine::memory_bytes(double& per_leaf, double& uniform) const {
 }
 
 void CellFluxEngine::face_dependencies(const CellMesh& m, int f, std::vector<char>& mask) const {
-    mark_face(m, f, [&](int c) { mask[static_cast<size_t>(c)] = 1; });
+    flux_stencil(f, [&](int g, bool) { mark_face(m, g, [&](int c) { mask[static_cast<size_t>(c)] = 1; }); });
 }
 
-void CellFluxEngine::face_dependencies(const CellMesh& m, int f, std::vector<int>& out) const {
-    mark_face(m, f, [&](int c) { out.push_back(c); });
+void CellFluxEngine::face_dependencies(const CellMesh& m, int f, std::vector<int>& out, std::vector<char>* visited) const {
+    flux_stencil(f, [&](int g, bool) {
+        if (visited) {
+            if ((*visited)[g]) return;
+            (*visited)[g] = 1;
+        }
+        mark_face(m, g, [&](int c) { out.push_back(c); });
+    });
 }
 
 void CellFluxEngine::mass_flow_dependencies(const CellMesh& m, std::vector<char>& mask) const {
@@ -1372,6 +1404,27 @@ bool CellFluxEngine::jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const
         for (int k = 0; k < kNVar; ++k) {
             q.a1[a][k] = 0.5 * (uf[k] - ub[k]);
             q.a2[a][k] = 0.5 * (uf[k] - 2.0 * q.u0[k] + ub[k]);
+        }
+        // A refined neighbour supplies two half-width averages along this axis. Match their difference
+        // as well as the three whole-cell averages. For x^3 the difference exceeds the quadratic's by
+        // 15/16, and the right half of C needs -9/32. Since the halves use +/- a1/4, adjust a1 by
+        // -6/5 times the discrepancy. The two corrections cancel in the coarse mean.
+        if (fourth_flux && (cb >= nleaf_) != (cf >= nleaf_)) {
+            const double sign = cf >= nleaf_ ? 1.0 : -1.0;
+            const int root = vroot_[static_cast<size_t>(std::max(cb, cf) - nleaf_)];
+            if (root >= 0 || root == kIncomplete) continue;
+            const auto& ch = vnode_[static_cast<size_t>(-1 - root)];
+            State halves[2] = {};
+            for (int h = 0; h < nch_; ++h) {
+                int off[3];
+                child_offset(h, off);
+                const State v = eval(*us_, ch[h]);
+                for (int k = 0; k < kNVar; ++k) halves[off[a]][k] += v[k];
+            }
+            for (int k = 0; k < kNVar; ++k) {
+                const double delta = (halves[1][k] - halves[0][k]) * (2.0 / nch_);
+                q.a1[a][k] -= (6.0 / 5.0) * (delta - 0.5 * q.a1[a][k] - sign * q.a2[a][k]);
+            }
         }
     }
     const int pairs[3][2] = {{0, 1}, {0, 2}, {1, 2}};

@@ -92,6 +92,7 @@ double CellAdvance::advance(int l, double dt, double t) {
     // a level that exists on any rank is advanced by every rank (the exchanges are collective): the whole mesh decides, not the
     // leaves a rank keeps
     const auto present = [&](int k) { return par ? par->level_present(k) : mesh_.level_begin[k + 1] > mesh_.level_begin[k]; };
+    Extrap* fine = nullptr;
     if (l < max_l && present(l + 1)) {
         size_levels();
         Extrap& X = ext_[static_cast<size_t>(l)];
@@ -107,6 +108,7 @@ double CellAdvance::advance(int l, double dt, double t) {
                 X.version = mesh_.version;
                 time_band(l, X);
             }
+            if (!X.finer.empty()) fine = &X;
             hist_.align(mesh_, l, b, e);
             X.S.assign(mesh_.U.begin() + b, mesh_.U.begin() + e);
             X.t = t;
@@ -132,7 +134,13 @@ double CellAdvance::advance(int l, double dt, double t) {
             ProfileScope ps(Section::AmrRegisters);
             engine_.clear_registers(mesh_, l + 1);
         }
-        for (int sub = 0; sub < 2; ++sub) S = std::max(S, advance(l + 1, dt / 2, t + sub * (dt / 2)));
+        for (int sub = 0; sub < 2; ++sub) {
+            if (fine) {
+                X.fine[sub].resize(X.finer.size());
+                for (size_t j = 0; j < X.finer.size(); ++j) X.fine[sub][j] = mesh_.U[X.finer[j]];
+            }
+            S = std::max(S, advance(l + 1, dt / 2, t + sub * (dt / 2)));
+        }
         if (ex) {   // back to the state at t before level l advances
             for (const int i : X.band) mesh_.U[static_cast<size_t>(X.b + i)] = X.S[static_cast<size_t>(i)];
             X.on = false;
@@ -144,7 +152,7 @@ double CellAdvance::advance(int l, double dt, double t) {
     } else if (static_cast<size_t>(l) < hist_.level.size()) {
         hist_.level[static_cast<size_t>(l)].have = false;   // no finer level: a later one starts without a rate
     }
-    if (present(l)) S = std::max(S, advance_own(l, dt, t));
+    if (present(l)) S = std::max(S, advance_own(l, dt, t, fine));
     return S;
 }
 
@@ -190,6 +198,16 @@ void CellAdvance::set_time_history(int l, double tp, Field P) {
 
 void CellAdvance::time_band(int k, Extrap& X) {
     X.band.clear();
+    X.finer.clear();
+    if (engine_.fourth_flux) {
+        std::vector<char> fine(static_cast<size_t>(mesh_.num_leaves()), 0);
+        for (const int f : engine_.level_faces(k)) engine_.face_dependencies(mesh_, f, fine);
+        // The inlet average and outlet reference can also read boundary leaves away from the face stencil.
+        for (const CellFace& face : mesh_.faces)
+            if (face.kind == CellFaceKind::Boundary) fine[static_cast<size_t>(face.left >= 0 ? face.left : face.right)] = 1;
+        for (int c = mesh_.level_begin[k + 1]; c < mesh_.num_leaves(); ++c)
+            if (fine[c]) X.finer.push_back(c);
+    }
     if (par) {   // every owned leaf: what the other ranks' finer faces read from them is not known here (the bits are the same)
         for (int i = 0; i < X.n; ++i) X.band.push_back(i);
         return;
@@ -204,7 +222,7 @@ void CellAdvance::time_band(int k, Extrap& X) {
         if (mask[static_cast<size_t>(X.b + i)]) X.band.push_back(i);
 }
 
-double CellAdvance::advance_own(int l, double dt, double t) {
+double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
     const int b = engine_.owned_begin(l), e = engine_.owned_end(l);   // the leaves of this level this rank advances
     const std::vector<double> weights = scheme_.stage_weights(), offsets = scheme_.stage_offsets();
     if (weights.size() != offsets.size()) throw std::logic_error("CellAdvance: inconsistent stage tables");
@@ -239,10 +257,23 @@ double CellAdvance::advance_own(int l, double dt, double t) {
         scheme_.stage_time = o == 0.0 ? t : (o == 1.0 ? t + dt : t + o * dt);
         engine_.stage_time = scheme_.stage_time;
         extrapolate_coarser(l, scheme_.stage_time);
-        if (stage_hook) stage_hook(l, scheme_.stage_time);
-        ps_time.stop();
+        // Both half-steps are complete. Supply the start or midpoint snapshot to the coarse stencil,
+        // then put the final fine solution back. The register still holds the time-integrated face flux.
         double s;
         {
+            struct FineStage {
+                Field& U;
+                Extrap* x;
+                int sub;
+                void exchange() {
+                    if (x)
+                        for (size_t j = 0; j < x->finer.size(); ++j) std::swap(U[x->finer[j]], x->fine[sub][j]);
+                }
+                ~FineStage() { exchange(); }
+            } snapshot{mesh_.U, o == 1.0 ? nullptr : fine, o == 0.0 ? 0 : 1};
+            snapshot.exchange();
+            if (stage_hook) stage_hook(l, scheme_.stage_time);
+            ps_time.stop();
             ProfileScope ps(Section::AmrFluxes);
             s = engine_.compute_level_fluxes(mesh_, mesh_.U, l);
         }

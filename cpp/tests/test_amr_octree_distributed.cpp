@@ -131,6 +131,7 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
             m.U.resize(static_cast<size_t>(m.num_leaves()));
             for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
             CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+            eng.fourth_flux = sim.p.fourth_flux();
             CellPhysics ph = physics_of(sim);
             if (sp.band > 0) {
                 ph.ibm_slip = !sim.p.use_viscous;
@@ -142,13 +143,14 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
             ind.criterion = 0.02;
             CellAdaptor ad(m, eng, sim.fluid, ind);
             if (sim.p.use_ibm) ad.set_body(sim.ibm_factory, sp.band > 0 ? sp.band : 2);
-            std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.4);
+            std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(sim.p.time_scheme), 0.4);
             std::unique_ptr<CellParallel> par;
             if (ranks > 0) {
                 par = std::make_unique<CellParallel>(m, eng, hub.comm(rank));
                 par->poison = true;
                 par->shadow = dist_remesh;                 // the share built directly against the one cut from the whole new mesh
-                par->first_extra = dist_remesh ? -10 : 1;   // a first reach too small (the 3-D table less 10 rings): the retry runs
+                // Force the retry even with the two extra transverse rings of the fourth-order flux.
+                par->first_extra = dist_remesh ? (eng.fourth_flux ? -12 : -10) : 1;
             }
             CellAdvance adv(m, eng, *ts);
             adv.par = par.get();
@@ -226,6 +228,8 @@ const Spec3 kSpecs[] = {
     // WENO5-Z: six cells where they are fluid leaves of the level, the outer two in the halo
     {"weno5 euler periodic", {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
      {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}, 16u, true},
+    {"fourth with walls", {"periodic", "periodic", "wall", "wall", "periodic", "periodic"},
+     {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}, {"flux_quadrature", "fourth"}}, 17u, true},
 };
 
 // The octree's cut-cell wall: a sphere, its band seven finest cells (the solver's width), the tree refined round it; slip (Euler) and
@@ -304,6 +308,7 @@ TEST(cellparallel3d_halo_reach_lies_within_the_region_rings) {
             m.U.resize(static_cast<size_t>(m.num_leaves()));
             for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
             CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+            eng.fourth_flux = sim.p.fourth_flux();
             eng.set_physics(physics_of(sim));
             eng.build(m);
             const CellParallel::HaloReach hr = CellParallel::halo_reach(m, eng);

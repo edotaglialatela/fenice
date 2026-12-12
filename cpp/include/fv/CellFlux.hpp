@@ -22,6 +22,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -176,10 +177,9 @@ public:
     // (CellAdvance) sets and clears them around a repeated stage. Off: the face kernels are not touched.
     bool fallback_on = false;
     std::vector<char> fallback_flags;
-    // flux_quadrature = fourth (WENO5-Z; set before build()): the faces whose six cells are leaves of their level are reconstructed in
-    // conserved variables and, where the same-level faces next to them along the transverse axes are reconstructed too, take the
-    // transverse correction of the uniform solver (point values, Riemann solver, flux back to a face average); every other face keeps the
-    // flux of its averaged states. At level 0 the bits of the uniform solver.
+    // Fourth-order quadrature (WENO5-Z, set before build): reconstruct conserved averages with six cells
+    // or an upwind quadratic at level jumps. Correct the point states and flux where the transverse
+    // stencil is complete and admissible. At level 0 the bits of the uniform solver.
     bool fourth_flux = false;
 
     // --- immersed body (no-ops without one) ---
@@ -275,8 +275,9 @@ public:
     // Mark in `mask` (one entry per leaf) every leaf whose state is read when the flux of `face`, with the viscous cell
     // quantities of its two cells, is computed.
     void face_dependencies(const CellMesh& mesh, int face, std::vector<char>& mask) const;
-    // The same leaves appended to `out` (with repetitions): the reads of one face.
-    void face_dependencies(const CellMesh& mesh, int face, std::vector<int>& out) const;
+    // Append the leaves to out. A partition can mark the faces already visited in a zeroed mask so that
+    // overlapping transverse stencils add each face's reads once. All faces of a stencil have the same level.
+    void face_dependencies(const CellMesh& mesh, int face, std::vector<int>& out, std::vector<char>* visited = nullptr) const;
     // The leaves along the sides with a mass-flow inlet (their average is summed in position order on every rank).
     void mass_flow_dependencies(const CellMesh& mesh, std::vector<char>& mask) const;
     // Mark in `mask` (one entry per face) the boundary faces of the mass-flow inlets.
@@ -389,14 +390,32 @@ private:
     int far_code(int f, int axis, int end) const;          // the cell behind stencil_[f][0] (end 0) / beyond stencil_[f][3] (end 1)
     // flux_quadrature = fourth only (empty otherwise): tnb_[f][2 u + s] is the face of the same axis and level next to face f along its
     // transverse axis u (0: transverse1, 1: transverse2 in 3-D) on side s (0 below, 1 above), -1 where there is none (a physical side, a
-    // leaf of another level, a coarse-fine face). Recomputed in full at every build.
+    // leaf of another level), kOutside for an incomplete share. Recomputed in full at every build.
     std::vector<std::array<int, 4>> tnb_;
     void transverse_faces(const CellMesh& m);
+    // Visit each face whose states enter f's flux. The centre and first ring also need point values.
+    // A missing part of the rank's share must trigger a wider fetch, never a change to the midpoint flux.
+    template <class Visit> void flux_stencil(int f, const Visit& visit) const {
+        visit(f, true);
+        if (tnb_.empty()) return;
+        const int n = 2 * (dim_ - 1);
+        for (int k = 0; k < n; ++k) {
+            const int g = tnb_[f][k];
+            if (g == kOutside) throw std::logic_error("CellFluxEngine: missing transverse face");
+            if (g < 0) continue;
+            visit(g, true);
+            for (int j = 0; j < n; ++j) {
+                const int h = tnb_[g][j];
+                if (h == kOutside) throw std::logic_error("CellFluxEngine: missing second transverse face");
+                if (h >= 0 && h != f) visit(h, false);
+            }
+        }
+    }
     // fluxes() with flux_quadrature = fourth: the states of the faces of the list and of the two faces next to each along every transverse
     // axis (states_only_ pass), the point values and their Riemann problems for the list and its next faces, the corrected fluxes of the list
     double fluxes_fourth(const CellMesh& m, const std::vector<int>& faces, const double* u_target);
-    bool states_only_ = false;   // fluxes(): the face states into S4L_ / S4R_ (rec4_ = 1: conserved WENO5-Z), no Riemann problem
-    Field S4L_, S4R_, A4L_, A4R_, Fp4_;
+    bool states_only_ = false;   // fluxes(): the face states into S4L_ / S4R_ (rec4_ = 1: conserved reconstruction), no Riemann problem
+    Field S4L_, S4R_, Fp4_;
     std::vector<double> sm4_;
     std::vector<char> rec4_, good4_, pt4_, in4_;
     std::vector<int> ring_states_, ring_points_;

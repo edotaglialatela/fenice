@@ -137,6 +137,51 @@ TEST(celladvance3d_level0_fourth_flux_steps_match_uniform_steps_bitwise) {
     CHECK(level0_steps_equal(sim, 2, 3));
 }
 
+TEST(celladvance3d_fourth_flux_on_an_adapted_octree) {
+    // A block large enough for both transverse corrections, with coarse-fine faces in all three directions.
+    Simulation sim;
+    setup_3d(sim, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
+             {{"nx", "12"}, {"ny", "12"}, {"nz", "12"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}});
+    CellMesh m = octree_of(sim, 1);
+    std::vector<char> refine(m.num_leaves());
+    for (int c = 0; c < m.num_leaves(); ++c)
+        refine[c] = m.ci[c] >= 2 && m.ci[c] < 10 && m.cj[c] >= 2 && m.cj[c] < 10 && m.ck[c] >= 2 && m.ck[c] < 10;
+    m.adapt(refine);
+    for (int a = 0; a < 3; ++a) CHECK(coarse_fine_faces(m, a) > 0);
+    CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+    eng.fourth_flux = true;
+    eng.build(m);
+    Field R, other;
+    m.U.assign(m.num_leaves(), test_state3(sim.fluid, 0.1, 0.2, 0.3));
+    eng.residual(m, m.U, R);
+    for (const State& r : R)
+        for (double v : r) CHECK(std::abs(v) < 1e-12);
+    for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
+#ifdef _OPENMP
+    const int threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    const double speed = eng.residual(m, m.U, R);
+#ifdef _OPENMP
+    omp_set_num_threads(2);
+#endif
+    const double speed2 = eng.residual(m, m.U, other);
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    CHECK(speed == speed2 && bits_equal(R, other));
+    CellFluxEngine mid(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+    mid.build(m);
+    mid.residual(m, m.U, other);
+    CHECK(!bits_equal(R, other));
+    const CellMesh before = m;
+    auto ts = make_time_scheme(TimeSchemeType::SSPRK3, 0.4);
+    CellAdvance adv(m, eng, *ts);
+    for (int k = 0; k < 3; ++k) adv.step(0.001, k * 0.001);
+    for (int q = 0; q < kNVar; ++q)
+        CHECK(std::abs(cell_total_nd(m, q) - cell_total_nd(before, q)) < 1e-13 * cell_total_nd(before, q, true));
+}
+
 TEST(celladvance3d_fully_refined_mesh_equals_the_finer_uniform_mesh) {
     // Every leaf at level 1 (level 0 empty): the same arithmetic as the level-0 octree of 2n^3 stepped with two substeps of dt / 2.
     struct Cfg {

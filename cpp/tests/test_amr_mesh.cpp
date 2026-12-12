@@ -506,9 +506,73 @@ TEST(celladvance_level0_fourth_flux_steps_match_uniform_steps_bitwise) {
     CHECK(cases == 40);
 }
 
+TEST(cellflux_fourth_jump_uses_cubic_half_cell_averages) {
+    // Supersonic flow from the coarse side. A cubic density distinguishes the two half-cell averages
+    // from a quadratic split. The short upwind reconstruction itself is exact through degree two.
+    for (const int sign : {-1, 1}) {
+        CellSetup su(true, Limiter::VanLeer, Reconstruction::Weno5);
+        CellMesh m(1.0, 1.0, 16, 8, 1, true, true);
+        std::vector<char> r(m.num_leaves()), join(m.num_leaves(), 0);
+        for (int c = 0; c < m.num_leaves(); ++c) r[c] = sign * (m.xc(c) - 0.5) > 0;
+        m.adapt(r, join);
+        m.U.resize(m.num_leaves());
+        const auto rho = [](double x, double h) { return 1.0 + x + x * (x * x + 0.25 * h * h); };
+        const double u = sign * 2.0, h = m.dx(1);
+        for (int c = 0; c < m.num_leaves(); ++c)
+            m.U[c] = su.eos.prim_to_cons({rho(sign * (m.xc(c) - 0.5), m.dx(m.level[c])), u, 0.0, 1.0});
+        CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+        eng.fourth_flux = true;
+        eng.build(m);
+        Field R;
+        eng.residual(m, m.U, R);
+        const double face = (-rho(-1.5 * h, h) + 5.0 * rho(-0.5 * h, h) + 2.0 * rho(0.5 * h, h)) / 6.0;
+        int checked = 0;
+        for (const int f : eng.level_faces(1)) {
+            const CellFace& fc = m.faces[f];
+            if (fc.kind != CellFaceKind::CoarseFine || std::abs(m.xc(fc.left) - 0.5) > h) continue;
+            CHECK_NEAR(eng.face_flux(f)[0], u * face, 2e-14);
+            ++checked;
+        }
+        CHECK(checked == 16);
+    }
+}
+
+TEST(celladvance_fourth_coarse_stages_read_the_matching_fine_states) {
+    CellSetup su(true, Limiter::VanLeer, Reconstruction::Weno5);
+    CellMesh m(1.0, 1.0, 16, 8, 1, true, true);
+    std::vector<char> r(m.num_leaves()), join(m.num_leaves(), 0);
+    for (int c = 0; c < m.num_leaves(); ++c) r[c] = m.xc(c) > 0.5;
+    m.adapt(r, join);
+    m.U.resize(m.num_leaves());
+    for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+    CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+    eng.fourth_flux = true;
+    eng.build(m);
+    auto ts = make_time_scheme(TimeSchemeType::SSPRK3, 0.4);
+    CellAdvance adv(m, eng, *ts);
+    const int c = m.find(1, 16, 6, 0);
+    CHECK(c >= 0);
+    const double dt = 0.001;
+    const State start = m.U[c];
+    State half{}, end{};
+    int fine = 0, coarse = 0;
+    adv.stage_hook = [&](int l, double t) {
+        if (l == 1) {
+            if (++fine == 4) half = m.U[c];
+        } else {
+            ++coarse;
+            if (t == 0.0) CHECK(m.U[c] == start);
+            if (t == dt) end = m.U[c];
+            if (t == dt / 2) CHECK(m.U[c] == half);
+        }
+    };
+    adv.step(dt, 0.0);
+    CHECK(fine == 6 && coarse == 3);
+    CHECK(start != half && half != end && end == m.U[c]);
+}
+
 TEST(cellflux_fourth_flux_on_adapted_meshes_conserves_keeps_a_free_stream_and_is_thread_independent) {
-    // flux_quadrature = fourth on meshes with two refined levels (a refined disc, and random refinements): the corrected faces sit inside the
-    // levels, the coarse-fine faces keep the flux of the averaged states. Conservation to roundoff with the flux registers, a uniform flow stays
+    // Two refined levels (a refined disc, and random refinements). Conservation to roundoff with the flux registers, a uniform flow stays
     // uniform, the residual does not depend on the thread count, and it differs from the midpoint flux (the correction is on).
     for (int cfg = 0; cfg < 4; ++cfg) {
         const bool periodic = cfg & 1, disc = (cfg & 2) == 0;

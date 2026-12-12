@@ -465,7 +465,7 @@ void weno5_line_cons_simd(double eps_rel, const double* const* planes, size_t ba
     end_batch();
 }
 
-void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W, const int* st, int n, State* UL, State* UR) {
+void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W, const int* st, int n, State* UL, State* UR, bool conserved) {
     const V we = set1(eps_rel);
     const VEos E(eos);
     const int ns = five ? 6 : 4;
@@ -488,6 +488,11 @@ void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W,
                 ol[q] = c1;
                 orr[q] = c2;
             }
+        }
+        if (conserved) {
+            store4(UL + k, wl);
+            store4(UR + k, wr);
+            continue;
         }
         keep_positive_v(E, wl, ol);
         keep_positive_v(E, wr, orr);

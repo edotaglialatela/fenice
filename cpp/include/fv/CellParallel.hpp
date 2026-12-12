@@ -275,7 +275,7 @@ private:
 
     bool localized_ = false;
     std::vector<char> level_present_;   // per level: the whole mesh has leaves there (set by partition())
-    std::vector<char> face_active_;   // the faces this rank computes (of the last partition(); dropped by localize())
+    std::vector<char> face_keep_;   // faces this rank computes or reads for the transverse correction, until localize()
     CellMesh& mesh_;
     CellFluxEngine& engine_;
     CellComm comm_;

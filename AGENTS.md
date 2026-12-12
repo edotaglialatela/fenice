@@ -100,8 +100,8 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
 - **Distributed state** (`CellParallel`): a rank stores only its share; the halo is exactly what `CellFluxEngine::face_dependencies` reads. Anything new that reads a leaf
   in the residual must be added to `face_dependencies`, or MPI diverges from serial. No rank holds the whole-mesh topology.
 - Checkpoints hold the leaf list and resume bit for bit, also on another rank count. AMR runs write to `results/<case>_amr/`.
-- `weno5` on AMR uses its six cells only where they are fluid leaves of the face's level, elsewhere the four-cell WENO3-Z stencil. `flux_quadrature = fourth` on AMR is serial
-  (MPI is rejected: `face_dependencies` does not cover its wider reads). The AMR join criterion uses the parent's indicator times `CellIndicator::join_band`; do not make refine and join use the same criterion.
+- With midpoint quadrature, `weno5` on AMR uses six fluid leaves of the face's level or the four-cell WENO3-Z stencil. Fourth-order quadrature can use virtual outer cells, short conserved quadratics and fine states at the coarse stage times. Under MPI it
+  needs both transverse rings of faces and their reconstruction stencils in the halo. The AMR join criterion uses the parent's indicator times `CellIndicator::join_band`; do not make refine and join use the same criterion.
 - At level 0 the AMR engine's wall gives the uniform wall's residual to roundoff, not bit for bit (its body forcing rounds the state through the primitive variables).
 
 ## GUI

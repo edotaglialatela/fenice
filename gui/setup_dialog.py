@@ -371,7 +371,7 @@ class SetupDialog(QDialog):
         self.combo_quadrature = QComboBox()
         self.combo_quadrature.addItems(["midpoint", "fourth"])
         self.combo_quadrature.setToolTip("Flux of a face: midpoint (the Riemann flux of the face-averaged states) or "
-                                         "fourth (fourth order in space with WENO5-Z; WENO only; with AMR no MPI; no immersed body yet)")
+                                         "fourth (WENO5-Z on uniform and adaptive meshes, including MPI, without immersed bodies)")
         self.label_quadrature = QLabel("Face flux:")
         self.check_positivity = QCheckBox("Positivity fallback (experimental)")
         self.check_positivity.setToolTip("WENO only: a stage that leaves a cell without density or pressure is repeated with first-order "
@@ -596,6 +596,7 @@ class SetupDialog(QDialog):
         self.label_u_in.setVisible(needs_uin); self.input_u_in.setVisible(needs_uin)
         self.label_rho_in.setVisible(needs_rhoin); self.input_rho_in.setVisible(needs_rhoin)
         self.label_p_out.setVisible(needs_pout); self.input_p_out.setVisible(needs_pout)
+        self._update_scheme_warning()
 
     def _is_3d(self):
         try:
@@ -668,10 +669,12 @@ class SetupDialog(QDialog):
         if self.combo_quadrature.currentText() == "fourth":
             if recon != "weno5":
                 errors.append("The fourth-order face flux needs WENO5-Z.")
-            for on, what in ((self.check_amr.isChecked() and self.check_mpi.isChecked(), "AMR under MPI"),
-                             (self.check_ibm.isChecked(), "an immersed body")):
-                if on:
-                    errors.append(f"The fourth-order face flux is not available with {what} yet: use the midpoint flux.")
+            if self.check_ibm.isChecked():
+                errors.append("The fourth-order face flux is unavailable with an immersed body. Use the midpoint flux.")
+            if self.check_mpi.isChecked():
+                sides = (self.bc_xmin, self.bc_xmax, self.bc_ymin, self.bc_ymax, self.bc_zmin, self.bc_zmax)
+                if any(bc.currentText() in ("Mass Flow Inlet", "Non-Reflecting Outlet") for bc in sides):
+                    errors.append("The fourth-order face flux under MPI excludes mass-flow inlets and non-reflecting outlets.")
         if self.check_positivity.isChecked():
             if recon != "weno5":
                 errors.append("The positivity fallback needs WENO5-Z.")

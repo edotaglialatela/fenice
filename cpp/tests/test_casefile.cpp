@@ -174,6 +174,8 @@ TEST(weno5_combinations) {
     CHECK(ok({{"time_scheme", rk3}, {"use_mpi", "false"}}));
     CHECK(ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"use_mpi", "false"}}));
     CHECK(ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"use_mpi", "true"}}));
+    CHECK(ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"use_mpi", "true"}, {"flux_quadrature", "fourth"}}));
+    CHECK(!ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"use_mpi", "true"}, {"flux_quadrature", "fourth"}, {"use_ibm", "true"}}));
     CHECK(ok({{"time_scheme", rk3}, {"use_amr", "true"}, {"nz", "4"}, {"use_mpi", "false"}}));
     CHECK(!ok({{"time_scheme", "SSP Runge-Kutta 2"}, {"use_amr", "true"}, {"use_mpi", "false"}}));
     CHECK(ok({{"time_scheme", rk3}, {"use_mpi", "true"}}));

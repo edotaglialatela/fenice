@@ -2428,6 +2428,8 @@ TEST(weno_face_states_equal_the_scalar_functions_bit_for_bit) {
             }
             std::vector<State> UL(n), UR(n);
             mu.weno_face_states(five, W.data(), st.data(), n, UL.data(), UR.data());
+            std::vector<State> rawL(n), rawR(n);
+            mu.weno_face_states(five, W.data(), st.data(), n, rawL.data(), rawR.data(), true);
             int different = 0;
             for (int k = 0; k < n; ++k) {
                 const int* c = &st[static_cast<size_t>(ns) * k];
@@ -2441,6 +2443,8 @@ TEST(weno_face_states_equal_the_scalar_functions_bit_for_bit) {
                         wr[q] = mu.weno3_value(W[c[3]][q], W[c[2]][q], W[c[1]][q]);
                     }
                 }
+                for (int q = 0; q < kNVar; ++q)
+                    if (!same(wl[q], rawL[k][q]) || !same(wr[q], rawR[k][q])) ++different;
                 fv::keep_positive(wl, W[c[five ? 2 : 1]], eos.p_inf);
                 fv::keep_positive(wr, W[c[five ? 3 : 2]], eos.p_inf);
                 const State el = eos.prim_to_cons(wl), er = eos.prim_to_cons(wr);
