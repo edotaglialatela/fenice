@@ -78,6 +78,8 @@ uncertainty of the reference too.
 | `shu_osher_schemes.py` | Shu-Osher with MUSCL-MC and WENO5-Z, two references (the page's figures) |
 | `cavity.py` | cavity centrelines and vortex vs Ghia (1982), 32²-128², both orders |
 | `compressible_hit.py` | MUSCL with Superbee and SSP-RK2 at $128^3$, without LES, with Smagorinsky and (`--dynamic`) with DMM-1, against filtered $512^3$ DNS for kinetic energy, enstrophy, temperature variance and dilatation |
+| `les_naca0012.py` | [Three-dimensional NACA 0012]({{root}}cases/airfoil.html#three-dimensional-les-comparison) at 5 degrees and Re = 100000. Compare lift, drag and spanwise variation with both wall treatments. |
+| `les_channel.py` | [Periodic equilibrium-wall channel]({{root}}modules/Physics.html#periodic-channel) at nominal friction Reynolds number 1000. Use `--quick` for the startup momentum check. |
 | `taylor_green_3d.py` | 3-D Taylor-Green energy, dissipation, vorticity, Q-criterion animation |
 | `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL and WENO5-Z at 32³ and 64³: dissipation, spectra to the Nyquist wavenumber and their decay, WENO5 vorticity images |
 | `vv20.py` | validation uncertainty (V&V 20): $E = S - D$ and $U_{val}$ of the cavity extrema against Ghia and the 3-D Taylor-Green peak against the DNS |

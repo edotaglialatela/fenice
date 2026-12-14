@@ -7,6 +7,7 @@
 #include "fv/Simulation.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 #include "SimulationInternal.hpp"
@@ -14,6 +15,87 @@
 namespace fv {
 
 using sim_detail::lower;
+
+SnapshotScalars Simulation::les_scalars(const Field& state) const {
+    SnapshotScalars out;
+    if (!p.use_les || p.les_model != "smagorinsky" || (!cut3_ && !p.use_channel_wall_model)) return out;
+    const Mesh& m = mesh;
+    const int n = m.num_cells();
+    const auto* geometry = cut3_ ? &cut3_->geometry() : nullptr;
+    auto& ratio = out["SGSViscosityRatio"];
+    if (p.mu > 0) ratio.resize(n);
+    const bool periodic[] = {parse_bc(p.bc_xmin) == BCType::Periodic, parse_bc(p.bc_ymin) == BCType::Periodic,
+                             parse_bc(p.bc_zmin) == BCType::Periodic};
+    const int dims[] = {m.nx, m.ny, m.nz}, stride[] = {1, m.nx, m.nx * m.ny};
+    const double h[] = {m.dx, m.dy, m.dz};
+    const double length = 0.18 * std::cbrt(m.cell_volume());
+    double mass = 0, momentum = 0;
+    for (int c = 0; c < n; ++c) {
+        if (geometry && geometry->solid[c]) continue;
+        mass += state[c][0];
+        momentum += state[c][1];
+        if (p.mu == 0) continue;
+        // Cell-centred estimate. Use a one-sided difference beside solids and physical sides.
+        double grad[3][3] = {};
+        for (int d = 0; d < 3; ++d) {
+            const int pos = (c / stride[d]) % dims[d];
+            auto neighbour = [&](int dir) {
+                int next = c + dir * stride[d];
+                if (pos + dir < 0 || pos + dir >= dims[d]) {
+                    if (!periodic[d]) return c;
+                    next -= dir * stride[d] * dims[d];
+                }
+                return geometry && geometry->solid[next] ? c : next;
+            };
+            const int l = neighbour(-1), r = neighbour(1);
+            if (l == r) continue;
+            const double dist = h[d] * ((l != c) + (r != c));
+            for (int a = 0; a < 3; ++a)
+                grad[a][d] = (state[r][kMom[a]] / state[r][0] - state[l][kMom[a]] / state[l][0]) / dist;
+        }
+        double s2 = 0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) {
+                const double twice = grad[a][b] + grad[b][a];
+                s2 += 0.5 * twice * twice;
+            }
+        ratio[c] = state[c][0] * length * length * std::sqrt(s2) / p.mu;
+    }
+    if (p.mu == 0) out.erase("SGSViscosityRatio");
+    const double bulk = mass > 0 ? momentum / mass : 0;
+    const double q = geometry ? 0.5 * p.rho_in * p.u_in * p.u_in : 0.5 * mass / n * bulk * bulk;
+    for (const char* key : {"WallMask", "WallShear", "WallShearX", "FrictionVelocity", "MatchingYPlus", "WallModelFallback"})
+        out[key].resize(n);
+    if (q > 0) out["SkinFrictionCoefficient"].resize(n);
+    auto record = [&](int c, const CutWall3::WallSample& s) {
+        const double ut = std::sqrt(s.tau / s.rho);
+        out["WallMask"][c] = 1;
+        out["WallShear"][c] = s.tau;
+        out["WallShearX"][c] = s.tx;
+        out["FrictionVelocity"][c] = ut;
+        out["MatchingYPlus"][c] = s.h > 0 ? s.h * ut * s.rho / p.mu : 0;
+        out["WallModelFallback"][c] = s.fallback ? 1 : 0;
+        if (q > 0) out["SkinFrictionCoefficient"][c] = s.tau / q;
+    };
+    if (geometry) {
+        // Refit on the gathered snapshot. No stale stage values or changes to the live MPI share.
+        CutWall3 wall(m, *geometry, *ibm, fluid, riemann, cut3_options());
+        for (size_t t = 0; t < wall.zone().size(); ++t) wall.states()[t] = state[wall.zone()[t]];
+        wall.fit();
+        std::vector<CutWall3::WallSample> samples;
+        wall.viscous(*ns, {}, {}, {}, &samples);
+        for (size_t i = 0; i < samples.size(); ++i) record(geometry->cut[i], samples[i]);
+    } else {
+        const double cp = fluid.transport_law().thermal_conductivity(1.0, 1.0);
+        for (int k = 0; k < m.nz; ++k)
+            for (int j : {0, m.ny - 1})
+                for (int i = 0; i < m.nx; ++i) {
+                    const int c = m.cell(i, j, k);
+                    record(c, CutWall3::channel_sample(fluid.cons_to_prim(state[c]), 0.5 * m.dy, p.mu, cp, p.pr));
+                }
+    }
+    return out;
+}
 
 void Simulation::cut3_setup(bool verbose) {
     const Mesh& m = mesh;
@@ -42,6 +124,7 @@ CutWall3::Options Simulation::cut3_options() const {
     const Mesh& m = mesh;
     CutWall3::Options o;
     o.viscous = p.use_viscous;
+    o.equilibrium = p.ibm_wall_model == "equilibrium";
     o.shock_blend = p.shock_blend;
     o.cx = p.ibm_cx;
     o.cy = p.ibm_cy;

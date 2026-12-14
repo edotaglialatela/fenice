@@ -65,6 +65,8 @@ GROUPS = {
         "shu_osher": (["benchmarks/shu_osher.py"], "quick", None),
         "shu_osher_schemes": (["benchmarks/shu_osher_schemes.py"], "quick", None),
         "cavity": (["benchmarks/cavity.py"], "medium", 2.1),   # measured: 32 min on 4 threads (the 128^2 runs to t = 40 dominate)
+        "les_naca0012": (["benchmarks/les_naca0012.py"], "long", None),
+        "les_channel": (["benchmarks/les_channel.py", "--quick"], "quick", None),
         "taylor_green_3d": (["benchmarks/taylor_green_3d.py", "--grids", "32", "64", "96", "--vorticity-n", "96",
                              "--mpi", "16", "--q-animation"], "long", None),   # the settings of the docs figures
         "taylor_green_3d_schemes": (["benchmarks/taylor_green_3d_schemes.py"], "long", None),   # MUSCL / WENO5-Z at 32^3 and 64^3, spectra to Nyquist, WENO5 box images

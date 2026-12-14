@@ -326,7 +326,7 @@ void Simulation::solve() {
     const double min_delta = dt_length;
     int step = start_step;
     PostprocessWriter post(*test_case, exporter.output_dir(), file_prefix, step);
-    if (step == 0) exporter.export_vtr(file_prefix, fluid, U, mesh, t, step);
+    if (step == 0) exporter.export_vtr(file_prefix, fluid, U, mesh, t, step, les_scalars(U));
 
     const ResidualFn res = [this](const Field& Uin, Field& R) { return residual(Uin, R); };
     std::FILE* mon = open_monitor();
@@ -464,7 +464,7 @@ void Simulation::solve() {
     engine.save = [&](int st, const StepResult& r, double wall) {
         {
             ProfileScope ps(Section::Snapshot);
-            exporter.export_vtr(file_prefix, fluid, U, mesh, t, st);
+            exporter.export_vtr(file_prefix, fluid, U, mesh, t, st, les_scalars(U));
         }
         {
             ProfileScope ps(Section::Checkpoint);
@@ -496,7 +496,7 @@ void Simulation::solve() {
         }
     }
     if (loop.interrupted) std::printf("\n[INTERRUPTED] Stopping the simulation...\n");
-    if (loop.snapshot_due) exporter.export_vtr(file_prefix, fluid, U, mesh, t, step);
+    if (loop.snapshot_due) exporter.export_vtr(file_prefix, fluid, U, mesh, t, step, les_scalars(U));
     save_checkpoint(step);
     exporter.write_pvd(file_prefix);
     dump_final_state(step);
@@ -1311,7 +1311,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
 
     if (start == 0) {
         Field g = decomp.gather(U_local);
-        if (root) exporter.export_vtr(file_prefix, fluid, g, mesh, t, 0);
+        if (root) exporter.export_vtr(file_prefix, fluid, g, mesh, t, 0, les_scalars(g));
     }
     post_state(start, start == 0, start == 0);
     if (root) {
@@ -1465,7 +1465,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     engine.save = [&](int st, const StepResult& sr, double wall) {
         Field g = decomp.gather(U_local);
         if (root) {
-            exporter.export_vtr(file_prefix, fluid, g, mesh, t, st);
+            exporter.export_vtr(file_prefix, fluid, g, mesh, t, st, les_scalars(g));
             U = std::move(g);
             save_checkpoint(st);
             std::printf("Step %05d | t = %.5f s | dt = %.3e s | S_max = %.2f m/s | wall = %s | Checkpoint saved\n",
@@ -1490,7 +1490,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
     Field g = decomp.gather(U_local);
     if (root) {
         if (interrupted) std::printf("\n[INTERRUPTED] Stopping...\n");
-        if (loop.snapshot_due) exporter.export_vtr(file_prefix, fluid, g, mesh, t, step);
+        if (loop.snapshot_due) exporter.export_vtr(file_prefix, fluid, g, mesh, t, step, les_scalars(g));
         U = std::move(g);
         save_checkpoint(step);
         exporter.write_pvd(file_prefix);

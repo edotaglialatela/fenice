@@ -229,6 +229,8 @@ public:
     };
     // Builds the 3-D cut-cell wall of the body (a triangulated sphere, or a body extruded along z); `verbose` prints its summary.
     void cut3_setup(bool verbose);
+    // Snapshot diagnostics on the assembled global state, including the initial frame.
+    SnapshotScalars les_scalars(const Field& state) const;
     CutWall3::Options cut3_options() const;   // the 3-D wall's options at the body's current pose
     // A moving sphere on the 3-D uniform mesh: cut_move's operations (the wall rebuilt at the pose, the conservative remap with the step's
     // transpiration and swept volume, the links and the redistribution), on the same view of the whole mesh.

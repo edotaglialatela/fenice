@@ -11,6 +11,7 @@
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 #include "fv/Physics.hpp"
 #include "fv/Schemes.hpp"
@@ -1466,12 +1467,143 @@ std::vector<int> CutWall3::skipped_faces() const {
     return out;
 }
 
-double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const Held& held, const CellWrite& set_R) {
+namespace {
+
+// Griffin, Fu & Moin (2023), inverse transformation (2.2), constant dynamic viscosity.
+// The adiabatic recovery relation
+// gives T/Tw = 1 - beta x^2 for x = U/U_match at constant pressure.
+// The shooting solve for f = u_tau / U_match at the matching Reynolds number re = rho_w U_match h / mu. `converged` false: f is the
+// middle of the bracket after the last iteration.
+struct WallRatio {
+    double f;
+    bool converged;
+};
+WallRatio shoot_wall_ratio(double re, double beta) {
+    const auto mismatch = [&](double f) {   // f = u_tau / U_match
+        // Integrate log(1+y+) against x. The matching point then lies exactly
+        // on the last node even for a steep velocity gradient near the sample.
+        const double target = std::log1p(re * f);
+        const auto slope = [&](double x, double q) {
+            const double y = std::expm1(std::min(q, target + 1.0));
+            const double theta = 1.0 - beta * x * x;
+            const double damp = 1.0 - std::exp(-y / (17.0 * std::sqrt(theta)));
+            // z = dy+/dU+ satisfies (z-1)(z+b) = a z after differentiating rho/rho_w.
+            const double a = 0.41 * y * damp * damp, b = y * f * beta * x / theta;
+            const double c = 1.0 + a - b, root = std::sqrt(c * c + 4.0 * b);
+            const double z = c >= 0.0 ? (c + root) / 2.0 : 2.0 * b / (root - c);
+            return z / (f * (1.0 + y));
+        };
+        constexpr int steps = 64;
+        constexpr double dx = 1.0 / steps;
+        double q = 0.0;
+        for (int i = 0; i < steps; ++i) {
+            const double x = i * dx;
+            const double k1 = dx * slope(x, q);
+            const double k2 = dx * slope(x + dx / 2, q + k1 / 2);
+            const double k3 = dx * slope(x + dx / 2, q + k2 / 2);
+            const double k4 = dx * slope(x + dx, q + k3);
+            q += (k1 + 2 * (k2 + k3) + k4) / 6;
+            if (q > target + 1.0) return -1.0;
+        }
+        return target - q;
+    };
+    // Bracket the shooting solution, then use the Illinois variant of false position.
+    double lo = 0.0, hi = std::max(0.1, 2.0 / std::sqrt(re));
+    double left = -1.0, right = mismatch(hi);
+    while (right < 0.0) {
+        hi *= 2.0;
+        right = mismatch(hi);
+    }
+    int side = 0;
+    for (int i = 0; i < 40; ++i) {
+        const double f = (lo * right - hi * left) / (right - left);
+        const double r = mismatch(f);
+        if (std::abs(r) < 1.e-9) return {f, true};
+        if (r > 0.0) {
+            hi = f;
+            right = r;
+            if (side == 1) left *= 0.5;
+            side = 1;
+        } else {
+            lo = f;
+            left = r;
+            if (side == -1) right *= 0.5;
+            side = -1;
+        }
+    }
+    return {(lo + hi) / 2, false};
+}
+
+// ln f at fixed nodes in (ln re, beta), built once from the shooting solve and read with four-point Lagrange weights in each direction.
+// The shear differs from the solve's by less than 2e-5 anywhere in the range.
+constexpr double kWallReMin = 1.0, kWallReMax = 1.e7, kWallBetaMax = 0.5;
+constexpr int kWallReNodes = 257, kWallBetaNodes = 21;
+
+double lagrange4(const double* p, double t) {   // the nodes -1, 0, 1, 2
+    return p[0] * (-t * (t - 1) * (t - 2) / 6) + p[1] * ((t + 1) * (t - 1) * (t - 2) / 2)
+         + p[2] * (-(t + 1) * t * (t - 2) / 2) + p[3] * ((t + 1) * t * (t - 1) / 6);
+}
+
+double tabulated_wall_ratio(double re, double beta) {
+    static const double span = std::log(kWallReMax / kWallReMin);
+    static const std::vector<double> table = [] {
+        std::vector<double> v(static_cast<size_t>(kWallReNodes) * kWallBetaNodes);
+        for (int j = 0; j < kWallBetaNodes; ++j)
+            for (int i = 0; i < kWallReNodes; ++i)
+                v[static_cast<size_t>(j) * kWallReNodes + i] =
+                    std::log(shoot_wall_ratio(kWallReMin * std::exp(span * i / (kWallReNodes - 1)),
+                                              kWallBetaMax * j / (kWallBetaNodes - 1)).f);
+        return v;
+    }();
+    const double a = std::log(re / kWallReMin) / span * (kWallReNodes - 1), b = beta / kWallBetaMax * (kWallBetaNodes - 1);
+    const int i = std::min(std::max(static_cast<int>(a), 1), kWallReNodes - 3);
+    const int j = std::min(std::max(static_cast<int>(b), 1), kWallBetaNodes - 3);
+    double column[4];
+    for (int k = 0; k < 4; ++k) column[k] = lagrange4(&table[static_cast<size_t>(j - 1 + k) * kWallReNodes + i - 1], a - i);
+    return std::exp(lagrange4(column, b - j));
+}
+
+}  // namespace
+
+double CutWall3::equilibrium_shear_direct(double speed, double h, double rho, double T, double mu, double cp, double pr) {
+    if (speed == 0.0) return 0.0;
+    const double rise = std::cbrt(pr) * speed * speed / (2.0 * cp);
+    const double beta = rise / (T + rise), rw = rho * T / (T + rise);
+    const double re = rw * speed * h / mu;
+    if (re < 1.e-5) return mu * speed / h;
+    const WallRatio r = shoot_wall_ratio(re, beta);
+    if (r.converged) return rw * speed * speed * r.f * r.f;
+    const double ut = speed * r.f;
+    return rw * ut * ut;
+}
+
+double CutWall3::equilibrium_shear(double speed, double h, double rho, double T, double mu, double cp, double pr) {
+    const double rise = std::cbrt(pr) * speed * speed / (2.0 * cp);
+    const double beta = rise / (T + rise), rw = rho * T / (T + rise);
+    const double re = rw * speed * h / mu;
+    if (!(re >= kWallReMin && re <= kWallReMax && beta >= 0.0 && beta <= kWallBetaMax))
+        return equilibrium_shear_direct(speed, h, rho, T, mu, cp, pr);
+    const double f = tabulated_wall_ratio(re, beta);
+    return rw * speed * speed * f * f;
+}
+
+CutWall3::WallSample CutWall3::channel_sample(const State& w, double h, double mu, double cp, double pr) {
+    const double u = std::hypot(w[1], w[4]);
+    const double tau = equilibrium_shear(u, h, w[0], w[3] / w[0], mu, cp, pr);
+    const double rho = w[3] / (w[3] / w[0] + std::cbrt(pr) * u * u / (2 * cp));
+    return {tau, u > 0 ? -tau * w[1] / u : 0.0, rho, h, false};
+}
+
+double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const Held& held, const CellWrite& set_R,
+                         std::vector<WallSample>* snapshot) {
     Cut3& C = *c_;
     const CutGeometry3& g = C.g;
     const Mesh& m = m_;
     const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
     const double mu = ns.mu(), k_cond = fluid_.transport_law().thermal_conductivity(mu, ns.prandtl());
+    const bool les = ns.smagorinsky();
+    const double delta = les ? std::cbrt(V) : 0.0, heat = les ? ns.turbulent_heat_factor() : 0.0;
+    const double L = step_length_3d(m.dx, m.dy, m.dz), inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
     C.Rvx.assign(C.band.size(), State{});
     // a band cell's fit of u, v, w (0, 1, 2: quadratic where the cell has one) and T = p / rho (3: linear), at offset r from its position
     const auto value = [&](int kb, int q, const double* r) {
@@ -1504,15 +1636,15 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         for (int a = 0; a < 3; ++a) gr[a] = ug[static_cast<size_t>(a)][kVel[q]] + Hr[a];
     };
     // the stress of a velocity gradient G[a][b] = du_a/dx_b on the axis d (the sweep's expressions)
-    const auto stress = [&](const double (*G)[3], int d, double* tau) {
+    const auto stress = [&](const double (*G)[3], int d, double viscosity, double* tau) {
         for (int a = 0; a < 3; ++a) {
             if (a == d) {
                 double others = 0.0;
                 for (int o = 0; o < 3; ++o)
                     if (o != d) others += G[o][o];
-                tau[a] = mu * (kMuDiag * G[d][d] - kMuOff * others);
+                tau[a] = viscosity * (kMuDiag * G[d][d] - kMuOff * others);
             } else {
-                tau[a] = mu * (G[a][d] + G[d][a]);
+                tau[a] = viscosity * (G[a][d] + G[d][a]);
             }
         }
     };
@@ -1520,7 +1652,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     // and ob from kb's; the values are the mean of the two fits there, the gradient the mean of the two fits' at the midpoint of the segment
     // between the positions, its part along the segment replaced by the difference of the values at the positions, carried to the face
     // point with the mean H (as in 2-D)
-    const auto band_flux = [&](int ka, int kb, int d, const double* oa, const double* ob) -> State {
+    const auto band_flux = [&](int ka, int kb, int d, const double* oa, const double* ob, double& bound) -> State {
         double e0[3], sa[3], sb[3], ps[3];
         for (int a = 0; a < 3; ++a) {
             e0[a] = oa[a] - ob[a];
@@ -1551,8 +1683,28 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             }
         }
         double tau[3];
-        stress(G, d, tau);
-        return {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + k_cond * dT[d], tau[2]};
+        stress(G, d, mu, tau);
+        State flux{0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + k_cond * dT[d], tau[2]};
+        if (les) {
+            double dev[3];
+            stress(G, d, 1.0, dev);
+            const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
+            const auto sq = [](double x) { return x * x; };
+            const double s2 = 2.0 * (sq(G[d][d]) + sq(G[b][b]) + sq(G[c][c]))
+                            + sq(dev[b]) + sq(dev[c]) + sq(G[c][b] + G[b][c]);
+            const double rho = 0.5 * (C.W[ka][0] + C.W[kb][0]);
+            const double mut = ns.add_smagorinsky_flux(flux, d, 1.0, rho, delta * delta, heat, s2, dev, vf, dT[d]);
+            for (int side : {ka, kb}) {
+                const State& w = C.W[side];
+                const int slot = C.band[side].slot;
+                const double fraction = C.srd_of[slot] < 0 && C.link[slot] < 0 ? C.lalpha[slot] : 1.0;
+                const double nu = viscous_nu_eff(mu + mut, k_cond + mut * heat, fluid_.gamma, w[0]);
+                const double speed = viscous_speed_bound(std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])}),
+                                                         fluid_.sound_speed(w[3], w[0]), L, inv_h2, nu);
+                bound = std::max(bound, speed / fraction);
+            }
+        }
+        return flux;
     };
     // the left-out faces, once each (from the band cell below / left of it): two band cells, not inside a sliver's control volume
     // (listed in order, their fluxes in parallel, then added in the listed order: the same bits)
@@ -1560,8 +1712,9 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         int ka, kb, d, sd;
     };
     std::vector<VFace> vfaces;
-    check_share(held);
-    for (const int ka : share_band()) {   // (a pair with a held cell has its lower cell in the share: share_of)
+    if (snapshot) snapshot->assign(g.cut.size(), WallSample{});
+    else check_share(held);
+    if (!snapshot) for (const int ka : share_band()) {   // (a pair with a held cell has its lower cell in the share: share_of)
         const Band3& b = C.band[static_cast<size_t>(ka)];
         for (int d = 0; d < 3; ++d) {
             const int sd = 2 * d + 1;
@@ -1582,11 +1735,12 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     }
     const int nvf = static_cast<int>(vfaces.size());
     std::vector<State> vflux(vfaces.size());
+    std::vector<double> bounds(vfaces.size(), 0.0);
 #pragma omp parallel for schedule(dynamic, 16)
     for (int t = 0; t < nvf; ++t) {
         const VFace& vf = vfaces[static_cast<size_t>(t)];
         vflux[static_cast<size_t>(t)] =
-            band_flux(vf.ka, vf.kb, vf.d, C.band[static_cast<size_t>(vf.ka)].fd[vf.sd], C.band[static_cast<size_t>(vf.kb)].fd[vf.sd - 1]);
+            band_flux(vf.ka, vf.kb, vf.d, C.band[static_cast<size_t>(vf.ka)].fd[vf.sd], C.band[static_cast<size_t>(vf.kb)].fd[vf.sd - 1], bounds[t]);
     }
     for (int t = 0; t < nvf; ++t) {
         const VFace& vf = vfaces[static_cast<size_t>(t)];
@@ -1599,7 +1753,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     }
     // the wall of each cut cell: the stress of its no-slip fit at the wall midpoint on the wall vector; no work and no heat (static, adiabatic)
     double fx = 0.0, fy = 0.0, mz = 0.0, S = 0.0;
-    const double L = step_length_3d(m.dx, m.dy, m.dz), inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
+    if (les && !bounds.empty()) S = *std::max_element(bounds.begin(), bounds.end());
     const int ncut = static_cast<int>(g.cut.size());
     std::vector<std::array<double, 3>> trac(g.cut.size());
     std::vector<double> vsp(g.cut.size(), 0.0);   // the cut cells' viscous speeds (0: none)
@@ -1620,11 +1774,77 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         std::array<double, 3> t{0.0, 0.0, 0.0};
         for (int d = 0; d < 3; ++d) {
             double tau[3];
-            stress(G, d, tau);   // the row d of the stress tensor (symmetric)
+            stress(G, d, mu, tau);   // the row d of the stress tensor (symmetric)
             for (int a = 0; a < 3; ++a) t[static_cast<size_t>(a)] += tau[a] * wv[static_cast<size_t>(d)];
         }
+        WallSample sample_data;
+        sample_data.rho = C.W[kb][0];
+        sample_data.fallback = opt_.equilibrium;
+        if (opt_.equilibrium) {
+            // Use an existing fluid stencil point closest to the inward normal ray.
+            // Avoid slivers, mirror states and samples too close to the tangent plane.
+            const Band3& band = C.band[kb];
+            const auto dot = [](const auto& a, const auto& b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; };
+            const double area = std::sqrt(dot(wv, wv));
+            if (area > 0.0) {
+                const double n[3] = {wv[0]/area, wv[1]/area, wv[2]/area};
+                const double hn = std::sqrt(n[0]*n[0]*m.dx*m.dx + n[1]*n[1]*m.dy*m.dy + n[2]*n[2]*m.dz*m.dz);
+                int sample = -1;
+                double best = 0.0, h = 0.0, point[3] = {};
+                for (int e = 0; e < band.n; ++e) {
+                    if (band.nm[e] || C.alpha[band.nb[e]] < 0.5) continue;
+                    double r[3];
+                    for (int a = 0; a < 3; ++a) r[a] = band.d[e][a] - band.wdo[a];
+                    const double dist = -dot(r, n);
+                    if (dist < 0.5 * hn) continue;
+                    const double alignment = dist * dist / dot(r, r);
+                    if (alignment <= best) continue;
+                    best = alignment;
+                    sample = band.nb[e];
+                    h = dist;
+                    for (int a = 0; a < 3; ++a) point[a] = g.wall_mid[kc][a] + r[a];
+                }
+                if (sample >= 0) {
+                    const State w = fluid_.cons_to_prim(C.Uz[sample]);
+                    double uw[3] = {}, v[3];
+                    if (opt_.moving) rigid(point, uw);
+                    for (int a = 0; a < 3; ++a) v[a] = w[kVel[a]] - uw[a];
+                    const double vn = dot(v, n), normal = dot(t, n);
+                    for (int a = 0; a < 3; ++a) v[a] -= vn * n[a];
+                    const double u = std::sqrt(dot(v, v));
+                    const double cp = fluid_.transport_law().thermal_conductivity(1.0, 1.0);
+                    const double tau = equilibrium_shear(u, h, w[0], w[3]/w[0], mu, cp, ns.prandtl());
+                    if (snapshot) {
+                        sample_data.h = h;
+                        sample_data.rho = w[3] / (w[3] / w[0] + std::cbrt(ns.prandtl()) * u * u / (2 * cp));
+                        sample_data.fallback = false;
+                    }
+                    const double drag = u > 0.0 ? tau / u : mu / h;
+                    for (int a = 0; a < 3; ++a) t[a] = normal * n[a] - area * drag * v[a];
+                    const double fraction = C.srd_of[sc] < 0 && C.link[sc] < 0 ? C.lalpha[sc] : 1.0;
+                    vsp[kc] += 2.0 * L * area * drag / (C.W[kb][0] * fraction * V);
+                }
+            }
+        }
         trac[kc] = t;
+        if (snapshot) {
+            double area2 = 0, normal = 0;
+            for (int a = 0; a < 3; ++a) {
+                area2 += wv[a] * wv[a];
+                normal += wv[a] * t[a];
+            }
+            if (area2 > 0) {
+                for (int a = 0; a < 3; ++a) {
+                    const double shear = (t[a] - normal * wv[a] / area2) / std::sqrt(area2);
+                    sample_data.tau += shear * shear;
+                    if (a == 0) sample_data.tx = shear;
+                }
+                sample_data.tau = std::sqrt(sample_data.tau);
+            }
+            (*snapshot)[kc] = sample_data;
+        }
     }
+    if (snapshot) return 0.0;
     if (!active_.empty()) {   // a rank's share: every cut cell's traction and speed from the rank that holds it
         std::vector<double> mine, all;
         for (size_t kc = 0; kc < g.cut.size(); ++kc)

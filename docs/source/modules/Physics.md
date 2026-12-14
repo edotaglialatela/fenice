@@ -78,8 +78,94 @@ convective step (see [How Fenice works]({{root}}modules/overview.html#one-time-s
 ## Compressible LES
 
 Set `use_viscous = true` and `use_les = true` in `[physics]` on a uniform 3-D
-ideal-gas mesh without immersed bodies. The molecular `mu` can be zero.
+ideal-gas mesh. The molecular `mu` can be zero.
 Choose `les_model = "smagorinsky"` (default) or `les_model = "dmm1"`.
+
+Only Smagorinsky supports immersed bodies. On open faces between cells in the
+wall band, the model uses the cut-cell velocity and temperature gradients,
+the mean density of the two fluid states and the full Cartesian cell volume
+for the filter width. The open area weights the flux once. Both adjacent cells
+include turbulent diffusion in their time-step bound.
+
+The immersed surface remains adiabatic. With `ibm_wall_model = "resolved"`
+(the default), the no-slip fit supplies molecular shear and `mu = 0` removes
+wall shear. A moving wall retains its pressure and shear work.
+
+### Equilibrium wall model
+
+For a uniform 3-D immersed-body case, select the following physics settings
+and supply positive molecular viscosity directly or through `reynolds`.
+
+```toml
+[physics]
+use_viscous = true
+use_les = true
+les_model = "smagorinsky"
+ibm_wall_model = "equilibrium"
+```
+
+At each stage the wall samples a fluid neighbour in the existing fit stencil.
+It chooses the direction most aligned with the normal into the fluid, excluding
+mirror points, cells less than half full and points closer to the tangent plane
+than half the projected grid spacing. If none qualifies, the resolved traction
+is retained. Subtracting rigid motion at the sample gives the tangential speed
+$U_m$ at normal distance $h$. The shear opposes that relative velocity. The
+normal viscous traction, wall pressure and reconstruction are unchanged.
+The body receives the opposite force and wall work uses the wall midpoint velocity.
+
+The shear calculation specializes the [Griffin, Fu and Moin inverse transformation](https://arxiv.org/abs/2307.04958)
+(Eq. 2.2) to constant dynamic viscosity. At constant pressure, adiabatic recovery
+gives $T=T_m+Pr^{1/3}(U_m^2-U^2)/(2c_p)$ and density follows the ideal gas law.
+A shooting solve matches $U(h)=U_m$ starting from no slip, using semi-local
+damping with $A^+=17$ and $\kappa=0.41$. The resulting shear magnitude is
+$\rho_w u_\tau^2$. The solve is tabulated once over the matching Reynolds number
+$\rho_w U_m h/\mu$ from 1 to $10^7$ and $1-T_m/T_w$ from 0 to 0.5, and the shear is
+interpolated to within $2\times10^{-5}$ of the solve. Samples outside the table are
+solved directly. The model assumes local equilibrium and uses instantaneous
+samples. Strong pressure gradients, separation and shock interactions can
+violate this assumption. It does not model wall heat transfer.
+
+### Wall diagnostics
+
+For Smagorinsky LES with IBM or `use_channel_wall_model`, the VTR snapshots
+include the following cell fields. The wall is sampled again on the saved
+state, including at step zero. Select `WallMask = 1` for wall quantities.
+
+| Field | Meaning |
+| --- | --- |
+| `WallMask` | One in cut cells or first channel cells, zero elsewhere |
+| `WallShear`, `WallShearX` | Tangential traction magnitude and signed x component on the fluid, per unit area |
+| `FrictionVelocity` | $\sqrt{|\tau_w|/\rho_w}$ using adiabatic recovery density for modeled shear and cell density for resolved shear |
+| `SkinFrictionCoefficient` | $2|\tau_w|/(\rho_{ref} U_{ref}^2)$ using `rho_in`, `u_in` for IBM or volume-mean density and mass-weighted bulk velocity for the channel. Omitted at zero reference dynamic pressure |
+| `MatchingYPlus` | $h\rho_w u_\tau/\mu$ at the matching point. Zero when no sample was used |
+| `WallModelFallback` | One when equilibrium sampling failed and the solver used resolved shear |
+| `SGSViscosityRatio` | Full-field cell-centred estimate of $\mu_t/\mu$ using velocity differences between fluid cells, one-sided at solids and physical boundaries. Zero inside solids. Omitted at zero viscosity |
+
+The viscosity estimate is for visualization. The flux calculation evaluates
+the strain at each face, with the wall fit on faces inside the immersed band.
+
+### Periodic channel
+
+`LES Turbulent Channel` uses the same equilibrium law at both stationary
+`no_slip` y walls, sampling at $h=\Delta y/2$. The x and z directions are
+periodic. The half-height is one. Acceleration $g_x=0.0025$ sets a nominal
+$u_\tau=0.05$ at unit density, hence $Re_\tau=1000$ with $\mu=0.00005$.
+A uniform energy sink cancels the forcing power at the target bulk velocity
+of one. Streaks and rolls perturb the initial mean profile.
+
+Run `python cases/validation/benchmarks/les_channel.py --quick` for a startup
+momentum check. Omit `--quick` for the 64 × 32 × 32 case through $t=200$.
+The study folds both halves and time-weights the snapshots from $t=100$.
+Check `history.csv` for stationary bulk velocity, persistent velocity fluctuations
+and mean drag balancing the forcing before interpreting the averages.
+The [Lee and Moser LM1000 reference](https://arxiv.org/abs/1410.7809)
+has nominal $Re_b=20000$ based on half-height and $C_f=2(Re_\tau/Re_b)^2=0.005$.
+The reference uses constant mass flux. This case fixes the forcing, so check
+the attained Reynolds numbers. For the mean profile comparison, pass
+`--dns LM_Channel_1000_mean_prof.dat` from the
+[channel data archive](https://turbulence.oden.utexas.edu/). The study compares
+$U^+$ at matched outer coordinates and writes `profile.csv`, `summary.json` and
+`channel.png` under `results/validation/les_channel/`.
 
 ### Fixed Smagorinsky model
 

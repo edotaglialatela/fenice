@@ -26,7 +26,7 @@ from gui.solver import (BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, 
                         case_defaults, check_run, is_airfoil, save_case)
 from gui.theme import COLORS, brand_icon
 
-_BOOL_KEYS = {"use_viscous", "use_les", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
+_BOOL_KEYS = {"use_viscous", "use_les", "use_channel_wall_model", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
 
 
 def _gui_values(params):
@@ -298,6 +298,13 @@ class SetupDialog(QDialog):
         self.combo_les.addItems(["smagorinsky", "dmm1"])
         self.check_les.toggled.connect(self.combo_les.setEnabled)
         self.combo_les.setEnabled(False)
+        self.check_channel_wall = QCheckBox("Equilibrium shear on periodic channel walls")
+        self.check_les.toggled.connect(self.check_channel_wall.setEnabled)
+        self.check_channel_wall.setEnabled(False)
+        self.combo_wall_model = QComboBox()
+        self.combo_wall_model.addItems(["resolved", "equilibrium"])
+        self.check_les.toggled.connect(self.combo_wall_model.setEnabled)
+        self.combo_wall_model.setEnabled(False)
         self.input_mu = QLineEdit("1e-3")
         self.input_pr = QLineEdit("0.72")
         self.label_mu = QLabel("Dynamic viscosity (mu):")
@@ -306,6 +313,9 @@ class SetupDialog(QDialog):
         f2b.addRow(self.label_mu, self.input_mu)
         f2b.addRow(self.label_pr, self.input_pr)
         f2b.addRow(self.check_les, self.combo_les)
+        self.label_wall_model = QLabel("IBM wall shear")
+        f2b.addRow(self.label_wall_model, self.combo_wall_model)
+        f2b.addRow("", self.check_channel_wall)
         g2b.setLayout(f2b)
         add_group("Case and physics", g2b)
 
@@ -632,6 +642,9 @@ class SetupDialog(QDialog):
         self.label_mu.setVisible(checked); self.input_mu.setVisible(checked)
         self.check_les.setVisible(checked)
         self.combo_les.setVisible(checked)
+        self.check_channel_wall.setVisible(checked)
+        self.label_wall_model.setVisible(checked)
+        self.combo_wall_model.setVisible(checked)
         self.label_pr.setVisible(checked); self.input_pr.setVisible(checked)
 
     def _toggle_bodyforce_inputs(self, checked):
@@ -807,6 +820,7 @@ class SetupDialog(QDialog):
             'gamma': lambda v: self.input_gamma.setText(str(v)), 'mu': lambda v: self.input_mu.setText(str(v)),
             'pr': lambda v: self.input_pr.setText(str(v)), 'cfl': lambda v: self.input_cfl.setText(str(v)),
             't_end': lambda v: self.input_t_end.setText(str(v)), 'save_interval': lambda v: self.input_save_interval.setText(str(v)),
+            'use_channel_wall_model': lambda v: self.check_channel_wall.setChecked(bool(v)),
             'use_les': lambda v: self.check_les.setChecked(bool(v)),
             'use_viscous': lambda v: self.check_viscous.setChecked(bool(v)), 'bc_xmin': lambda v: set_combo(self.bc_xmin, v),
             'bc_xmax': lambda v: set_combo(self.bc_xmax, v), 'bc_ymin': lambda v: set_combo(self.bc_ymin, v),
@@ -819,6 +833,7 @@ class SetupDialog(QDialog):
             'use_ibm': lambda v: self.check_ibm.setChecked(bool(v)), 'ibm_shape': lambda v: set_combo(self.combo_shape, v),
             'ibm_radius': lambda v: self.input_radius.setText(str(v)), 'ibm_cx': lambda v: self.input_cx.setText(str(v)),
             'ibm_cy': lambda v: self.input_cy.setText(str(v)),
+            'ibm_wall_model': lambda v: set_combo(self.combo_wall_model, v),
             'les_model': lambda v: set_combo(self.combo_les, v),
             'muscl_limiter': lambda v: set_combo(self.combo_limiter, v),
             'boundary_order': lambda v: self.combo_bo.setCurrentIndex(0 if int(v) == 2 else 1),
@@ -884,7 +899,7 @@ class SetupDialog(QDialog):
             if key in values:
                 widget.setText(str(values[key]))
 
-        bool_fields = {"use_les": self.check_les, "use_viscous": self.check_viscous, "use_bodyforce": self.check_bodyforce, "resume": self.check_resume,
+        bool_fields = {"use_channel_wall_model": self.check_channel_wall, "use_les": self.check_les, "use_viscous": self.check_viscous, "use_bodyforce": self.check_bodyforce, "resume": self.check_resume,
                        "use_mpi": self.check_mpi, "use_ibm": self.check_ibm, "use_hot_start": self.check_hot_start,
                        "use_amr": self.check_amr}
         for key, widget in bool_fields.items():
@@ -895,6 +910,7 @@ class SetupDialog(QDialog):
         combo_fields = {"eos_type": self.eos_combo, "bc_xmin": self.bc_xmin, "bc_xmax": self.bc_xmax, "bc_ymin": self.bc_ymin,
                         "bc_ymax": self.bc_ymax, "bc_zmin": self.bc_zmin, "bc_zmax": self.bc_zmax,
                         "riemann_solver": self.combo_riemann, "time_scheme": self.combo_time, "muscl_limiter": self.combo_limiter, "les_model": self.combo_les,
+                        "ibm_wall_model": self.combo_wall_model,
                         "ibm_shape": self.combo_shape}
         for key, combo in combo_fields.items():
             if key in values:
@@ -1071,6 +1087,8 @@ class SetupDialog(QDialog):
                 'time_scheme': self.combo_time.currentText(),
                 'cfl': float(self.input_cfl.text()), 't_end': float(self.input_t_end.text()),
                 'save_interval': int(self.input_save_interval.text()),
+                'use_channel_wall_model': (self.check_viscous.isChecked() and self.check_les.isChecked()
+                                           and self.check_channel_wall.isChecked()),
                 'use_les': self.check_viscous.isChecked() and self.check_les.isChecked(),
                 'use_viscous': self.check_viscous.isChecked(), 'mu': float(self.input_mu.text()),
                 'pr': float(self.input_pr.text()), 'u_in': _number_or_expression(self.input_u_in.text()),
@@ -1083,6 +1101,8 @@ class SetupDialog(QDialog):
                 'ibm_cy': float(self.input_cy.text()),
                 'muscl_limiter': self.combo_limiter.currentText(),
                 'les_model': self.combo_les.currentText(),
+                'ibm_wall_model': (self.combo_wall_model.currentText() if self.check_viscous.isChecked()
+                                   and self.check_les.isChecked() and self.check_ibm.isChecked() else 'resolved'),
                 'reconstruction': self._recon_value(),
                 'boundary_order': self._boundary_order(),
                 'shock_blend': 0.2 if self.check_blend.isChecked() else 0.0,

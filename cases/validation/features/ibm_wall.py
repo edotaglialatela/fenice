@@ -64,6 +64,11 @@ CHECK_CASES = {   # name: (case, overrides)
                                                        "max_steps=60", "ibm_inertia=0.00005", "ibm_omega=3", "ibm_stiff_theta=0.01", "ibm_mass=0.02", "ibm_stiff_y=0.5",
                                                        "ibm_stiff_x=5", "ibm_vy=0.2", "ibm_cm_x=0.01", "ibm_cm_y=0.002"]),
     # a sphere in 3-D (uniform mesh): prescribed, and driven by the flow with the strips cut along y (2-4 ranks) and along x (more ranks on the thin mesh)
+    "les_equilibrium": ("IBM Flow over Cylinder", ["use_viscous=true", "use_les=true", "ibm_wall_model=equilibrium", "ibm_shape=Sphere",
+                                                  "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
+                                                  "bc_zmax=wall", "max_steps=12", "ibm_vx=1.0"]),
+    "les_sphere3d": ("IBM Flow over Cylinder", ["use_viscous=true", "use_les=true", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22",
+                                                "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=12", "ibm_vx=1.0"]),
     "moving_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                    "bc_zmax=wall", "max_steps=30", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.2"]),
     # a sphere that also spins about all three axes (the wall carries omega x r; the spin stops at ibm_omega_until, the translation goes on)

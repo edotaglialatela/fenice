@@ -1854,12 +1854,54 @@ void move_the_sphere(Simulation& s, bool spin) {
 }
 }  // namespace
 
+TEST(cutcell3d_equilibrium_shear_matches_adiabatic_profiles) {
+    // Independent adaptive integration of the inverse transformation in y+.
+    const double speed[] = {0.01, 1, 5, 10};
+    const double ref[] = {1.2335245093e-6, 0.002205477662, 0.01274013024, 0.01556477219};
+    for (int i = 0; i < 4; ++i) {
+        const double tau = CutWall3::equilibrium_shear(speed[i], 1, 1, 1, 1e-4, 3.5, 0.72);
+        CHECK_NEAR(tau, ref[i], 1.e-4 * ref[i]);
+    }
+    CHECK(CutWall3::equilibrium_shear(0, 1, 1, 1, 1e-4, 3.5, 0.72) == 0.0);
+    CHECK_NEAR(CutWall3::equilibrium_shear(1.e-8, 0.5, 1, 1, 1, 3.5, 0.72), 2.e-8, 1.e-18);
+}
+
+TEST(cutcell3d_equilibrium_shear_table_matches_the_shooting_solve) {
+    // speed = h = 1 and rho = 1: T sets the recovery ratio beta and mu the matching Reynolds number re
+    const double cp = 3.5, pr = 0.72, rise = std::cbrt(pr) / (2.0 * cp);
+    double worst = 0.0;
+    unsigned seed = 12345;
+    const auto next = [&]() {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) / 16777216.0;
+    };
+    for (int k = 0; k < 1000; ++k) {
+        // the last 100: the table's upper corner, where the interpolation error is largest
+        const double re = k < 900 ? std::exp(std::log(1.0001) + (std::log(9.999e6) - std::log(1.0001)) * next()) : 5.e6 + 4.999e6 * next();
+        const double beta = k < 900 ? 1.e-6 + 0.4999 * next() : 0.45 + 0.0499 * next();
+        const double T = rise * (1.0 - beta) / beta, mu = (1.0 - beta) / re;
+        const double table = CutWall3::equilibrium_shear(1, 1, 1, T, mu, cp, pr);
+        const double solve = CutWall3::equilibrium_shear_direct(1, 1, 1, T, mu, cp, pr);
+        worst = std::max(worst, std::abs(table / solve - 1.0));
+    }
+    CHECK(worst < 2.e-5);
+    // outside the table (beta above 0.5; re below 1): the solve itself
+    CHECK(CutWall3::equilibrium_shear(10, 1, 1, 1, 1e-4, cp, pr) == CutWall3::equilibrium_shear_direct(10, 1, 1, 1, 1e-4, cp, pr));
+    CHECK(CutWall3::equilibrium_shear(0.01, 1, 1, 1, 0.1, cp, pr) == CutWall3::equilibrium_shear_direct(0.01, 1, 1, 1, 0.1, cp, pr));
+}
+
 TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
     // a translating and spinning sphere in a closed box: whatever the state, the residuals weighted by the fluid volumes sum to minus the
     // transpiration's convected part for the mass, and to the wall's power minus it for the energy (slip and no-slip)
-    for (const bool viscous : {false, true}) {
+    Field molecular;
+    double molecular_power = 0.0;
+    for (int mode : {0, 1, 2, 3}) {
+        const bool viscous = mode != 0;
         Simulation s;
-        s.setup(moving_sphere_params(viscous, true, viscous ? "no_slip" : "wall"), false);
+        auto sp = moving_sphere_params(viscous, true, viscous ? "no_slip" : "wall");
+        sp.use_les = mode >= 2;
+        if (mode == 3) sp.ibm_wall_model = "equilibrium";
+        s.setup(sp, false);
         move_the_sphere(s, true);
         const Mesh& m = s.mesh;
         Field U(static_cast<size_t>(m.num_cells())), R;
@@ -1891,6 +1933,19 @@ TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
         CHECK(std::abs(sm + cm) < 1e-13 * am);
         CHECK(std::abs(se + ce - P) < 1e-13 * ae);
         CHECK(P != 0.0);
+        if (mode == 1) {
+            molecular = R;
+            molecular_power = P;
+        } else if (sp.use_les) {
+            if (mode == 2) CHECK(P == molecular_power);
+            else CHECK(std::abs(P - molecular_power) > 1e-8);
+            double change = 0.0;
+            for (int c : g.cut) {
+                CHECK(R[c][0] == molecular[c][0]);
+                change = std::max(change, std::abs(R[c][1] - molecular[c][1]));
+            }
+            CHECK(change > 1e-8);
+        }
     }
 }
 

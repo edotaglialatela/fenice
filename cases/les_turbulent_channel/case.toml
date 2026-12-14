@@ -1,0 +1,57 @@
+# Half-height 1, target friction velocity 0.05, bulk Mach about 0.2.
+[case]
+name = "LES Turbulent Channel"
+description = "Periodic forced channel, equilibrium walls, target friction Reynolds number 1000"
+order = 93
+requires_viscous = true
+requires_3d = true
+
+[mesh]
+Lx = 6.283185307179586
+Ly = 2.0
+Lz = 3.141592653589793
+nx = 64
+ny = 32
+nz = 32
+
+[physics]
+use_viscous = true
+use_les = true
+les_model = "smagorinsky"
+use_channel_wall_model = true
+mu = 0.00005
+use_bodyforce = true
+gx = 0.0025
+gy = 0.0
+gz = 0.0
+
+# Remove the mean forcing power at the target bulk speed of one.
+[source]
+source_E = "-0.0025"
+
+[boundaries]
+bc_xmin = "periodic"
+bc_xmax = "periodic"
+bc_ymin = "no_slip"
+bc_ymax = "no_slip"
+bc_zmin = "periodic"
+bc_zmax = "periodic"
+
+[numerics]
+riemann_solver = "HLLC (Low-Mach Thornber)"
+reconstruction = "muscl"
+muscl_limiter = "Van Leer"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.45
+
+[run]
+t_end = 200.0
+monitor_interval = 100
+save_interval = 1000
+
+[parallel]
+use_mpi = false
+
+[initial]
+# Log-like mean, streaks and divergence-free cross-plane rolls modulated along x.
+state = {rho = 1.0, p = "25/gamma", u = "0.125*ln(1+500*y*(2-y))+0.27*(1-exp(-40*y*(2-y)))+0.12*sin(6*z)*sin(3.141592653589793*y)", v = "0.08*sin(x)*sin(4*z)*sin(1.5707963267948966*y)^2", w = "0.03141592653589793*sin(x)*cos(4*z)*sin(3.141592653589793*y)"}

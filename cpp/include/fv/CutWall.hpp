@@ -285,8 +285,21 @@ Mesh cut_window3(const Mesh& m, const double* lo, const double* hi, bool extrude
 struct Band3;
 class CutWall3 {
 public:
+    // Wall stress on the fluid (magnitude and signed x component), density and matching distance.
+    struct WallSample {
+        double tau = 0, tx = 0, rho = 0, h = 0;
+        bool fallback = false;
+    };
+    // Equilibrium traction for stationary channel walls using the first cell centre.
+    static WallSample channel_sample(const State& w, double h, double mu, double cp, double pr);
+    // Adiabatic equilibrium shear magnitude for a tangential speed at distance h, T = p/rho. Read from a table of the shooting
+    // solve over the matching Reynolds number and the recovery ratio; solved directly outside the table's range.
+    static double equilibrium_shear(double speed, double h, double rho, double T, double mu, double cp, double pr);
+    // The same from the shooting solve itself (the table's source, and the reference of its test).
+    static double equilibrium_shear_direct(double speed, double h, double rho, double T, double mu, double cp, double pr);
     // The wall's options, fixed for the life of the wall (as CutWall2::Options).
     struct Options {
+        bool equilibrium = false;    // replace tangential traction with modeled shear
         bool viscous = false;        // no-slip adiabatic wall (use_viscous), else slip
         double shock_blend = 0.2;    // the wall pressure's shock sensor
         double cx = 0.0, cy = 0.0;   // the point the body's moment is taken about
@@ -358,7 +371,8 @@ public:
     // The band's viscous residual: the band's residual before the viscous term, plus `sweep` (the host's viscous residual of the cell over
     // the faces it keeps, per unit volume of the whole cell) over the fluid fraction, plus the fits' faces and the wall shear over the fluid
     // volume. Adds the wall shear to loads(); returns the cut cells' viscous time-step speed.
-    double viscous(const NavierStokes& ns, const CellRead& sweep, const Held& held, const CellWrite& set_R);
+    double viscous(const NavierStokes& ns, const CellRead& sweep, const Held& held, const CellWrite& set_R,
+                   std::vector<WallSample>* snapshot = nullptr);
     void link_residuals(const Held& held, const CellRead& residual_of, const CellWrite& set_R) const;
     // On states(): the small cells redistributed and a sliver's state its master's (post_stage), or every link group one state (the
     // volume average: a fresh start).

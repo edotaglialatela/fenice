@@ -69,7 +69,9 @@ struct SimParams {
     double dt_max;                 // > 0: cap the time step; 0: off
     bool use_viscous;
     bool use_les = false;
+    bool use_channel_wall_model = false;
     std::string les_model = "smagorinsky";
+    std::string ibm_wall_model = "resolved";
     double mu, pr;
     double u_in, v_in, rho_in, p_out;
     double nrbc_sigma;   // non-reflecting outlet: relaxation of p towards p_out (0: none)

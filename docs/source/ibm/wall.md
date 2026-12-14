@@ -117,7 +117,7 @@ vacuum, where a wall pressure kept at zero or above stalls the time step in a fl
 second moments, as equations; zero velocity at the wall midpoints of the block), with $\mathbf u = 0$ imposed exactly at the midpoint of the control volume's own wall;
 density and pressure keep zero normal gradients (adiabatic wall). On a face between two such cells the viscous flux is taken at the wetted midpoint, with the
 mean of the two fits' gradients corrected along the line between the two centroids; on a face shared with an ordinary cell it is the flux of the regular viscous
-sweep, bit for bit, so both cells receive the same flux. The wall shear $\boldsymbol\tau_w$ is the stress of the fit at the wall midpoint.
+sweep, bit for bit, so both cells receive the same flux. With the default `ibm_wall_model = "resolved"`, the wall shear $\boldsymbol\tau_w$ is the stress of the fit at the wall midpoint. In 3-D Smagorinsky LES the [equilibrium wall model]({{root}}modules/Physics.html#equilibrium-wall-model) can replace its tangential component.
 
 **Positivity fallback.** With `positivity_fallback = true` a stage that leaves a fluid cell with no density or pressure is repeated with first-order faces round it, as
 elsewhere in the mesh. A band cell's side of a face next to a flagged cell is its cell value, and a flagged cut cell's wall state is its own state; a sliver and its master

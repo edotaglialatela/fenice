@@ -114,7 +114,9 @@ const std::vector<ParamSpec>& parameter_table() {
 
     {"use_viscous", "physics", "false"},
     {"use_les", "physics", "false"},
+    {"use_channel_wall_model", "physics", "false"},
     {"les_model", "physics", "smagorinsky"},
+    {"ibm_wall_model", "physics", "resolved"},
     {"mu", "physics", "1e-3"},
     {"reynolds", "physics", "0"},
     {"pr", "physics", "0.72"},
@@ -264,6 +266,8 @@ SimParams SimParams::from(const Params& p) {
     s.dt_max = p.num("dt_max", 0.0);
     s.use_viscous = p.flag("use_viscous");
     s.use_les = p.flag("use_les");
+    s.use_channel_wall_model = p.flag("use_channel_wall_model");
+    s.ibm_wall_model = lower(p.str("ibm_wall_model", "resolved"));
     s.les_model = lower(p.str("les_model", "smagorinsky"));
     s.mu = p.num("mu", 1e-3);
     s.pr = p.num("pr", 0.72);
@@ -501,7 +505,7 @@ SimParams SimParams::from(const Params& p) {
         if (!s.use_viscous) throw std::invalid_argument("use_les requires use_viscous = true (mu may be zero)");
         if (s.nz <= 1) throw std::invalid_argument("use_les requires a 3-D mesh");
         if (s.use_amr) throw std::invalid_argument("use_les requires a uniform filter width, disable use_amr");
-        if (s.use_ibm) throw std::invalid_argument("use_les is unavailable at immersed cut-cell walls");
+        if (s.use_ibm && s.les_model == "dmm1") throw std::invalid_argument("les_model = dmm1 is unavailable at immersed cut-cell walls");
         if (eos != "ideal gas") throw std::invalid_argument("use_les requires Ideal Gas");
     }
     const std::pair<const std::string*, const std::string*> sides[] = {
@@ -589,6 +593,14 @@ SimParams SimParams::from(const Params& p) {
             s.source.set("mu", "0.0");
         }
     }
+    if (s.use_channel_wall_model && (!s.use_les || s.use_ibm || !(s.mu > 0) || s.ny < 2 ||
+        lower(s.bc_ymin) != "no_slip" || lower(s.bc_ymax) != "no_slip" ||
+        lower(s.bc_xmin) != "periodic" || lower(s.bc_zmin) != "periodic"))
+        throw std::invalid_argument("use_channel_wall_model requires positive mu, LES without IBM, periodic x/z and two no_slip y walls");
+    if (s.ibm_wall_model != "resolved" && s.ibm_wall_model != "equilibrium")
+        throw std::invalid_argument("ibm_wall_model must be resolved or equilibrium");
+    if (s.ibm_wall_model == "equilibrium" && (!s.use_ibm || !s.use_les || !(s.mu > 0.0 || s.reynolds > 0.0)))
+        throw std::invalid_argument("ibm_wall_model = equilibrium requires IBM, Smagorinsky LES and positive viscosity");
     if (s.use_viscous && (!(s.mu >= 0.0) || !(s.pr > 0.0)))
         throw std::invalid_argument("mu must be >= 0 and pr > 0 with use_viscous");
     return s;

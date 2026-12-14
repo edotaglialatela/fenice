@@ -162,6 +162,10 @@ target_link_libraries(bench_cellflux PRIVATE fenice_core)
 add_executable(bench_riemann apps/bench_riemann.cpp)
 target_link_libraries(bench_riemann PRIVATE fenice_core)
 
+# Offline channel kinetic-energy budget on frozen fields.
+add_executable(channel_decay EXCLUDE_FROM_ALL ../cases/validation/benchmarks/channel_decay.cpp)
+target_link_libraries(channel_decay PRIVATE fenice_core)
+
 if(FV_BUILD_TESTS)
   enable_testing()
   add_executable(fenice_tests tests/test_main.cpp tests/test_core.cpp tests/test_periodic.cpp tests/test_casefile.cpp

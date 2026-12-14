@@ -683,7 +683,55 @@ TEST(les_dmm1_periodic_conservation) {
     }
 }
 
+TEST(les_channel_wall_flux_matches_integrated_momentum_and_energy) {
+    auto sp = params_for("LES Turbulent Channel", {{"nx", "12"}, {"ny", "8"}, {"nz", "6"}, {"use_bodyforce", "false"},
+                                                   {"source_E", "0"}});
+    Simulation s;
+    s.setup(sp, false);
+    const Mesh& m = s.mesh;
+    const State w{1.0, 0.8, 0.0, 15.0, -0.6};
+    Field u(m.num_cells(), s.fluid.prim_to_cons(w)), r;
+    s.residual(u, r);
+    State sum{};
+    for (const State& row : r)
+        for (int a = 0; a < kNVar; ++a) sum[a] += row[a] * m.cell_volume();
+    const auto sample = CutWall3::channel_sample(w, 0.5 * m.dy, sp.mu,
+                                                 s.fluid.transport_law().thermal_conductivity(1.0, 1.0), sp.pr);
+    const double force = 2 * m.Lx * m.Lz * sample.tau;
+    CHECK(force > 0);
+    CHECK_NEAR(sum[1], -0.8 * force, 1.e-11);
+    CHECK_NEAR(sum[4], 0.6 * force, 1.e-11);
+    CHECK_NEAR(sum[0], 0.0, 1.e-11);
+    CHECK_NEAR(sum[3], 0.0, 1.e-11);
+}
+
 TEST(les_rejects_unsupported_configurations) {
+    for (const auto& option : std::map<std::string, std::string>{{"use_les", "false"}, {"mu", "0"}, {"bc_ymin", "wall"}}) {
+        bool rejected = false;
+        try {
+            params_for("LES Turbulent Channel", {{option.first.c_str(), option.second.c_str()}});
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        CHECK(rejected);
+    }
+    CHECK(params_for("LES Compressible HIT", {{"use_ibm", "true"}}).use_les);
+    for (const auto* model : {"unknown", "equilibrium"}) {
+        bool refused = false;
+        try {
+            params_for("LES Compressible HIT", {{"use_ibm", "true"}, {"ibm_wall_model", model}, {"mu", "0"}});
+        } catch (const std::invalid_argument& e) {
+            refused = std::string(e.what()).find("ibm_wall_model") != std::string::npos;
+        }
+        CHECK(refused);
+    }
+    bool dynamic_wall = false;
+    try {
+        params_for("LES Compressible HIT", {{"use_ibm", "true"}, {"les_model", "dmm1"}});
+    } catch (const std::invalid_argument& e) {
+        dynamic_wall = std::string(e.what()).find("dmm1") != std::string::npos;
+    }
+    CHECK(dynamic_wall);
     for (const auto* model : {"dmm1", "unknown"}) {
         bool refused = false;
         try {
@@ -694,7 +742,7 @@ TEST(les_rejects_unsupported_configurations) {
         CHECK(refused);
     }
     for (const auto& kv : std::map<std::string, std::string>{{"use_amr", "true"}, {"use_viscous", "false"}, {"nz", "1"},
-                                                             {"use_ibm", "true"}, {"eos_type", "Stiffened Gas"}}) {
+                                                             {"eos_type", "Stiffened Gas"}}) {
         bool refused = false;
         try {
             params_for("LES Taylor-Green Vortex 3D", {{kv.first.c_str(), kv.second.c_str()}});

@@ -122,6 +122,17 @@ public:
     // the whole mesh per axis. The same bits; off gives the passes (the reference of the tests, FENICE_NO_FUSED = 1).
     void set_fused_sweep(bool on) { fused3d_ = on; }
 
+    // Smagorinsky transport on open faces of the immersed boundary band.
+    bool smagorinsky() const { return les_ && !dmm_; }
+    // Heat capacity divided by the turbulent Prandtl number.
+    double turbulent_heat_factor() const { return eos_.transport_law().thermal_conductivity(1.0, 0.71); }
+    // Add subgrid momentum and energy fluxes and return the eddy viscosity.
+    static double add_smagorinsky_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt,
+                                       double s2, const double dev[3], const double vf[3], double dT);
+
+    // Use equilibrium tangential stress at the two stationary y walls of a periodic channel.
+    void set_channel_wall_model(bool on) { channel_wall_ = on; }
+
     // Dynamic viscosity.
     double mu() const { return mu_; }
     // Prandtl number.
@@ -131,6 +142,7 @@ private:
     EOS eos_;
     double mu_, Pr_;
     bool les_, dmm_;
+    bool channel_wall_ = false;
     bool bface2_ = false;
     bool fused3d_ = true;
     mutable Field W_, W_pad_;

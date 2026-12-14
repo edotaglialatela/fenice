@@ -12,6 +12,8 @@
 namespace fv {
 
 class CellMesh;
+// Extra cell fields of a snapshot: each name with one value per cell.
+using SnapshotScalars = std::map<std::string, std::vector<double>>;
 
 // ---------------------------------------------------------------------------
 // VTK exporter
@@ -32,7 +34,8 @@ public:
     VTKExporter(std::string output_dir, bool verbose, bool binary = true);
 
     // One .vtr snapshot (RectilinearGrid: Density, Pressure, Temperature_nondim, Mach, Velocity).
-    void export_vtr(const std::string& prefix, const EOS& eos, const Field& U, const Mesh& mesh, double time, int step);
+    void export_vtr(const std::string& prefix, const EOS& eos, const Field& U, const Mesh& mesh, double time, int step,
+                    const SnapshotScalars& extra = {});
     // One snapshot of the given leaves of an adaptive mesh (a VTK_QUAD each: the fields of export_vtr and AMR_Level).
     // One rank: one .vtu. On `size` > 1 ranks every rank calls this with the leaves it owns: each writes a .vtu piece in a
     // subfolder, `sync` is a barrier, and rank 0 writes the .pvtu that lists the pieces (and is the only one to record the

@@ -109,7 +109,7 @@ void data_array(std::string& s, const char* attrs, const std::vector<double>& d,
 
 // One RectilinearGrid piece; `level` < 0 means no AMR_Level field.
 std::string build_vtr(const EOS& eos, const Field& U, int nx, int ny, double x0, double x1, double y0, double y1,
-                      int level, bool binary, int nz = 1, double z0 = 0.0, double z1 = 0.0) {
+                      int level, bool binary, int nz, double z0, double z1, const SnapshotScalars& extra) {
     const int n = nx * ny * nz;
     const bool three_d = nz > 1;
     std::vector<double> rho(n), u(n), v(n), w(n), p(n), T(n), mach(n);
@@ -155,6 +155,10 @@ std::string build_vtr(const EOS& eos, const Field& U, int nx, int ny, double x0,
     scalar("Pressure", p);
     scalar("Temperature_nondim", T);
     scalar("Mach", mach);
+    for (const auto& entry : extra) {
+        if (entry.second.size() != U.size()) throw std::invalid_argument("VTK scalar size mismatch");
+        scalar(entry.first.c_str(), entry.second);
+    }
     std::vector<double> vel(static_cast<size_t>(n) * 3);
     for (int c = 0; c < n; ++c) {
         vel[3 * c] = u[c];
@@ -280,10 +284,10 @@ VTKExporter::VTKExporter(std::string output_dir, bool verbose, bool binary)
 }
 
 void VTKExporter::export_vtr(const std::string& prefix, const EOS& eos, const Field& U, const Mesh& mesh, double time,
-                             int step) {
+                             int step, const SnapshotScalars& extra) {
     const std::string name = step_name(prefix, step, ".vtr");
     write_file_atomic(fs::path(dir_) / name, build_vtr(eos, U, mesh.nx, mesh.ny, 0.0, mesh.Lx, 0.0, mesh.Ly, -1,
-                                                       binary_, mesh.nz, 0.0, mesh.Lz));
+                                                       binary_, mesh.nz, 0.0, mesh.Lz, extra));
     collection.push_back({time, name});
 }
 

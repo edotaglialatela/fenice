@@ -12,6 +12,7 @@
 #endif
 
 #include "fv/CutCell.hpp"
+#include "fv/CutWall.hpp"
 #include "fv/MemoryBytes.hpp"
 #include "fv/Profile.hpp"
 #include "fv/ViscousBound.hpp"
@@ -480,12 +481,9 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
     return s_max;
 }
 
-namespace {
-
 // Compressible Smagorinsky model, DLES Eqs. (2)-(3). Add -tau_sgs and
 // -Cp Q - J/2 to the diffusive flux. Return the dynamic eddy viscosity for the CFL estimate.
-constexpr double kPrT = 0.71;
-double add_smagorinsky_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt,
+double NavierStokes::add_smagorinsky_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt,
                             double s2, const double dev[3], const double vf[3], double dT) {
     constexpr double Cs = 0.18, Ci = 0.09;
     const double mu_t = rho * (Cs * Cs * delta2) * std::sqrt(s2);
@@ -499,8 +497,6 @@ double add_smagorinsky_flux(State& flux, int d, double area, double rho, double 
     flux[3] += (0.5 * work + mu_t * cp_over_prt * dT) * area;
     return mu_t;
 }
-
-}  // namespace
 
 // 3-D viscous residual.  For a face normal to axis d the velocity-gradient tensor
 // G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
@@ -594,7 +590,7 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
     if (dmm_) dynamic_->compute(m, Wp, G, filter_width * filter_width, cg ? cg->decomposition : nullptr);
     const detail::DynamicLES* model = dynamic_.get();
     const double cp = dmm_ ? eos_.transport_law().thermal_conductivity(1.0, 1.0) : 0.0;
-    const double cp_over_prt = eos_.transport_law().thermal_conductivity(1.0, kPrT);
+    const double cp_over_prt = turbulent_heat_factor();
     const auto speed = [&](const State& w, double mu, double conductivity) {
         const double rho = w[0];
         const double nu_eff = viscous_nu_eff(mu, conductivity, gamma, rho);
@@ -608,6 +604,8 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
         const int ni = nx + (d == 0);
         const int n_d = d == 0 ? nx : (d == 1 ? ny : nz);
         const double area = m.face_area(d);
+        const size_t row = static_cast<size_t>(d == 1 ? k * (ny + 1) + j : k * ny + j);
+        const auto* omitted = skip && row < (*skip)[d].size() ? &(*skip)[d][row] : nullptr;
         {
             const auto face = [&](int i) {
                 const int idx[3] = {i, j, k};
@@ -715,6 +713,21 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                 out[i] = {0.0, tau[0] * area, tau[1] * area,
                           (vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] - q_d) * area, tau[2] * area};
                 if (les_) {
+                    // On the physical channel walls keep normal molecular stress. The
+                    // stationary adiabatic surface does no work and transports no heat.
+                    if (channel_wall_ && d == 1 && ((lo && !(mpi_ax && cg->lo_a)) || (hi && !(mpi_ax && cg->hi_a)))) {
+                        const State& w = W(i, lo ? 0 : ny - 1, k);
+                        const auto wall = CutWall3::channel_sample(w, 0.5 * m.dy, mu_,
+                                                                   eos_.transport_law().thermal_conductivity(1.0, 1.0), Pr_);
+                        const double u = std::hypot(w[1], w[4]);
+                        const double drag = u > 0 ? wall.tau / u : mu_ / wall.h;
+                        const double scale = (lo ? area : -area) * drag;
+                        out[i][1] = scale * w[1];
+                        out[i][4] = scale * w[4];
+                        out[i][3] = 0.0;
+                        local = std::max(local, speed(w, std::max(mu_, drag * wall.h), k_cond));
+                        return;
+                    }
                     // Only the shear in the tangential plane is missing from 2 S:S.
                     const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
                     const double shear = cross(c, b, 4) + cross(b, c, 5);
@@ -767,14 +780,20 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
             }
 #endif
             for (int i = 0; i < v0; ++i) face(i);
-            for (int i = v0 + vn; i < ni; ++i) face(i);
+            if (omitted && les_) {
+                // A discarded Cartesian face must not contribute a ghost-state CFL bound.
+                int first = 0;
+                for (int end : *omitted) {
+                    for (int i = first; i < end; ++i) face(i);
+                    first = end + 1;
+                }
+                for (int i = first; i < ni; ++i) face(i);
+            } else {
+                for (int i = v0 + vn; i < ni; ++i) face(i);
+            }
         }
-        if (skip) {   // the faces left out
-            const size_t row = static_cast<size_t>(d == 1 ? k * (ny + 1) + j : k * ny + j);
-            const std::vector<std::vector<int>>& rows = (*skip)[static_cast<size_t>(d)];
-            if (row < rows.size())
-                for (const int i : rows[row]) out[i] = State{};
-        }
+        if (omitted)
+            for (const int i : *omitted) out[i] = State{};
     };
 
     if (!accumulate) Rv.assign(n, State{});
