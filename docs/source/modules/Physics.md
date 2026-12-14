@@ -127,6 +127,10 @@ solved directly. The model assumes local equilibrium and uses instantaneous
 samples. Strong pressure gradients, separation and shock interactions can
 violate this assumption. It does not model wall heat transfer.
 
+No physical validation case covers the equilibrium model at immersed walls. Where
+the boundary layer is thinner than the sample distance, the model reads the outer
+flow, where the wall law does not apply.
+
 ### Wall diagnostics
 
 For Smagorinsky LES with IBM or `use_channel_wall_model`, the VTR snapshots
@@ -171,6 +175,14 @@ the attained Reynolds numbers. For the mean profile comparison, pass
 [channel data archive](https://turbulence.oden.utexas.edu/). The study compares
 $U^+$ at matched outer coordinates and writes `profile.csv`, `summary.json` and
 `channel.png` under `results/validation/les_channel/`.
+
+**Accuracy.** Against channel DNS, with a bulk $U^+$ of 20.0, time averages over
+100 time units of developed flow give 19.5 on $64\times32\times32$ cells and 20.7
+on $128\times32\times64$. The case is not grid converged: away from the walls the
+mean profile lies below the DNS on the first grid and above it on the second,
+where the two cells next to each wall are also well below it. The two grids
+differ in x and z only. The bulk velocity settles slowly, over a few hundred
+time units, longer than the default end time.
 
 ### Fixed Smagorinsky model
 
