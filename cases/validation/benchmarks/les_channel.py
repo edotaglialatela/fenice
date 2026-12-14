@@ -28,9 +28,13 @@ def sample(path):
     cf = a["SkinFrictionCoefficient"][mask]
     if not np.allclose(cf, 2 * tau / (rho.mean() * bulk**2), rtol=2.e-5):
         raise ValueError("Inconsistent skin friction")
-    # Recover density from the exported matching distance in wall units.
+    # Recover adiabatic wall density using the third-cell sampling height.
     yp = a["MatchingYPlus"][mask]
-    rw = (yp * MU / (ut * 0.5 * (a["y"][1] - a["y"][0]))).mean()
+    h = 2.5 * (a["y"][1] - a["y"][0])
+    positive = ut > 0
+    if not positive.any():
+        raise ValueError(f"No nonzero wall traction in {path}")
+    rw = (yp[positive] * MU / (ut[positive] * h)).mean()
     planes = u.mean(axis=(0, 2))
     half = len(planes) // 2
     folded = 0.5 * (planes[:half] + planes[::-1][:half])
@@ -62,6 +66,7 @@ def analyse(folder, start, dns):
     drift = (rows[-1, 1] - rows[0, 1]) / (t[-1] - t[0])
     error = abs(drift - (rho * GX - tx)) / (rho * GX)
     stats = dict(start=t[0], end=t[-1], samples=len(t), bulk_velocity=bulk, wall_shear=tau,
+                 bulk_velocity_plus=bulk / ut, bulk_velocity_plus_streamwise=bulk / np.sqrt(tx / rho),
                  friction_velocity=ut, Re_tau=ret, Re_bulk=rho * bulk / MU, Cf=cf, matching_y_plus=yp,
                  mean_sgs_ratio=ratio, streamwise_spatial_rms=rms, momentum_error=error,
                  mean_drag_over_forcing=tx / (rho * GX), Cf_over_LM1000=cf / 0.005)

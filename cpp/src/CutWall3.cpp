@@ -138,6 +138,8 @@ struct Band3 {
     // neighbour (global cell; -1 on a side) and its band index (-1: not a band cell)
     double fb[6] = {}, fd[6][3] = {};
     int fg[6] = {}, fn[6] = {}, fk[6] = {};
+    int wall_sample = -1;
+    double wall_sample_h = 0.0, wall_sample_offset[3] = {};
     double wdo[3] = {0.0, 0.0, 0.0};   // a cut cell: the offset of its own wall's midpoint
 };
 
@@ -601,6 +603,39 @@ void CutWall3::setup() {
             const auto& wm = g.wall_mid[static_cast<size_t>(b.cutk)];
             const double wr[3] = {wm[0] - m.xc(i + off[0]), wm[1] - m.yc(j + off[1]), wm[2] - m.zc(k + off[2])};
             for (int a = 0; a < 3; ++a) b.wdo[a] = wr[a] - rc[a];
+            if (opt_.equilibrium) {
+                const auto& wv = g.wall_vec[static_cast<size_t>(b.cutk)];
+                const double area = std::sqrt(wv[0]*wv[0] + wv[1]*wv[1] + wv[2]*wv[2]);
+                if (area > 0.0) {
+                    const double normal[3] = {-wv[0]/area, -wv[1]/area, -wv[2]/area};
+                    const double hn = std::sqrt(normal[0]*normal[0]*m.dx*m.dx + normal[1]*normal[1]*m.dy*m.dy + normal[2]*normal[2]*m.dz*m.dz);
+                    const double target = NavierStokes::channel_sample_height(hn);
+                    // Search the existing three-cell zone for a fluid point within one spacing of the target.
+                    // Offsets keep the arithmetic identical across seam images and extruded layers.
+                    double best = hn * hn;
+                    const int reach = 3;
+                    for (int dj = -reach; dj <= reach; ++dj)
+                        for (int di = -reach; di <= reach; ++di)
+                            for (int dk = -reach; dk <= reach; ++dk) {
+                                const Img im = image(i + di, j + dj, k + dk);
+                                if (im.cell < 0 || im.kind == 2) continue;
+                                const int slot = C.s(im.cell);
+                                if (C.alpha[slot] < 0.5 || C.link[slot] >= 0) continue;
+                                double r[3];
+                                offset(C.rel[slot].data(), im, i + di, j + dj, k + dk, i, j, k, wr, r);
+                                double error = 0.0;
+                                for (int a = 0; a < 3; ++a) {
+                                    const double dr = r[a] - target * normal[a];
+                                    error += dr * dr;
+                                }
+                                if (error >= best) continue;
+                                best = error;
+                                b.wall_sample = slot;
+                                b.wall_sample_h = r[0]*normal[0] + r[1]*normal[1] + r[2]*normal[2];
+                                for (int a = 0; a < 3; ++a) b.wall_sample_offset[a] = r[a];
+                            }
+                }
+            }
         }
     };
     {
@@ -1311,6 +1346,7 @@ std::vector<char> CutWall3::needed_slots(const Held& held) const {
         const Band3& b = C.band[kb];
         if (!active_[kb] && !held(b.cell)) continue;
         mark(b.slot);
+        mark(b.wall_sample);
         for (int e = 0; e < b.n; ++e) mark(b.nb[e]);
         for (int sd = 0; sd < 6; ++sd)
             if (b.fn[sd] >= 0) mark(C.s(b.fn[sd]));
@@ -1780,51 +1816,34 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         WallSample sample_data;
         sample_data.rho = C.W[kb][0];
         sample_data.fallback = opt_.equilibrium;
-        if (opt_.equilibrium) {
-            // Use an existing fluid stencil point closest to the inward normal ray.
-            // Avoid slivers, mirror states and samples too close to the tangent plane.
-            const Band3& band = C.band[kb];
+        const Band3& band = C.band[kb];
+        if (band.wall_sample >= 0) {
             const auto dot = [](const auto& a, const auto& b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; };
             const double area = std::sqrt(dot(wv, wv));
-            if (area > 0.0) {
-                const double n[3] = {wv[0]/area, wv[1]/area, wv[2]/area};
-                const double hn = std::sqrt(n[0]*n[0]*m.dx*m.dx + n[1]*n[1]*m.dy*m.dy + n[2]*n[2]*m.dz*m.dz);
-                int sample = -1;
-                double best = 0.0, h = 0.0, point[3] = {};
-                for (int e = 0; e < band.n; ++e) {
-                    if (band.nm[e] || C.alpha[band.nb[e]] < 0.5) continue;
-                    double r[3];
-                    for (int a = 0; a < 3; ++a) r[a] = band.d[e][a] - band.wdo[a];
-                    const double dist = -dot(r, n);
-                    if (dist < 0.5 * hn) continue;
-                    const double alignment = dist * dist / dot(r, r);
-                    if (alignment <= best) continue;
-                    best = alignment;
-                    sample = band.nb[e];
-                    h = dist;
-                    for (int a = 0; a < 3; ++a) point[a] = g.wall_mid[kc][a] + r[a];
-                }
-                if (sample >= 0) {
-                    const State w = fluid_.cons_to_prim(C.Uz[sample]);
-                    double uw[3] = {}, v[3];
-                    if (opt_.moving) rigid(point, uw);
-                    for (int a = 0; a < 3; ++a) v[a] = w[kVel[a]] - uw[a];
-                    const double vn = dot(v, n), normal = dot(t, n);
-                    for (int a = 0; a < 3; ++a) v[a] -= vn * n[a];
-                    const double u = std::sqrt(dot(v, v));
-                    const double cp = fluid_.transport_law().thermal_conductivity(1.0, 1.0);
-                    const double tau = equilibrium_shear(u, h, w[0], w[3]/w[0], mu, cp, ns.prandtl());
-                    if (snapshot) {
-                        sample_data.h = h;
-                        sample_data.rho = w[3] / (w[3] / w[0] + std::cbrt(ns.prandtl()) * u * u / (2 * cp));
-                        sample_data.fallback = false;
-                    }
-                    const double drag = u > 0.0 ? tau / u : mu / h;
-                    for (int a = 0; a < 3; ++a) t[a] = normal * n[a] - area * drag * v[a];
-                    const double fraction = C.srd_of[sc] < 0 && C.link[sc] < 0 ? C.lalpha[sc] : 1.0;
-                    vsp[kc] += 2.0 * L * area * drag / (C.W[kb][0] * fraction * V);
-                }
+            const double n[3] = {wv[0]/area, wv[1]/area, wv[2]/area};
+            const double h = band.wall_sample_h;
+            const State w = fluid_.cons_to_prim(C.Uz[band.wall_sample]);
+            double uw[3] = {}, v[3];
+            if (opt_.moving) {
+                double point[3];
+                for (int a = 0; a < 3; ++a) point[a] = g.wall_mid[kc][a] + band.wall_sample_offset[a];
+                rigid(point, uw);
             }
+            for (int a = 0; a < 3; ++a) v[a] = w[kVel[a]] - uw[a];
+            const double vn = dot(v, n), normal = dot(t, n);
+            for (int a = 0; a < 3; ++a) v[a] -= vn * n[a];
+            const double u = std::sqrt(dot(v, v));
+            const double cp = fluid_.transport_law().thermal_conductivity(1.0, 1.0);
+            const double tau = equilibrium_shear(u, h, w[0], w[3]/w[0], mu, cp, ns.prandtl());
+            if (snapshot) {
+                sample_data.h = h;
+                sample_data.rho = w[3] / (w[3] / w[0] + std::cbrt(ns.prandtl()) * u * u / (2 * cp));
+                sample_data.fallback = false;
+            }
+            const double drag = u > 0.0 ? tau / u : mu / h;
+            for (int a = 0; a < 3; ++a) t[a] = normal * n[a] - area * drag * v[a];
+            const double fraction = C.srd_of[sc] < 0 && C.link[sc] < 0 ? C.lalpha[sc] : 1.0;
+            vsp[kc] += 2.0 * L * area * drag / (C.W[kb][0] * fraction * V);
         }
         trac[kc] = t;
         if (snapshot) {

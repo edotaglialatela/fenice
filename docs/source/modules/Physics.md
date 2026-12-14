@@ -104,11 +104,13 @@ les_model = "smagorinsky"
 ibm_wall_model = "equilibrium"
 ```
 
-At each stage the wall samples a fluid neighbour in the existing fit stencil.
-It chooses the direction most aligned with the normal into the fluid, excluding
-mirror points, cells less than half full and points closer to the tangent plane
-than half the projected grid spacing. If none qualifies, the resolved traction
-is retained. Subtracting rigid motion at the sample gives the tangential speed
+The equilibrium wall model targets 2.5 projected grid spacings along the normal
+into the fluid. It uses the closest eligible point to that target in the
+three-cell neighbourhood, within one projected grid spacing of the target.
+Mirror points, linked slivers and cells less than half full are excluded.
+If none qualifies, the resolved traction is retained. The model uses the
+actual normal distance of the selected point. At each stage, subtracting
+rigid motion at the sample gives the tangential speed
 $U_m$ at normal distance $h$. The shear opposes that relative velocity. The
 normal viscous traction, wall pressure and reconstruction are unchanged.
 The body receives the opposite force and wall work uses the wall midpoint velocity.

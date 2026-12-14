@@ -1914,6 +1914,25 @@ TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
         }
         s.residual(U, R);
         const CutGeometry3& g = s.cut3_->geometry();
+        if (mode == 3) {
+            const auto fields = s.les_scalars(U);
+            const auto& shear = fields.at("WallShear");
+            const auto& ut = fields.at("FrictionVelocity");
+            const auto& yp = fields.at("MatchingYPlus");
+            const auto& fallback = fields.at("WallModelFallback");
+            int sampled = 0;
+            for (size_t kc = 0; kc < g.cut.size(); ++kc) {
+                const int c = g.cut[kc];
+                if (fallback[c] || ut[c] == 0.0) continue;
+                const double h = yp[c] * s.p.mu * ut[c] / shear[c];
+                const auto& n = g.wall_vec[kc];
+                const double hn = std::sqrt((n[0]*n[0]*m.dx*m.dx + n[1]*n[1]*m.dy*m.dy + n[2]*n[2]*m.dz*m.dz)
+                                            / (n[0]*n[0] + n[1]*n[1] + n[2]*n[2]));
+                CHECK(h / hn > 1.5 && h / hn < 3.5);
+                ++sampled;
+            }
+            CHECK(sampled > 0);
+        }
         double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
         for (int c = 0; c < m.num_cells(); ++c) {
             const double a = g.alpha_of(c) * m.cell_volume();
