@@ -26,55 +26,6 @@ build\release\fenice.exe --case "IBM Airfoil" --set "ibm_shape=NACA 4412" --set 
 python cases\validation\benchmarks\ibm_loads.py airfoil                        # loads figure + mean coefficients
 ```
 
-## Three-dimensional LES comparison
-
-The separate `LES NACA 0012` case uses a closed trailing edge, $5^\circ$ incidence,
-$Re_c=100000$ and a periodic span $L_z/c=0.1$. The reference is
-[Ferrer et al. (2020), section 3 and table 1](https://doi.org/10.1007/978-3-030-39647-3_38).
-Their compressible, fourth-degree implicit LES gives mean $C_L=0.575$ and
-$C_D=0.025$ after three-dimensional flow develops. Fenice uses explicit
-Smagorinsky transport and the [immersed wall]({{root}}modules/Physics.html#equilibrium-wall-model).
-Mach 0.2, rectangular domain, slip sides and the initial perturbation are
-choices for this comparison. The initial cross-stream velocity has a single
-periodic mode upstream of the leading edge. There is no sustained trip.
-
-From the checkout with the local Python package on the import path:
-
-```powershell
-$env:PYTHONPATH="$PWD/python"
-python cases/validation/benchmarks/les_naca0012.py
-python cases/validation/benchmarks/les_naca0012.py --full --budget 60
-```
-
-Each command compares equilibrium shear with the molecular no-slip fit
-(`ibm_wall_model = "resolved"`). The setting names the treatment only.
-Resolving the viscous sublayer requires a separate grid study.
-
-| Setting | Domain in chords | Grid | Time interval for means, $t U_\infty/c$ |
-| --- | --- | --- | --- |
-| Pilot | 5 × 3 × 0.1 | 120 × 72 × 3 | 3 to 6 |
-| `--full` | 8 × 6 × 0.1 | 640 × 480 × 8 | 15 to 30 |
-
-The time budget is in minutes and checked at chunk boundaries. Repeat the
-command to continue from checkpoints. The larger run writes about 197 MB
-per snapshot every 2000 steps. Allow roughly 20 GB for both runs at the initial
-time step, more if the time step falls.
-Under `results/validation/les_naca0012/`, the comparison plot and JSON file
-give time-weighted force coefficients, errors against the reference and the
-two half-window means. The `--full` files have the prefix `full_`.
-Coefficients use the free-stream dynamic pressure times $cL_z$.
-Each run writes `diagnostics.csv` with the wall fallback count, matching
-$y^+$ and velocity variation across the span. For the latter, subtract
-the spanwise mean velocity at each point, then take the RMS magnitude over
-the wake from 0.8 to 1.8 chords downstream of the quarter chord and within
-0.35 chords of its height. An outer-boundary density departure above 8%
-in any saved frame stops the comparison as a check for contamination.
-
-The pilot has fewer than three cells across the maximum thickness and
-only three spanwise layers. It checks the setup and is not a physical result.
-Before drawing physical conclusions check mesh and domain sensitivity,
-sustained three-dimensional motion and stationarity of the force histories.
-
 ## Loads
 
 With IBM on, every `monitor_interval` steps the monitor records $F_x$, $F_y$ and the

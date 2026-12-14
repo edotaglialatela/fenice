@@ -3,6 +3,7 @@
 #include "fv/Boundaries.hpp"
 #include "fv/CaseFile.hpp"
 #include "fv/Geometry.hpp"
+#include "fv/Physics.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -593,10 +594,10 @@ SimParams SimParams::from(const Params& p) {
             s.source.set("mu", "0.0");
         }
     }
-    if (s.use_channel_wall_model && (!s.use_les || s.use_ibm || !(s.mu > 0) || s.ny < 2 ||
+    if (s.use_channel_wall_model && (!s.use_les || s.use_ibm || !(s.mu > 0) || s.ny < 2 * (NavierStokes::kChannelSampleCell + 1) ||
         lower(s.bc_ymin) != "no_slip" || lower(s.bc_ymax) != "no_slip" ||
         lower(s.bc_xmin) != "periodic" || lower(s.bc_zmin) != "periodic"))
-        throw std::invalid_argument("use_channel_wall_model requires positive mu, LES without IBM, periodic x/z and two no_slip y walls");
+        throw std::invalid_argument("use_channel_wall_model requires positive mu, ny >= 6, LES without IBM, periodic x/z and two no_slip y walls");
     if (s.ibm_wall_model != "resolved" && s.ibm_wall_model != "equilibrium")
         throw std::invalid_argument("ibm_wall_model must be resolved or equilibrium");
     if (s.ibm_wall_model == "equilibrium" && (!s.use_ibm || !s.use_les || !(s.mu > 0.0 || s.reynolds > 0.0)))

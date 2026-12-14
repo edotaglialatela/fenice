@@ -485,7 +485,7 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
 // -Cp Q - J/2 to the diffusive flux. Return the dynamic eddy viscosity for the CFL estimate.
 double NavierStokes::add_smagorinsky_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt,
                             double s2, const double dev[3], const double vf[3], double dT) {
-    constexpr double Cs = 0.18, Ci = 0.09;
+    constexpr double Cs = kSmagorinskyCs, Ci = 0.09;
     const double mu_t = rho * (Cs * Cs * delta2) * std::sqrt(s2);
     const double trace = Ci * rho * delta2 * s2;
     double work = 0.0;
@@ -716,8 +716,10 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                     // On the physical channel walls keep normal molecular stress. The
                     // stationary adiabatic surface does no work and transports no heat.
                     if (channel_wall_ && d == 1 && ((lo && !(mpi_ax && cg->lo_a)) || (hi && !(mpi_ax && cg->hi_a)))) {
-                        const State& w = W(i, lo ? 0 : ny - 1, k);
-                        const auto wall = CutWall3::channel_sample(w, 0.5 * m.dy, mu_,
+                        // The model's shear for the sampled cell's velocity, along that velocity. On a strip two cells high
+                        // the sampled cell is the neighbouring rank's, one layer into the padded state.
+                        const State& w = W(i, lo ? kChannelSampleCell : ny - 1 - kChannelSampleCell, k);
+                        const auto wall = CutWall3::channel_sample(w, channel_sample_height(m.dy), mu_,
                                                                    eos_.transport_law().thermal_conductivity(1.0, 1.0), Pr_);
                         const double u = std::hypot(w[1], w[4]);
                         const double drag = u > 0 ? wall.tau / u : mu_ / wall.h;
@@ -725,7 +727,7 @@ double NavierStokes::viscous_residual_3d(const Field& /*U*/, const Mesh& m, cons
                         out[i][1] = scale * w[1];
                         out[i][4] = scale * w[4];
                         out[i][3] = 0.0;
-                        local = std::max(local, speed(w, std::max(mu_, drag * wall.h), k_cond));
+                        local = std::max(local, speed(W(i, lo ? 0 : ny - 1, k), std::max(mu_, drag * wall.h), k_cond));
                         return;
                     }
                     // Only the shear in the tangential plane is missing from 2 S:S.

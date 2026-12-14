@@ -122,6 +122,14 @@ public:
     // the whole mesh per axis. The same bits; off gives the passes (the reference of the tests, FENICE_NO_FUSED = 1).
     void set_fused_sweep(bool on) { fused3d_ = on; }
 
+    // Smagorinsky coefficient Cs of the eddy viscosity mu_t = rho (Cs Delta)^2 |S|.
+    static constexpr double kSmagorinskyCs = 0.18;
+    // The channel wall model reads the third cell from each wall (index 2 from the wall), 2.5 cells out: the cells next to
+    // a wall are under-resolved, and a model that reads them shifts the mean profile off the log law.
+    static constexpr int kChannelSampleCell = 2;
+    // Wall distance of that cell's centre on cells of height dy.
+    static double channel_sample_height(double dy) { return (kChannelSampleCell + 0.5) * dy; }
+
     // Smagorinsky transport on open faces of the immersed boundary band.
     bool smagorinsky() const { return les_ && !dmm_; }
     // Heat capacity divided by the turbulent Prandtl number.

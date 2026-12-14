@@ -41,7 +41,7 @@ short alias shown in brackets.
 |---|---|---|
 | `use_viscous` | `false` | Navier-Stokes viscous and heat fluxes |
 | `use_les` | `false` | [Compressible LES]({{root}}modules/Physics.html#compressible-les) on a uniform 3-D ideal-gas mesh. Requires `use_viscous` and excludes AMR. Immersed bodies require `smagorinsky`. |
-| `use_channel_wall_model` | `false` | Equilibrium shear on both stationary `no_slip` y walls. Requires periodic x and z, positive viscosity and Smagorinsky LES without IBM. |
+| `use_channel_wall_model` | `false` | Equilibrium shear on both stationary `no_slip` y walls, from the velocity of the third cell. Requires periodic x and z, `ny` >= 6, positive viscosity and Smagorinsky LES without IBM. |
 | `ibm_wall_model` | `resolved` | Immersed wall shear from the no-slip fit or [`equilibrium`]({{root}}modules/Physics.html#equilibrium-wall-model) with an adiabatic compressibility correction. The latter requires `use_ibm`, Smagorinsky LES and positive molecular viscosity (direct or from `reynolds`). |
 | `les_model` | `smagorinsky` | Fixed `smagorinsky` or dynamic mixed `dmm1`. The latter requires periodic boundaries on all axes and no immersed bodies. |
 | `mu` | `1e-3` | Dynamic viscosity [Pa s] |

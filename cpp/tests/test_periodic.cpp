@@ -695,14 +695,28 @@ TEST(les_channel_wall_flux_matches_integrated_momentum_and_energy) {
     State sum{};
     for (const State& row : r)
         for (int a = 0; a < kNVar; ++a) sum[a] += row[a] * m.cell_volume();
-    const auto sample = CutWall3::channel_sample(w, 0.5 * m.dy, sp.mu,
-                                                 s.fluid.transport_law().thermal_conductivity(1.0, 1.0), sp.pr);
+    const double k1 = s.fluid.transport_law().thermal_conductivity(1.0, 1.0);
+    const auto sample = CutWall3::channel_sample(w, NavierStokes::channel_sample_height(m.dy), sp.mu, k1, sp.pr);
     const double force = 2 * m.Lx * m.Lz * sample.tau;
     CHECK(force > 0);
     CHECK_NEAR(sum[1], -0.8 * force, 1.e-11);
     CHECK_NEAR(sum[4], 0.6 * force, 1.e-11);
     CHECK_NEAR(sum[0], 0.0, 1.e-11);
     CHECK_NEAR(sum[3], 0.0, 1.e-11);
+
+    // A sheared profile: the wall force is the model's shear of the third cell from each wall, not of the wall cells.
+    const auto speed_of_row = [](int j) { return 0.3 + 0.1 * j; };
+    for (int k = 0; k < m.nz; ++k)
+        for (int j = 0; j < m.ny; ++j)
+            for (int i = 0; i < m.nx; ++i) u[m.cell(i, j, k)] = s.fluid.prim_to_cons(State{1.0, speed_of_row(j), 0.0, 15.0, 0.0});
+    s.residual(u, r);
+    double fx = 0;
+    for (const State& row : r) fx += row[1] * m.cell_volume();
+    double expected = 0;
+    for (int j : {NavierStokes::kChannelSampleCell, m.ny - 1 - NavierStokes::kChannelSampleCell})
+        expected -= m.Lx * m.Lz * CutWall3::channel_sample(State{1.0, speed_of_row(j), 0.0, 15.0, 0.0},
+                                                           NavierStokes::channel_sample_height(m.dy), sp.mu, k1, sp.pr).tau;
+    CHECK_NEAR(fx, expected, 1.e-11);
 }
 
 TEST(les_rejects_unsupported_configurations) {

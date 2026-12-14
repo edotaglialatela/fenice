@@ -28,7 +28,7 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
                              parse_bc(p.bc_zmin) == BCType::Periodic};
     const int dims[] = {m.nx, m.ny, m.nz}, stride[] = {1, m.nx, m.nx * m.ny};
     const double h[] = {m.dx, m.dy, m.dz};
-    const double length = 0.18 * std::cbrt(m.cell_volume());
+    const double length = NavierStokes::kSmagorinskyCs * std::cbrt(m.cell_volume());
     double mass = 0, momentum = 0;
     for (int c = 0; c < n; ++c) {
         if (geometry && geometry->solid[c]) continue;
@@ -88,10 +88,12 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
     } else {
         const double cp = fluid.transport_law().thermal_conductivity(1.0, 1.0);
         for (int k = 0; k < m.nz; ++k)
-            for (int j : {0, m.ny - 1})
-                for (int i = 0; i < m.nx; ++i) {
-                    const int c = m.cell(i, j, k);
-                    record(c, CutWall3::channel_sample(fluid.cons_to_prim(state[c]), 0.5 * m.dy, p.mu, cp, p.pr));
+            for (int side : {0, 1})
+                for (int i = 0; i < m.nx; ++i) {   // written in the wall cell, read from the model's sampling cell
+                    const int off = NavierStokes::kChannelSampleCell;
+                    const int c = m.cell(i, side ? m.ny - 1 : 0, k), from = m.cell(i, side ? m.ny - 1 - off : off, k);
+                    record(c, CutWall3::channel_sample(fluid.cons_to_prim(state[from]), NavierStokes::channel_sample_height(m.dy),
+                                                       p.mu, cp, p.pr));
                 }
     }
     return out;

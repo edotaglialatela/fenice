@@ -290,7 +290,7 @@ public:
         double tau = 0, tx = 0, rho = 0, h = 0;
         bool fallback = false;
     };
-    // Equilibrium traction for stationary channel walls using the first cell centre.
+    // Equilibrium traction for stationary channel walls from the state w at wall distance h.
     static WallSample channel_sample(const State& w, double h, double mu, double cp, double pr);
     // Adiabatic equilibrium shear magnitude for a tangential speed at distance h, T = p/rho. Read from a table of the shooting
     // solve over the matching Reynolds number and the recovery ratio; solved directly outside the table's range.

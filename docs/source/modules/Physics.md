@@ -147,7 +147,10 @@ the strain at each face, with the wall fit on faces inside the immersed band.
 ### Periodic channel
 
 `LES Turbulent Channel` uses the same equilibrium law at both stationary
-`no_slip` y walls, sampling at $h=\Delta y/2$. The x and z directions are
+`no_slip` y walls. The model reads the third cell from each wall, at
+$h=5\Delta y/2$, and its shear acts along that cell's velocity. The cells next
+to a wall are under-resolved, and a model that reads them shifts the mean
+profile off the log law. This needs `ny` of at least 6. The x and z directions are
 periodic. The half-height is one. Acceleration $g_x=0.0025$ sets a nominal
 $u_\tau=0.05$ at unit density, hence $Re_\tau=1000$ with $\mu=0.00005$.
 A uniform energy sink cancels the forcing power at the target bulk velocity
