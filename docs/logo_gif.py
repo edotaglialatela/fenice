@@ -1,10 +1,10 @@
 """The GIF of the case "IBM Blast Waves on the Logo": numerical schlieren of the density, the body drawn flat from its polygon.
 
-    python logo_gif.py RUN_FOLDER OUT.gif [--width 560] [--frames 51] [--style 3|2|1] [--palette blue|green] [--colors 64] [--sheet FILE.png]
+    python logo_gif.py RUN_FOLDER OUT.gif [--width 720] [--frames 51] [--style 3|2|1] [--palette blue|green] [--colors 255] [--sheet FILE.png]
 
 RUN_FOLDER holds the .pvd of the run (or the folder above it); the case folder (case.toml, logo.dat) is read from $FENICE_SRC/cases/ibm_blast_logo
 (default: the repository this file is in). Every frame: |grad rho| from the full mesh, box-averaged to the GIF width; the body is the polygon of logo.dat placed as the
-solver places it (ibm_chord, ibm_cx, ibm_cy), rasterised with 4 x 4 samples per pixel; one fixed 64-colour palette for all frames (about 4 MB for the 51 frames at 560 px).
+solver places it (ibm_chord, ibm_cx, ibm_cy), rasterised with 4 x 4 samples per pixel; one fixed 255-colour palette for all frames (the card: --width 560 --colors 48, about 4 MB).
 """
 import argparse
 import os
@@ -89,8 +89,8 @@ def frames_of(run, n):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("run"); ap.add_argument("out")
-    ap.add_argument("--width", type=int, default=560); ap.add_argument("--frames", type=int, default=51)
-    ap.add_argument("--style", type=int, default=3); ap.add_argument("--palette", choices=("blue", "green"), default="blue"); ap.add_argument("--colors", type=int, default=64); ap.add_argument("--sheet"); ap.add_argument("--case-dir")
+    ap.add_argument("--width", type=int, default=720); ap.add_argument("--frames", type=int, default=51)
+    ap.add_argument("--style", type=int, default=3); ap.add_argument("--palette", choices=("blue", "green"), default="blue"); ap.add_argument("--colors", type=int, default=255); ap.add_argument("--sheet"); ap.add_argument("--case-dir")
     a = ap.parse_args()
     src = Path(os.environ["FENICE_SRC"]) if "FENICE_SRC" in os.environ else next(p for p in Path(__file__).resolve().parents if (p / "cases").is_dir())
     case_dir = Path(a.case_dir) if a.case_dir else src / "cases" / "ibm_blast_logo"
