@@ -22,6 +22,7 @@ bc_zmin = "wall"
 bc_zmax = "wall"
 
 [numerics]
+riemann_solver = "HLLC"        # "HLLC (Low-Mach Thornber)" for flows well below Mach 1
 reconstruction = "muscl"
 time_scheme = "SSP Runge-Kutta 2"
 

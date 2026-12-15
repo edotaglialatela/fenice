@@ -9,14 +9,14 @@ summary: How the Smagorinsky and dynamic mixed closures change kinetic energy, e
 ---
 
 The [Smagorinsky model]({{root}}modules/Physics.html#compressible-les) brings the peak
-enstrophy from **29.90 to 26.86**, close to the filtered DNS value of **26.56**.
-The [dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model) (DMM-1) reaches 27.84.
+enstrophy from **28.99 to 26.07**, close to the filtered DNS value of **26.56**.
+The [dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model) (DMM-1) reaches 26.98.
 Both models also improve kinetic energy decay. All three runs underestimate the early peaks of temperature variance
 and mean square dilatation, and the models increase those errors, Smagorinsky more than DMM-1.
 
 ## Comparing the three runs
 
-The $128^3$ runs use HLLC, MUSCL with Superbee and SSP-RK2 at CFL 0.35. They start from the same velocity field and
+The $128^3$ runs use `HLLC (Low-Mach Thornber)`, MUSCL with Superbee and SSP-RK2 at CFL 0.35. They start from the same velocity field and
 differ only in the subgrid model. The run without LES retains molecular viscosity and heat conduction.
 
 <figure>
@@ -33,13 +33,13 @@ normalized units of each panel. The script linearly interpolates the reference t
 
 | Quantity | Without LES | Smagorinsky | DMM-1 |
 |---|---:|---:|---:|
-| Kinetic energy | 0.0730 | 0.0483 | 0.0590 |
-| Enstrophy | 3.53 | 0.93 | 1.83 |
-| Temperature variance | 0.0213 | 0.0249 | 0.0220 |
-| Mean square dilatation | 0.396 | 0.472 | 0.439 |
+| Kinetic energy | 0.0537 | 0.0312 | 0.0408 |
+| Enstrophy | 2.33 | 1.05 | 0.91 |
+| Temperature variance | 0.0234 | 0.0270 | 0.0242 |
+| Mean square dilatation | 0.410 | 0.488 | 0.454 |
 
-At four turnover times, the remaining kinetic energy is 31.4% with Smagorinsky, 32.1% with DMM-1,
-33.2% without LES and 27.1% in the filtered DNS. The DNS starts from a different realization: its first value of the
+At four turnover times, the remaining kinetic energy is 29.5% with Smagorinsky, 30.0% with DMM-1,
+31.0% without LES and 27.1% in the filtered DNS. The DNS starts from a different realization: its first value of the
 normalized enstrophy is 18.43, against 14.90 in the Fenice runs (15 for this spectrum), so the errors include a
 difference at the initial time.
 
@@ -78,10 +78,10 @@ same numerical schemes and reference as at $128^3$.
 
 | RMS difference | Without LES | Smagorinsky | DMM-1 |
 |---|---:|---:|---:|
-| Kinetic energy | 0.1004 | 0.1544 | 0.1447 |
-| Enstrophy | 15.82 | 16.71 | 16.59 |
-| Temperature variance | 0.0618 | 0.0709 | 0.0636 |
-| Mean square dilatation | 1.080 | 1.108 | 1.093 |
+| Kinetic energy | 0.0788 | 0.1428 | 0.1356 |
+| Enstrophy | 15.10 | 16.27 | 16.17 |
+| Temperature variance | 0.0625 | 0.0716 | 0.0646 |
+| Mean square dilatation | 1.058 | 1.095 | 1.079 |
 
 ## Reproduce the comparison
 

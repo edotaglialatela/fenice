@@ -17,6 +17,7 @@ bc_ymin = "periodic"
 bc_ymax = "periodic"
 
 [numerics]
+riemann_solver = "HLLC"        # "HLLC (Low-Mach Thornber)" for flows well below Mach 1
 reconstruction = "weno5"
 time_scheme = "SSP Runge-Kutta 3"
 

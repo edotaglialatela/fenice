@@ -17,6 +17,7 @@ bc_ymin = "wall"
 bc_ymax = "wall"
 
 [numerics]
+riemann_solver = "HLLC"        # "HLLC (Low-Mach Thornber)" for flows well below Mach 1
 reconstruction = "muscl"     # none = first order, muscl, weno5
 time_scheme = "SSP Runge-Kutta 2"
 

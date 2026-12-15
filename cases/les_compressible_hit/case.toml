@@ -33,7 +33,7 @@ bc_zmin = "periodic"
 bc_zmax = "periodic"
 
 [numerics]
-riemann_solver = "HLLC"
+riemann_solver = "HLLC (Low-Mach Thornber)"
 reconstruction = "muscl"
 muscl_limiter = "Superbee"
 time_scheme = "SSP Runge-Kutta 2"
