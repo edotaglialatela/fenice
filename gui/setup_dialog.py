@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
                              QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from gui.solver import (BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, amr_gui_defaults, available_cases, available_templates,
+from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, amr_gui_defaults, available_cases, available_templates,
                         case_defaults, check_run, is_airfoil, save_case)
 from gui.theme import COLORS, brand_icon
 
@@ -407,6 +407,15 @@ class SetupDialog(QDialog):
         f4.addRow("Time integration:", self.combo_time)
         f4.addRow("", self.label_scheme_warning)
         f4.addRow("CFL number:", self.input_cfl)
+        self._optional_rows = {}
+        for key, text, tip in OPTIONAL_KEYS:
+            edit, label = QLineEdit(), QLabel(text + ":")
+            edit.setToolTip(tip)
+            label.setToolTip(tip)
+            setattr(self, f"input_{key}", edit)
+            self._optional_rows[key] = (label, edit)
+        f4.addRow(*self._optional_rows["weno_epsilon"])
+        f4.addRow(*self._optional_rows["dt_max"])
         g4.setLayout(f4)
         add_group("Numerics and output", g4)
 
@@ -417,6 +426,7 @@ class SetupDialog(QDialog):
         self.check_resume = QCheckBox("Resume from Checkpoint (.npz)")
         f5.addRow("End time [s]:", self.input_t_end)
         f5.addRow("Save every N steps:", self.input_save_interval)
+        f5.addRow(*self._optional_rows["write_interval_time"])
         f5.addRow("", self.check_resume)
         g5.setLayout(f5)
         add_group("Numerics and output", g5)
@@ -465,6 +475,18 @@ class SetupDialog(QDialog):
             self._body_rows[key] = (label, edit)
         for key, *_ in BODY_SHAPE_KEYS:
             f_ibm.addRow(*self._body_rows[key])
+        # the polygon or airfoil file of the shape "Airfoil": a closed polygon, one "x y" per line (parameters.md, ibm_file); a relative name
+        # belongs to the case that sets it, so the field is sent only when the user changes it
+        self.input_ibm_file = QLineEdit()
+        self.input_ibm_file.setToolTip("Airfoil coordinate file (Selig or Lednicer) or any closed polygon, one x y per line; scaled to the chord")
+        self.btn_ibm_file = QPushButton("Browse…")
+        self.btn_ibm_file.clicked.connect(self._browse_ibm_file)
+        self.l_ibm_file = QLabel("Body file:")
+        self._ibm_file_row = QWidget()
+        row = QHBoxLayout(self._ibm_file_row); row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.input_ibm_file); row.addWidget(self.btn_ibm_file)
+        f_ibm.addRow(self.l_ibm_file, self._ibm_file_row)
+        self._ibm_file_case = ""   # the file of the selected case
         g_ibm.setLayout(f_ibm)
         layout.addWidget(g_ibm)
         self.g_motion = QGroupBox("Body motion (prescribed; driven by the flow with a mass or an inertia)")
@@ -631,6 +653,9 @@ class SetupDialog(QDialog):
         ibm = three_d and self.check_ibm.isChecked()
         self.l_cz.setVisible(ibm); self.input_cz.setVisible(ibm)
         airfoil = is_airfoil(self.combo_shape.currentText())
+        from_file = self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() == "airfoil"
+        for w in (self.l_ibm_file, self._ibm_file_row):
+            w.setVisible(from_file)
         shape_keys = {k for k, *_ in BODY_SHAPE_KEYS}
         for key, _text, _tip, only_3d, _optional in BODY_KEYS:
             shown = self.check_ibm.isChecked() and (three_d or not only_3d) and (airfoil or key not in shape_keys)
@@ -745,7 +770,14 @@ class SetupDialog(QDialog):
         self.combo_limiter.setVisible(recon == "muscl")
         self.label_bo.setVisible(recon != "none")
         self.combo_bo.setVisible(recon != "none")
+        for w in self._optional_rows["weno_epsilon"]:
+            w.setVisible(recon == "weno5")
         self._update_scheme_warning()
+
+    def _browse_ibm_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Body file", str(ROOT_DIR), "Coordinate files (*.dat *.txt *.csv);;All files (*)")
+        if path:
+            self.input_ibm_file.setText(path)
 
     def _toggle_hot_start_inputs(self, checked):
         for w in self._hot_start_sub_widgets:
@@ -855,6 +887,10 @@ class SetupDialog(QDialog):
             if key in setters: setters[key](value)
         for key, *_ in BODY_KEYS:   # every case resets them (the solver's default when the case has none)
             self._body_rows[key][1].setText(str(defaults.get(key, "")))
+        for key, *_ in OPTIONAL_KEYS:
+            self._optional_rows[key][1].setText(str(defaults.get(key, "")))
+        self._ibm_file_case = str(defaults.get("ibm_file", ""))
+        self.input_ibm_file.setText(self._ibm_file_case)
         if 'reconstruction' in defaults:   # one drop-down: none is the 1st-order choice
             self._set_recon(defaults['reconstruction'])
 
@@ -1007,7 +1043,8 @@ class SetupDialog(QDialog):
             if key in values:
                 edit.setText(str(int(values[key])))
         for key, edit in (("Lx", self.input_Lx), ("Ly", self.input_Ly), ("Lz", self.input_Lz), ("ibm_radius", self.input_radius),
-                          ("ibm_cx", self.input_cx), ("ibm_cy", self.input_cy), ("ibm_cz", self.input_cz)) + self._amr_edits() + self._body_edits():
+                          ("ibm_cx", self.input_cx), ("ibm_cy", self.input_cy), ("ibm_cz", self.input_cz), ("ibm_file", self.input_ibm_file)
+                          ) + self._amr_edits() + self._body_edits() + self._optional_edits():
             if key in values:
                 edit.setText(str(values[key]))
         if "use_amr" in values:
@@ -1027,6 +1064,9 @@ class SetupDialog(QDialog):
 
     def _body_edits(self) -> tuple:
         return tuple((key, self._body_rows[key][1]) for key, *_ in BODY_KEYS)
+
+    def _optional_edits(self) -> tuple:
+        return tuple((key, self._optional_rows[key][1]) for key, *_ in OPTIONAL_KEYS)
 
     def _amr_edits(self) -> tuple:
         return (("amr_max_level", self.input_amr_max_level), ("amr_init_levels", self.input_amr_init_levels),
@@ -1048,7 +1088,8 @@ class SetupDialog(QDialog):
         v["use_amr"] = str(self.check_amr.isChecked()).lower()
         v["amr_indicator"] = self.input_amr_indicator.text()
         v.update({key: edit.text() for key, edit in self._amr_edits()})
-        v.update({key: edit.text() for key, edit in self._body_edits()})
+        v.update({key: edit.text() for key, edit in self._body_edits() + self._optional_edits()})
+        v["ibm_file"] = self.input_ibm_file.text()
         return v
 
     def bc_choices(self) -> dict:
@@ -1126,6 +1167,14 @@ class SetupDialog(QDialog):
                 text = self._body_rows[key][1].text().strip()
                 if text:
                     self.sim_params[key] = float(text)
+            for key, *_ in OPTIONAL_KEYS:
+                text = self._optional_rows[key][1].text().strip()
+                if text and not (key == "weno_epsilon" and self._recon_value() != "weno5"):
+                    self.sim_params[key] = float(text)
+            file_name = self.input_ibm_file.text().strip()
+            if (self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() == "airfoil"
+                    and file_name and file_name != self._ibm_file_case):
+                self.sim_params['ibm_file'] = file_name
             if self.sim_params['nz'] < 1:
                 self._error( "Config Error", "Nz must be at least 1 (1 = 2-D).")
                 return False

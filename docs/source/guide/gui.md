@@ -175,14 +175,15 @@ output streams there. Ctrl+C reaches the solver, which writes its checkpoint and
 * **Configuration.** Test case, mesh, thermodynamics (ideal / stiffened gas), viscous
   fluxes, body forces, boundary conditions, numerical schemes (spatial reconstruction: 1st order, MUSCL with a limiter, WENO5-Z, and the order of the
   faces on the physical boundaries; the face flux, midpoint or fourth order; the positivity fallback; Riemann solver,
-  time integration), output, and MPI rank count. Choosing a WENO reconstruction sets the time integration
+  time integration; the WENO regularisation under WENO5-Z and the largest time step), output (end time, steps between snapshots, snapshot times), and MPI rank count. Choosing a WENO reconstruction sets the time integration
   to SSP Runge-Kutta 3 and colours, with a tooltip, the integrators that do not suit it; a combination the solver refuses
   (WENO with SSP Runge-Kutta 2, the fourth-order face flux without WENO, with a body or under MPI with a mass-flow inlet or non-reflecting outlet,
   the positivity fallback without WENO) is explained under the list and
   blocked when the run is started. Explicit Euler with WENO is allowed with a warning.
   Setting **Nz > 1** makes the run 3-D and shows the z inputs: Lz, the front/back BCs and,
   when enabled, the body force gz. Nz = 1 is a 2-D run.
-* **Immersed body.** Obstacle shape, radius and centre (CZ appears for 3-D), chord and angle of attack for an airfoil, and the body
+* **Immersed body.** Obstacle shape, radius and centre (CZ appears for 3-D), chord and angle of attack for an airfoil, the body file of the shape
+  `Airfoil` (an airfoil section or any closed polygon; a case that names its own file keeps it until the field is changed), and the body
   motion, as in the Geometry node.
 * **Hot start.** Solution mapping from a checkpoint `.npz`. The source grid size is read
   from the file; legacy files without metadata ask for Nx / Ny.

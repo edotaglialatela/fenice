@@ -130,6 +130,16 @@ BODY_MOTION_KEYS = (
 )
 BODY_KEYS = BODY_SHAPE_KEYS + BODY_MOTION_KEYS
 
+# Optional numbers of the numerics and output boxes: (key, label, tooltip). An empty field is not sent: the case's value, or the
+# solver's default, applies.
+OPTIONAL_KEYS = (
+    ("dt_max", "Max time step [s]", "Largest physical time step (0 or empty: only the CFL limit and the output times)"),
+    ("write_interval_time", "Snapshot every [s]", "Snapshots and checkpoints at exact multiples of this time (0 or empty: off); "
+     "steps are clipped to land on them"),
+    ("weno_epsilon", "WENO epsilon", "WENO smoothness regularisation relative to the data of the stencil (default 1e-6); "
+     "larger weighs the stencils closer to the linear ones"),
+)
+
 
 def is_airfoil(shape: str) -> bool:
     """True for the shapes that read ibm_chord and ibm_aoa (a NACA section or an airfoil file), not a cylinder or a sphere."""
