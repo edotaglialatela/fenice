@@ -135,7 +135,7 @@ The OpenMP thread count is set with `--threads` or `OMP_NUM_THREADS`.
 | `ibm_shape` | `Cylinder` | `Cylinder` or `Sphere` (identical in 2-D; in 3-D a ball, or a cylinder through the whole depth), `NACA dddd` (4-digit section, e.g. `NACA 2412`) or `Airfoil` (from `ibm_file`); case-insensitive. Airfoils are extruded along z in 3-D |
 | `ibm_radius` | `0.1` | Radius [m] (cylinder, sphere) |
 | `ibm_cx`, `ibm_cy` | `0.5`, `0.5` | Centre [m]; for an airfoil, the quarter-chord point |
-| `ibm_file` | (empty) | `Airfoil`: Selig or Lednicer coordinate file (UIUC format); a relative path is looked up next to the case's `case.toml`, then in the current folder |
+| `ibm_file` | (empty) | `Airfoil`: Selig or Lednicer coordinate file (UIUC format), or any closed polygon that does not cross itself, one `x y` per line (scaled to the width `ibm_chord`, see [the wall]({{root}}ibm/wall.html)); a relative path is looked up next to the case's `case.toml`, then in the current folder |
 | `ibm_chord` | `1.0` | Airfoil chord [m] (the file is normalised to unit chord first) |
 | `ibm_aoa` | `0.0` | Airfoil angle of attack [deg], positive nose up for a flow along +x; rotation about the quarter chord |
 | `ibm_cz` | `0.5` | Sphere centre z [m] (3-D only) |

@@ -1,0 +1,83 @@
+# Five blast waves in still air, diffracting around a V with its two dots ("V:"): the body is the one closed polygon of logo.dat (ibm_shape = "Airfoil" reads any
+# closed polygon, a relative ibm_file is looked up next to this file). The V and the dots are joined by zero-width slits that cancel in the polygon's area, so the file
+# is a single loop. The file is scaled so that its width is ibm_chord, with its leftmost vertex (the top left of the V) at the origin and the quarter-chord
+# point at (ibm_cx, ibm_cy): ibm_cx = 2 - 0.26, ibm_cy = 1 + 0.4 put the middle of the group at (2, 1) of the 4 x 2 box (the V is 0.8 wide).
+# Inviscid, WENO5-Z with SSP-RK3 and the (experimental) positivity fallback, transmissive sides. 800 x 400 here; the animation of the docs is 1200 x 600 (nx = 1200, ny = 600).
+[case]
+name = "IBM Blast Waves on the Logo"
+description = "five blast waves diffracting around a V with two dots, one polygon read from a file, inviscid WENO5-Z"
+order = 97
+
+[mesh]
+Lx = 4.0
+Ly = 2.0
+nx = 800
+ny = 400
+
+[physics]
+use_viscous = false
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "transmissive"
+bc_xmax = "transmissive"
+bc_ymin = "transmissive"
+bc_ymax = "transmissive"
+
+[numerics]
+riemann_solver = "HLLC"
+reconstruction = "weno5"
+time_scheme = "SSP Runge-Kutta 3"
+cfl = 0.4
+positivity_fallback = true   # the cores of the blasts go to near-vacuum: without it the run diverges at t = 0.66 on 1200 x 600 (also at CFL 0.3)
+
+[run]
+t_end = 1.0
+save_interval = 100000
+write_interval_time = 0.02   # 51 frames of the animation
+
+[parallel]
+use_mpi = true
+n_cpus = 16
+
+[ibm]
+use_ibm = true
+ibm_shape = "Airfoil"
+ibm_file = "logo.dat"
+ibm_chord = 1.04
+ibm_aoa = 0.0
+ibm_cx = 1.74
+ibm_cy = 1.40
+
+[initial]
+state = { rho = 1.0, u = 0.0, v = 0.0, p = 0.7142857142857143 }   # still air, sound speed 1
+
+[[initial.region]]      # a: upper left, the strongest
+shape = "sphere"
+center = [0.55, 1.45]
+radius = 0.14
+state = { rho = 1.0, p = 120.0 }
+
+[[initial.region]]      # b: lower left
+shape = "sphere"
+center = [1.05, 0.35]
+radius = 0.10
+state = { rho = 1.0, p = 60.0 }
+
+[[initial.region]]      # c: upper right
+shape = "sphere"
+center = [3.35, 1.40]
+radius = 0.12
+state = { rho = 1.0, p = 90.0 }
+
+[[initial.region]]      # d: lower right
+shape = "sphere"
+center = [2.9, 0.30]
+radius = 0.08
+state = { rho = 1.0, p = 40.0 }
+
+[[initial.region]]      # e: just above the V, the first to reach it
+shape = "sphere"
+center = [2.0, 1.85]
+radius = 0.06
+state = { rho = 1.0, p = 80.0 }
