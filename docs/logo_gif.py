@@ -1,10 +1,10 @@
 """The GIF of the case "IBM Blast Waves on the Logo": numerical schlieren of the density, the body drawn flat from its polygon.
 
-    python logo_gif.py RUN_FOLDER OUT.gif [--width 720] [--frames 51] [--style 2|1|3] [--sheet FILE.png]
+    python logo_gif.py RUN_FOLDER OUT.gif [--width 560] [--frames 51] [--style 3|2|1] [--palette blue|green] [--colors 64] [--sheet FILE.png]
 
 RUN_FOLDER holds the .pvd of the run (or the folder above it); the case folder (case.toml, logo.dat) is read from $FENICE_SRC/cases/ibm_blast_logo
 (default: the repository this file is in). Every frame: |grad rho| from the full mesh, box-averaged to the GIF width; the body is the polygon of logo.dat placed as the
-solver places it (ibm_chord, ibm_cx, ibm_cy), rasterised with 4 x 4 samples per pixel; one fixed 255-colour palette for all frames.
+solver places it (ibm_chord, ibm_cx, ibm_cy), rasterised with 4 x 4 samples per pixel; one fixed 64-colour palette for all frames (about 4 MB for the 51 frames at 560 px).
 """
 import argparse
 import os
@@ -21,6 +21,15 @@ try:
     import tomllib
 except ImportError:     # Python before 3.11
     import tomli as tomllib
+
+
+def palette_map(name):
+    """Diverging colour map of the vorticity, white at zero: counter-clockwise (positive) red; clockwise blue, or dark green for the Christmas card."""
+    from matplotlib import colormaps
+    from matplotlib.colors import LinearSegmentedColormap
+    if name == "green":
+        return LinearSegmentedColormap.from_list("red_green", ["#0b5a2a", "#ffffff", "#c8102e"])
+    return colormaps["RdBu_r"]
 
 
 OMEGA0 = 12.0      # vorticity of the compression: tanh(omega / OMEGA0) (the 90th to 99th percentile of |omega| in the run)
@@ -51,12 +60,13 @@ def box(a, w, h):
     return np.asarray(Image.fromarray(a.astype(np.float32), mode="F").resize((w, h), Image.BOX))
 
 
-def style_colour(rho, g, solid, style, om=None):
+def style_colour(rho, g, solid, style, om=None, palette="blue"):
     """rho: density on the GIF grid, g: schlieren darkness in [0, 1] (box-averaged from the full mesh), om: vorticity on the GIF grid (style 3)."""
     from matplotlib import colormaps
     if style == 3:      # black schlieren, its opacity the darkness g, over the vorticity (signed, compressed by tanh, white at zero)
-        tint = colormaps["RdBu_r"](0.5 + 0.5 * np.tanh(om / OMEGA0))[..., :3]
-        base = 1.0 - 0.85 * (1.0 - tint)
+        o0, k = (5.0, 1.0) if palette == "green" else (OMEGA0, 0.85)       # the card is more saturated: a lower omega0 and the full tint
+        tint = palette_map(palette)(0.5 + 0.5 * np.tanh(om / o0))[..., :3]
+        base = 1.0 - k * (1.0 - tint)
         rgb = base * (1.0 - g)[..., None]
     elif style == 1:      # black on white, the body black: the logo's own colours (style 2, the default: a pale tint by density under the lines)
         v = 1.0 - 0.92 * g
@@ -79,8 +89,8 @@ def frames_of(run, n):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("run"); ap.add_argument("out")
-    ap.add_argument("--width", type=int, default=720); ap.add_argument("--frames", type=int, default=51)
-    ap.add_argument("--style", type=int, default=2); ap.add_argument("--sheet"); ap.add_argument("--case-dir")
+    ap.add_argument("--width", type=int, default=560); ap.add_argument("--frames", type=int, default=51)
+    ap.add_argument("--style", type=int, default=3); ap.add_argument("--palette", choices=("blue", "green"), default="blue"); ap.add_argument("--colors", type=int, default=64); ap.add_argument("--sheet"); ap.add_argument("--case-dir")
     a = ap.parse_args()
     src = Path(os.environ["FENICE_SRC"]) if "FENICE_SRC" in os.environ else next(p for p in Path(__file__).resolve().parents if (p / "cases").is_dir())
     case_dir = Path(a.case_dir) if a.case_dir else src / "cases" / "ibm_blast_logo"
@@ -101,11 +111,11 @@ def main():
         if a.style == 3:
             vel = d["Velocity"][::-1]
             om = box(np.gradient(vel[..., 1], dx, axis=1) - np.gradient(vel[..., 0], dy, axis=0) * -1.0, w, h)   # rows flipped, so d/dy changes sign
-        imgs.append((t, style_colour(box(rho[::-1], w, h), box(dark, w, h), solid, a.style, om)))
+        imgs.append((t, style_colour(box(rho[::-1], w, h), box(dark, w, h), solid, a.style, om, a.palette)))
     pal_src = Image.new("RGB", (w, h * 4))
     for j, (t, im) in enumerate(imgs[:: max(1, len(imgs) // 4)][:4]):
         pal_src.paste(Image.fromarray((np.clip(im, 0, 1) * 255).astype(np.uint8)), (0, j * h))
-    pal = pal_src.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+    pal = pal_src.quantize(colors=a.colors, method=Image.Quantize.MEDIANCUT)
     gif = [Image.fromarray((np.clip(im, 0, 1) * 255).astype(np.uint8)).quantize(palette=pal, dither=Image.Dither.NONE) for t, im in imgs]
     if a.sheet:
         n = min(6, len(imgs)); pick = np.rint(np.linspace(0, len(imgs) - 1, n)).astype(int)

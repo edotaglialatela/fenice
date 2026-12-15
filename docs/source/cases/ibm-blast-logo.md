@@ -14,7 +14,7 @@ summary: Five blast waves diffract around the "V:" of a university logo: any clo
 
 <figure style="margin:0">
 <img src="{{root}}img/ibm_blast_logo.gif" style="width:100%">
-<figcaption>Numerical schlieren ~ |∇ρ| of five blast waves in still air, tinted by density (blue: rarefied, red: compressed). Inviscid, WENO5-Z, SSP-RK3, 1200 × 600 cells, t = 0 to 1.</figcaption>
+<figcaption>Numerical schlieren ~ |∇ρ| (black, its opacity following its strength) of five blast waves in still air, over the vorticity (red: counter-clockwise, blue: clockwise, compressed by a tanh). Inviscid, WENO5-Z, SSP-RK3, 1200 × 600 cells, t = 0 to 1.</figcaption>
 </figure>
 
 The body is the closed polygon of `logo.dat`, next to the case file, read through `ibm_shape = "Airfoil"` and `ibm_file`: the shape need not be an airfoil, a closed polygon that does not cross itself is a body of the
@@ -30,5 +30,5 @@ Their shocks reach the V from different sides at different times, diffract round
 The cores of the blasts expand to near-vacuum (the density falls below 0.02 of its initial value), and without protection the 1200 × 600 run diverges at t = 0.66: the case switches on the experimental `positivity_fallback`, which repeats a stage with first-order faces where a cell leaves the admissible set. In the 1200 × 600 run it acted on 428 cells in 10,849 steps.
 
 To regenerate the animation: run the case with `--set nx=1200 --set ny=600 --set write_interval_time=0.02 --set output_root=results/ibm_blast_logo` (51 snapshots, about 20 minutes on 16 cores) and draw them with
-`python docs/logo_gif.py results/ibm_blast_logo docs/img/ibm_blast_logo.gif`: the density tinted under the numerical schlieren, the body rasterised from its polygon, one fixed palette for all frames
-(`--style 3` draws the schlieren in black over the vorticity instead).
+`python docs/logo_gif.py results/ibm_blast_logo docs/img/ibm_blast_logo.gif`: the numerical schlieren in black over the vorticity, the body rasterised from its polygon, one fixed 64-colour palette for all frames (4 MB at 560 px).
+`--style 2` tints the schlieren by density instead, `--palette green` draws the vorticity in red and dark green.
