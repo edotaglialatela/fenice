@@ -10,6 +10,8 @@ X_m.dat, Y_m.dat, Z_m.dat; 6.4 GB each, little-endian float32, C order x, y, z; 
     python cases/validation/benchmarks/les_channel_dns.py run --data DIR --threads 8      # t = 40, about 20 min on 8 threads
     python cases/validation/benchmarks/les_channel_dns.py run --data DIR --threads 8 --full   # t = 120, scored over 40 .. 120
     python cases/validation/benchmarks/les_channel_dns.py score RUN --start 400 --end 500    # any run of the channel case, no data
+    python cases/validation/benchmarks/les_channel_dns.py run --data DIR --tag hllc --set riemann_solver=HLLC   # a variant of the run
+    python cases/validation/benchmarks/les_channel_dns.py run --data DIR --tag c10 --pressure-factor 4          # sound speed times two
 
 prepare writes, into --data, the box-filtered velocity on the two grids (float32, the master copy: 256 x 32 x 96 cells, the
 cell spacing of the 64 x 32 x 32 run in the small box, and 512 x 32 x 192) and, next to this script, four CSV files of statistics:
@@ -312,14 +314,14 @@ def write_wall(rows):
 
 
 # --------------------------------------------------------------------------------------------------------------- the run
-def checkpoint(data, path):
+def checkpoint(data, path, pressure_factor=1.0):
     f = np.load(Path(data) / "dns_filtered_coarse.npz")
     vel = f["U"].astype(float)
     nz, ny, nx = vel.shape[:3]
     state = np.empty((nz, ny, nx, 5))                 # slots rho, rho u, rho v, rho E, rho w: w is stored last
     state[..., 0] = 1.0
     state[..., 1], state[..., 2], state[..., 4] = vel[..., 0], vel[..., 1], vel[..., 2]
-    state[..., 3] = P0 / (GAMMA - 1) + 0.5 * (vel ** 2).sum(-1)
+    state[..., 3] = P0 * pressure_factor / (GAMMA - 1) + 0.5 * (vel ** 2).sum(-1)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, nx=nx, ny=ny, nz=nz, Lx=float(f["Lx"]), Ly=float(f["Ly"]), Lz=float(f["Lz"]), format_version=CHECKPOINT_FORMAT,
              U=state.reshape(-1, 5), t=0.0, step=np.int64(0))
@@ -328,20 +330,22 @@ def checkpoint(data, path):
 
 def run(args):
     from fenice import solver, study
-    tag = "full" if args.full else "quick"
+    tag = args.tag or ("full" if args.full else "quick")
     d = study.study_dir(STUDY) / tag
     t_end, window = (120.0, (40.0, 120.0)) if args.full else (40.0, (20.0, 40.0))
+    if args.start is not None:
+        window = (args.start, window[1] if args.end is None else args.end)
     if not (d / "final.npz").exists():
         if d.exists():
             import shutil
             shutil.rmtree(d)
-        nx, ny, nz = checkpoint(args.data, d / CASE_FOLDER / f"{CASE_FOLDER}_restart.npz")
+        nx, ny, nz = checkpoint(args.data, d / CASE_FOLDER / f"{CASE_FOLDER}_restart.npz", args.pressure_factor)
         print(f"[RUN] {STUDY}/{tag}: {nx} x {ny} x {nz} cells to t = {t_end}", flush=True)
         res = solver.run(CASE, f"nx={nx}", f"ny={ny}", f"nz={nz}", f"Lx={LX!r}", f"Ly={LY!r}", f"Lz={LZ!r}", "resume=true", f"t_end={t_end}",
-                         "save_interval=1000000", "write_interval_time=1", out_root=d, dump=d / "final.npz",
+                         "save_interval=1000000", "write_interval_time=1", *args.set, out_root=d, dump=d / "final.npz",
                          threads=args.threads or study.study_threads(), polite=True)
         (d / "solver.log").write_text(res.stdout, encoding="utf-8")
-    report(d, *window, args.docs)
+    report(d, *window, args.docs, figure=tag)
 
 
 # -------------------------------------------------------------------------------------------------------------- scoring
@@ -448,14 +452,14 @@ def plot(result, name, docs):
     plt.close(fig)
 
 
-def report(folder, start, end, docs=False):
+def report(folder, start, end, docs=False, figure=None):
     result = score(folder, start, end)
     marks = f"bulk {'pass' if result['bulk_pass'] else 'MISS'}, profile {'pass' if result['profile_pass'] else 'MISS in cells ' + str(result['failing_cells'])}"
     Path(folder, "score.json").write_bytes((json.dumps(result, indent=2, allow_nan=False) + "\n").encode())
     print({k: v for k, v in result.items() if not isinstance(v, list)}, flush=True)
     print(f"[MARKS] t = {start} .. {end}: {marks}", flush=True)
-    if Path(folder).name in ("quick", "full"):
-        plot(result, f"channel_dns_{Path(folder).name}.png", docs)
+    if figure:
+        plot(result, f"channel_dns_{figure}.png", docs)
     return result
 
 
@@ -467,8 +471,12 @@ def main():
     ap.add_argument("--raw", type=Path, help="prepare: folder with X_m.dat, Y_m.dat, Z_m.dat and the three velocity files")
     ap.add_argument("--data", type=Path, help="folder of the filtered fields (written by prepare, read by run)")
     ap.add_argument("--full", action="store_true", help="run to t = 120 and score over 40 .. 120")
-    ap.add_argument("--start", type=float, default=20.0)
-    ap.add_argument("--end", type=float, default=40.0)
+    ap.add_argument("--start", type=float, help="start of the scoring window (default: 20 for score and a quick run, 40 for --full)")
+    ap.add_argument("--end", type=float, help="end of the scoring window (default: 40, or 120 for --full)")
+    ap.add_argument("--tag", help="run: the run folder, for a variant (default quick or full)")
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="run: extra solver setting, e.g. riemann_solver=HLLC (repeatable)")
+    ap.add_argument("--pressure-factor", type=float, default=1.0,
+                    help="run: multiply the start pressure, the sound speed by its square root (the Mach number of the flow by the inverse)")
     args = ap.parse_args()
     if args.action == "prepare":
         if not (args.raw and args.data):
@@ -481,7 +489,7 @@ def main():
     else:
         if not args.path:
             ap.error("score needs the run folder")
-        report(args.path, args.start, args.end, args.docs)
+        report(args.path, 20.0 if args.start is None else args.start, 40.0 if args.end is None else args.end, args.docs)
 
 
 if __name__ == "__main__":
