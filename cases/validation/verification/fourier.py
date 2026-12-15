@@ -3,7 +3,9 @@
 Sample a unit cosine at all phase offsets. Project the residual or a complete
 SSP step onto its fundamental. This equivalent linear response includes stage
 limiting but excludes harmonics from the reported amplitude. It is not a
-nonlinear stability bound. KEEP represents the smooth central branch only.
+nonlinear stability bound. The central average (KEEP) is checked against its
+closed form (no damping, phase sin(kh)) and tabulated, not drawn: the solver
+has no central flux.
 """
 import argparse
 from pathlib import Path
@@ -95,15 +97,17 @@ def main():
     lines = ["--", "-", "-", "-", "-.", "-", ":", "--", ":", "-"]
     names = ["Upwind", "Minmod", "Van Leer", "MC", "Koren", "Superbee",
              "WENO optimal", "WENO5-Z", "WENO5-Z fourth", "KEEP"]
+    labels = {"Upwind": "First order", "WENO optimal": "WENO5, linear weights", "WENO5-Z": "WENO5-Z",
+              "WENO5-Z fourth": "WENO5-Z, fourth-order quadrature"}
     for d in (1, 2):
         for i, name in enumerate(names):
             rates = response(name, d, args.cfl)
             np.savetxt(out / f"{d}d_{name}.csv", np.column_stack([theta, -rates.real.T, -rates.imag.T]),
                        delimiter=",", comments="", header="kh,D_space,D_RK2,D_RK3,K_space,K_RK2,K_RK3")
-            if d == 2:
+            if d == 2 and name != "KEEP":
                 for pair, rate in zip(axes, rates):
                     for ax, y in zip(pair, (-rate.real, -rate.imag)):
-                        ax.plot(theta/np.pi, y, label=name, color=colors[i], ls=lines[i])
+                        ax.plot(theta/np.pi, y, label=labels.get(name, name), color=colors[i], ls=lines[i])
     for row, method in zip(axes, ("Space only", "SSP-RK2", "SSP-RK3")):
         row[0].axhline(0, color="#222831", lw=.6)
         row[1].plot(theta/np.pi, theta, ":", color="#222831", label="Exact phase")

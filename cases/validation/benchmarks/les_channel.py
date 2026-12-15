@@ -107,8 +107,12 @@ if __name__ == "__main__":
     ap = study.parser(__doc__)
     ap.add_argument("--quick", action="store_true", help="small startup run, no turbulence statistics")
     ap.add_argument("--dns", type=Path, help="Lee and Moser LM_Channel_1000_mean_prof.dat")
+    ap.add_argument("--ny", type=int, help="wall-normal cells of the production run (the case has 32); it runs in its own folder")
     args = ap.parse_args()
     settings = ["nx=16", "ny=12", "nz=8", "t_end=0.6", "save_interval=5"] if args.quick else []
-    directory = study.run_cached(STUDY, "quick" if args.quick else "production",
+    tag = "quick" if args.quick else "production"
+    if args.ny and not args.quick:
+        settings, tag = [f"ny={args.ny}"], f"production_ny{args.ny}"
+    directory = study.run_cached(STUDY, tag,
                                  "LES Turbulent Channel", *settings, mpi=args.mpi, force=args.force)
     analyse(directory, 0.0 if args.quick else 100.0, args.dns)

@@ -1,8 +1,9 @@
 """Decaying compressible HIT at Mt = 0.6 and Re_lambda = 100.
 
     python cases/validation/benchmarks/compressible_hit.py --threads 8
+    python cases/validation/benchmarks/compressible_hit.py --scheme weno5_rk3 --threads 8
 
-All runs use MUSCL with Superbee and SSP-RK2 from the same initial field.
+All runs of a scheme (MUSCL with Superbee and SSP-RK2, or WENO5-Z and SSP-RK3) start from the same initial field.
 The CSV contains only the filtered 512^3 DNS digitized from the vector paths in
 Fig. 3 of Taglialatela, De Stefano and Schmidmayer, "Towards Large Eddy Simulations
 of Multiphase Compressible Flows". Its initial realization differs from ours.
@@ -14,7 +15,10 @@ import numpy as np
 import fenice
 from fenice import study
 
-STUDY = "compressible_hit/ssp_rk2"
+# The scheme chooses the results folder as well, so the cached runs of one never stand in for the other.
+SCHEMES = {"ssp_rk2": (("reconstruction=muscl", "muscl_limiter=Superbee", "time_scheme=SSP Runge-Kutta 2"),
+                       r"MUSCL with Superbee  $\cdot$  SSP-RK2"),
+           "weno5_rk3": (("reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3"), r"WENO5-Z  $\cdot$  SSP-RK3")}
 GAMMA, MT, LAMBDA = 1.4, 0.6, 0.5
 RT0 = 1173.0 * 1200.0 * (GAMMA - 1) / GAMMA
 URMS = MT * np.sqrt(GAMMA * RT0 / 3)
@@ -69,10 +73,10 @@ def compare(runs, dns, out):
     (out / ("rmse_dynamic.csv" if "dmm1" in runs else "rmse.csv")).write_bytes(("\n".join(rows) + "\n").encode())
 
 
-def plot(runs, dns, n, docs):
+def plot(runs, dns, n, docs, scheme):
     plt = study.use_style()
     fig, axes = plt.subplots(2, 2, figsize=(study.FULL, 4.8))
-    fig.suptitle(r"Compressible HIT  $\cdot$  MUSCL with Superbee  $\cdot$  SSP-RK2  $\cdot$  CFL 0.35")
+    fig.suptitle(r"Compressible HIT  $\cdot$  " + SCHEMES[scheme][1] + r"  $\cdot$  CFL 0.35")
     titles = (r"Kinetic energy  $\langle u_i u_i\rangle/\langle u_i u_i\rangle_0$",
               r"Enstrophy  $\tau^2\langle\omega_i\omega_i\rangle$",
               r"Temperature variance  $\sigma_T^2/[(\gamma-1)T_0 M_{t0}^2]^2$",
@@ -92,28 +96,29 @@ def plot(runs, dns, n, docs):
     handles, labels = axes.flat[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="outside lower center", ncol=2 if "dmm1" in runs else 3, frameon=False)
     suffix = "_dynamic" if "dmm1" in runs else ""
-    study.save(fig, STUDY, f"compressible_hit_{n}{suffix}.png", docs)
+    study.save(fig, f"compressible_hit/{scheme}", f"compressible_hit_{n}{suffix}.png", docs)
     plt.close(fig)
 
 
 def main():
     parser = study.parser(__doc__)
     parser.add_argument("--grid", type=int, default=128, help="cells per side")
+    parser.add_argument("--scheme", choices=SCHEMES, default="ssp_rk2", help="reconstruction and time integrator")
     parser.add_argument("--dynamic", action="store_true", help="include the DMM-1 mixed model")
+    parser.add_argument("--models", nargs="+", choices=("les", "no_model", "dmm1"), help="the runs to make (default: les and no_model, with --dynamic also dmm1)")
+    parser.add_argument("--per-turnover", type=int, default=10, help="snapshots per eddy turnover time (the 512^3 reference of hit_reference.py keeps 2)")
     args = parser.parse_args()
     n = args.grid
-    out = study.study_dir(STUDY) / f"n{n}"
+    study_name = f"compressible_hit/{args.scheme}"
+    out = study.study_dir(study_name) / f"n{n}"
     out.mkdir(exist_ok=True)
     runs = {}
-    modes = ["les", "no_model"]
-    if args.dynamic:
-        modes.append("dmm1")
+    modes = args.models or ["les", "no_model"] + (["dmm1"] if args.dynamic else [])
     for mode in modes:
         model = ["les_model=dmm1"] if mode == "dmm1" else []
-        run = study.run_cached(STUDY, f"n{n}/{mode}", "LES Compressible HIT", f"nx={n}", f"ny={n}", f"nz={n}",
-                               "reconstruction=muscl", "muscl_limiter=Superbee", "time_scheme=SSP Runge-Kutta 2",
-                               "cfl=0.35", f"use_les={mode != 'no_model'}", *model, "save_interval=1000000", "monitor_interval=10",
-                               f"write_interval_time={TAU/10:.16g}", force=args.force, mpi=args.mpi)
+        run = study.run_cached(study_name, f"n{n}/{mode}", "LES Compressible HIT", f"nx={n}", f"ny={n}", f"nz={n}",
+                               *SCHEMES[args.scheme][0], "riemann_solver=HLLC (Low-Mach Thornber)", "cfl=0.35", f"use_les={mode != 'no_model'}", *model, "save_interval=1000000", "monitor_interval=10",
+                               f"write_interval_time={TAU/args.per_turnover:.16g}", force=args.force, mpi=args.mpi)
         folder = study.case_output(run)
         monitor = fenice.read_monitor(folder)
         for key in ("mass", "total_energy"):
@@ -125,7 +130,7 @@ def main():
                    header="t_tau," + ",".join(COLUMNS))
     dns = np.loadtxt(Path(__file__).with_name("compressible_hit_fig3.csv"), delimiter=",", skiprows=1)
     compare(runs, dns, out)
-    plot(runs, dns, n, args.docs)
+    plot(runs, dns, n, args.docs, args.scheme)
 
 
 if __name__ == "__main__":
