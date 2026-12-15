@@ -117,7 +117,8 @@ struct Box {
 
         int chunks = 1;
 #ifdef _OPENMP
-        if (n >= kOmpMinWork) chunks = std::min(omp_get_max_threads(), nz);
+        // A chunk refilters the two planes before it: at least 8 planes per chunk keeps that overhead below a quarter.
+        if (n >= kOmpMinWork) chunks = std::min(omp_get_max_threads(), std::max(1, nz / 8));
 #endif
         if (scratch.size() < static_cast<size_t>(chunks)) scratch.resize(chunks);
 #pragma omp parallel for schedule(static, 1) if (chunks > 1)
