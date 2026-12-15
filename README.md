@@ -177,7 +177,7 @@ conditions, so adding a case needs no C++ and no recompilation. The shipped case
 | Manufactured Solution (and its Euler, 3D, Walls, Outflow, Unsteady, Unsteady Euler and Box variants) | Code verification by manufactured solutions: source terms, observed orders |
 
 <p align="center">
-  <img src="docs/img/taylor_green_3d_vorticity_weno5.png" width="90%"
+  <img src="docs/img/taylor_green_3d_vorticity_weno5.svg" width="90%"
        alt="Vorticity magnitude of the 3-D Taylor-Green vortex at four times (WENO5-Z, 64^3)">
 </p>
 
