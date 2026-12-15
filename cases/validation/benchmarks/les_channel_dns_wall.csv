@@ -1,4 +1,5 @@
 # Johns Hopkins channel DNS, Re_tau 1000, doi:10.1080/14685248.2015.1088656, snapshot id0001 of the BLASTNet copy; nu 5e-5, u_tau 0.0499, half-height 1
+# Licence: these tables are derived from data distributed under CC BY-NC-SA 4.0 (the BLASTNet copy; the original source states ODC-By): they are NOT covered by this repository's MIT licence. Attribution: Graham et al. 2016 (doi above), JHU Turbulence Databases, BLASTNet. See les_channel_dns_LICENSE.md.
 # A priori test of the equilibrium wall law: the modelled wall shear from the speed of the filtered third cell (height 2.5 cells)
 # against the DNS wall shear (quadratic fit through the first two nodes) averaged over the same footprint. Units of u_tau^2 (unit density).
 # The shear is the magnitude of the streamwise and spanwise components: its mean is about 3.5 % above the streamwise mean, which is the forcing, 0.0025.

@@ -1,4 +1,5 @@
 # Johns Hopkins channel DNS, Re_tau 1000 (y+ and U+ of the time-mean profile, from the JHTDB channel profiles table), doi:10.1080/14685248.2015.1088656
+# Licence: these tables are derived from data distributed under CC BY-NC-SA 4.0 (the BLASTNet copy; the original source states ODC-By): they are NOT covered by this repository's MIT licence. Attribution: Graham et al. 2016 (doi above), JHU Turbulence Databases, BLASTNet. See les_channel_dns_LICENSE.md.
 y_plus,U_plus
 0,0
 0.016519912,0.016519776

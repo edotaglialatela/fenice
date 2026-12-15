@@ -4,7 +4,8 @@ Reference: Johns Hopkins channel DNS at Re_tau 1000 (Graham et al. 2016, doi:10.
 nu = 5e-5, 2048 x 512 x 1536 nodes, bulk velocity held at one), snapshot id0001 of the BLASTNet copy
 https://www.kaggle.com/datasets/blastnet/channelflow-dns-Re1000-seq-p1 (the files UX, UY, UZ under data/ and the grid files
 X_m.dat, Y_m.dat, Z_m.dat; 6.4 GB each, little-endian float32, C order x, y, z; no login needed). The data are CC BY-NC-SA
-(the source states ODC-By): the raw and filtered fields stay out of the repository, only the statistics next to this script are kept.
+(the source states ODC-By; see les_channel_dns_LICENSE.md): the raw and filtered fields stay out of the repository, only the statistics next to this script are kept,
+under that licence.
 
     python cases/validation/benchmarks/les_channel_dns.py prepare --raw DIR --data DIR    # once, reads the raw snapshot
     python cases/validation/benchmarks/les_channel_dns.py run --data DIR --threads 8      # t = 40, about 20 min on 8 threads

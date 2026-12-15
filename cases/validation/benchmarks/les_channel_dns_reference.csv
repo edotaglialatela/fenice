@@ -1,4 +1,5 @@
 # Johns Hopkins channel DNS, Re_tau 1000, doi:10.1080/14685248.2015.1088656, snapshot id0001 of the BLASTNet copy; nu 5e-5, u_tau 0.0499, half-height 1
+# Licence: these tables are derived from data distributed under CC BY-NC-SA 4.0 (the BLASTNet copy; the original source states ODC-By): they are NOT covered by this repository's MIT licence. Attribution: Graham et al. 2016 (doi above), JHU Turbulence Databases, BLASTNet. See les_channel_dns_LICENSE.md.
 # U_plus_time_mean: the JHU time-mean profile averaged over each LES cell; cells are counted from a wall, 16 per half.
 # coarse_*, fine_*: this one snapshot box-filtered onto 256 x 32 x 96 and 512 x 32 x 192 cells, both walls folded, divided by u_tau 0.0499.
 # *_rms, uv: resolved fluctuations about the plane mean; sgs_*: filter(u_i u_j) - filter(u_i) filter(u_j), plane mean;

@@ -245,3 +245,6 @@ a validation page per test case. To build it locally from `docs/source/`:
 ## License
 
 [MIT](LICENSE) © 2026 Felice Edoardo Taglialatela
+
+Exception: the four reference tables `cases/validation/benchmarks/les_channel_dns_*.csv`, derived from the Johns Hopkins channel DNS in its BLASTNet copy, are
+CC BY-NC-SA 4.0 with attribution ([notice](cases/validation/benchmarks/les_channel_dns_LICENSE.md)).
