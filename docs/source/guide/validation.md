@@ -44,6 +44,7 @@ accuracy are measured, not estimated.
 | `sod_schemes.py` | Sod on 100 / 200 / 400 cells for first order, four limiters, WENO5-Z and adaptive runs against the exact solution and a published table ([page]({{root}}cases/sod.html)) |
 | `shock_order.py` | order of accuracy at a shock: Sod's problem on 100 to 1600 cells, $L_1$, $L_2$, $L_\infty$, shock position |
 | `isentropic_vortex.py` | isentropic-vortex convergence and limiter comparison |
+| `fourier.py` | Fourier analysis of the schemes: damping and numerical wavenumber of first order, the five limiters, WENO5-Z and the fourth-order quadrature, each with the spatial operator alone and with SSP-RK2 / SSP-RK3; checked against closed forms ([Schemes]({{root}}modules/Schemes.html#spectral-response)) |
 | `flux_quadrature_order.py` | order of the flux quadrature: the vortex with exact cell-averaged data, `midpoint` against `fourth` (bands set after the first run; `--check`) ([Schemes]({{root}}modules/Schemes.html)) |
 | `taylor_green.py` | Taylor-Green kinetic-energy decay and grid convergence |
 | `taylor_green_animation.py` | animation of the Taylor-Green vorticity surface decaying, against the exact solution |
@@ -77,8 +78,11 @@ uncertainty of the reference too.
 | `shu_osher.py` | Shu-Osher density, MC vs Minmod, convergence against a 6400-cell reference |
 | `shu_osher_schemes.py` | Shu-Osher with MUSCL-MC and WENO5-Z, two references (the page's figures) |
 | `cavity.py` | cavity centrelines and vortex vs Ghia (1982), 32²-128², both orders |
-| `compressible_hit.py` | MUSCL with Superbee and SSP-RK2 at $128^3$, without LES, with Smagorinsky and (`--dynamic`) with DMM-1, against filtered $512^3$ DNS for kinetic energy, enstrophy, temperature variance and dilatation |
-| `les_channel.py` | [Periodic equilibrium-wall channel]({{root}}modules/Physics.html#periodic-channel) at nominal friction Reynolds number 1000. Use `--quick` for the startup momentum check. |
+| `compressible_hit.py` | MUSCL with Superbee and SSP-RK2 (or, with `--scheme weno5_rk3`, WENO5-Z and SSP-RK3) at $128^3$, without LES, with Smagorinsky and (`--dynamic`) with DMM-1, against filtered $512^3$ DNS for kinetic energy, enstrophy, temperature variance and dilatation; `--models` and `--per-turnover` choose the runs and the snapshot cadence |
+| `hit_reference.py` | the same statistics against a fine run from the same initial field (every grid starts from the cell average of one analytic field), box-filtered to the coarse grid: a reference of the same realization, with no digitized curve |
+| `hit_spectra.py` | shell spectra of the compressible HIT runs: solenoidal and dilatational energy and the temperature variance against wavenumber, per scheme and model |
+| `hit_filters.py` | a priori stress checks on the saved HIT fields: the DMM-1 stress against the exact filtered stress for a box and a spherical-cutoff reference filter, and (`--baselines`) against the similarity term alone and the Smagorinsky models, by the centred correlation of each stress component |
+| `les_channel.py` | [Periodic equilibrium-wall channel]({{root}}modules/Physics.html#periodic-channel) at nominal friction Reynolds number 1000. Use `--quick` for the startup momentum check and `--ny N` for another number of wall-normal cells. |
 | `les_channel_dns.py` | The same channel started from a box-filtered snapshot of channel DNS at $Re_\tau=1000$ (Graham et al., 2016, doi:10.1080/14685248.2015.1088656) and scored against the DNS averaged over the LES cells: mean profile, resolved fluctuations, subgrid stresses, one-dimensional spectra and an a priori test of the wall law. `prepare` filters the raw snapshot once, `run` needs the filtered field, `score` needs only the run. The reference statistics are the CSV files `les_channel_dns_*.csv` next to the script. |
 | `taylor_green_3d.py` | 3-D Taylor-Green energy, dissipation, vorticity, Q-criterion animation |
 | `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL and WENO5-Z at 32³ and 64³: dissipation, spectra to the Nyquist wavenumber and their decay, WENO5 vorticity images |

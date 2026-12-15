@@ -188,6 +188,32 @@ The cost went elsewhere: the vector kernels and the fused residual above.
 
 </details>
 
+## Spectral response
+
+`cases/validation/verification/fourier.py --docs` measures how a scheme treats each wavenumber. A unit cosine of wavenumber $k$, advected
+along the grid diagonal at a Courant number of 0.35 per axis, is sampled at every phase offset, advanced by the residual of the scheme or by
+one complete SSP step (limiters and nonlinear weights included) and projected on its fundamental. The result is the equivalent linear
+response of the scheme to that mode: with $\lambda$ the growth rate in units of $u/h$, the damping is $D=-\operatorname{Re}\lambda$
+(zero for the exact advection) and the numerical wavenumber is $k^*h=-\operatorname{Im}\lambda$ (equal to $kh$ for the exact advection).
+It is not a stability bound, and the harmonics the nonlinear schemes generate are left out of the amplitude.
+
+<figure>
+<img src="{{root}}img/fourier_schemes.svg" style="width:100%">
+<figcaption>Damping $D$ and numerical wavenumber $k^*h$ against $kh/\pi$ ($kh/\pi=1$ is the Nyquist wavenumber) for first order, the five
+MUSCL limiters, WENO5-Z with and without the fourth-order flux quadrature, and WENO5 with its linear weights (a reference, not a solver option):
+the spatial operator alone and with a complete SSP-RK2 or SSP-RK3 step.</figcaption>
+</figure>
+
+* The five limiters differ little from each other, and all damp more than WENO5-Z; Minmod is the most diffusive.
+* WENO5-Z is nearly undamped up to about two fifths of the Nyquist wavenumber, where the limited schemes already damp visibly; with the
+  spatial operator alone it damps the Nyquist wavenumber about half as much as they and first order do.
+* The fourth-order flux quadrature changes the curves by less than the width of the lines at this scale.
+* SSP-RK2 adds damping around two thirds of the Nyquist wavenumber and, for the limited schemes, turns the numerical wavenumber negative
+  above about seven tenths of it: the shortest waves then travel against the flow. SSP-RK3 keeps it positive.
+* The tool is checked against closed forms before anything is reported: first-order upwind and a central average (which the solver does not
+  offer) match their analytic response, with the time-integration polynomials of SSP-RK2 and SSP-RK3, to round-off (the central average damps nothing
+  and has $k^*h=\sin kh$).
+
 ## Fourth-order flux quadrature
 
 The Riemann flux of the face-averaged states is a midpoint-type quadrature of the flux over the face: in 2-D and 3-D it makes the flux
