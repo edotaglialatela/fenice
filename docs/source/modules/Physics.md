@@ -184,6 +184,11 @@ where the two cells next to each wall are also well below it. The two grids
 differ in x and z only. The bulk velocity settles slowly, over a few hundred
 time units, longer than the default end time.
 
+`les_channel_dns.py` starts the same case from a box-filtered snapshot of channel
+DNS and scores it against the DNS averaged over each LES cell: the first cell
+(0 < y+ < 62) has a DNS mean $U^+$ of 12.0, not the 13.6 of its centre. The
+density is one and the pressure uniform, so the pressure of the DNS is not used.
+
 ### Fixed Smagorinsky model
 
 The cell volume sets the filter width $\Delta=(\Delta x\Delta y\Delta z)^{1/3}$.

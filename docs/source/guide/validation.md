@@ -79,6 +79,7 @@ uncertainty of the reference too.
 | `cavity.py` | cavity centrelines and vortex vs Ghia (1982), 32²-128², both orders |
 | `compressible_hit.py` | MUSCL with Superbee and SSP-RK2 at $128^3$, without LES, with Smagorinsky and (`--dynamic`) with DMM-1, against filtered $512^3$ DNS for kinetic energy, enstrophy, temperature variance and dilatation |
 | `les_channel.py` | [Periodic equilibrium-wall channel]({{root}}modules/Physics.html#periodic-channel) at nominal friction Reynolds number 1000. Use `--quick` for the startup momentum check. |
+| `les_channel_dns.py` | The same channel started from a box-filtered snapshot of channel DNS at $Re_\tau=1000$ (Graham et al., 2016, doi:10.1080/14685248.2015.1088656) and scored against the DNS averaged over the LES cells: mean profile, resolved fluctuations, subgrid stresses, one-dimensional spectra and an a priori test of the wall law. `prepare` filters the raw snapshot once, `run` needs the filtered field, `score` needs only the run. The reference statistics are the CSV files `les_channel_dns_*.csv` next to the script. |
 | `taylor_green_3d.py` | 3-D Taylor-Green energy, dissipation, vorticity, Q-criterion animation |
 | `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL and WENO5-Z at 32³ and 64³: dissipation, spectra to the Nyquist wavenumber and their decay, WENO5 vorticity images |
 | `vv20.py` | validation uncertainty (V&V 20): $E = S - D$ and $U_{val}$ of the cavity extrema against Ghia and the 3-D Taylor-Green peak against the DNS |

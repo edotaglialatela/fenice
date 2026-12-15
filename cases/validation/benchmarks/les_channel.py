@@ -9,6 +9,7 @@ import fenice
 from fenice import study
 
 MU, GX = 5.e-5, 0.0025  # unit half-height
+SAMPLE_CELLS = 2.5  # height of the wall-law sample above the wall in cell widths (the third cell)
 STUDY = "les_channel"
 
 
@@ -30,7 +31,7 @@ def sample(path):
         raise ValueError("Inconsistent skin friction")
     # Recover adiabatic wall density using the third-cell sampling height.
     yp = a["MatchingYPlus"][mask]
-    h = 2.5 * (a["y"][1] - a["y"][0])
+    h = SAMPLE_CELLS * (a["y"][1] - a["y"][0])
     positive = ut > 0
     if not positive.any():
         raise ValueError(f"No nonzero wall traction in {path}")
