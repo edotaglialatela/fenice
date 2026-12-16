@@ -140,10 +140,10 @@
     update();
   }
 
-  // ---- Landing mosaic: the animation behind a still plays while the pointer is on the tile (or it has the focus).
+  // ---- Landing mosaic and the gallery's showcase: the animation behind a still plays while the pointer is on the tile (or it has the focus).
   // The GIF is fetched on the first hover only; nothing moves on touch screens or when reduced motion is asked for.
   const hover = matchMedia("(hover: hover)"), calm = matchMedia("(prefers-reduced-motion: reduce)");
-  for (const img of document.querySelectorAll(".showcase .tile img[data-anim]")) {
+  for (const img of document.querySelectorAll(".showcase .tile img[data-anim], #showcase + .tiles .tile img[data-anim]")) {
     const tile = img.closest(".tile"), still = img.currentSrc || img.src;
     let on = false;
     const play = (e) => {

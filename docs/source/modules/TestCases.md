@@ -29,7 +29,7 @@ overrides those (see [Parameters]({{root}}guide/parameters.html)).
 | `Taylor-Green Vortex` | Viscous decay vs exact solution, periodic BCs | [Taylor-Green]({{root}}cases/taylor-green.html) |
 | `Isentropic Vortex` | 2nd-order accuracy on smooth advection, periodic BCs | [Isentropic vortex]({{root}}cases/isentropic-vortex.html) |
 | `IBM Sphere` | 3-D sphere in a channel, Re = 100, octree AMR | [Sphere]({{root}}cases/sphere.html) |
-| `IBM Blast Waves on the Logo` | five blast waves round a concave polygon (a logo), inviscid, WENO5-Z | [Blast waves on a logo]({{root}}cases/ibm-blast-logo.html) |
+| `IBM Blast Waves on the Logo` | five blast waves round a custom polygon (the logo of the Università degli Studi della Campania "Luigi Vanvitelli"), inviscid, WENO5-Z | [University logo]({{root}}cases/ibm-blast-logo.html) |
 | `Taylor-Green Vortex 3D` | 3-D solver: vortex stretching, transition, dissipation peak (Re = 1600) | [Taylor-Green 3-D]({{root}}cases/taylor-green-3d.html) |
 | `LES Taylor-Green Vortex 3D` | Subgrid dissipation during transition at Re = 1600 | [Compressible LES]({{root}}modules/Physics.html#compressible-les) |
 | `LES Compressible HIT` | Decay in a periodic cube at initial turbulent Mach 0.6 | [Compressible HIT]({{root}}cases/compressible-hit.html) |

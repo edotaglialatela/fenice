@@ -163,7 +163,7 @@ conditions, so adding a case needs no C++ and no recompilation. The shipped case
 | IBM Sphere | 3-D sphere in a channel, Re = 100, octree AMR with the cut-cell wall |
 | IBM Airfoil | NACA 4-digit or any coordinate file, Re = 1000, lift / drag / moment |
 | IBM Airfoil AMR | the same airfoil on an adaptive mesh |
-| IBM Blast Waves on the Logo | five blast waves diffracting round a concave polygon (a logo: the V and its two dots, joined by slits), inviscid, WENO5-Z, animation in the docs |
+| IBM Blast Waves on the Logo | five blast waves diffracting round a custom polygon (the "V:" logo of the Università degli Studi della Campania "Luigi Vanvitelli"), inviscid, WENO5-Z, animation in the docs |
 | IBM Airfoil Pitch | NACA 0012 at Re = 1000 pitched nose-up from 0 to 15° (moving wall, AMR): after the hold the loads agree with the static airfoil's (0.2 %) |
 | Shu-Osher Test | Shock / entropy-wave interaction |
 | IBM Supersonic Flow over Cylinder | IBM at Mach 2, bow shock (also with the cylinder moving up and down on a spring) |

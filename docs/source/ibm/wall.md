@@ -47,7 +47,7 @@ M_z = -\oint_\Gamma (\mathbf x-\mathbf x_{\rm ref})\times\bigl(p\,\mathbf n - \b
   `Airfoil` read from `ibm_file` in the Selig or Lednicer format of the UIUC database. The section is normalised to unit chord, scaled to `ibm_chord`, rotated by
   `ibm_aoa` (nose up) about its quarter chord and placed with the quarter chord at (`ibm_cx`, `ibm_cy`). In 3-D it is extruded along z.
   The file need not be an airfoil: any closed polygon that does not cross itself is a body, a concave one included (the V of the
-  [blast-wave case]({{root}}cases/ibm-blast-logo.html)). A case reads one polygon, one loop; a body of several pieces is joined by zero-width slits that cancel in the
+  [university-logo case]({{root}}cases/ibm-blast-logo.html)). A case reads one polygon, one loop; a body of several pieces is joined by zero-width slits that cancel in the
   area and in the inside test, as the V and its two dots are there.
 
 A sharp trailing edge is only a few cells thick, so airfoil lift converges slowly with the grid; resolve the chord with at least ~60 cells.

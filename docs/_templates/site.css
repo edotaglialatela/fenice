@@ -430,6 +430,11 @@ pre:where(:not(.fv-widget *)) code { padding: 0; background: none; border: 0; co
 .tile:hover .tile-name { color: var(--brand); }
 .tile-sum { display: block; padding: 0.3rem 0.95rem 0.95rem; font-size: 0.87rem; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
 
+/* The gallery's "Showcase" group: one tile across the whole column, the picture uncropped. */
+#showcase + .tiles { grid-template-columns: minmax(0, 1fr); }
+#showcase + .tiles .tile-img { aspect-ratio: 2 / 1; }
+#showcase + .tiles .tile-img img { padding: 0; }
+
 /* Mosaic on the landing page: the first result large, the others around it. */
 .showcase { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0 1rem; }
 .showcase .tile:first-child { grid-column: span 2; grid-row: span 2; }

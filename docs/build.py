@@ -386,7 +386,7 @@ TABS = [("Guide", ("Start here", "User guide"), "guide/getting-started.html"),
         ("Verification", ("Verification",), "guide/testing.html"),
         ("API", ("API reference",), "api/index.html")]
 # Gallery groups (the ``group:`` of a case page), in display order.
-GROUPS = ["Shocks and Riemann problems", "Vortices, instabilities and turbulence", "Viscous flows with walls",
+GROUPS = ["Showcase", "Shocks and Riemann problems","Vortices, instabilities and turbulence", "Viscous flows with walls",
           "Bodies in the flow", "Code verification"]
 # Case pages shown on the home page ({{showcase}}), by file name; the first is shown large.
 SHOWCASE = ["cylinder", "taylor-green-3d", "cylinder-supersonic", "sphere", "airfoil-pitch", "cavity"]
@@ -609,7 +609,7 @@ def tile(cur, p, animate=False) -> str:
     src, w, h, fit = thumbnail(p.meta["thumb"])
     size = f' width="{w}" height="{h}"' if w else ""
     gif = p.meta["thumb"].split()[0]
-    # the landing mosaic only: site.js plays the animation behind the still on hover (when the still is a separate thumbnail)
+    # the landing mosaic and the gallery's showcase: site.js plays the animation behind the still on hover (when the still is a separate thumbnail)
     anim = f' data-anim="{cur.rel_root}{gif}"' if animate and gif.lower().endswith(".gif") and src != gif else ""
     return (f'<a class="tile fit-{fit}" href="{link(cur, p)}"><span class="tile-img"><img src="{cur.rel_root}{src}" '
             f'alt="" loading="lazy" decoding="async"{size}{anim}></span><span class="tile-name">{label(p)}</span>'
@@ -626,7 +626,7 @@ def gallery_md(pages, cur) -> str:
     for g in GROUPS:
         group = [p for p in cases if p.meta["group"] == g]
         if group:
-            out.append(f'## {g}\n\n<div class="tiles">{"".join(tile(cur, p) for p in group)}</div>\n')
+            out.append(f'## {g}\n\n<div class="tiles">{"".join(tile(cur, p, animate=g == "Showcase") for p in group)}</div>\n')
     return "\n".join(out)
 
 
