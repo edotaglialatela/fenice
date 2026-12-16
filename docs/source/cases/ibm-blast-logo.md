@@ -20,7 +20,7 @@ summary: The "V:" logo of the Università degli Studi della Campania "Luigi Vanv
 This is a showcase, not a validation test. The body is the "V:" logo of the Università degli Studi della Campania "Luigi Vanvitelli", the primary academic affiliation of Fenice's author.
 
 What makes it interesting is that the body is a custom shape. No geometry is built into the solver for it: it is a closed polygon listed vertex by vertex in `logo.dat`, next to the case file, and read through
-`ibm_shape = "Airfoil"` and `ibm_file`. The shape need not be an airfoil: any closed polygon that does not cross itself becomes a body of the [immersed boundary]({{root}}ibm/wall.html), concave corners included.
+`ibm_shape = "Airfoil"` and `ibm_file`. The shape does not need to be an airfoil: any closed polygon that does not cross itself becomes a body of the [immersed boundary]({{root}}ibm/wall.html), concave corners included.
 `ibm_chord` sets its width and `ibm_cx`, `ibm_cy` its position (see [the parameters]({{root}}guide/parameters.html)).
 
 A case holds one body, so one loop of vertices. The "V:" is three pieces, the V and two dots, joined by zero-width slits: each dot is reached from the V by a line travelled out and back. The slits cancel in the
