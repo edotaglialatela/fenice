@@ -159,6 +159,7 @@ struct Srd3 {
     bool kpr[124] = {};
     double inv[6] = {};
     bool grad = false;
+    double wp[3] = {0.0, 0.0, 0.0};   // the wall point of the small cell: its rigid velocity is the wall's momentum in the limiter's range
 };
 
 struct CutWall3::Cut3 {
@@ -686,6 +687,7 @@ void CutWall3::setup() {
             if (!(C.lalpha[static_cast<size_t>(sc)] * V < vt) || C.link[static_cast<size_t>(sc)] >= 0) continue;
             Srd3 e;
             e.slot = sc;
+            for (int a = 0; a < 3; ++a) e.wp[a] = g.wall_mid[kc][static_cast<size_t>(a)];
             int i, j, k;
             ijk(c, i, j, k);
             const auto& wvk = g.wall_vec[kc];
@@ -1412,6 +1414,15 @@ void CutWall3::post_stage(const Held& keep) {
             std::array<State, 3> gr{};
             State lo = Qs, hi = Qs;
             if (e.grad) {
+                // the wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
+                // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
+                double uw[3] = {0.0, 0.0, 0.0};
+                if (opt_.moving) rigid(e.wp, uw);
+                for (int a = 0; a < 3; ++a) {
+                    const double mw = Qs[0] * uw[a];
+                    lo[kMom[a]] = std::min(lo[kMom[a]], mw);
+                    hi[kMom[a]] = std::max(hi[kMom[a]], mw);
+                }
                 double gs[3 * kNVar] = {};
                 pair_sum(e.nk, e.kpr, 3 * kNVar, gs, [&](int t, double* o) {
                     State Vk = nb_value(e.k[t]);

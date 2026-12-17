@@ -1755,6 +1755,58 @@ TEST(cutcell3d_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     }
 }
 
+TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
+    // A flat wall across the grid (z periodic) cutting its row of cells to fluid fractions 0.15 .. 0.35 (small cells, redistributed), and a
+    // momentum along the wall that is linear in the distance from it and zero on it. The wall's zero momentum is a value of the limiter's
+    // range, so the redistribution reproduces this state at every cell it touches (the cells' states alone leave the wall side outside
+    // the range: the slope of the limited reconstruction was zero there, a first-order cut)
+    const EOS eos = EOS::ideal(1.4);
+    const RiemannSolver rs(eos, RiemannType::HLLC, 0.2);
+    const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 0.2, 24, 24, 4);
+    const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
+    for (const double fluid : {0.15, 0.25, 0.35}) {
+        const double xw = (12.0 + fluid) * m.dx;
+        Polygon2D slab;
+        slab.pts = {{xw, 0.0501}, {0.9501, 0.0501}, {0.9501, 0.9501}, {xw, 0.9501}};   // (a block: its other walls are not the one tested)
+        const CutGeometry3 g = extrude_cut_geometry(m, build_cut_geometry(layer, slab));
+        const ImmersedBoundary body(m, "Cylinder", 0.1, 0.5, 0.5, 1.0, 1.0, 0.1);
+        CutWall3::Options o;
+        o.radius = 0.1;
+        o.cx = 0.5;
+        o.cy = 0.5;
+        o.domain[0] = m.nx;
+        o.domain[1] = m.ny;
+        o.domain[2] = m.nz;
+        o.zper = true;
+        CutWall3 wall(m, g, body, eos, rs, o);
+        CHECK(wall.num_small() > 0);
+        const double slope = 0.7;
+        const auto state_at = [&](double x) { return eos.prim_to_cons({1.0, 0.0, slope * (xw - x), 1.0, 0.0}); };
+        std::vector<State> ref(wall.zone().size());
+        for (size_t t = 0; t < wall.zone().size(); ++t) {
+            const int c = wall.zone()[t];
+            double x = m.xc(c % m.nx);
+            for (size_t k = 0; k < g.cut.size(); ++k)
+                if (g.cut[k] == c) x = g.centroid[k][0];   // a cut cell's average sits at its fluid centroid
+            ref[t] = state_at(x);
+            wall.states()[t] = ref[t];
+        }
+        wall.post_stage();
+        double worst = 0.0;
+        int tested = 0;
+        for (const int c : wall.touched_cells()) {
+            // (the cells of the tested wall: away from the block's other walls, where this profile does not vanish)
+            if (std::abs(m.xc(c % m.nx) - xw) > 2.5 * m.dx || std::abs(m.yc((c / m.nx) % m.ny) - 0.5) > 0.25) continue;
+            ++tested;
+            worst = std::max(worst, std::abs(wall.states()[static_cast<size_t>(wall.slot(c))][kMom[1]] - ref[static_cast<size_t>(wall.slot(c))][kMom[1]]));
+        }
+        std::printf("    fluid fraction %.2f: %zu small cells, %d cells tested, momentum profile changed by at most %.2e\n", fluid, wall.num_small(),
+                    tested, worst);
+        CHECK(tested > 20);
+        CHECK(worst < 1e-12);
+    }
+}
+
 TEST(cutcell3d_remap_of_a_moving_sphere_conserves_and_leaves_the_other_cells_alone) {
     // ibm_wall = cut, a moving sphere: the remap between two poses keeps every inventory to roundoff, gives the new fluid physical states and
     // leaves every cell away from the moving wall bit for bit
