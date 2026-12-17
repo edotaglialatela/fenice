@@ -1310,3 +1310,91 @@ TEST(celladvance_weno5_sod_on_a_static_refined_band) {
     CHECK(w_b < 1.6 * w_fine);
 }
 
+TEST(cellmesh_quadratic_fill_of_children_is_exact_for_a_quadratic_and_conservative) {
+    // fill.quadratic: the states are the exact cell averages of a quadratic; after random refinements (with the ripple, so some
+    // parents read a coarser neighbour through its own children) every leaf away from the sides still holds its exact average,
+    // and the totals do not change. Without it the children copy the parent.
+    for (int dim = 2; dim <= 3; ++dim) {
+        CellMesh m = dim == 2 ? CellMesh(1.0, 1.0, 16, 16, 2) : CellMesh::make_3d(1.0, 1.0, 1.0, 10, 10, 10, 2);
+        const auto exact = [&](const CellMesh& a, int c) {
+            const int l = a.level[static_cast<size_t>(c)];
+            const double x = a.xc(c), y = a.yc(c), z = dim == 3 ? a.zc(c) : 0.0;
+            const double hx = a.dx(l), hy = a.dy(l), hz = dim == 3 ? a.dz(l) : 0.0;
+            State u;
+            for (int n = 0; n < kNVar; ++n) {
+                const double k = 1.0 + n;
+                u[n] = (n == 0 ? 3.0 : (n == 3 ? 20.0 : 0.0)) + 0.1 * k * x - 0.07 * y + 0.05 * z + 0.2 * (x * x + hx * hx / 12.0) -
+                       0.1 * k * (y * y + hy * hy / 12.0) + 0.06 * (z * z + hz * hz / 12.0) + 0.09 * x * y - 0.04 * x * z + 0.03 * y * z;
+            }
+            return u;
+        };
+        std::mt19937 rng(11u);
+        const auto flags = [&](double share) {
+            std::vector<char> r(static_cast<size_t>(m.num_leaves()), 0);
+            for (char& f : r) f = static_cast<double>(rng() % 1000) < 1000.0 * share;
+            return r;
+        };
+        m.adapt(flags(0.08));   // a mesh with level jumps, then the states on it
+        m.U.resize(static_cast<size_t>(m.num_leaves()));
+        for (int c = 0; c < m.num_leaves(); ++c) m.U[static_cast<size_t>(c)] = exact(m, c);
+        const auto totals = [&](const CellMesh& a) {
+            State t{};
+            for (int c = 0; c < a.num_leaves(); ++c)
+                for (int n = 0; n < kNVar; ++n) t[n] += a.volume(c) * a.U[static_cast<size_t>(c)][n];
+            return t;
+        };
+        const State before = totals(m);
+        const std::vector<char> r = flags(0.15);
+        CellMesh copy = m;
+        m.fill.quadratic = true;
+        CHECK(m.adapt(r));
+        CHECK(copy.adapt(r));
+        const State after = totals(m);
+        for (int n = 0; n < kNVar; ++n) CHECK_NEAR(after[n], before[n], 1e-12 * std::max(1.0, std::abs(before[n])));
+        double worst = 0.0, injected = 0.0;
+        int checked = 0;
+        for (int c = 0; c < m.num_leaves(); ++c) {
+            const double margin = 0.3;
+            if (m.xc(c) < margin || m.xc(c) > 1.0 - margin || m.yc(c) < margin || m.yc(c) > 1.0 - margin ||
+                (dim == 3 && (m.zc(c) < margin || m.zc(c) > 1.0 - margin)))
+                continue;
+            ++checked;
+            const State want = exact(m, c);
+            for (int n = 0; n < kNVar; ++n) {
+                worst = std::max(worst, std::abs(m.U[static_cast<size_t>(c)][n] - want[n]));
+                injected = std::max(injected, std::abs(copy.U[static_cast<size_t>(c)][n] - want[n]));
+            }
+        }
+        std::printf("    %d-D: %d interior leaves, worst error %.3e (parent copied: %.3e)\n", dim, checked, worst, injected);
+        CHECK(checked > 20);
+        CHECK(worst < 1e-11);
+        CHECK(injected > 1e-4);
+    }
+}
+
+TEST(cellmesh_quadratic_fill_of_children_makes_no_new_extrema_at_a_step) {
+    // Sod's two states across an oblique step: the children stay within [right, left] in density and pressure (the fill's
+    // guard: the range of the cells read, nothing wider) and the totals do not change.
+    CellMesh m(1.0, 1.0, 16, 16, 2);
+    m.fill.quadratic = true;
+    m.U.resize(static_cast<size_t>(m.num_leaves()));
+    for (int c = 0; c < m.num_leaves(); ++c)
+        m.U[static_cast<size_t>(c)] = m.xc(c) + 0.4 * m.yc(c) < 0.7 ? State{1.0, 0.0, 0.0, 2.5, 0.0} : State{0.125, 0.0, 0.0, 0.25, 0.0};
+    const auto mass = [&]() {
+        double t = 0.0;
+        for (int c = 0; c < m.num_leaves(); ++c) t += m.volume(c) * m.U[static_cast<size_t>(c)][0];
+        return t;
+    };
+    const double before = mass();
+    CHECK(m.adapt(std::vector<char>(static_cast<size_t>(m.num_leaves()), 1)));
+    double lo = 1.0, hi = 0.125, elo = 2.5, ehi = 0.25;
+    for (const State& u : m.U) {
+        lo = std::min(lo, u[0]);
+        hi = std::max(hi, u[0]);
+        elo = std::min(elo, u[3]);
+        ehi = std::max(ehi, u[3]);
+    }
+    CHECK(lo >= 0.125 - 1e-12 && hi <= 1.0 + 1e-12);
+    CHECK(elo >= 0.25 - 1e-12 && ehi <= 2.5 + 1e-12);
+    CHECK_NEAR(mass(), before, 1e-12);
+}

@@ -714,6 +714,7 @@ bool CellAdaptor::remesh(bool rebuild, bool flow) {
     }
     const auto t1 = Clock::now();
     const int before = mesh_.num_leaves();
+    mesh_.fill = child_fill();
     const bool changed = mesh_.adapt(refine, coarsen);
     n_refined += nr;
     const int extra = mesh_.children() - 1;   // each refined leaf adds 3 (7 in 3-D); each join removes as many
@@ -726,6 +727,10 @@ bool CellAdaptor::remesh(bool rebuild, bool flow) {
     t_build += sec(t2, t3);
     flow_ = true;
     return changed;
+}
+
+CellMesh::ChildFill CellAdaptor::child_fill() const {
+    return {engine_.reconstructs() && engine_.interpolate_jumps,eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
 }
 
 int CellAdaptor::init_adapt(const std::function<void(CellMesh&)>& initial) {

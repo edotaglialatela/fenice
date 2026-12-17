@@ -771,7 +771,11 @@ TEST(topology_free_adapt_equals_whole_mesh_adapt_on_random_flags) {
             CellMesh m = random_adapted_mesh(px, py, 120u + seed + 10u * static_cast<unsigned>(pp), seed % 2 ? 3 : 5);
             const int N = m.num_leaves(), M = m.max_level;
             m.U.resize(static_cast<size_t>(N));
-            for (int c = 0; c < N; ++c) m.U[static_cast<size_t>(c)] = {1.0 + 0.01 * c, 0.5 + 0.003 * c, -0.25 * c, 2.0 + 0.1 * c, 0.125};
+            // smooth and positive, so that the quadratic fill of the children is used (not its guard's injection)
+            for (int c = 0; c < N; ++c) {
+                const double x = 6.28 * m.xc(c) / m.Lx, y = 6.28 * m.yc(c) / m.Ly;
+                m.U[static_cast<size_t>(c)] = {2.0 + 0.5 * std::sin(x) * std::cos(y), 0.3 * std::cos(x + 0.1 * seed), -0.2 * std::sin(y), 8.0 + std::cos(x - y), 0.125};
+            }
             const unsigned fs = 31u + seed;
             std::vector<char> rf(static_cast<size_t>(N), 0), cf(static_cast<size_t>(N), 0);
             for (int c = 0; c < N; ++c) {
@@ -781,6 +785,7 @@ TEST(topology_free_adapt_equals_whole_mesh_adapt_on_random_flags) {
             }
             CellMesh ref = m;   // the whole-mesh adapt, and the ripple closure to count what the test meets
             ref.record_sources = true;
+            ref.fill.quadratic = true;   // the ranks' engine reconstructs: their remesh fills the children so
             ref.adapt(rf, cf);
             std::vector<char> closure = rf;
             for (bool again = true; again;) {

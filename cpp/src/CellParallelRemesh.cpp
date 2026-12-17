@@ -32,6 +32,7 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
     const auto sec = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); };
     const int R = comm_.size, me = comm_.rank, M = mesh_.max_level, dim = mesh_.dim;
     const auto t0 = Clock::now();
+    mesh_.fill = ad.child_fill();   // (W and the meshes built below are empty_like(mesh_): they take it)
     // 1) the owned leaves, and the region the indicator and the decisions read, with its state, from the owners
     std::vector<int> owned;
     for (int l = 0; l <= M; ++l)
@@ -44,13 +45,17 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
                       k = mesh_.ck[static_cast<size_t>(c)];
             seeds[static_cast<size_t>(l)].push_back({i, j, k});
             leaves[static_cast<size_t>(l)].push_back({i, j, k});
-            if (l > 0) seeds[static_cast<size_t>(l) - 1].push_back({i >> 1, j >> 1, k >> 1});
+            // the parent; with the quadratic fill of new children every ancestor (a coarser neighbour is read through its own)
+            for (int up = 1; up <= (mesh_.fill.quadratic ? l : std::min(l, 1)); ++up)
+                seeds[static_cast<size_t>(l - up)].push_back({i >> up, j >> up, k >> up});
         }
         for (int t = 0; t <= M; ++t) {   // (the cells CellIndicator::region marks: the ring of the smoothing, which holds the one of the ripple)
             if (seeds[static_cast<size_t>(t)].empty()) continue;
             RegionItem it;
             it.level = t;
-            it.box = detail::dilate_seeds(mesh_, t, seeds[static_cast<size_t>(t)], ad.indicator().diffusion + 1 + region_shrink);
+            // (the quadratic fill reads two rings of a level: the parent's neighbours and a coarser neighbour's)
+            const int ring = std::max(ad.indicator().diffusion + 1, mesh_.fill.quadratic ? 2 : 0);
+            it.box = detail::dilate_seeds(mesh_, t, seeds[static_cast<size_t>(t)], ring + region_shrink);
             detail::clear_cells(it.box, leaves[static_cast<size_t>(t)]);   // (the owned leaves are given to the fetch directly)
             it.tmin = 0;
             it.tmax = M;
@@ -138,6 +143,7 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
     enum Role { Keep = 0, Refine = 1, Absorbed = 2, Anchor = 3 };
     std::vector<char> role(owned.size(), Keep);
     double any_change = 0.0;
+    std::vector<State> kid_states;   // the children of the refined leaves, in the order of the owned leaves
     try {
         std::map<int, bool> group;   // by anchor (index in W)
         for (size_t k = 0; k < owned.size(); ++k) {
@@ -160,6 +166,16 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
             role[k] = a == w ? Anchor : Absorbed;
             if (a == w) any_change = 1.0;
         }
+        // the children's states of the refined leaves (CellMesh::fill; the same values on every rank), here so that a rank that
+        // fails says so in the reduction below
+        if (W.fill.quadratic) {
+            for (size_t k = 0; k < owned.size(); ++k)
+                if (role[k] == Refine) {
+                    State kids[8] = {};
+                    W.child_states(owned_w[k], kids, true);
+                    kid_states.insert(kid_states.end(), kids, kids + W.children());
+                }
+        }
     } catch (const std::logic_error& e) {
         failure = e.what();
         any_change = 2.0;
@@ -178,7 +194,7 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
             return false;
         }
     }
-    // 5) the new leaves this rank makes, with their state: the children of its refined leaves (injection), the parents of the groups
+    // 5) the new leaves this rank makes, with their state: the children of its refined leaves (as CellMesh::fill says), the parents of the groups
     // it anchors (mean of the 2^D, as CellMesh::adapt makes it), the leaves that stay
     std::vector<int> lv, ii, jj, kk;
     Field nu;
@@ -192,6 +208,7 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
         keys[static_cast<size_t>(l)].push_back(detail::cell_morton(dim, i, j, z));
     };
     const int nch = W.children();
+    size_t next_kid = 0;
     for (size_t k = 0; k < owned.size(); ++k) {
         const int w = owned_w[k], l = W.level[static_cast<size_t>(w)], i = W.ci[static_cast<size_t>(w)], j = W.cj[static_cast<size_t>(w)],
                   z = W.ck[static_cast<size_t>(w)];
@@ -201,7 +218,7 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
             for (int q = 0; q < nch; ++q) {
                 int o[3];
                 child_offset(q, o);
-                push(l + 1, 2 * i + o[0], 2 * j + o[1], dim == 3 ? 2 * z + o[2] : 0, W.U[static_cast<size_t>(w)]);
+                push(l + 1, 2 * i + o[0], 2 * j + o[1], dim == 3 ? 2 * z + o[2] : 0, W.fill.quadratic ? kid_states[next_kid++] : W.U[static_cast<size_t>(w)]);
             }
             break;
         case Anchor: {

@@ -11,6 +11,7 @@
 
 #include "fv/MemoryBytes.hpp"
 #include "fv/ParallelScan.hpp"
+#include "fv/Schemes.hpp"
 
 namespace fv {
 
@@ -82,6 +83,7 @@ CellMesh CellMesh::make_empty(const CellMesh& like) {
     m.periodic_x = like.periodic_x;
     m.periodic_y = like.periodic_y;
     m.periodic_z = like.periodic_z;
+    m.fill = like.fill;
     m.x0 = like.x0;
     m.y0 = like.y0;
     m.z0 = like.z0;
@@ -908,6 +910,121 @@ bool CellMesh::merge_ok(int a, const std::vector<char>& coarsen, const std::vect
     return ok;
 }
 
+bool CellMesh::cell_value(int l, int i, int j, int k, State& v, bool check) const {
+    if (!wrap(l, i, j, k)) return false;
+    const int a = find(l, i, j, k);
+    if (a >= 0) {
+        v = U[static_cast<size_t>(a)];
+        return true;
+    }
+    if (covering(l, i, j, k) >= 0) {   // a coarser leaf: the child this cell would be
+        State u0{}, kids[8] = {};
+        cell_value(l - 1, i >> 1, j >> 1, k >> 1, u0, check);
+        children_of(l - 1, i >> 1, j >> 1, k >> 1, u0, kids, check);
+        v = kids[(i & 1) + 2 * (j & 1) + 4 * (k & 1)];
+        return true;
+    }
+    if (!has_leaf_under(l, i, j, k)) {
+        if (check) throw std::logic_error("CellMesh::child_states: a cell next to the leaf is not in the mesh (the region fetched is too small)");
+        return false;
+    }
+    State sum{};
+    for (int q = 0; q < children(); ++q) {
+        int o[3];
+        child_offset(q, o);
+        State c;
+        if (!cell_value(l + 1, 2 * i + o[0], 2 * j + o[1], 2 * k + o[2], c, check)) return false;
+        for (int n = 0; n < kNVar; ++n) sum[n] += c[n];
+    }
+    for (int n = 0; n < kNVar; ++n) v[n] = sum[n] * (1.0 / children());
+    return true;
+}
+
+void CellMesh::children_of(int l, int i, int j, int k, const State& u0, State* kids, bool check) const {
+    const FourthEos gas{fill.gm1, fill.gp};
+    const int nch = children();
+    State lo = u0, hi = u0;
+    double plo = gas.pressure(u0), phi = plo;
+    const auto take = [&](const State& v) {
+        for (int n = 0; n < kNVar; ++n) {
+            lo[n] = std::min(lo[n], v[n]);
+            hi[n] = std::max(hi[n], v[n]);
+        }
+        const double p = gas.pressure(v);
+        plo = std::min(plo, p);
+        phi = std::max(phi, p);
+    };
+    State slope[3] = {}, limited[3] = {}, cross[3] = {};
+    for (int a = 0; a < dim; ++a) {
+        int d[3] = {0, 0, 0};
+        d[a] = 1;
+        State below, above;
+        const bool hb = cell_value(l, i - d[0], j - d[1], k - d[2], below, check);
+        const bool ha = cell_value(l, i + d[0], j + d[1], k + d[2], above, check);
+        if (hb) take(below);
+        if (ha) take(above);
+        for (int n = 0; n < kNVar; ++n) {
+            if (hb && ha) {
+                slope[a][n] = 0.5 * (above[n] - below[n]);
+                limited[a][n] = apply_limiter(Limiter::VanLeer, u0[n] - below[n], above[n] - u0[n]);
+            } else {
+                slope[a][n] = ha ? above[n] - u0[n] : (hb ? u0[n] - below[n] : 0.0);
+            }
+        }
+    }
+    const int pairs[3][2] = {{0, 1}, {0, 2}, {1, 2}};
+    for (int p = 0; p < (dim == 3 ? 3 : 1); ++p) {
+        State c[2][2] = {};
+        bool all = true;
+        for (int sa = 0; sa < 2 && all; ++sa)
+            for (int sb = 0; sb < 2 && all; ++sb) {
+                int d[3] = {0, 0, 0};
+                d[pairs[p][0]] = 2 * sa - 1;
+                d[pairs[p][1]] = 2 * sb - 1;
+                all = cell_value(l, i + d[0], j + d[1], k + d[2], c[sa][sb], check);
+                if (all) take(c[sa][sb]);
+            }
+        if (all)
+            for (int n = 0; n < kNVar; ++n) cross[p][n] = 0.25 * ((c[1][1][n] - c[1][0][n]) - (c[0][1][n] - c[0][0][n]));
+    }
+    for (int n = 0; n < kNVar; ++n) {   // (roundoff slack only, unlike the jump's virtual cells: a child's overshoot would stay in the solution)
+        const double e = 1e-12 * std::max(std::abs(lo[n]), std::abs(hi[n]));
+        lo[n] -= e;
+        hi[n] += e;
+    }
+    plo -= 1e-12 * std::abs(plo);
+    phi += 1e-12 * std::abs(phi);
+    for (int pass = 0; pass < 2; ++pass) {   // the quadratic, then the limited linear slopes: all children or none, to conserve
+        const State* s = pass == 0 ? slope : limited;
+        bool ok = true;
+        for (int q = 0; q < nch && ok; ++q) {
+            int o[3];
+            child_offset(q, o);
+            double x[3];
+            for (int a = 0; a < 3; ++a) x[a] = a < dim ? (o[a] ? 0.25 : -0.25) : 0.0;
+            State v = u0;
+            for (int n = 0; n < kNVar; ++n) {
+                v[n] += s[0][n] * x[0] + s[1][n] * x[1] + s[2][n] * x[2];
+                if (pass == 0) v[n] += cross[0][n] * x[0] * x[1] + cross[1][n] * x[0] * x[2] + cross[2][n] * x[1] * x[2];
+            }
+            ok = gas.positive(v);
+            if (ok) {
+                const double p = gas.pressure(v);
+                ok = p >= plo && p <= phi;
+                for (int n = 0; n < kNVar && ok; ++n) ok = v[n] >= lo[n] && v[n] <= hi[n];
+            }
+            kids[q] = v;
+        }
+        if (ok) return;
+    }
+    for (int q = 0; q < nch; ++q) kids[q] = u0;
+}
+
+void CellMesh::child_states(int leaf, State* kids, bool check) const {
+    children_of(level[static_cast<size_t>(leaf)], ci[static_cast<size_t>(leaf)], cj[static_cast<size_t>(leaf)], ck[static_cast<size_t>(leaf)],
+                U[static_cast<size_t>(leaf)], kids, check);
+}
+
 bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>& coarsen_in) {
     const int N = num_leaves(), nch = children(), nnb = cell_neighbour_count(dim);
     if ((!refine_in.empty() && static_cast<int>(refine_in.size()) != N) ||
@@ -1065,6 +1182,22 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
     if (record_sources) source.resize(nn);
     Field nU;
     if (has_u) nU.resize(nn);
+    // the children's states of the refined leaves, once per parent (kid_at: where its children() entries start)
+    std::vector<int> kid_at;
+    std::vector<State> kid_states;
+    if (has_u && fill.quadratic) {
+        std::vector<int> parents;
+        kid_at.assign(static_cast<size_t>(N), -1);
+        for (int c = 0; c < N; ++c)
+            if (R[c]) {
+                kid_at[static_cast<size_t>(c)] = static_cast<int>(parents.size()) * nch;
+                parents.push_back(c);
+            }
+        kid_states.resize(parents.size() * static_cast<size_t>(nch));
+        const int np_ref = static_cast<int>(parents.size());
+#pragma omp parallel for schedule(static) if (np_ref >= kOmpMinWork)
+        for (int t = 0; t < np_ref; ++t) child_states(parents[static_cast<size_t>(t)], &kid_states[static_cast<size_t>(t) * nch]);
+    }
     // the siblings of the group anchored at c, in child order
     const auto group = [&](int c, int* g) {
         const int l = level[c];
@@ -1095,7 +1228,10 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
         }
         if (!has_u) continue;
         if (n.src >= 0) {
-            nU[static_cast<size_t>(k)] = U[n.src];   // stays, or the injection into a child
+            nU[static_cast<size_t>(k)] = n.kept || !fill.quadratic   // stays, or a child
+                                             ? U[n.src]
+                                             : kid_states[static_cast<size_t>(kid_at[static_cast<size_t>(n.src)] + (n.i & 1) + 2 * (n.j & 1) +
+                                                                              4 * (n.k & 1))];
         } else if (nch == 4) {
             const State &a = U[g[0]], &b = U[g[1]], &cc = U[g[2]], &d = U[g[3]];
             State m;

@@ -102,6 +102,8 @@ public:
     // flow = false: the indicator is not evaluated and only the body band (and the forced box) decides: leaves are refined near the body, none is joined;
     // the geometry update of a moving body, between the scheduled remeshes that look at the flow.
     bool remesh(bool rebuild = false, bool flow = true);
+    // How the children of a refined leaf are filled (CellMesh::fill): from the parent's quadratic when the engine reconstructs.
+    CellMesh::ChildFill child_fill() const;
     // The same switch for the flags of a distributed remesh (CellParallel::remesh sets it).
     void set_flow(bool flow) { flow_ = flow; }
     // The body of the factory moved: the band is made again from it at the next remesh.

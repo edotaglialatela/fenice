@@ -138,7 +138,22 @@ public:
     CellNeighbour neighbour(int leaf, Face side) const;
 
     // --- adaptation ---
-    // Split the leaves with refine[c] != 0 (not at max_level) into children() children by conservative injection, then
+    // How adapt fills the children of a refined leaf. quadratic = false: each gets the parent's state. True (a run with a
+    // reconstruction, set by the remesh driver): the parent's quadratic, child_states. gm1 = gamma - 1 and gp = gamma p_inf are
+    // the gas of its positivity guard.
+    struct ChildFill {
+        bool quadratic = false;
+        double gm1 = 0.4, gp = 0.0;
+    };
+    ChildFill fill;
+    // The states of the children() children of a leaf, in child order (child_offset), from the state U: the averages of the
+    // quadratic of the parent and its neighbours of the same size (a subdivided one: its mean; a coarser one: its own children,
+    // by the same rule). The curvature terms average out over a child, so a child is u + central slopes at +-1/4 + cross terms:
+    // exact for a quadratic, and the children's mean is the parent's state. One side missing (a physical boundary): the
+    // one-sided difference. A child not positive or outside the range of the states read: limited linear slopes, else
+    // the parent's state. check: a partial mesh, a needed cell that is not there throws std::logic_error.
+    void child_states(int leaf, State* kids, bool check = false) const;
+    // Split the leaves with refine[c] != 0 (not at max_level) into children() children (states: see fill), then
     // refine more leaves, as far as needed, until the vertex 2:1 balance holds.  Merge the children() sibling leaves into
     // their parent (their mean) when all have coarsen[c] != 0, none is refined, and the parent would keep the balance with every
     // neighbour as it is after this call's refinements; a merge that would not is skipped (conservative: decided on the state
@@ -246,6 +261,11 @@ private:
     void mark_around(int ln, int i, int j, int k);
     // Wrap (i, j, k) of level l into the domain on periodic axes; false if it falls outside a non-periodic edge.
     bool wrap(int l, int& i, int& j, int& k) const;
+    // The state of the cell (l, i, j, k) from the leaves (a leaf, the mean of its finer leaves, or a child of a coarser leaf as
+    // child_states makes it); false outside the domain.
+    bool cell_value(int l, int i, int j, int k, State& v, bool check) const;
+    // The children of the cell (l, i, j, k) with state u0 (child_states).
+    void children_of(int l, int i, int j, int k, const State& u0, State* kids, bool check) const;
     // Face that leaf c makes on side s, looked up in `in` (this mesh, or the whole mesh of build_from with the leaf's coordinates
     // given): 0 none (a finer neighbour, or the same-level neighbour makes it), 1 a face (f filled; its leaf ends are indices of
     // `in`), -1 the side faces finer leaves (none made).

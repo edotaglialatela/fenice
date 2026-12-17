@@ -208,6 +208,11 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
   [immersed wall](../ibm/wall.html#on-the-adaptive-mesh) the band is at least six finest cells round the solid and the cut cells in 2-D, seven finest cells
   round the surface in 3-D, and the wall works on the finest level alone; for a moving body four cells more, remeshed round the body when
   it is about to leave them.
+* **New leaves.** A joined cell takes the mean of its children. With a reconstruction, the children of a refined leaf take the
+  averages of the parent's quadratic, built from the leaves of the parent's size round it: $u_P$ plus its central slopes at
+  $\pm\tfrac14$ and its cross terms (the curvature averages out over a child), so it is exact for a quadratic and the children's
+  mean is $u_P$. If a child is not positive or leaves the range of the cells read, limited linear slopes are used, and if
+  those leave it too, every child copies the parent. A first-order run always copies.
 * **Remeshing** happens every `amr_refine_every` coarse steps. A remesh that changes no leaf costs only the
   indicator. After one that does, the face list, neighbour codes, stencils and virtual cells are updated, not rebuilt: a leaf
   is recomputed if it is new or a square of its size across one of its sides holds a new leaf, everything else is copied with
