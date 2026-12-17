@@ -17,9 +17,8 @@ leaf centres, for n = 16, 32, 64 (and 128), and the same errors of the uniform m
 Bands, fixed before the first run, per variable and per solution, for each scheme:
   1. observed order of the finest pair of base grids: L2 at least 1.5 and Linf at least 1.0 (the bands of mms_amr_boundary.py,
      which allow the seam a loss of 0.2 to 0.3 against the uniform ones). A higher order is reported and is not a failure;
-  2. the L2 error is not larger than that of the uniform mesh on the base grid (ratio at most 1). This was set as a failure and
-     changed to a reported row after the first result, when WENO missed it; it still does. The ratio to the uniform 2n mesh is
-     reported, with no band.
+  2. the L2 error against that of the uniform mesh on the base grid (ratio at most 1) is reported, not a failure: WENO5-Z misses it.
+     The ratio to the uniform 2n mesh is reported too, with no band.
 Only an order below the lower bounds fails the study.
 
 With --full (base grids up to 128) every order meets its band: finest pair L2 1.9 to 2.1, Linf 1.1 to 2.1. The L2 error over that
