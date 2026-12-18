@@ -299,7 +299,6 @@ void build_volume(UnstructuredMesh& m, std::vector<Solid>& cells, const std::vec
         m.volume.push_back(c.volume);
         m.inverse.push_back(1/c.volume);
         m.type.push_back(c.kind == 4 ? 10 : c.kind == 5 ? 12 : c.kind == 6 ? 13 : 14);
-        const Vec inside = mean(p, c.v);
         double total = 0;
         for (const auto& face : c.face) {
             const auto entry = matched.emplace(face_key(face), static_cast<int>(m.area.size()));
