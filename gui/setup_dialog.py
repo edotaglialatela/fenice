@@ -163,6 +163,7 @@ class SetupDialog(QDialog):
         master_layout.addLayout(main_right_layout, stretch=1)
 
         self.sim_params = {}
+        self.file_mesh: dict | None = None   # an unstructured mesh in place of the Cartesian one (set_file_mesh)
 
         # Connect signals after all widgets have been created
         self.bc_xmin.currentTextChanged.connect(self._update_bc_inputs)
@@ -1056,6 +1057,11 @@ class SetupDialog(QDialog):
         if not getattr(self, "_quiet", False):
             QMessageBox.critical(self, title, text)
 
+    def set_file_mesh(self, mesh: dict | None) -> None:
+        """An unstructured mesh in place of the Cartesian one: {"mesh_file": path, "patches": {boundary: condition}},
+        {"problem": why} while there is none to run on, or None for the mesh of this form."""
+        self.file_mesh = dict(mesh) if mesh is not None else None
+
     def apply_geometry(self, values: dict) -> None:
         """Set the mesh size and the boundary conditions from another page: keys nx, ny, bc_xmin / right / bottom / top / front / back
         (solver names, e.g. 'wall'); the fields are the only copy, so what is set here is what the run uses."""
@@ -1196,11 +1202,20 @@ class SetupDialog(QDialog):
             if (self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() == "airfoil"
                     and file_name and file_name != self._ibm_file_case):
                 self.sim_params['ibm_file'] = file_name
+            if self.file_mesh is not None:
+                if "problem" in self.file_mesh:
+                    self._error("Config Error", self.file_mesh["problem"])
+                    return False
+                # The file holds the mesh and its dimension, and takes no immersed body and no refinement; the solver
+                # refuses what else it cannot run on it.
+                self.sim_params.update(mesh_file=self.file_mesh["mesh_file"], nz=1, use_ibm=False, use_amr=False)
+                self.sim_params.pop("ibm_file", None)
+                self.sim_params.update({f"patch.{name}": bc for name, bc in self.file_mesh["patches"].items()})
             if self.sim_params['nz'] < 1:
                 self._error( "Config Error", "Nz must be at least 1 (1 = 2-D).")
                 return False
             scheme_errors, _ = self._scheme_problems()
-            if scheme_errors:
+            if scheme_errors and self.file_mesh is None:
                 self._error("Config Error", "\n".join(scheme_errors))
                 return False
             if self.sim_params['nz'] > 1 and self.sim_params['use_amr'] and self.sim_params.get('use_hot_start'):
@@ -1211,7 +1226,7 @@ class SetupDialog(QDialog):
                     self._error( "Config Error",
                                          f"{a} / {b}: periodic must be set on both sides or neither.")
                     return False
-            if self.sim_params['use_mpi']:
+            if self.sim_params['use_mpi'] and self.file_mesh is None:
                 if self.sim_params['n_cpus'] > max(self.sim_params['nx'], self.sim_params['ny']):
                     self._error( "Config Error", "Ncpus cannot exceed max(Nx, Ny).")
                     return False

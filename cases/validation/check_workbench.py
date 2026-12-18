@@ -211,6 +211,37 @@ page3.combo_testcase.setCurrentText("IBM Airfoil AMR")
 pump(0.3)
 ok(page3.input_amr_refine_every.text() == "5" and geo3.amr_fields["amr_refine_every"].text() == "5", "a case that sets its own AMR value keeps it")
 
+# ---- the Mesh file node: an unstructured mesh in place of the Geometry node
+from gui.solver import check_run  # noqa: E402
+
+s4 = w.add_node("solver", QPointF(500, 520))
+m4 = w.add_node("mesh", QPointF(150, 520))
+page4, mesh4 = w.editors[s4.node_id], w.editors[m4.node_id]
+w.connect_nodes(m4.node_id, "geometry", s4.node_id, "geometry")
+pump(0.2)
+ok(page4.peek_params() is None, "a Mesh file node with no mesh gives no run (not the Cartesian mesh)")
+fixture = Path(__file__).resolve().parents[2] / "cpp" / "tests" / "tri.msh"
+mesh4.set_path(fixture)
+pump(0.2)
+names = [mesh4.table.item(r, 0).text() for r in range(mesh4.table.rowCount())]
+ok(sorted(names) == ["bottom", "left", "right", "top"], f"the named boundaries of the mesh are listed ({names})")
+mesh4.table.cellWidget(names.index("left"), 1).setCurrentIndex(mesh4.table.cellWidget(names.index("left"), 1).findData("transmissive"))
+p4 = page4.peek_params() or {}
+ok(p4.get("mesh_file") == fixture.as_posix() and p4.get("patch.left") == "transmissive" and p4.get("patch.top") == "wall"
+   and p4.get("nz") == 1 and p4.get("use_amr") is False and p4.get("use_ibm") is False, "the mesh and its conditions reach the run's parameters")
+ok(not [m for level, m in check_run(p4) if level == "error"], "the solver accepts the run on the mesh")
+ok("4 boundaries" in mesh4.summary(), f"the node shows its mesh ({mesh4.summary()})")
+page4.combo_recon.setCurrentText(next(t for t, v in page4._RECON_LABELS.items() if v == "weno5"))
+found = [m for level, m in check_run(page4.peek_params() or p4) if level == "error"]
+ok(any("mesh_file supports" in m for m in found), f"a reconstruction the mesh cannot take is refused ({found[:1]})")
+saved = mesh4.save_state()
+mesh4.conditions.clear()
+mesh4.restore_state(saved)
+ok((page4.file_mesh or {}).get("patches", {}).get("left") == "transmissive", "the node's file and conditions are restored")
+w._remove_link(next(l for l in w.graph.links if l.src == m4.node_id))
+pump(0.2)
+ok(page4.file_mesh is None and "mesh_file" not in (page4.peek_params() or {"mesh_file": 1}), "unlinking gives the Cartesian mesh back")
+
 # ---- the plots redraw when the monitor file is denser than the progress lines (an exception in a slot would end the program)
 import numpy as np  # noqa: E402
 

@@ -368,7 +368,7 @@ class Workbench(QMainWindow):
                     record["editor"] = {"setup_tab": editor.tabs.currentIndex(),
                                          "config_tab": editor.config_sections.currentIndex(),
                                          "setup_controls": editor.save_ui_state()}
-            elif node.spec.name == "geometry" and editor is not None and hasattr(editor, "save_state"):
+            elif node.spec.name in ("geometry", "mesh") and editor is not None and hasattr(editor, "save_state"):
                 record["editor"] = editor.save_state()
             elif node.spec.name in ("results", "analysis") and editor is not None and hasattr(editor, "save_state"):
                 record["editor"] = editor.save_state()
@@ -475,7 +475,7 @@ class Workbench(QMainWindow):
                 editor.tabs.setCurrentIndex(max(0, min(int(setup_state.get("setup_tab", 0)), editor.tabs.count() - 1)))
                 editor.config_sections.setCurrentIndex(max(0, min(int(setup_state.get("config_tab", 0)),
                                                                     editor.config_sections.count() - 1)))
-            elif node.spec.name == "geometry":
+            elif node.spec.name in ("geometry", "mesh"):
                 editor = self.editors[item.node_id]
                 if hasattr(editor, "restore_state"):
                     editor.restore_state(record.get("editor", {}))
@@ -488,7 +488,7 @@ class Workbench(QMainWindow):
             node = self.graph.nodes[node_id]
             editor = self.editors.get(node_id)
             saved_editor = record.get("editor", {})
-            if node.spec.name == "geometry" and editor is not None and hasattr(editor, "restore_state"):
+            if node.spec.name in ("geometry", "mesh") and editor is not None and hasattr(editor, "restore_state"):
                 editor.restore_state(saved_editor)  # linking can adopt a solver's initial view; apply the saved view last
             elif node.spec.name in ("results", "analysis") and editor is not None and hasattr(editor, "restore_state"):
                 editor.restore_state(saved_editor)
@@ -569,6 +569,8 @@ class Workbench(QMainWindow):
             project.finished.connect(lambda *_: self._refresh_status())
         elif spec.standalone:
             self.editors[node.id] = spec.factory(None)
+            if hasattr(self.editors[node.id], "changed"):   # a node that reads a file: its status follows it
+                self.editors[node.id].changed.connect(self._refresh_status)
             self._bound[node.id] = -1
             self._place(node.id)
             self._bind(node.id)
@@ -784,7 +786,7 @@ class Workbench(QMainWindow):
     # ---- the run
     def _gate(self, solver_id: int, params: dict | None = None) -> str | None:
         if not any(l.dst == solver_id and l.dst_port == "geometry" for l in self.graph.links):
-            return "Link a Geometry node to the solver first: the geometry is not part of the solver's setup."
+            return "Link a Geometry or Mesh file node to the solver first: the geometry is not part of the solver's setup."
         mine = params if params is not None else (self.projects[solver_id].current_params() or {})
         key = (mine.get("test_case"), str(mine.get("use_amr")), str(mine.get("output_root", "")))
         for other_id, other in self.projects.items():
@@ -811,6 +813,10 @@ class Workbench(QMainWindow):
                 else:
                     ok = self._gate(nid) is None
                     item.set_status("idle" if ok else "idle – link a geometry")
+            elif name == "mesh":
+                editor = self.editors.get(nid)
+                feeds = any(link.src == nid for link in self.graph.links)
+                item.set_status(editor.summary() + ("" if feeds else " · not linked") if editor is not None else "no mesh")
             elif project is None:
                 item.set_status("not linked")
             elif name == "geometry":

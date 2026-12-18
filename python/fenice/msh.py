@@ -1,4 +1,5 @@
-"""Small MSH 4.1 ASCII fixtures: mapped and rectangular planes, boxes of the four 3-D cell types."""
+"""MSH 4.1 ASCII files: the named boundaries of a mesh, and small fixtures (mapped and rectangular planes, boxes of the four
+3-D cell types)."""
 import math
 from pathlib import Path
 import random
@@ -190,3 +191,99 @@ def box(path, nx, ny, nz, *, cells="hex", jitter=0., rotation=None, width=1., he
                 tag += 1
                 emit(tag, *(n + 1 for n in row))
         emit("$EndElements")
+
+
+# Nodes per element of the first-order types, by element type: line, triangle, quadrangle, four 3-D cells, point.
+_NODES_PER_ELEMENT = {1: 2, 2: 3, 3: 4, 4: 4, 5: 8, 6: 6, 7: 5, 15: 1}
+
+
+def boundaries(path):
+    """The named boundaries of a mesh: {"dim": 2 or 3, "cells": count, "names": [...], "edges": {name: [((x, y), (x, y)), ...]}}.
+
+    "names" are the physical groups one dimension below the cells that hold elements; "edges" is filled for a planar mesh only.
+    A file that cannot be read as such a mesh raises ValueError with what to change.
+    """
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    sections, name, body = {}, None, []
+    for line in text.splitlines():
+        if line.startswith("$End"):
+            if name:
+                sections[name] = body
+            name = None
+        elif line.startswith("$"):
+            name, body = line[1:].strip(), []
+        elif name:
+            body.append(line)
+    version = " ".join(sections.get("MeshFormat", [])).split()
+    if version[:2] != ["4.1", "0"]:
+        raise ValueError("not an MSH 4.1 ASCII file: save it in that format")
+    try:
+        labels = {}
+        for line in sections.get("PhysicalNames", [])[1:]:
+            dim, tag, label = line.split(None, 2)
+            labels[int(dim), int(tag)] = label.strip().strip('"')
+
+        def reader(key):
+            return iter(" ".join(sections.get(key, [])).split())
+
+        groups = {}
+        tokens = reader("Entities")
+        counts = [int(next(tokens, 0)) for _ in range(4)]
+        for dim, count in enumerate(counts):
+            for _ in range(count):
+                tag = int(next(tokens))
+                for _ in range(6 if dim else 3):
+                    next(tokens)
+                groups[dim, tag] = [abs(int(next(tokens))) for _ in range(int(next(tokens)))]
+                if dim:
+                    for _ in range(int(next(tokens))):
+                        next(tokens)
+
+        points = {}
+        tokens = reader("Nodes")
+        blocks = int(next(tokens))
+        for _ in range(3):
+            next(tokens)
+        for _ in range(blocks):
+            dim, _, parametric, count = (int(next(tokens)) for _ in range(4))
+            tags = [int(next(tokens)) for _ in range(count)]
+            for tag in tags:
+                points[tag] = (float(next(tokens)), float(next(tokens)))
+                for _ in range(1 + (dim if parametric else 0)):
+                    next(tokens)
+
+        found = []   # (dimension, entity, element type, node lists)
+        tokens = reader("Elements")
+        blocks = int(next(tokens))
+        for _ in range(3):
+            next(tokens)
+        for _ in range(blocks):
+            dim, entity, kind, count = (int(next(tokens)) for _ in range(4))
+            if kind not in _NODES_PER_ELEMENT:
+                raise ValueError("only first-order elements can be read: mesh with element order 1")
+            rows = []
+            for _ in range(count):
+                next(tokens)
+                rows.append([int(next(tokens)) for _ in range(_NODES_PER_ELEMENT[kind])])
+            found.append((dim, entity, kind, rows))
+
+        top = max((dim for dim, _, _, rows in found if rows), default=0)
+        if top < 2:
+            raise ValueError("the file holds no cells: mesh the region, and put it in a physical group if the boundaries are in one")
+        tags, edges = set(), {}
+        for dim, entity, _, rows in found:
+            if dim != top - 1 or not rows:
+                continue
+            for tag in groups.get((dim, entity), []):
+                if (dim, tag) not in labels:
+                    raise ValueError(f"boundary group {tag} has no name")
+                tags.add(tag)
+                if top == 2:
+                    edges.setdefault(labels[dim, tag], []).extend((points[a], points[b]) for a, b in rows)
+    except (StopIteration, KeyError, IndexError) as exc:
+        raise ValueError("the file is incomplete or malformed") from exc
+    if not tags:
+        raise ValueError("no named boundaries: put every boundary in a named physical group")
+    return {"dim": top, "cells": sum(len(rows) for dim, _, _, rows in found if dim == top),
+            "names": [labels[top - 1, tag] for tag in sorted(tags)], "edges": edges}
+

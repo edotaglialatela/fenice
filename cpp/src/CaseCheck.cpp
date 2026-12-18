@@ -95,7 +95,7 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
     std::vector<CaseFinding> out;
     std::map<std::string, bool> flagged;   // keys already given a warning
 
-    if (layers.requires_3d && run.integer("nz") <= 1)
+    if (layers.requires_3d && run.integer("nz") <= 1 && run.str("mesh_file").empty())   // a file mesh has its own dimension
         out.push_back({CaseFinding::Error, "nz", "the case needs a 3-D mesh: set nz > 1 (and Lz)"});
     if (layers.requires_viscous && !run.flag("use_viscous"))
         out.push_back({CaseFinding::Warning, "use_viscous", "the case is meant for Navier-Stokes: use_viscous is false"});

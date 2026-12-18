@@ -1,7 +1,7 @@
 """Solver module: the setup dialog (case, physics, numerics, AMR, output, MPI) as the editor of a solver node.
 
 The geometry (domain, mesh, immersed body, the boundary condition of each side) is not edited here: it belongs to the Geometry node,
-which writes into the hidden fields of each connected Solver page. A shared Geometry node can write the same geometry into several
+which writes into the hidden fields of each connected Solver page, or to the Mesh file node, which gives it an unstructured mesh. A shared Geometry node can write the same geometry into several
 Solver pages; each page keeps the parameter values its run reads. The node's face carries Run / Stop, the Low-Mach switch and the
 monitor interval.
 """
@@ -61,6 +61,7 @@ class Switch(QSlider):
 
 def _make(project):
     from gui.setup_dialog import SetupDialog
+    from gui.solver import check_run
 
     class EmbeddedSetup(SetupDialog):
         """The dialog as a page: Run Simulation hands the validated parameters to the project instead of closing."""
@@ -109,11 +110,16 @@ def _make(project):
             return None
 
         def validate_and_accept(self):
-            problem = self._geometry_problem()
+            problem = self._geometry_problem() if self.file_mesh is None else None
             if problem:
                 QMessageBox.information(self, "Fenice", problem)
                 return
             if self._collect_params():
+                if self.file_mesh is not None:   # the solver reads the mesh: ask it before starting
+                    errors = [message for level, message in check_run(self.sim_params) if level == "error"]
+                    if errors:
+                        QMessageBox.information(self, "Fenice", "\n".join(errors))
+                        return
                 try:
                     project.start_run(self.sim_params)
                 except RuntimeError as exc:

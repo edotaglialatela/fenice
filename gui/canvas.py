@@ -17,6 +17,7 @@ MIME = "application/x-fenice-module"
 NODE_W, HEADER, STATUS, ROW, PORT_R = 248, 32, 24, 24, 6.5
 _MODULE_COLOR = {
     "geometry": "route_geometry",
+    "mesh": "route_geometry",
     "solver": "module_solver",
     "monitor": "module_monitor",
     "results": "module_results",
