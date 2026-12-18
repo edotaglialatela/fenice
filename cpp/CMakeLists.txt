@@ -48,6 +48,7 @@ add_library(fenice_core STATIC
   src/Profile.cpp
   src/ThreadPlacement.cpp
   src/MPIDecomposition.cpp
+  src/UnstructuredMesh.cpp
   src/Simulation.cpp
   src/SimulationRestart.cpp
   src/SimulationRun.cpp
@@ -164,7 +165,7 @@ target_link_libraries(bench_riemann PRIVATE fenice_core)
 
 if(FV_BUILD_TESTS)
   enable_testing()
-  add_executable(fenice_tests tests/test_main.cpp tests/test_core.cpp tests/test_periodic.cpp tests/test_casefile.cpp
+  add_executable(fenice_tests tests/test_main.cpp tests/test_unstructured.cpp tests/test_core.cpp tests/test_periodic.cpp tests/test_casefile.cpp
     tests/test_amr_mesh.cpp tests/test_amr_physics.cpp tests/test_amr_remesh.cpp tests/test_amr_distributed.cpp
     tests/test_amr_octree.cpp tests/test_amr_octree_flux.cpp tests/test_amr_octree_advance.cpp
     tests/test_amr_octree_physics.cpp tests/test_amr_octree_remesh.cpp
