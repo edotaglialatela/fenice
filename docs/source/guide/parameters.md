@@ -40,7 +40,7 @@ short alias shown in brackets.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `use_viscous` | `false` | Navier-Stokes viscous and heat fluxes |
+| `use_viscous` | `false` | Navier-Stokes viscous and heat fluxes. File meshes support laminar flow with constant `mu` and `pr` and adiabatic walls. |
 | `use_les` | `false` | [Compressible LES]({{root}}modules/Physics.html#compressible-les) on a uniform 3-D ideal-gas mesh. Requires `use_viscous` and excludes AMR. Immersed bodies require `smagorinsky`. |
 | `use_channel_wall_model` | `false` | Equilibrium shear on both stationary `no_slip` y walls, from the velocity of the third cell. Requires periodic x and z, `ny` >= 6, positive viscosity and Smagorinsky LES without IBM. |
 | `ibm_wall_model` | `resolved` | Immersed wall shear from the no-slip fit or [`equilibrium`]({{root}}modules/Physics.html#equilibrium-wall-model) with an adiabatic compressibility correction and a target sample 2.5 projected grid spacings into the fluid. The latter requires `use_ibm`, Smagorinsky LES and positive molecular viscosity (direct or from `reynolds`). |

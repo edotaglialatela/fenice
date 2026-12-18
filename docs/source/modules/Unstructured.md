@@ -28,9 +28,9 @@ bc = "wall"
 
 The supported conditions are `wall`, `no_slip`, `moving_wall`, `vel_inlet`, `outlet` and `transmissive`. The usual inlet velocities and outlet pressure apply to all patches of the corresponding type. Define the initial state with expressions and optional regions. They are evaluated at cell centroids. Set `Lx` and `Ly` explicitly when expressions use those lengths.
 
-Use a single process with any thread count, 2-D Euler and midpoint quadrature. File meshes exclude adaptive refinement, immersed bodies, sources, built-in initial profiles, interpolated hot starts and sampling outputs.
+Use a single process with any thread count, 2-D Euler or laminar Navier-Stokes and midpoint quadrature. File meshes exclude adaptive refinement, immersed bodies, the body-force switch, built-in initial profiles, interpolated hot starts and sampling outputs.
 
-Each face rotates the two momentum vectors into normal and tangential components, evaluates the x flux and rotates its momentum components back. Each cell gathers the stored fluxes in perimeter order. The CFL length is four times cell area divided by perimeter. The time step uses the largest ratio of local face wave speed to cell length across all cells.
+Each face rotates the two momentum vectors into normal and tangential components, evaluates the x flux and rotates its momentum components back. Each cell gathers the stored fluxes in perimeter order. The CFL length is four times cell area divided by perimeter. For Euler, the time step uses the largest ratio of local face wave speed to cell length across all cells.
 
 ## Second-order reconstruction
 
@@ -43,6 +43,33 @@ build/release/fenice.exe --case unstructured_wedge --set reconstruction=muscl --
 Each cell fits a gradient to primitive differences across its faces by least squares with inverse squared centre distances. The Barth-Jespersen limiter scales each component's gradient so that every face midpoint stays within the range of the cell and its face neighbours, including boundary ghosts. The Cartesian `muscl_limiter` option has no effect on a file mesh. With `boundary_order = 2` the boundary condition acts on the reconstructed interior trace. With `boundary_order = 1` it acts on the cell state.
 
 Run `python cases/validation/unstructured/reconstruction.py --only vortex` with the test executables built. On meshes with node displacements up to 12% of the spacing, the density error in the area-weighted L1 norm falls by factors of 4.27 on quadrangles and 4.02 on triangles from 80 to 160 subdivisions per side. These are short translations to t = 1 in a square of side 14 with transmissive boundaries.
+
+## Laminar Navier-Stokes
+
+Set `use_viscous = true` in `[physics]` with constant dynamic viscosity `mu` and Prandtl number `pr`. File meshes support `[source]` expressions evaluated at cell centroids. A steady source is sampled once. A source containing time is evaluated at the time of each integration stage.
+
+The viscous flux uses unlimited least-squares gradients of velocity and temperature $T=p/\rho$. For a scalar $q$, let $\mathbf d$ point from the owner centroid to the neighbour centroid and let $\bar{\mathbf g}$ be the arithmetic mean of their gradients. The interior face uses
+
+$$
+\mathbf g_f = \bar{\mathbf g} +
+\frac{q_R-q_L-\bar{\mathbf g}\cdot\mathbf d}{\mathbf d\cdot\mathbf d}\,\mathbf d .
+$$
+
+This enforces the measured difference along the line of centres even when that line is oblique to the face. The normal component of the temperature gradient gives the heat flux. The viscous energy flux includes the work of the traction at the mean velocity.
+
+Walls are adiabatic. A no-slip wall uses the prescribed wall velocity and the perpendicular distance from the cell centre. A slip wall carries only normal stress. Transmissive and pressure-outlet faces extrapolate velocity along the normal while retaining the tangential derivatives that produce cross-stream shear.
+
+The time step uses a combined rate per cell. For cell area $V$ and face lengths $A_f$, the viscous contribution is $D\sum_f A_f/(V d_{n,f})$, where $D$ is the effective momentum or thermal diffusivity and $d_{n,f}$ is the normal centre spacing. Boundary spacing is twice the centre-to-face distance. On rectangles this gives $2D(1/\Delta x^2+1/\Delta y^2)$. Add the convective rate before taking the maximum over cells.
+
+### Viscous verification
+
+Run `python cases/validation/unstructured/viscous.py --check` to generate and check the three cases. Use `--docs` to regenerate the figure. All three use MUSCL, SSP-RK2 and CFL 0.30.
+
+<img src="{{root}}img/unstructured_viscous.svg" alt="Triangle error against second-order decay, parabolic channel velocity and flat-plate profile against Blasius" style="width:100%">
+
+* **Manufactured solution.** The viscous box has slip and no-slip walls. Splitting each square into two triangles gives 512, 2048 and 8192 cells. At time 0.05 the sum of the four conserved L1 errors is 0.006712, 0.001711 and 0.000515. The two observed orders are 1.97 and 1.73.
+* **Poiseuille flow.** A constant streamwise momentum source of 0.0024 drives a unit-height channel from rest with viscosity 0.02 and transmissive ends. At time 30, the RMS difference from $u=0.06y(1-y)$ is 0.117% of the peak. The mean speed differs from 0.01 by 0.071%.
+* **Flat plate.** The Mach 0.2 stream passes over a slip section from $x=-0.5$ to the leading edge at zero, then a no-slip plate. At time 15 and $x=1.00625$ the RMS velocity difference from [Blasius](https://ntrs.nasa.gov/api/citations/20010069266/downloads/20010069266.pdf#page=87) through similarity coordinate 6 is 2.82% of the free-stream speed. The local skin-friction coefficient is 0.010145, 8.37% above $0.664/\sqrt{Re_x}$.
 
 ## Output
 

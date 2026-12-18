@@ -101,6 +101,21 @@ def check(root):
 
     difference("rotation", u[order(tri)], rotated[order(triangles(grid) @ rotation)])
 
+    setup(bc="no_slip")
+    case.write_text(case.read_text() + "\n[physics]\nuse_viscous = true\nmu = 0.02\n"
+                    '[source]\nsource_E = "t"\n')
+    physics = dict(folder="viscous", reconstruction="muscl")
+    visc, view = run(**physics)
+    with np.load(dump) as data:
+        end = float(data["t"])
+    # The adiabatic walls leave only the exact stage integral of the uniform source.
+    difference("viscous wall mass and stage-integrated energy",
+               area @ (visc-initial)[:, [0, 3]], np.array([0., .5*end**2]))
+    assert visc.tobytes() == run(4, **physics)[0].tobytes()
+    run(steps=4, **physics)
+    assert visc.tobytes() == run(4, resume=True, **physics)[0].tobytes()
+    print("Viscous thread and restart checks passed")
+
     sod = (Path(__file__).resolve().parents[2] / "cases/sod_shock_tube/case.toml").read_text()
     sod = sod.replace("nx = 200", "nx = 60").replace("ny = 20", "ny = 6")
     case.write_text(sod)

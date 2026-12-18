@@ -5,7 +5,7 @@
 #include "fv/Schemes.hpp"
 
 namespace fv {
-// Euler operator with persistent work arrays.
+// Euler and laminar Navier-Stokes operator with persistent work arrays.
 struct Unstructured {
     // Static geometry.
     UnstructuredMesh grid;
@@ -31,6 +31,13 @@ struct Unstructured {
 private:
     bool linear = false;
     bool reconstruct_boundary = false;
+    bool viscous = false;
+    double mu = 0, pr = 0;
+    // Unlimited velocity and temperature gradients, with T in slot 3.
+    Field visc_x, visc_y;
+    std::vector<double> diffusion, inv_d2, inv_dn;
+    void prepare_viscous();
+    void subtract_viscous(const BCParams& params, double conductivity);
     void prepare_least_squares();
     std::vector<double> weight_x, weight_y;
     Field primitive, grad_x, grad_y, left_state, right_state;

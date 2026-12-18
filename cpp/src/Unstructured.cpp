@@ -1,6 +1,7 @@
 #include "fv/Unstructured.hpp"
 #include "fv/IO.hpp"
 #include "fv/Profile.hpp"
+#include "fv/ViscousBound.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -50,9 +51,9 @@ std::string identity(const UnstructuredMesh& m) {
 }
 
 Unstructured::Unstructured(const SimParams& p, const std::string& path) {
-    if (p.use_mpi || p.use_amr || p.use_ibm || p.use_viscous || p.use_bodyforce || p.use_source ||
+    if (p.use_mpi || p.use_amr || p.use_ibm || p.use_les || p.use_channel_wall_model || p.use_bodyforce ||
         p.use_hot_start || p.nz != 1 || p.flux_quadrature != "midpoint")
-        throw std::invalid_argument("mesh_file requires single-process 2-D Euler without sources, AMR, IBM or hot start");
+        throw std::invalid_argument("mesh_file requires single-process 2-D flow without LES, body forces, AMR, IBM or hot start");
     if (p.reconstruction != "none" && p.reconstruction != "muscl")
         throw std::invalid_argument("mesh_file supports reconstruction = none or muscl");
     const auto file = std::filesystem::path(path).parent_path() / p.source.str("mesh_file");
@@ -76,17 +77,23 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path) {
     speed.resize(grid.area.size());
     linear = p.reconstruction == "muscl";
     reconstruct_boundary = p.boundary_order == 2;
-    if (linear) prepare_least_squares();
+    viscous = p.use_viscous;
+    mu = p.mu;
+    pr = p.pr;
+    if (linear || viscous) prepare_least_squares();
+    if (viscous) prepare_viscous();
 }
 
 void Unstructured::prepare_least_squares() {
     const auto& m = grid;
     const int n = static_cast<int>(m.volume.size());
     primitive.resize(n);
-    grad_x.resize(n);
-    grad_y.resize(n);
-    left_state.resize(flux.size());
-    right_state.resize(flux.size());
+    if (linear) {
+        grad_x.resize(n);
+        grad_y.resize(n);
+        left_state.resize(flux.size());
+        right_state.resize(flux.size());
+    }
     weight_x.resize(m.faces.size());
     weight_y.resize(m.faces.size());
     for (int i = 0; i < n; ++i) {
@@ -123,9 +130,15 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
 #pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
     for (int i = 0; i < n; ++i) {
         State gx{}, gy{}, low{}, high{};
+        double tx = 0, ty = 0;
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j], k = m.owner[f] == i ? m.neighbour[f] : m.owner[f];
             const State other = k < 0 ? eos.cons_to_prim(ghost[f]) : primitive[k];
+            if (viscous) {
+                const double dt = other[3]/other[0] - primitive[i][3]/primitive[i][0];
+                tx += weight_x[j]*dt;
+                ty += weight_y[j]*dt;
+            }
             for (int q = 0; q < kNVar; ++q) {
                 const double diff = other[q] - primitive[i][q];
                 gx[q] += weight_x[j]*diff;
@@ -134,6 +147,11 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
                 high[q] = std::max(high[q], diff);
             }
         }
+        if (viscous) {
+            visc_x[i] = {0.,gx[1],gx[2],tx,gx[4]};
+            visc_y[i] = {0.,gy[1],gy[2],ty,gy[4]};
+        }
+        if (!linear) continue;
         State phi{};
         phi.fill(1.);
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
@@ -151,6 +169,7 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
             grad_y[i][q] = phi[q]*gy[q];
         }
     }
+    if (!linear) return;
     const auto trace = [&](int i, int f) {
         const double x = m.midpoint.x[f]-m.centre.x[i], y = m.midpoint.y[f]-m.centre.y[i];
         State w = primitive[i];
@@ -171,6 +190,105 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
     }
 }
 
+void Unstructured::prepare_viscous() {
+    const auto& m = grid;
+    visc_x.resize(m.volume.size());
+    visc_y.resize(m.volume.size());
+    diffusion.resize(m.volume.size());
+    inv_d2.resize(m.area.size());
+    inv_dn.resize(m.area.size());
+    for (size_t f = 0; f < m.area.size(); ++f) {
+        const double x = m.delta.x[f], y = m.delta.y[f];
+        const double dn = x*m.normal.x[f] + y*m.normal.y[f];
+        if (!(dn > 0)) throw std::invalid_argument("nonpositive normal centre spacing");
+        inv_d2[f] = 1/(x*x + y*y);
+        inv_dn[f] = 1/dn;
+    }
+    // Both opposite faces contribute. On rectangles this is 2*(1/dx^2 + 1/dy^2).
+    for (size_t i = 0; i < m.volume.size(); ++i) {
+        double sum = 0;
+        for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+            const int f = m.faces[j];
+            sum += m.area[f]*inv_dn[f];
+        }
+        diffusion[i] = sum*m.inverse[i];
+    }
+}
+
+void Unstructured::subtract_viscous(const BCParams& p, double conductivity) {
+    ProfileScope scope(Section::Viscous);
+    const auto& m = grid;
+    const int nf = static_cast<int>(flux.size());
+#pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
+    for (int f = 0; f < nf; ++f) {
+        const int a = m.owner[f], b = m.neighbour[f];
+        const double nx = m.normal.x[f], ny = m.normal.y[f];
+        const State& l = primitive[a];
+        double ux, uy, vx, vy, wn, heat = 0;
+        double u = 0, v = 0, w = 0;
+        if (b >= 0) {
+            const State& r = primitive[b];
+            const double dx = m.delta.x[f], dy = m.delta.y[f];
+            // Enforce grad(q) dot d = q_R - q_L without changing the component perpendicular to d.
+            auto gradient = [&](int q, double jump) {
+                const double x = .5*(visc_x[a][q]+visc_x[b][q]);
+                const double y = .5*(visc_y[a][q]+visc_y[b][q]);
+                const double correction = (jump - x*dx - y*dy)*inv_d2[f];
+                return std::array<double,2>{x + correction*dx, y + correction*dy};
+            };
+            const auto gu = gradient(1,r[1]-l[1]), gv = gradient(2,r[2]-l[2]);
+            const auto gw = gradient(4,r[4]-l[4]), gt = gradient(3,r[3]/r[0]-l[3]/l[0]);
+            ux = gu[0]; uy = gu[1]; vx = gv[0]; vy = gv[1];
+            wn = gw[0]*nx + gw[1]*ny;
+            heat = conductivity*(gt[0]*nx + gt[1]*ny);
+            u = .5*(l[1]+r[1]);
+            v = .5*(l[2]+r[2]);
+            w = .5*(l[4]+r[4]);
+        } else {
+            const auto bc = conditions[m.patch[f]];
+            const double inverse_distance = 2*inv_dn[f];
+            if (bc == BCType::Wall) {
+                // Adiabatic slip. Only the normal stress acts, with no work.
+                const double normal = -(nx*l[1]+ny*l[2])*inverse_distance;
+                const double tangent = ny*ny*visc_x[a][1] + nx*nx*visc_y[a][2]
+                                     - nx*ny*(visc_y[a][1]+visc_x[a][2]);
+                const double stress = mu*(kMuDiag*normal - kMuOff*tangent);
+                flux[f][1] -= stress*nx;
+                flux[f][2] -= stress*ny;
+                continue;
+            }
+            if (bc == BCType::Transmissive || bc == BCType::Outlet) {
+                // Extrapolate in the normal direction only. Cross-stream shear still acts on the face.
+                const double ut = -ny*visc_x[a][1] + nx*visc_y[a][1];
+                const double vt = -ny*visc_x[a][2] + nx*visc_y[a][2];
+                ux = -ny*ut; uy = nx*ut;
+                vx = -ny*vt; vy = nx*vt;
+                wn = 0;
+                u = l[1];
+                v = l[2];
+                w = l[4];
+            } else {
+                // Uniform prescribed velocity on a patch has zero tangential derivative.
+                if (bc == BCType::MovingWall || bc == BCType::VelInlet) {
+                    u = p.u_in;
+                    v = p.v_in;
+                }
+                const double un = (u-l[1])*inverse_distance, vn = (v-l[2])*inverse_distance;
+                ux = un*nx; uy = un*ny; vx = vn*nx; vy = vn*ny;
+                wn = -l[4]*inverse_distance;
+            }
+        }
+        const double xy = mu*(uy+vx);
+        const double tx = mu*(kMuDiag*ux-kMuOff*vy)*nx + xy*ny;
+        const double ty = xy*nx + mu*(kMuDiag*vy-kMuOff*ux)*ny;
+        const double tz = mu*wn;
+        flux[f][1] -= tx;
+        flux[f][2] -= ty;
+        flux[f][4] -= tz;
+        flux[f][3] -= u*tx + v*ty + w*tz + heat;
+    }
+}
+
 double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const RiemannSolver& solver, const BCParams& p) {
     const auto& m = grid;
     const int nb = static_cast<int>(exterior.size()), nf = static_cast<int>(flux.size()), nc = static_cast<int>(u.size());
@@ -183,7 +301,7 @@ double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const 
             ghost[f] = boundary_state(u[m.owner[f]], m.normal.x[f], m.normal.y[f], conditions[m.patch[f]], eos, p);
         }
     }
-    if (linear) reconstruct(u, eos, p);
+    if (linear || viscous) reconstruct(u, eos, p);
     {
         ProfileScope scope(Section::Flux);
 #pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
@@ -195,6 +313,8 @@ double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const 
             flux[f] = rotate(local,x,-y);
         }
     }
+    const double conductivity = viscous ? eos.transport_law().thermal_conductivity(mu,pr) : 0.;
+    if (viscous) subtract_viscous(p, conductivity);
     ProfileScope scope(Section::Divergence);
     // TimeScheme adds 1e-10 to a speed. Apply it before converting speed to a rate
     // and remove the addition that step() will make with min_delta = 1.
@@ -214,7 +334,9 @@ double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const 
                 wave = std::max(wave,speed[f]);
             }
             for (int q = 0; q < kNVar; ++q) rhs[i][q] = sum[q]*m.inverse[i];
-            largest = std::max(largest,(wave+speed_guard)*m.inv_h[i]);
+            double rate = (wave+speed_guard)*m.inv_h[i];
+            if (viscous) rate += diffusion[i]*viscous_nu_eff(mu,conductivity,eos.gamma,primitive[i][0]);
+            largest = std::max(largest,rate);
         }
 #pragma omp critical
         bound = std::max(bound,largest);

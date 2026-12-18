@@ -4,10 +4,16 @@ from pathlib import Path
 import random
 
 
-def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., height=1., mapping=None):
-    """Rotate about the origin in radians. Jitter is a fraction of the spacing."""
+def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., height=1., mapping=None,
+              approach=0):
+    """Map or rotate the grid. Jitter is a fraction of the spacing.
+
+    A positive approach gives the first such number of bottom edges their own patch.
+    """
     if min(nx, ny, width, height) <= 0 or not 0 <= jitter < .25:
         raise ValueError("invalid rectangle or jitter")
+    if not 0 <= approach < nx:
+        raise ValueError("the approach must leave at least one bottom edge")
     rng = random.Random(42)
     c, s = math.cos(angle), math.sin(angle)
     points = {}
@@ -29,17 +35,23 @@ def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., h
                 b, e, h = a + 2, a + stride + 2, a + stride
                 cells.extend([(a, b, e), (a, e, h)] if triangles else [(a, b, e, h)])
 
+    names = ["left", "right", "bottom", "top"]
+    if approach:
+        # Split the upstream portion of the lower boundary off the plate.
+        names.append("approach")
+        sides.append(sides[2][:approach])
+        sides[2] = sides[2][approach:]
     with Path(path).open("w", encoding="ascii", newline="\r\n") as out:
         def emit(*args):
             print(*args, file=out)
 
-        emit("$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$PhysicalNames\n5")
-        for i, name in enumerate(("left", "right", "bottom", "top"), 1):
+        emit("$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$PhysicalNames\n" + str(len(names)+1))
+        for i, name in enumerate(names, 1):
             emit(1, i, f'"{name}"')
-        emit('2 1 "fluid"\n$EndPhysicalNames\n$Entities\n0 4 1 0')
+        emit('2 1 "fluid"\n$EndPhysicalNames\n$Entities\n0', len(names), 1, 0)
         for i, block in enumerate(sides + [cells], 1):
             xs, ys = zip(*(points[n] for row in block for n in row))
-            tag = i if i <= 4 else 1
+            tag = i if i <= len(names) else 1
             emit(tag, min(xs), min(ys), 0, max(xs), max(ys), 0, 1, tag, 0)
         emit("$EndEntities\n$Nodes")
         emit(1, len(points), 1, max(points))
@@ -50,10 +62,10 @@ def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., h
             emit(x, y, 0)
         emit("$EndNodes\n$Elements")
         total = len(cells) + 2*(nx + ny)
-        emit(5, total, 1, total)
+        emit(len(names)+1, total, 1, total)
         tag = 0
         for i, block in enumerate(sides + [cells], 1):
-            emit(*( (1, i, 1) if i <= 4 else (2, 1, 2 if triangles else 3) ), len(block))
+            emit(*( (1, i, 1) if i <= len(names) else (2, 1, 2 if triangles else 3) ), len(block))
             for row in block:
                 tag += 1
                 emit(tag, *row)

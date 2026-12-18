@@ -1,5 +1,6 @@
 #include "test_common.hpp"
 #include "fv/UnstructuredMesh.hpp"
+#include "fv/ViscousBound.hpp"
 
 TEST(unstructured_geometry) {
     for (int n : {4,12}) {
@@ -91,4 +92,82 @@ TEST(unstructured_muscl_preserves_free_stream_and_wall_inventory) {
             }
         }
     }
+}
+
+TEST(unstructured_viscous_shear_and_combined_cfl) {
+    auto params = params_for("Sod Shock Tube", {{"mesh_file","quad.msh"},{"use_viscous","true"},
+                             {"mu","0.02"},{"pr","0.72"}});
+    params.source.set("patch.left", "transmissive");
+    params.source.set("patch.right", "transmissive");
+    params.source.set("patch.top", "moving_wall");
+    params.source.set("patch.bottom", "no_slip");
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    const std::string path = std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml";
+    for (const char* method : {"none","muscl"}) {
+        params.reconstruction = method;
+        params.boundary_order = params.reconstructs() ? 2 : 1;
+        Unstructured engine(params, path);
+        BCParams bc{};
+        bc.u_in = 0;
+        Field u = uniform_field(eos,4,1.,0.,0.,1.), rhs;
+        const double k = eos.transport_law().thermal_conductivity(params.mu,params.pr);
+        const double nu = viscous_nu_eff(params.mu,k,1.4,1.);
+        const double rate = viscous_speed_bound(0.,eos.sound_speed(1.,1.),.5,inv_h2_2d(.5,.5),nu)/.5;
+        CHECK_NEAR(engine.residual(u,rhs,eos,solver,bc)+1e-10,rate+2e-10,1e-12);
+        // Linear shear has a constant stress on the horizontal and open vertical faces.
+        bc.u_in = .2;
+        for (size_t i = 0; i < u.size(); ++i)
+            u[i] = eos.prim_to_cons({1.,bc.u_in*engine.grid.centre.y[i],0.,1.,0.});
+        engine.residual(u,rhs,eos,solver,bc);
+        for (const auto& r : rhs) {
+            CHECK_NEAR(r[0],0.,1e-12);
+            CHECK_NEAR(r[1],0.,1e-12);
+            CHECK_NEAR(r[2],0.,1e-12);
+            CHECK_NEAR(r[3],params.mu*bc.u_in*bc.u_in,1e-12);
+        }
+    }
+}
+
+TEST(unstructured_adiabatic_viscous_walls_conserve_mass_and_energy) {
+    auto params = params_for("Sod Shock Tube", {{"mesh_file","tri.msh"},{"use_viscous","true"},
+                             {"mu","0.02"},{"reconstruction","muscl"}});
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    for (const char* kind : {"no_slip","wall"}) {
+        for (const char* side : {"left","right","top","bottom"})
+            params.source.set(std::string("patch.") + side, kind);
+        Unstructured engine(params, std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml");
+        const auto& m = engine.grid;
+        Field u(m.volume.size()), rhs;
+        for (size_t i = 0; i < u.size(); ++i) {
+            double x = m.centre.x[i], y = m.centre.y[i];
+            u[i] = eos.prim_to_cons({1.+x*x,.2*y,.1*x,1.+y*y,.05*x});
+        }
+        engine.residual(u,rhs,eos,solver,{});
+        for (int q : {0,3}) {
+            double total = 0;
+            for (size_t i = 0; i < u.size(); ++i) total += m.volume[i]*rhs[i][q];
+            CHECK_NEAR(total,0.,1e-12);
+        }
+    }
+}
+
+TEST(unstructured_conduction_uses_temperature_jump_with_insulated_walls) {
+    auto params = params_for("Sod Shock Tube", {{"mesh_file","quad.msh"},{"use_viscous","true"},
+                             {"mu","0.02"},{"pr","0.72"}});
+    for (const char* side : {"left","right","top","bottom"})
+        params.source.set(std::string("patch.") + side, "no_slip");
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    Unstructured engine(params, std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml");
+    // T = 1+x at constant pressure. The one interior vertical face conducts k per unit length.
+    const double k = eos.transport_law().thermal_conductivity(params.mu,params.pr);
+    const auto& x = engine.grid.centre.x;
+    Field u(x.size()), rhs;
+    for (size_t i = 0; i < u.size(); ++i)
+        u[i] = eos.prim_to_cons({1/(1+x[i]),0.,0.,1.,0.});
+    engine.residual(u,rhs,eos,solver,{});
+    for (size_t i = 0; i < u.size(); ++i)
+        CHECK_NEAR(rhs[i][3],x[i] < .5 ? 2*k : -2*k,1e-12);
 }

@@ -317,9 +317,24 @@ void Simulation::advance_body(double dt) {
 
 void Simulation::solve_unstructured() {
     auto& engine = *unstructured;
+    const auto& centres = engine.grid.centre;
+    const int n = static_cast<int>(centres.x.size());
+    Field source(p.use_source ? centres.x.size() : 0);
+    const auto sample_source = [&](double time) {
+        evaluate_source_points(mesh, p.source, time, centres.x.data(), centres.y.data(), n, source.data());
+    };
+    if (p.use_source && !p.source_unsteady) sample_source(0.);
     const ResidualFn residual = [&](const Field& u, Field& rhs) {
         update_boundary_values(scheme->stage_time, boundaries);
-        return engine.residual(u, rhs, fluid, riemann, boundaries.params());
+        const double bound = engine.residual(u, rhs, fluid, riemann, boundaries.params());
+        if (p.use_source) {
+            ProfileScope scope(Section::Source);
+            if (p.source_unsteady) sample_source(scheme->stage_time);
+#pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
+            for (int i = 0; i < n; ++i)
+                for (int q = 0; q < kNVar; ++q) rhs[i][q] += source[i][q];
+        }
+        return bound;
     };
     LoopEngine loop;
     loop.advance = [&](int, double stop) {
