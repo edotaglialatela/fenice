@@ -252,7 +252,7 @@ def framed(plt, width_in, width_px, xlim, ylim, title, xlabel, ylabel, field, cm
     `field(w, h)` returns the (h, w, 3) uint8 pixels of the region xlim x ylim, row 0 at the top. Positions are fixed, so frames do not jitter."""
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
-    left, right, bottom, top = 0.50, (0.65 if cmap else 0.10), 0.42, (0.50 if legend else 0.28)
+    left, right, bottom, top = 0.50, (0.90 if cmap else 0.10), 0.42, (0.50 if legend else 0.28)
     w = width_in - left - right
     h = w * (ylim[1] - ylim[0]) / (xlim[1] - xlim[0])
     height_in = bottom + h + top

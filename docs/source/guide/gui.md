@@ -62,9 +62,8 @@ scrollable control column beside a larger mesh preview.
   flow: a mass frees the translation, a moment of inertia the rotation, with springs, dampers and the centre of mass off the pivot
   (the z components and the spin of a sphere about x and y appear in 3-D). An empty field keeps the solver's default;
   [Moving bodies]({{root}}ibm/moving-bodies.html) describes each key.
-* **AMR defaults.** The AMR
-  fields start with all three indicator variables ticked and the refine and join thresholds at 0.11, the remesh interval at the solver's default (3); a case that
-  sets one of them itself (the airfoil case sets the interval and the indicator) keeps its own value.
+* **AMR fields.** Like every other field they start from the case's values, or the solver's defaults where the case sets none,
+  so a case run from the GUI uses the same mesh settings as from the command line.
 * **Side conditions.** Choosing *Periodic* on a side sets the opposite side too.
 
 **Linking.** The edits are written into the

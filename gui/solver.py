@@ -84,18 +84,6 @@ def case_defaults(name: str) -> dict[str, str]:
     return dict(line.split(" = ", 1) for line in out.splitlines() if " = " in line)
 
 
-@functools.lru_cache(maxsize=None)
-def case_explicit(name: str) -> frozenset:
-    """The keys the case file itself sets (the rest are the solver's baseline)."""
-    out = _run("--case", name, "--print-case-defaults")
-    return frozenset(line.split(" = ", 1)[0].strip() for line in out.splitlines() if " = " in line)
-
-
-# What the GUI starts the AMR fields at (a case that sets one of them keeps its own value): all three indicator variables, the refine and
-# join thresholds at 0.11; the remesh interval is the solver's default.
-AMR_GUI_DEFAULTS = {"amr_indicator": "density+velocity+pressure", "amr_refine_threshold": "0.11", "amr_derefine_threshold": "0.11"}
-
-
 # The immersed body's keys beyond its shape, centre and radius, as the setup forms show them: (key, label, tooltip, 3-D only,
 # may be empty). Empty fields are not sent: the solver's default applies (parameters.md has the full description of each key).
 BODY_SHAPE_KEYS = (
@@ -144,15 +132,6 @@ OPTIONAL_KEYS = (
 def is_airfoil(shape: str) -> bool:
     """True for the shapes that read ibm_chord and ibm_aoa (a NACA section or an airfoil file), not a cylinder or a sphere."""
     return str(shape).strip().lower() not in ("cylinder", "sphere", "")
-
-
-def amr_gui_defaults(name: str) -> dict[str, str]:
-    """AMR_GUI_DEFAULTS without the keys the case sets itself."""
-    try:
-        explicit = case_explicit(name)
-    except Exception:   # noqa: BLE001 - the solver is not available: the plain defaults
-        explicit = frozenset()
-    return {k: v for k, v in AMR_GUI_DEFAULTS.items() if k not in explicit}
 
 
 def write_config(params: dict, path: str) -> None:

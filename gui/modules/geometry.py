@@ -23,7 +23,7 @@ def _make(project=None):
     import fenice
     from fenice import geometry
     from gui.setup_dialog import SetupDialog
-    from gui.solver import BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, amr_gui_defaults, available_cases, case_defaults, is_airfoil
+    from gui.solver import BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, available_cases, case_defaults, is_airfoil
     from gui.theme import COLORS
 
     logging.getLogger("matplotlib.axes._base").setLevel(logging.ERROR)   # "ignoring fixed limits" with the equal aspect
@@ -318,7 +318,7 @@ def _make(project=None):
             try:
                 cases = available_cases()
                 name = "Sod Shock Tube" if "Sod Shock Tube" in cases else cases[0]
-                p = {**case_defaults(name), **amr_gui_defaults(name)}
+                p = dict(case_defaults(name))
                 p["test_case"] = name
             except Exception:   # noqa: BLE001 - the solver is not built: an empty domain is shown
                 p = {"Lx": "1.0", "Ly": "1.0", "nx": "100", "ny": "100", "nz": "1", "Lz": "1.0"}

@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
                              QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, amr_gui_defaults, available_cases, available_templates,
+from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, available_cases, available_templates,
                         case_defaults, check_run, is_airfoil, save_case)
 from gui.theme import COLORS, brand_icon
 
@@ -185,6 +185,7 @@ class SetupDialog(QDialog):
         self.combo_recon.currentTextChanged.connect(self._reconstruction_changed)
         self.combo_bo.currentTextChanged.connect(self._update_scheme_warning)
         self.combo_time.currentTextChanged.connect(self._update_scheme_warning)
+        self.combo_time.activated.connect(lambda _: setattr(self, "_time_follows_recon", False))   # the user's own choice stays
         self.check_amr.toggled.connect(self._update_scheme_warning)
         self.check_mpi.toggled.connect(self._update_scheme_warning)
         self.check_ibm.toggled.connect(self._update_scheme_warning)
@@ -420,7 +421,7 @@ class SetupDialog(QDialog):
         add_group("Numerics and output", g4)
 
         # 7. Simulation & Output
-        g5 = QGroupBox("Simulation & output")
+        g5 = QGroupBox("Simulation && output")
         f5 = QFormLayout()
         self.input_t_end = QLineEdit("0.005"); self.input_save_interval = QLineEdit("1")
         self.check_resume = QCheckBox("Resume from Checkpoint (.npz)")
@@ -445,7 +446,15 @@ class SetupDialog(QDialog):
         layout.addWidget(self.config_sections)
 
     def _setup_ibm_tab(self):
-        layout = QVBoxLayout(self.ibm_tab)
+        # scrolls: the body's motion rows are taller than the window, and a fixed page squeezes them on top of each other
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        outer = QVBoxLayout(self.ibm_tab)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(area)
+        page = QWidget()
+        layout = QVBoxLayout(page)
         g_ibm = QGroupBox("Immersed Boundary Parameters")
         f_ibm = QFormLayout()
         
@@ -496,6 +505,7 @@ class SetupDialog(QDialog):
         self.g_motion.setLayout(f_motion)
         layout.addWidget(self.g_motion)
         layout.addStretch()
+        area.setWidget(page)
 
     def _setup_solution_mapping_tab(self):
         layout = QVBoxLayout(self.hotstart_tab)
@@ -573,10 +583,10 @@ class SetupDialog(QDialog):
 
         self.input_amr_max_level     = QLineEdit("2")
         self.input_amr_indicator     = IndicatorBox()
-        self.input_amr_indicator.setText("density+velocity+pressure")
+        self.input_amr_indicator.setText("density+velocity")
         self.input_amr_criterion     = QLineEdit("0.1")
-        self.input_amr_refine_thr    = QLineEdit("0.11")
-        self.input_amr_derefine_thr  = QLineEdit("0.11")
+        self.input_amr_refine_thr    = QLineEdit("0.15")
+        self.input_amr_derefine_thr  = QLineEdit("0.1")
         self.input_amr_diffusion     = QLineEdit("2")
         self.input_amr_refine_every  = QLineEdit("3")
         self.input_amr_init_levels   = QLineEdit("0")
@@ -755,8 +765,11 @@ class SetupDialog(QDialog):
         self.label_scheme_warning.setVisible(bool(text))
 
     def _reconstruction_changed(self, *_):
-        """Switch the time integrator to the default of the new reconstruction when the current one does not suit it."""
+        """Switch the time integrator to the default of the new reconstruction when the current one does not suit it, or when
+        the case leaves it to the solver (time_scheme = auto)."""
         recon = self._recon_value()
+        if getattr(self, "_time_follows_recon", False):
+            self.combo_time.setCurrentText(self._TIME_FOR[recon])
         time = self.combo_time.currentText()
         weno = recon == "weno5"
         if weno and time in self._bad_time_schemes():
@@ -838,6 +851,7 @@ class SetupDialog(QDialog):
 
     def _apply_test_case_defaults(self, name):
         defaults = _gui_values(case_defaults(name))
+        self._time_follows_recon = False
         def set_combo(combo, text):
             idx = combo.findText(str(text))
             if idx >= 0: combo.setCurrentIndex(idx)
@@ -880,7 +894,6 @@ class SetupDialog(QDialog):
             'amr_init_levels':        lambda v: self.input_amr_init_levels.setText(str(v)),
             'amr_diffusion':          lambda v: self.input_amr_diffusion.setText(str(v)),
         }
-        defaults = {**defaults, **amr_gui_defaults(name)}   # the AMR starting values, unless the case sets its own
         setters['flux_quadrature'] = lambda v: set_combo(self.combo_quadrature, str(v).lower())
         setters['positivity_fallback'] = lambda v: self.check_positivity.setChecked(str(v).strip().lower() in ("1", "true", "yes", "on"))
         for key, value in defaults.items():
@@ -893,6 +906,10 @@ class SetupDialog(QDialog):
         self.input_ibm_file.setText(self._ibm_file_case)
         if 'reconstruction' in defaults:   # one drop-down: none is the 1st-order choice
             self._set_recon(defaults['reconstruction'])
+        # the list has no "auto": show the integrator it stands for, not the one of the case selected before
+        if str(defaults.get("time_scheme", "")).lower() == "auto":
+            self._time_follows_recon = True
+            self.combo_time.setCurrentText(self._TIME_FOR[self._recon_value()])
 
     def _apply_initial_defaults(self):
         self._apply_test_case_defaults(self.combo_testcase.currentText())
@@ -954,6 +971,8 @@ class SetupDialog(QDialog):
                 index = combo.findText(value)
                 if index >= 0:
                     combo.setCurrentIndex(index)
+                    if key == "time_scheme":
+                        self._time_follows_recon = False
                 elif combo.isEditable():
                     combo.setEditText(value)
         if "reconstruction" in values:
@@ -1017,6 +1036,8 @@ class SetupDialog(QDialog):
                 index = widget.findText(str(value))
                 if index >= 0:
                     widget.setCurrentIndex(index)
+                    if name == "combo_time":
+                        self._time_follows_recon = False
                 elif widget.isEditable():
                     widget.setEditText(str(value))
             elif isinstance(widget, QSpinBox):
