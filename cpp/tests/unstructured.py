@@ -315,12 +315,14 @@ def check_ranks(root, exe):
             ("hexahedra, first order", volume_case(root, "rank_hex", root / "rank_hex.msh", "wall"), dict(reconstruction="none"))]
     for label, case, sets in runs:
         serial, t, _, folder = solve(exe, case, root, max_steps=8, folder=f"s_{case.stem}_{sets['reconstruction']}", **sets)
-        files = {f.name: f.read_bytes() for f in folder.glob("*/*.vtu")}
+        files = {f.name: f.read_bytes() for pattern in ("*/*.vtu", "*/*_restart.npz") for f in folder.glob(pattern)}
+        assert any(name.endswith(".npz") for name in files) and any(name.endswith(".vtu") for name in files), sorted(files)
         for ranks in (2, 3, 4):
             u, tr, _, other = solve(exe, case, root, ranks=ranks, max_steps=8, folder=f"r{ranks}_{case.stem}_{sets['reconstruction']}",
                                     **sets)
             assert (u.tobytes(), tr) == (serial.tobytes(), t), (label, ranks, np.abs(u - serial).max())
-            assert {f.name: f.read_bytes() for f in other.glob("*/*.vtu")} == files, (label, ranks)
+            written = {f.name: f.read_bytes() for pattern in ("*/*.vtu", "*/*_restart.npz") for f in other.glob(pattern)}
+            assert written == files, (label, ranks, sorted(written))
         print(f"2, 3 and 4 ranks equal serial: {label}")
     label, case, sets = runs[2]
     serial = solve(exe, case, root, max_steps=8, folder="rs", **sets)[0]
