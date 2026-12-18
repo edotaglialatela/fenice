@@ -482,16 +482,29 @@ double Unstructured::residual(const Field& own, Field& rhs, const EOS& eos, cons
     }
     {
         ProfileScope scope(Section::Flux);
+        constexpr int batch = 32;
+        static constexpr int axes[batch] = {};
 #pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
-        for (int f = 0; f < nf; ++f) {
-            const auto& left = linear ? left_state[f] : u[m.owner[f]];
-            const auto& right = linear ? right_state[f] : (m.neighbour[f] < 0 ? ghost[f] : u[m.neighbour[f]]);
-            if (volume) {
-                flux[f] = from_face(solver.face_flux(to_face(left,m,f), to_face(right,m,f), 0, speed[f]), m, f);
-            } else {
-                double x = m.normal.x[f], y = m.normal.y[f];
-                auto local = solver.face_flux(rotate(left,x,y), rotate(right,x,y), 0, speed[f]);
-                flux[f] = rotate(local,x,-y);
+        for (int start = 0; start < nf; start += batch) {
+            State l[batch], r[batch], local[batch];
+            const int count = std::min(batch, nf-start);
+            for (int j = 0; j < count; ++j) {
+                const int f = start+j;
+                const auto& left = linear ? left_state[f] : u[m.owner[f]];
+                const auto& right = linear ? right_state[f] : (m.neighbour[f] < 0 ? ghost[f] : u[m.neighbour[f]]);
+                if (volume) {
+                    l[j] = to_face(left,m,f);
+                    r[j] = to_face(right,m,f);
+                } else {
+                    const double x = m.normal.x[f], y = m.normal.y[f];
+                    l[j] = rotate(left,x,y);
+                    r[j] = rotate(right,x,y);
+                }
+            }
+            solver.face_flux_batch(l,r,axes,count,local,speed.data()+start);
+            for (int j = 0; j < count; ++j) {
+                const int f = start+j;
+                flux[f] = volume ? from_face(local[j],m,f) : rotate(local[j],m.normal.x[f],-m.normal.y[f]);
             }
         }
     }
