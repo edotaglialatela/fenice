@@ -1,4 +1,4 @@
-// Temporary reconstruction comparison. Run through cases/validation/unstructured/reconstruction.py.
+// File mesh reconstruction study. Run through cases/validation/unstructured/reconstruction.py.
 #include "fv/Unstructured.hpp"
 #include "fv/TimeScheme.hpp"
 #include "fv/TestCases.hpp"
@@ -8,7 +8,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <map>
 #include <stdexcept>
 #ifdef _OPENMP
 #include <omp.h>
@@ -17,26 +16,23 @@
 using namespace fv;
 
 int main(int argc, char** argv) try {
-    if (argc != 7) throw std::invalid_argument("expected problem mesh candidate final_time threads dump");
+    if (argc != 7) throw std::invalid_argument("expected problem mesh reconstruction final_time threads dump");
     const std::string problem = argv[1];
     const double end = std::stod(argv[4]);
 #ifdef _OPENMP
     omp_set_num_threads(std::stoi(argv[5]));
 #endif
-    using C = Unstructured::Candidate;
-    const std::map<std::string,C> choices{{"first",C::First},{"ls-bj",C::LeastBarth},{"ls-vk",C::LeastVenkat},
-                                          {"gg-bj",C::GaussBarth},{"gg-vk",C::GaussVenkat}};
     const bool wedge = problem == "wedge", cylinder = problem == "cylinder";
     const bool vortex = problem == "vortex", sod = problem == "sod";
     if (!(wedge || cylinder || vortex || sod)) throw std::invalid_argument("unknown problem");
     Params raw = baseline_defaults();
+    raw.set("reconstruction",argv[3]);
     raw.set("mesh_file",argv[2]);
     raw.set("patch.left",cylinder ? "wall" : wedge ? "vel_inlet" : "transmissive");
     raw.set("patch.right","transmissive");
     raw.set("patch.bottom",vortex ? "transmissive" : "wall");
     raw.set("patch.top",sod ? "wall" : "transmissive");
     Unstructured engine(SimParams::from(raw), "");
-    engine.select_candidate(choices.at(argv[3]));
     const auto& m = engine.grid;
     const int n = static_cast<int>(m.volume.size());
     const EOS eos = EOS::ideal(1.4);

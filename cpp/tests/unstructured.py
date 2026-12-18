@@ -1,4 +1,4 @@
-"""First-order file mesh checks on temporary cases."""
+"""File mesh checks on temporary cases."""
 import math
 import os
 from pathlib import Path
@@ -17,9 +17,9 @@ def check(root):
     dump = root / "dump.npz"
     exe = os.environ.get("FENICE_EXE", "build/release/fenice.exe")
 
-    def run(threads=1, steps=8, resume=False, error=None, folder='tri'):
+    def run(threads=1, steps=8, resume=False, error=None, folder='tri', reconstruction='none'):
         cmd = [exe, "--case", str(case), "--threads", str(threads)]
-        for key, value in dict(output_root=root / folder, dump_state=dump, max_steps=steps-4 if resume else steps,
+        for key, value in dict(reconstruction=reconstruction, output_root=root / folder, dump_state=dump, max_steps=steps-4 if resume else steps,
                                resume=str(resume).lower(), save_interval=100).items():
             cmd.extend(["--set", f"{key}={value}"])
         result = subprocess.run(cmd, capture_output=True, text=True)
@@ -67,6 +67,15 @@ def check(root):
     assert np.array_equal(u.view("u8"), run(resume=True)[0].view("u8"))
     print("restart identical")
 
+    run(reconstruction="weno5", error="mesh_file supports reconstruction")
+    linear = dict(folder="muscl", reconstruction="muscl")
+    second, _ = run(**linear)
+    assert not np.array_equal(second, u)
+    assert second.tobytes() == run(4, **linear)[0].tobytes()
+    run(steps=4, **linear)
+    assert second.tobytes() == run(4, resume=True, **linear)[0].tobytes()
+    print("MUSCL thread and restart checks passed")
+
     def triangles(vtu):
         # Use the original coordinates for integral checks at double precision.
         block = mesh.read_text().split("$Nodes\n")[1].split("$EndNodes")[0].splitlines()
@@ -78,6 +87,8 @@ def check(root):
     a, b = tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0]
     area = (a[:, 0]*b[:, 1]-a[:, 1]*b[:, 0])/2
     difference("wall mass and energy", area @ (u-initial)[:, [0, 3]], 0.)
+
+    difference("MUSCL wall mass and energy", area @ (second-initial)[:, [0, 3]], 0.)
 
     rotation = setup(.41)
     run(resume=True, error="incompatible checkpoint")

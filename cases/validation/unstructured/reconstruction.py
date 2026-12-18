@@ -1,4 +1,4 @@
-"""Temporary comparison of file-mesh gradient and limiter candidates."""
+"""Compare first-order and limited linear reconstruction on file meshes."""
 import argparse
 import math
 from pathlib import Path
@@ -11,7 +11,7 @@ from fenice.exact import riemann
 from fenice.msh import rectangle
 from shocks import weak_angle
 
-METHODS = ("first", "ls-bj", "ls-vk", "gg-bj", "gg-vk")
+METHODS = ("none", "muscl")
 ROOT = Path(__file__).resolve().parents[3]
 OUT = study.study_dir("unstructured") / "reconstruction"
 BENCH = Path(exe()).with_name("bench_unstructured" + Path(exe()).suffix)

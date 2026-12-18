@@ -28,9 +28,21 @@ bc = "wall"
 
 The supported conditions are `wall`, `no_slip`, `moving_wall`, `vel_inlet`, `outlet` and `transmissive`. The usual inlet velocities and outlet pressure apply to all patches of the corresponding type. Define the initial state with expressions and optional regions. They are evaluated at cell centroids. Set `Lx` and `Ly` explicitly when expressions use those lengths.
 
-Use a single process with any thread count, 2-D Euler, `reconstruction = "none"` and midpoint quadrature. File meshes exclude adaptive refinement, immersed bodies, sources, built-in initial profiles, interpolated hot starts and sampling outputs.
+Use a single process with any thread count, 2-D Euler and midpoint quadrature. File meshes exclude adaptive refinement, immersed bodies, sources, built-in initial profiles, interpolated hot starts and sampling outputs.
 
 Each face rotates the two momentum vectors into normal and tangential components, evaluates the x flux and rotates its momentum components back. Each cell gathers the stored fluxes in perimeter order. The CFL length is four times cell area divided by perimeter. The time step uses the largest ratio of local face wave speed to cell length across all cells.
+
+## Second-order reconstruction
+
+Set `reconstruction = "muscl"` under `[numerics]` for linear reconstruction. The default `none` is first order. With MUSCL, `time_scheme = "auto"` selects SSP-RK2. The supplied wedge and cylinder explicitly request Euler, so override both settings to run the second-order wedge study.
+
+```powershell
+build/release/fenice.exe --case unstructured_wedge --set reconstruction=muscl --set time_scheme=auto --set cfl=0.35 --set write_interval_time=0
+```
+
+Each cell fits a gradient to primitive differences across its faces by least squares with inverse squared centre distances. The Barth-Jespersen limiter scales each component's gradient so that every face midpoint stays within the range of the cell and its face neighbours, including boundary ghosts. The Cartesian `muscl_limiter` option has no effect on a file mesh. With `boundary_order = 2` the boundary condition acts on the reconstructed interior trace. With `boundary_order = 1` it acts on the cell state.
+
+Run `python cases/validation/unstructured/reconstruction.py --only vortex` with the test executables built. On meshes with node displacements up to 12% of the spacing, the density error in the area-weighted L1 norm falls by factors of 4.27 on quadrangles and 4.02 on triangles from 80 to 160 subdivisions per side. These are short translations to t = 1 in a square of side 14 with transmissive boundaries.
 
 ## Output
 

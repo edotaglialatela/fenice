@@ -51,8 +51,10 @@ std::string identity(const UnstructuredMesh& m) {
 
 Unstructured::Unstructured(const SimParams& p, const std::string& path) {
     if (p.use_mpi || p.use_amr || p.use_ibm || p.use_viscous || p.use_bodyforce || p.use_source ||
-        p.use_hot_start || p.reconstructs() || p.nz != 1 || p.flux_quadrature != "midpoint")
-        throw std::invalid_argument("mesh_file requires single-process first-order 2-D Euler without sources, AMR, IBM or hot start");
+        p.use_hot_start || p.nz != 1 || p.flux_quadrature != "midpoint")
+        throw std::invalid_argument("mesh_file requires single-process 2-D Euler without sources, AMR, IBM or hot start");
+    if (p.reconstruction != "none" && p.reconstruction != "muscl")
+        throw std::invalid_argument("mesh_file supports reconstruction = none or muscl");
     const auto file = std::filesystem::path(path).parent_path() / p.source.str("mesh_file");
     grid = UnstructuredMesh::read(file.string());
     fingerprint = identity(grid);
@@ -72,11 +74,12 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path) {
     flux.resize(grid.area.size());
     ghost.resize(grid.area.size());
     speed.resize(grid.area.size());
+    linear = p.reconstruction == "muscl";
+    reconstruct_boundary = p.boundary_order == 2;
+    if (linear) prepare_least_squares();
 }
 
-void Unstructured::select_candidate(Candidate choice) {
-    candidate = choice;
-    if (choice == Candidate::First) return;
+void Unstructured::prepare_least_squares() {
     const auto& m = grid;
     const int n = static_cast<int>(m.volume.size());
     primitive.resize(n);
@@ -86,29 +89,20 @@ void Unstructured::select_candidate(Candidate choice) {
     right_state.resize(flux.size());
     weight_x.resize(m.faces.size());
     weight_y.resize(m.faces.size());
-    const bool ls = choice == Candidate::LeastBarth || choice == Candidate::LeastVenkat;
     for (int i = 0; i < n; ++i) {
         double xx = 0, yy = 0, xy = 0;
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j];
             const double sign = m.owner[f] == i ? 1. : -1.;
-            if (ls) {
-                // Inverse squared distance weights, including reflected boundary centres.
-                const double x = sign*m.delta.x[f], y = sign*m.delta.y[f];
-                const double w = 1/(x*x + y*y);
-                weight_x[j] = w*x;
-                weight_y[j] = w*y;
-                xx += w*x*x;
-                xy += w*x*y;
-                yy += w*y*y;
-            } else {
-                // Green-Gauss with the arithmetic mean at each face, in difference form.
-                const double scale = sign*.5*m.area[f]*m.inverse[i];
-                weight_x[j] = scale*m.normal.x[f];
-                weight_y[j] = scale*m.normal.y[f];
-            }
+            // Inverse squared distance weights, including reflected boundary centres.
+            const double x = sign*m.delta.x[f], y = sign*m.delta.y[f];
+            const double w = 1/(x*x + y*y);
+            weight_x[j] = w*x;
+            weight_y[j] = w*y;
+            xx += w*x*x;
+            xy += w*x*y;
+            yy += w*y*y;
         }
-        if (!ls) continue;
         const double det = xx*yy - xy*xy;
         if (!(det > 0)) throw std::invalid_argument("singular least-squares stencil");
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
@@ -123,7 +117,6 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
     ProfileScope scope(Section::Reconstruct);
     const auto& m = grid;
     const int n = static_cast<int>(u.size()), nf = static_cast<int>(flux.size());
-    const bool smooth = candidate == Candidate::LeastVenkat || candidate == Candidate::GaussVenkat;
 #pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
     for (int i = 0; i < n; ++i) primitive[i] = eos.cons_to_prim(u[i]);
 
@@ -143,8 +136,6 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
         }
         State phi{};
         phi.fill(1.);
-        const double h = 1/m.inv_h[i];
-        const double eps2 = h*h*h;  // K = 1 in the nondimensional comparison
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j];
             const double x = m.midpoint.x[f]-m.centre.x[i], y = m.midpoint.y[f]-m.centre.y[i];
@@ -152,8 +143,7 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
                 const double d = gx[q]*x + gy[q]*y;
                 if (d == 0) continue;
                 const double a = d > 0 ? high[q] : low[q];
-                const double limit = smooth ? (a*a + 2*a*d + eps2)/(a*a + a*d + 2*d*d + eps2) : a/d;
-                phi[q] = std::min(phi[q], limit);
+                phi[q] = std::min(phi[q], a/d);
             }
         }
         for (int q = 0; q < kNVar; ++q) {
@@ -170,6 +160,11 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
     };
 #pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
     for (int f = 0; f < nf; ++f) {
+        if (m.neighbour[f] < 0 && !reconstruct_boundary) {
+            left_state[f] = u[m.owner[f]];
+            right_state[f] = ghost[f];
+            continue;
+        }
         left_state[f] = trace(m.owner[f], f);
         right_state[f] = m.neighbour[f] >= 0 ? trace(m.neighbour[f], f) :
             boundary_state(left_state[f], m.normal.x[f], m.normal.y[f], conditions[m.patch[f]], eos, p);
@@ -188,7 +183,6 @@ double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const 
             ghost[f] = boundary_state(u[m.owner[f]], m.normal.x[f], m.normal.y[f], conditions[m.patch[f]], eos, p);
         }
     }
-    const bool linear = candidate != Candidate::First;
     if (linear) reconstruct(u, eos, p);
     {
         ProfileScope scope(Section::Flux);
