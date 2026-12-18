@@ -1,0 +1,47 @@
+[case]
+name = "Unstructured wedge Mach 2"
+description = "Attached shock over a 10 degree wedge"
+gui = false
+
+[mesh]
+mesh_file = "wedge.msh"
+Lx = 1.5
+Ly = 1.5
+
+[physics]
+use_viscous = false
+
+[boundaries]
+u_in = 2.0
+rho_in = 1.0
+p_out = 0.7142857142857143
+
+[[patch]]
+name = "left"
+bc = "vel_inlet"
+
+[[patch]]
+name = "right"
+bc = "transmissive"
+
+[[patch]]
+name = "bottom"
+bc = "wall"
+
+[[patch]]
+name = "top"
+bc = "transmissive"
+
+[numerics]
+reconstruction = "none"
+riemann_solver = "HLLC"
+time_scheme = "Explicit Euler"
+cfl = 0.45
+
+[run]
+t_end = 3.0
+save_interval = 1000000000
+write_interval_time = 2.0
+
+[initial]
+state = {rho = 1.0, u = 2.0, v = 0.0, p = 0.7142857142857143}

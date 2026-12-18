@@ -42,6 +42,7 @@ print(f"solver: {EXE}", flush=True)   # which build is checked (a worktree's own
 
 # name: (test case, overrides on top of the case defaults)
 CASES = {
+    "unstructured_wedge":  ("Unstructured wedge Mach 2", {}),
     "sod_1st_euler":       ("Sod Shock Tube", dict(nx=100, ny=4, t_end=0.05)),
     "sod_muscl_vl_rk2":    ("Sod Shock Tube", dict(nx=100, ny=4, t_end=0.05, reconstruction="muscl", time_scheme="SSP Runge-Kutta 2")),
     "sod_muscl_mc_rk3_lm": ("Sod Shock Tube", dict(nx=80, ny=4, t_end=0.05, reconstruction="muscl", muscl_limiter="MC",

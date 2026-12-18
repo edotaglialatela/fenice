@@ -1,10 +1,10 @@
-"""Small rectangular MSH 4.1 ASCII fixtures."""
+"""Small mapped and rectangular MSH 4.1 ASCII fixtures."""
 import math
 from pathlib import Path
 import random
 
 
-def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., height=1.):
+def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., height=1., mapping=None):
     """Rotate about the origin in radians. Jitter is a fraction of the spacing."""
     if min(nx, ny, width, height) <= 0 or not 0 <= jitter < .25:
         raise ValueError("invalid rectangle or jitter")
@@ -20,7 +20,7 @@ def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., h
             d = jitter if 0 < i < nx and 0 < j < ny else 0
             x = width * (i + rng.uniform(-d, d)) / nx
             y = height * (j + rng.uniform(-d, d)) / ny
-            points[a] = (c*x - s*y, s*x + c*y)
+            points[a] = mapping(x, y) if mapping else (c*x - s*y, s*x + c*y)
             if j < ny and i in (0, nx):
                 sides[int(i == nx)].append((a, a + stride))
             if i < nx and j in (0, ny):
@@ -58,3 +58,22 @@ def rectangle(path, nx, ny, *, triangles=False, jitter=0., angle=0., width=1., h
                 tag += 1
                 emit(tag, *row)
         emit("$EndElements")
+
+
+def wedge(path):
+    """Mach 2 wedge with a flat approach and a 10 degree compression corner."""
+    def map_point(x, y):
+        floor = max(x - .25, 0.) * math.tan(math.radians(10))
+        return x, floor + (1.5 - floor)*y
+
+    rectangle(path, 96, 80, width=1.5, mapping=map_point)
+
+
+def cylinder(path, n=32):
+    """Upper quadrant of the upstream annulus, from cylinder to far field."""
+    def map_point(x, y):
+        radius = 1 + 3*x
+        angle = math.pi*y/2
+        return -radius*math.cos(angle), radius*math.sin(angle)
+
+    rectangle(path, 3*n, 2*n, mapping=map_point)
