@@ -296,7 +296,9 @@ int main(int argc, char** argv) {
         // A file mesh is read and set up here: its refusals (the mesh, the patches, what the engine excludes) are those of the run.
         if (!sp.source.str("mesh_file").empty()) {
             try {
-                fv::Unstructured probe(sp, fv::get_test_case(case_name).source);
+                const fv::TestCase& test = fv::get_test_case(case_name);
+                fv::require_file_mesh_case(test);
+                fv::Unstructured probe(sp, test.source);
             } catch (const std::exception& e) {
                 std::printf("error: %s\n", e.what());
                 warnings += 1;

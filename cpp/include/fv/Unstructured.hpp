@@ -8,6 +8,11 @@
 #include <memory>
 
 namespace fv {
+struct TestCase;
+
+// Throws where a case needs what a file-mesh run does not do: a built-in initial profile, or sampling outputs.
+void require_file_mesh_case(const TestCase& test);
+
 // Euler and laminar Navier-Stokes operator on a file mesh, 2-D or 3-D, on one rank's part of it.
 struct Unstructured {
     // Static geometry of this rank's cells and faces (the whole mesh on one rank). The own cells come first.

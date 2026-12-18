@@ -1,7 +1,7 @@
-"""Mesh file module: an unstructured mesh (an MSH 4.1 file) as the geometry of the linked solvers.
+"""Mesh file module: an unstructured mesh (an MSH 4.1 file) as the geometry of the linked solvers, made in Gmsh.
 
-The node takes a .msh file, or the .geo file it is made from (the mesh is then the .msh of the same name). "Open in mesh editor" starts
-the editor on that file in its own process; each save of the mesh is read again. The node lists the named boundaries of the mesh, one
+The node takes a .msh file, or the .geo file it is made from (the mesh is then the .msh of the same name). "Open in Gmsh" starts Gmsh
+on that file in its own process (it is never imported); each save of the mesh is read again. The node lists the named boundaries of the mesh, one
 condition each, and writes mesh_file and those conditions into every linked Solver page, in place of the Geometry node's Cartesian
 mesh, immersed body and refinement.
 """
@@ -30,7 +30,7 @@ def guess_condition(name: str) -> str:
 
 
 def editor_command():
-    """(argv, environment) that starts the mesh editor, or None where it is not installed: the one of the Python package, with its
+    """(argv, environment) that starts Gmsh, or None where it is not installed: the one of the Python package, with its
     library folder on PATH, else the program on PATH (the package's own launcher there may not find the library)."""
     env = dict(os.environ)
     try:
@@ -87,8 +87,8 @@ def _make(project):
             row.addWidget(browse)
             lay.addLayout(row)
             row = QHBoxLayout()
-            self.btn_editor = QPushButton("Open in mesh editor")
-            self.btn_editor.setToolTip("Edit the geometry or the mesh; saving the mesh (MSH 4.1) updates this node")
+            self.btn_editor = QPushButton("Open in Gmsh")
+            self.btn_editor.setToolTip("Edit the geometry or the mesh in Gmsh; saving the mesh (MSH 4.1) updates this node")
             self.btn_editor.clicked.connect(self.open_in_editor)
             reload_button = QPushButton("Reload")
             reload_button.clicked.connect(lambda: self._check_file(force=True))
@@ -111,7 +111,7 @@ def _make(project):
             self.canvas.setMinimumHeight(220)
             lay.addWidget(self.canvas, 2)
 
-            self._timer = QTimer(self)   # the editor saves in its own process: watch the file
+            self._timer = QTimer(self)   # Gmsh saves in its own process: watch the file
             self._timer.setInterval(1000)
             self._timer.timeout.connect(self._check_file)
             self._timer.start()
@@ -153,7 +153,7 @@ def _make(project):
             if path is None:
                 self.problem = "No mesh yet."
             elif st is None:
-                self.problem = f"{path.name} does not exist yet: mesh the geometry in the editor and save it."
+                self.problem = f"{path.name} does not exist yet: mesh the geometry in Gmsh and save it."
             else:
                 try:
                     self.info, self.problem = msh.boundaries(path), ""
@@ -165,7 +165,7 @@ def _make(project):
         def open_in_editor(self) -> None:
             command = editor_command()
             if command is None:
-                self.status.setText("No mesh editor found: install its Python package, or put its program on PATH.")
+                self.status.setText("Gmsh was not found: pip install gmsh, or put its program on PATH.")
                 return
             argv, env = command
             text = self.input_path.text().strip()
@@ -176,7 +176,7 @@ def _make(project):
                 subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError as exc:
-                self.status.setText(f"The mesh editor did not start: {exc}")
+                self.status.setText(f"Gmsh did not start: {exc}")
 
         # ---- what is shown
         def _show(self) -> None:
@@ -265,4 +265,4 @@ def _make(project):
 
 MODULE = ModuleSpec("mesh", "Mesh file", _make, order=11, standalone=True, requires=("PyQt6", "matplotlib", "numpy"),
                     outputs=(Port("geometry", "geometry", multi=True, label="mesh"),),
-                    description="An unstructured mesh file and the condition of each named boundary; opens the mesh editor.")
+                    description="An unstructured mesh file and the condition of each named boundary; opens Gmsh.")

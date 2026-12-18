@@ -192,10 +192,13 @@ def _face(project, page):
         if i >= 0:
             combo.setCurrentIndex(i)
 
+    every_tip = spin.toolTip()
+
     def state(s):
         run.setEnabled(s == IDLE)
         stop.setEnabled(s == RUNNING)
-        spin.setEnabled(s == IDLE)
+        spin.setEnabled(s == IDLE and page.file_mesh is None)
+        spin.setToolTip(every_tip if page.file_mesh is None else "Not available on a file mesh: the run writes no monitor file")
         from_combo()
 
     combo.currentTextChanged.connect(from_combo)
@@ -205,6 +208,7 @@ def _face(project, page):
     run.clicked.connect(page.validate_and_accept)
     stop.clicked.connect(project.stop)
     project.state_changed.connect(state)
+    page.file_mesh_changed.connect(lambda: state(project.state))
     state(project.state)
     return face
 

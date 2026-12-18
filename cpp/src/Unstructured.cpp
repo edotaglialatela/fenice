@@ -1,4 +1,5 @@
 #include "fv/Unstructured.hpp"
+#include "fv/TestCases.hpp"
 #include "fv/IO.hpp"
 #include "fv/Profile.hpp"
 #include "fv/Switches.hpp"
@@ -66,6 +67,11 @@ std::string identity(const UnstructuredMesh& m) {
     mix(m.nodes.z);
     return std::to_string(m.volume.size()) + "-" + std::to_string(hash);
 }
+}
+
+void require_file_mesh_case(const TestCase& test) {
+    if (!test.initial.profile.empty() || !test.probes.empty() || !test.samples.empty() || !test.averages.empty())
+        throw std::invalid_argument("mesh_file requires initial state expressions and no sampling outputs");
 }
 
 Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm communication) : comm(std::move(communication)) {

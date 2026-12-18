@@ -243,9 +243,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         for (const auto& entry : p.source.values())
             if (entry.first.rfind("patch.", 0) == 0) throw std::invalid_argument("[[patch]] requires mesh_file");
     if (!p.source.str("mesh_file").empty()) {
-        if (!test_case->initial.profile.empty() || !test_case->probes.empty() ||
-            !test_case->samples.empty() || !test_case->averages.empty())
-            throw std::invalid_argument("mesh_file requires initial state expressions and no sampling outputs");
+        require_file_mesh_case(*test_case);
         fluid = lower(p.eos_type) == "ideal gas" ? EOS::ideal(p.gamma) : EOS::stiffened(p.gamma, p.p_inf);
         riemann = RiemannSolver(fluid, parse_riemann(p.riemann_solver), p.shock_blend);
         mesh = generate_cartesian_mesh(p.Lx, p.Ly, p.nx, p.ny);

@@ -81,15 +81,18 @@ Output: mesh, which feeds the Solver's geometry input in place of the Geometry n
 MSH 4.1 ASCII file of an [unstructured mesh]({{root}}modules/Unstructured.html), or the `.geo` file it is made from; the mesh is then
 the `.msh` of the same name beside it.
 
-* **Mesh editor.** **Open in mesh editor** starts the editor on the chosen file, in its own process. Each save of the mesh is read again,
-  also while the editor is open. The editor is found from its Python package, or as a program on `PATH`.
+* **Gmsh.** **Open in Gmsh** starts [Gmsh](https://gmsh.info) on the chosen file, in its own process. Each save of the mesh is read
+  again, also while Gmsh is open. It is found from its Python package (`pip install gmsh`), or as a program on `PATH`.
 * **Boundaries.** One row per named boundary of the mesh with its condition: slip or no-slip wall, moving wall, velocity inlet, pressure
   outlet or transmissive. The first choice follows the name (`inlet`, `outlet`, `farfield`; else a wall) and is kept across reloads.
   A planar mesh is drawn with each boundary in the colour of its name.
 * **The run.** The node writes `mesh_file` and one `patch.<name>` per boundary into its linked solvers. The domain, the dimension and the
   sides come from the file; the case still gives the initial state, the fluid and the inlet and outlet values, set on the Solver page.
-  What a file mesh cannot run (AMR and an immersed body are switched off; LES, body forces, hot start, WENO and the fourth-order flux are
-  refused) is reported by the solver when **Run** is pressed.
+  Initial-state expressions that use `Lx` or `Ly` take the case's values, not the size of the mesh.
+* **Greyed settings.** While the mesh is linked, what a file mesh cannot use is greyed and shows what will run: LES, body forces, hot
+  start, WENO5-Z, the fourth-order flux, the slope limiter (a file mesh has its own), the positivity fallback and the monitor interval;
+  AMR and the immersed body are off. Unlinking gives the previous values back. A case with a built-in initial profile or sampling outputs
+  cannot run on a file mesh: **Run** says so.
 
 The Postprocessing viewer draws the cells of the mesh; a volume mesh is shown on its section at mid-height.
 

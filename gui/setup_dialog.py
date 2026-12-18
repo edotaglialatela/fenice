@@ -16,7 +16,7 @@ The test-case list and each case's defaults come from the solver itself
 import os
 
 import numpy as np
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
                              QInputDialog,
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
@@ -84,6 +84,8 @@ class IndicatorBox(QWidget):
 
 
 class SetupDialog(QDialog):
+    file_mesh_changed = pyqtSignal()   # a file mesh was linked, changed or unlinked (set_file_mesh)
+
     """PyQt6 dialog for configuring a simulation run.
 
     Presents a three-tab form:
@@ -164,6 +166,7 @@ class SetupDialog(QDialog):
 
         self.sim_params = {}
         self.file_mesh: dict | None = None   # an unstructured mesh in place of the Cartesian one (set_file_mesh)
+        self._mesh_saved: list = []   # (restore function) of each setting a file mesh changed or greyed
 
         # Connect signals after all widgets have been created
         self.bc_xmin.currentTextChanged.connect(self._update_bc_inputs)
@@ -322,7 +325,7 @@ class SetupDialog(QDialog):
         add_group("Case and physics", g2b)
 
         # 4. Body Forces
-        g2c = QGroupBox("Body forces")
+        self.group_bodyforce = g2c = QGroupBox("Body forces")
         f2c = QFormLayout()
         self.check_bodyforce = QCheckBox("Enable Body Forces (e.g. Gravity)")
         self.input_gx = QLineEdit("0.0")
@@ -856,6 +859,7 @@ class SetupDialog(QDialog):
 
     def _apply_test_case_defaults(self, name):
         defaults = _gui_values(case_defaults(name))
+        self._release_mesh_limits()   # the case loads into the free settings; the limits go back on below
         self._time_follows_recon = False
         def set_combo(combo, text):
             idx = combo.findText(str(text))
@@ -915,6 +919,7 @@ class SetupDialog(QDialog):
         if str(defaults.get("time_scheme", "")).lower() == "auto":
             self._time_follows_recon = True
             self.combo_time.setCurrentText(self._TIME_FOR[self._recon_value()])
+        self._limit_to_file_mesh()
 
     def _apply_initial_defaults(self):
         self._apply_test_case_defaults(self.combo_testcase.currentText())
@@ -1003,6 +1008,7 @@ class SetupDialog(QDialog):
         self._toggle_amr_inputs(self.check_amr.isChecked())
         self._update_dim_inputs()
         self._reconstruction_changed()
+        self._limit_to_file_mesh()
 
     def save_ui_state(self) -> dict:
         """Capture raw setup controls as well as typed parameters, including fields currently being edited."""
@@ -1055,6 +1061,7 @@ class SetupDialog(QDialog):
         self._toggle_amr_inputs(self.check_amr.isChecked())
         self._update_dim_inputs()
         self._reconstruction_changed()
+        self._limit_to_file_mesh()
 
     def _error(self, title, text):
         """A message box for a rejected input, unless the dialog is only being read (peek_params)."""
@@ -1065,7 +1072,48 @@ class SetupDialog(QDialog):
         """An unstructured mesh in place of the Cartesian one: {"mesh_file": path, "patches": {boundary: condition}},
         {"problem": why} while there is none to run on, or None for the mesh of this form."""
         self.file_mesh = dict(mesh) if mesh is not None else None
+        self._release_mesh_limits()
+        self._limit_to_file_mesh()
         self._update_bc_inputs()
+        self.file_mesh_changed.emit()
+
+    def _limit_to_file_mesh(self) -> None:
+        """With a file mesh, the settings the solver refuses or does not read on it show what will run, greyed."""
+        if self.file_mesh is None:
+            return
+        def note(widget):
+            enabled, tip = widget.isEnabled(), widget.toolTip()
+            self._mesh_saved.append(lambda: (widget.setEnabled(enabled), widget.setToolTip(tip)))
+            widget.setEnabled(False)
+            widget.setToolTip("Not available on a file mesh")
+        def put(getter, setter, value):
+            old = getter()
+            if old != value:
+                self._mesh_saved.append(lambda: setter(old))
+                setter(value)
+        # AMR and the immersed body belong to the Geometry node's mesh (their tabs are hidden in the workbench)
+        for box in (self.check_amr, self.check_ibm, self.check_les, self.check_bodyforce, self.check_hot_start,
+                    self.check_positivity):
+            put(box.isChecked, box.setChecked, False)
+        put(self.combo_quadrature.currentText, self.combo_quadrature.setCurrentText, "midpoint")
+        texts = {value: text for text, value in self._RECON_LABELS.items()}
+        if self._recon_value() == "weno5":
+            put(self.combo_recon.currentText, self.combo_recon.setCurrentText, texts["muscl"])
+        item = self.combo_recon.model().item(self.combo_recon.findText(texts["weno5"]))
+        item.setEnabled(False)
+        self._mesh_saved.insert(0, lambda: item.setEnabled(True))   # before the choice that needs it comes back
+        for widget in (self.check_les, self.group_bodyforce, self.check_positivity, self.combo_quadrature, self.combo_limiter):
+            note(widget)
+        hot = self.tabs.indexOf(self.hotstart_tab)
+        self.tabs.setTabEnabled(hot, False)
+        self._mesh_saved.append(lambda: self.tabs.setTabEnabled(hot, True))
+        self._update_scheme_warning()
+
+    def _release_mesh_limits(self) -> None:
+        """Give back what _limit_to_file_mesh changed: the settings and their enabled state."""
+        saved, self._mesh_saved = self._mesh_saved, []
+        for restore in saved:
+            restore()
 
     def apply_geometry(self, values: dict) -> None:
         """Set the mesh size and the boundary conditions from another page: keys nx, ny, bc_xmin / right / bottom / top / front / back
