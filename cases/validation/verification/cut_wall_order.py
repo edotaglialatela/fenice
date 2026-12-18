@@ -15,7 +15,6 @@ order is an order, and f < 1/2 (small cells, redistributed every stage) is read 
 
 Bands, fixed before the first run of this script: the aligned duct's fitted order between 1.5 and 2.5 at each f; its error at
 64 cells with f = 0.2 and 0.45 at most 6 times that with f = 0.8; the fitted order of the turned duct, and of the pipe, at least 1.5.
-(The first runs, with the outer faces at 0.2 whatever the mesh, blew up in the outer gap at 64 cells; the bands are unchanged.)
 Reported without a band: f = 0.2 at 52 cells with CFL 0.25 (the steady state depends on the time step where cells are redistributed).
 The duct meshes are too small to gain from threads: --jobs of their runs go at once, one thread each. The pipe runs on 8 threads.
 """
