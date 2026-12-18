@@ -35,7 +35,7 @@ def _gui_values(params):
     out = {}
     for key, value in params.items():
         if key in _BOOL_KEYS:
-            out[key] = value.strip().lower() in ("1", "true", "yes", "on")
+            out[key] = str(value).strip().lower() in ("1", "true", "yes", "on")   # a saved state holds real bools
         elif key.startswith("bc_"):
             out[key] = labels.get(value, value)
         else:
@@ -639,6 +639,10 @@ class SetupDialog(QDialog):
                self.bc_ymin.currentText(), self.bc_ymax.currentText()]
         if self._is_3d():
             bcs += [self.bc_zmin.currentText(), self.bc_zmax.currentText()]
+        patches = (getattr(self, "file_mesh", None) or {}).get("patches")
+        if patches is not None:   # a file mesh: the values its named boundaries need, not those of the Cartesian sides
+            labels = {value: text for text, value in self._BC_LABELS.items()}
+            bcs = [labels[condition] for condition in patches.values()]
         needs_uin   = ("Velocity Inlet" in bcs) or ("Mass Flow Inlet" in bcs) or ("Moving Wall" in bcs)
         needs_rhoin = ("Mass Flow Inlet" in bcs)
         needs_pout  = ("Pressure Outlet" in bcs)
@@ -1061,6 +1065,7 @@ class SetupDialog(QDialog):
         """An unstructured mesh in place of the Cartesian one: {"mesh_file": path, "patches": {boundary: condition}},
         {"problem": why} while there is none to run on, or None for the mesh of this form."""
         self.file_mesh = dict(mesh) if mesh is not None else None
+        self._update_bc_inputs()
 
     def apply_geometry(self, values: dict) -> None:
         """Set the mesh size and the boundary conditions from another page: keys nx, ny, bc_xmin / right / bottom / top / front / back

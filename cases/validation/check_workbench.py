@@ -5,6 +5,7 @@ the editors bound to a solver, the Low-Mach switch and the geometry edits reachi
 """
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 from gui.theme import apply_theme  # noqa: E402
 from gui.modules.setup import Switch  # noqa: E402
 from gui.workbench import Workbench  # noqa: E402
+from gui.workbench_state import read_state, write_state  # noqa: E402
 
 app = QApplication([])
 apply_theme(app)
@@ -238,6 +240,30 @@ saved = mesh4.save_state()
 mesh4.conditions.clear()
 mesh4.restore_state(saved)
 ok((page4.file_mesh or {}).get("patches", {}).get("left") == "transmissive", "the node's file and conditions are restored")
+combos = [mesh4.table.cellWidget(names.index(n), 1) for n in ("left", "right", "top")]
+for combo, condition in zip(combos, ("vel_inlet", "outlet", "moving_wall")):
+    combo.setCurrentIndex(combo.findData(condition))
+ok(not page4.input_u_in.isHidden() and not page4.input_p_out.isHidden(),
+   "the inlet, moving-wall and outlet values of the mesh's conditions can be set on the solver page")
+for combo in combos:
+    combo.setCurrentIndex(combo.findData("wall"))
+ok(page4.input_u_in.isHidden() and page4.input_p_out.isHidden(), "walls all round ask for no inlet or outlet value")
+combos[0].setCurrentIndex(combos[0].findData("transmissive"))
+
+# the whole workbench saved and restored
+with tempfile.TemporaryDirectory() as folder:
+    state_file = Path(folder) / "mesh.fenice.json"
+    write_state(state_file, w._capture_state())
+    other = Workbench()
+    other._apply_state(read_state(state_file, other.specs))
+    pump(0.3)
+    nid = next((i for i, n in other.graph.nodes.items() if n.spec.name == "mesh"
+                and any(l.src == i and (other.editors[l.dst].file_mesh or {}).get("patches", {}).get("left") == "transmissive"
+                        for l in other.graph.links)), None)
+    ok(nid is not None and other.editors[nid].mesh_params()["mesh_file"] == fixture.as_posix(),
+       "a saved workbench restores the mesh node, its link and its conditions")
+    other.close()
+
 w._remove_link(next(l for l in w.graph.links if l.src == m4.node_id))
 pump(0.2)
 ok(page4.file_mesh is None and "mesh_file" not in (page4.peek_params() or {"mesh_file": 1}), "unlinking gives the Cartesian mesh back")
