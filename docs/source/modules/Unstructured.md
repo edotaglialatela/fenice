@@ -66,7 +66,7 @@ Run `python cases/validation/unstructured/volume.py` for the convergence study o
 | Manufactured Navier-Stokes between walls | hexahedra | 8, 16, 32 | 2.05, 1.75 |
 | Manufactured Navier-Stokes between walls | tetrahedra | 8, 16, 32 | 1.58, 1.45 |
 
-The viscous solution on tetrahedra is below second order, and its observed order falls as the mesh is refined, with and without node displacements.
+The viscous solution on tetrahedra is below second order, and its observed order falls as the mesh is refined, with and without node displacements. Displaced nodes leave the faces of a hexahedron not flat. Such a face is still treated with one area vector and one centroid, and the order on those meshes falls with refinement too. Hexahedra with flat faces stay close to second order.
 
 ## Parallel runs
 
