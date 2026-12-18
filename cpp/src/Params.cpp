@@ -102,6 +102,7 @@ const std::vector<ParamSpec>& parameter_table() {
     // test_case is the case itself (no section, never in a file); a null default means no baseline value
     {"test_case", "", "Sod Shock Tube"},
 
+    {"mesh_file", "mesh", ""},
     {"Lx", "mesh", "1.0"},
     {"Ly", "mesh", "1.0"},
     {"Lz", "mesh", "1.0"},

@@ -63,7 +63,9 @@ class Solution:
     * "box": walls on all four sides, of both kinds at every corner: left NoSlip, right Wall (slip), bottom Wall (slip), top NoSlip.
       rho, p even about all four sides; u odd about x = 0 and x = 1, even about y = 0 and odd about y = 1; v odd about x = 0, even
       about x = 1, odd about y = 0 and y = 1. The four corners are no-slip/slip, slip/slip, no-slip/no-slip and slip/no-slip; the
-      velocity is zero on every wall (no moving wall: it cannot meet a side wall in a smooth solution).
+      velocity is zero on every wall (no moving wall: it cannot meet a side wall in a smooth solution). With dim = 3 (used on file
+      meshes; no case file is generated): the same two kinds on the six sides, left, top and back NoSlip, right, bottom and front
+      Wall (slip).
 
     The symmetry is checked numerically at construction (check_symmetry).
 
@@ -83,8 +85,8 @@ class Solution:
             raise ValueError("dim must be 2 or 3")
         if self.kind not in ("periodic", "walls", "outflow", "box"):
             raise ValueError("kind must be periodic, walls, outflow or box")
-        if self.kind != "periodic" and self.dim != 2:
-            raise ValueError("the non-periodic solutions are 2-D")
+        if self.kind not in ("periodic", "box") and self.dim != 2:
+            raise ValueError("the walls and outflow solutions are 2-D")
         if self.unsteady and (self.kind != "periodic" or self.dim != 2):
             raise ValueError("the unsteady solution is the 2-D periodic one")
         tt = t if self.unsteady else 0   # a zero phase disappears from the expression: the steady text is unchanged
@@ -109,6 +111,19 @@ class Solution:
             self.w = sp.Integer(0)
             self.p = 1 + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * c) + _r("0.1") * c
             self.check_symmetry()
+        elif self.kind == "box" and self.dim == 3:
+            cx, cy, cz = sp.cos(sp.pi * x), sp.cos(sp.pi * y), sp.cos(sp.pi * z)   # even about both ends of their axis
+            even = _r("0.7") + _r("0.3") * cx * cy * cz
+            self.rho = 1 + _r("0.2") * sp.sin(_r("1.7") * cx - _r("1.2") * cy + _r("0.8") * cz + _r("0.4")) * even
+            # per axis: the factor of the velocity normal to its walls, and of one tangential to them (odd about a
+            # no-slip side, even about a slip side)
+            nx_, ny_, nz_ = sp.sin(sp.pi * x), sp.sin(sp.pi * y), sp.sin(sp.pi * z)
+            tx, ty, tz = sp.sin(sp.pi * x / 2), sp.cos(sp.pi * y / 2), sp.sin(sp.pi * z / 2)
+            self.u = nx_ * ty * tz * _r("0.9") * sp.sin(_r("1.3") * cx + _r("1.1") * cy - _r("0.7") * cz + _r("0.5"))
+            self.v = -tx * ny_ * tz * _r("0.8") * sp.cos(_r("1.1") * cx - _r("1.4") * cy + _r("0.6") * cz + _r("0.2"))
+            self.w = tx * ty * nz_ * _r("0.7") * sp.sin(_r("0.9") * cx + _r("0.6") * cy + _r("1.2") * cz + _r("0.9"))
+            self.p = 1 + _r("0.2") * sp.cos(_r("1.5") * cx + _r("1.0") * cy - _r("0.9") * cz + _r("0.6")) + _r("0.1") * cx * cy * cz
+            self.check_symmetry_3d()
         elif self.kind == "box":
             cx, cy = sp.cos(sp.pi * x), sp.cos(sp.pi * y)   # even about x = 0, 1 and y = 0, 1
             g = _r("0.7") + _r("0.3") * cx * cy
@@ -170,6 +185,22 @@ class Solution:
                       "u even at x=1": hi[1] - hi_m[1], "v even at x=1": hi[2] - hi_m[2]}
         for what, d in checks.items():
             assert np.max(np.abs(d)) < tol, f"manufactured solution '{self.kind}' is not symmetric: {what} ({np.max(np.abs(d)):.2e})"
+
+    def check_symmetry_3d(self, tol=1e-12):
+        """The parities of the 3-D box, checked at random points (raises AssertionError)."""
+        rng = np.random.default_rng(7)
+        f = sp.lambdify((x, y, z), [self.rho, self.u, self.v, self.w, self.p], "numpy")
+        a, b, s = rng.random(20), rng.random(20), rng.random(20) * 0.4
+        no_slip = {(0, 0), (1, 1), (2, 0)}   # (axis, side)
+        for axis in range(3):
+            for side in (0, 1):
+                out, into = [a, b], [a, b]
+                out.insert(axis, side + (s if side else -s))
+                into.insert(axis, side - s if side else s)
+                for q, (g, m) in enumerate(zip(f(*out), f(*into))):
+                    odd = q in (1, 2, 3) and (q - 1 == axis or (axis, side) in no_slip)
+                    d = np.max(np.abs(g + m if odd else g - m))
+                    assert d < tol, f"3-D box solution: field {q} at side {side} of axis {axis} is not symmetric ({d:.2e})"
 
     # ------------------------------------------------------------------ the equations
     def conservative(self):
@@ -254,7 +285,10 @@ class Solution:
         if self.kind == "outflow":
             return {"bc_xmin": "no_slip", "bc_xmax": "transmissive", "bc_ymin": "periodic", "bc_ymax": "periodic"}
         if self.kind == "box":
-            return {"bc_xmin": "no_slip", "bc_xmax": "wall", "bc_ymin": "wall", "bc_ymax": "no_slip"}
+            sides = {"bc_xmin": "no_slip", "bc_xmax": "wall", "bc_ymin": "wall", "bc_ymax": "no_slip"}
+            if self.dim == 3:
+                sides.update(bc_zmin="no_slip", bc_zmax="wall")
+            return sides
         out = {k: "periodic" for k in ("bc_xmin", "bc_xmax", "bc_ymin", "bc_ymax")}
         if self.dim == 3:
             out.update(bc_zmin="periodic", bc_zmax="periodic")

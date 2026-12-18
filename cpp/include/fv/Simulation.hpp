@@ -24,6 +24,7 @@
 #include "fv/SolutionMapping.hpp"
 #include "fv/TestCases.hpp"
 #include "fv/TimeScheme.hpp"
+#include "fv/Unstructured.hpp"
 
 #ifdef FV_USE_MPI
 #include <mpi.h>
@@ -161,6 +162,10 @@ public:
     Field initial_field() const;
 
     SimParams p;                                                // run parameters
+    // Present only for a file mesh.
+    std::unique_ptr<Unstructured> unstructured;
+    // Run the first-order face engine.
+    void solve_unstructured();
     EOS fluid;                                                  // equation of state
     Mesh mesh;                                                  // global mesh
     double dt_length = 0;                                       // CFL length scale (set by setup)

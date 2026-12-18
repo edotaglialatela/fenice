@@ -1,0 +1,47 @@
+[case]
+name = "Unstructured cylinder Mach 3"
+description = "Bow shock on a circular cylinder forebody"
+gui = false
+
+[mesh]
+mesh_file = "cylinder.msh"
+Lx = 4
+Ly = 4
+
+[physics]
+use_viscous = false
+
+[boundaries]
+u_in = 3.0
+rho_in = 1.0
+p_out = 0.7142857142857143
+
+[[patch]]
+name = "left"
+bc = "wall"
+
+[[patch]]
+name = "right"
+bc = "transmissive"
+
+[[patch]]
+name = "bottom"
+bc = "wall"
+
+[[patch]]
+name = "top"
+bc = "transmissive"
+
+[numerics]
+reconstruction = "none"
+riemann_solver = "HLLC"
+time_scheme = "Explicit Euler"
+cfl = 0.45
+
+[run]
+t_end = 6.0
+save_interval = 1000000000
+write_interval_time = 5.0
+
+[initial]
+state = {rho = 1.0, u = 3.0, v = 0.0, p = 0.7142857142857143}

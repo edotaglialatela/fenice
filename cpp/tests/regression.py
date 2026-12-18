@@ -42,6 +42,9 @@ print(f"solver: {EXE}", flush=True)   # which build is checked (a worktree's own
 
 # name: (test case, overrides on top of the case defaults)
 CASES = {
+    "unstructured_wedge":  ("Unstructured wedge Mach 2", {}),
+    "unstructured_wedge_muscl": ("Unstructured wedge Mach 2", dict(reconstruction="muscl", time_scheme="auto",
+                                                                   cfl=0.35, boundary_order=2, write_interval_time=0)),
     "sod_1st_euler":       ("Sod Shock Tube", dict(nx=100, ny=4, t_end=0.05)),
     "sod_muscl_vl_rk2":    ("Sod Shock Tube", dict(nx=100, ny=4, t_end=0.05, reconstruction="muscl", time_scheme="SSP Runge-Kutta 2")),
     "sod_muscl_mc_rk3_lm": ("Sod Shock Tube", dict(nx=80, ny=4, t_end=0.05, reconstruction="muscl", muscl_limiter="MC",
@@ -214,7 +217,7 @@ CASES = {
 }
 # Cases also run under MPI (AMR: replicated mesh, leaves distributed per level in Morton order); they cover Y- and X-decomposition,
 # viscous / IBM / MUSCL / periodic halos and the mass-flow inlet reduction.
-MPI_CASES = ["sod_muscl_vl_rk2", "shu_osher", "cavity_rk3_visc", "cavity_periodic_x", "poiseuille_euler",
+MPI_CASES = ["unstructured_wedge", "unstructured_wedge_muscl", "sod_muscl_vl_rk2", "shu_osher", "cavity_rk3_visc", "cavity_periodic_x", "poiseuille_euler",
              "cylinder_ibm_source", "amr_cylinder_source", "taylor_green_visc", "isentropic_vortex", "vortex_thin_xdecomp",
              "tgv3d_16", "tgv3d_xdecomp", "cavity3d_noslip_z", "sod3d_walls_z",
              "vortex_nrbc", "vortex_nrbc_xdecomp", "tgv3d_nrbc",

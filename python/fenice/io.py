@@ -56,7 +56,8 @@ def read_vtr(path):
 
 
 def read_vtu(path, ranks=False):
-    """A fenice adaptive-mesh snapshot (.vtu, or the .pvtu that lists the .vtu pieces of the MPI
+    """Read a file mesh as points, connectivity, offsets, types and cell fields, or
+    an adaptive-mesh snapshot (.vtu, or the .pvtu that lists the .vtu pieces of the MPI
     ranks) as a dict with one entry per leaf cell: the cell bounds x0, x1, y0, y1 (and z0, z1 for a 3-D octree), the refinement
     ``level`` and every cell field by name (Density, Pressure, Temperature_nondim, Mach, shape
     [n]; Velocity, shape [n, 3]). With ``ranks=True`` a .pvtu also gives ``rank``: the MPI rank
@@ -70,16 +71,22 @@ def read_vtu(path, ranks=False):
             out["rank"] = np.concatenate([np.full(len(q["x0"]), i) for i, q in enumerate(parts)])
         return out
     piece = root.find(".//Piece")
-    corners = int(piece.get("NumberOfPoints")) // int(piece.get("NumberOfCells")) if int(piece.get("NumberOfCells")) else 4
-    pts = vtk_array(root.find(".//Points/DataArray")).reshape(-1, corners, 3)   # a quad (8 corners: a hexahedron) per leaf
-    out = {"x0": pts[:, 0, 0], "x1": pts[:, 1, 0], "y0": pts[:, 0, 1], "y1": pts[:, 2, 1]}   # counter-clockwise from (x0, y0)
-    if corners == 8:   # octree leaf: the bottom face first, then the top one
-        out["z0"], out["z1"] = pts[:, 0, 2], pts[:, 4, 2]
+    if piece.find("CellData/DataArray[@Name='AMR_Level']") is None:
+        out = {"points": vtk_array(piece.find("Points/DataArray")).reshape(-1, 3)}
+        for node in piece.find("Cells"):
+            out[node.get("Name")] = vtk_array(node).astype(np.int32)
+    else:
+        corners = int(piece.get("NumberOfPoints")) // int(piece.get("NumberOfCells")) if int(piece.get("NumberOfCells")) else 4
+        pts = vtk_array(root.find(".//Points/DataArray")).reshape(-1, corners, 3)   # a quad (8 corners: a hexahedron) per leaf
+        out = {"x0": pts[:, 0, 0], "x1": pts[:, 1, 0], "y0": pts[:, 0, 1], "y1": pts[:, 2, 1]}   # counter-clockwise from (x0, y0)
+        if corners == 8:   # octree leaf: the bottom face first, then the top one
+            out["z0"], out["z1"] = pts[:, 0, 2], pts[:, 4, 2]
     for node in root.find(".//CellData"):
         ncomp = int(node.get("NumberOfComponents", "1"))
         a = vtk_array(node)
         out[node.get("Name")] = a.reshape(-1, ncomp) if ncomp > 1 else a
-    out["level"] = out.pop("AMR_Level").astype(int)
+    if "AMR_Level" in out:
+        out["level"] = out.pop("AMR_Level").astype(int)
     return out
 
 

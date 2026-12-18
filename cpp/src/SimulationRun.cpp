@@ -315,7 +315,76 @@ void Simulation::advance_body(double dt) {
 // Serial time loop
 // ---------------------------------------------------------------------------
 
+void Simulation::solve_unstructured() {
+    auto& engine = *unstructured;
+    const auto& centres = engine.grid.centre;
+    const int n = engine.owned;
+    const bool root = engine.ranks().rank == 0, distributed = engine.ranks().size > 1;
+    Field source(p.use_source ? n : 0), all;
+    const auto sample_source = [&](double time) {
+        evaluate_source_points(mesh, p.source, time, centres.x.data(), centres.y.data(), n, source.data(),
+                               engine.grid.dim == 3 ? centres.z.data() : nullptr);
+    };
+    if (p.use_source && !p.source_unsteady) sample_source(0.);
+    const ResidualFn residual = [&](const Field& u, Field& rhs) {
+        update_boundary_values(scheme->stage_time, boundaries);
+        const double bound = engine.residual(u, rhs, fluid, riemann, boundaries.params());
+        if (p.use_source) {
+            ProfileScope scope(Section::Source);
+            if (p.source_unsteady) sample_source(scheme->stage_time);
+#pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
+            for (int i = 0; i < n; ++i)
+                for (int q = 0; q < kNVar; ++q) rhs[i][q] += source[i][q];
+        }
+        return bound;
+    };
+    LoopEngine loop;
+    loop.advance = [&](int, double stop) {
+        auto result = scheme->step(U, residual, 1., t, std::min(p.t_end, stop), p.dt_max);
+        t += result.dt;
+        return result;
+    };
+    loop.after_step = [](int) {};
+    // A stop (STOP file, interrupt) seen by any rank stops all of them at the same step.
+    if (distributed)
+        loop.stop_requested = [&] { return engine.ranks().allreduce_max(g_stop_requested.load() ? 1.0 : 0.0) > 0.0; };
+    // Rank 0 writes the gathered field: the files of a distributed run are those of a serial one.
+    std::string mesh_header;
+    auto snapshot = [&](int step) {
+        ProfileScope scope(Section::Snapshot);
+        engine.gather(U, all);
+        if (!root) return;
+        const auto name = file_prefix + "_" + std::to_string(step) + ".vtu";
+        const bool binary = p.vtk_format != "ascii";
+        if (mesh_header.empty()) mesh_header = unstructured_header(engine.whole(), binary);
+        write_unstructured((fs::path(exporter.output_dir()) / name).string(), mesh_header, all, fluid, binary);
+    };
+    loop.save = [&](int step, const StepResult&, double) {
+        snapshot(step);
+        ProfileScope scope(Section::Checkpoint);
+        if (!root) return;
+        engine.save(checkpoint_path(), all, t, step);
+        std::printf("Step %05d | t = %.10g\n", step, t);
+    };
+    if (!start_step) snapshot(0);
+    profile_reset();
+    const auto result = run_loop(loop);
+    if (result.snapshot_due || result.step == 0) loop.save(result.step, StepResult{}, result.wall);
+    if (distributed) {   // the dump holds the whole field, written by rank 0
+        engine.gather(U, all);
+        if (root) {
+            U.swap(all);
+            dump_final_state(result.step);
+            U.swap(all);
+        }
+    } else {
+        dump_final_state(result.step);
+    }
+    if (profile_enabled() && root) print_profile(stdout, profile_values(), 1);
+}
+
 void Simulation::solve() {
+    if (unstructured) return solve_unstructured();
     std::printf("=== TIME-MARCHING  (t_end = %g s) ===\n", p.t_end);
     std::fflush(stdout);
     if (cells) {
@@ -963,6 +1032,7 @@ void Simulation::solve_amr() {
 
 #ifdef FV_USE_MPI
 void Simulation::run_mpi(MPI_Comm comm) {
+    if (!p.source.str("mesh_file").empty()) throw std::invalid_argument("a file mesh is distributed inside solve()");
     int rank = 0;
     MPI_Comm_rank(comm, &rank);
     const bool root = (rank == 0);
