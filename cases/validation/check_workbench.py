@@ -187,9 +187,11 @@ w._remove_link(link)
 pump(0.2)
 ok(w.editors[g3.node_id] is geo3 and geo3.project is None and geo3.p["nx"] == "123", "unlinking keeps the geometry")
 # ---- the adaptive mesh belongs to the geometry node: its starting values, and its edits reaching the solver
-ok(all(b.isChecked() for b in geo3.amr_ind.values()) and geo3.amr_fields["amr_refine_threshold"].text() == "0.11"
-   and geo3.amr_fields["amr_derefine_threshold"].text() == "0.11" and geo3.amr_fields["amr_refine_every"].text() == "3",
-   "AMR starts with all three indicator variables, thresholds 0.11 and a remesh every step")
+from gui.solver import case_defaults  # noqa: E402
+own = case_defaults("Sod Shock Tube")
+ok({k for k, b in geo3.amr_ind.items() if b.isChecked()} == set(own["amr_indicator"].split("+"))
+   and all(float(geo3.amr_fields[k].text()) == float(own[k]) for k in ("amr_refine_threshold", "amr_derefine_threshold", "amr_refine_every")),
+   "the AMR fields of a new geometry node are the solver's values")
 w.connect_nodes(g3.node_id, "geometry", s3.node_id, "geometry")
 pump(0.3)
 geo3.chk_amr.setChecked(True)
@@ -202,7 +204,9 @@ ok(page3.check_amr.isChecked() and page3.input_amr_max_level.text() == "3" and p
 ok(not page3.tabs.isTabVisible(page3.tabs.indexOf(page3.amr_tab)), "the solver page has no AMR tab")
 page3.combo_testcase.setCurrentText("Lid Driven Cavity")
 pump(0.3)
-ok(page3.input_amr_indicator.text() == "density+velocity+pressure" and page3.input_amr_refine_every.text() == "3", "a case that sets no AMR value gets the starting ones (the solver's remesh interval)")
+own = case_defaults("Lid Driven Cavity")
+ok(page3.input_amr_indicator.text() == own["amr_indicator"] and float(page3.input_amr_refine_every.text()) == float(own["amr_refine_every"]),
+   "a case that sets no AMR value shows the solver's")
 page3.combo_testcase.setCurrentText("IBM Airfoil AMR")
 pump(0.3)
 ok(page3.input_amr_refine_every.text() == "5" and geo3.amr_fields["amr_refine_every"].text() == "5", "a case that sets its own AMR value keeps it")
