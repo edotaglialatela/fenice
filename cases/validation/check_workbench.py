@@ -265,6 +265,8 @@ def greyed():
 ok(greyed(), "what a file mesh cannot use is greyed and shows what will run")
 every = s4.face.widget().findChild(QSpinBox)
 ok(not every.isEnabled(), "the node's Record every is greyed too (a mesh run writes no monitor file)")
+ok(page4.combo_limiter.currentIndex() == -1 and page4.combo_limiter.placeholderText() == "Barth-Jespersen"
+   and "muscl_limiter" not in page4.peek_params(), "the greyed limiter names the one that runs, and none is sent")
 ok(page4.check_viscous.isEnabled() and page4.check_viscous.isChecked() and page4.check_mpi.isEnabled()
    and page4.combo_recon.isEnabled(), "viscous terms, MPI and the reconstruction stay free")
 page4.combo_testcase.setCurrentText("LES Turbulent Channel")
@@ -284,7 +286,7 @@ w._remove_link(next(l for l in w.graph.links if l.src == m4.node_id))
 pump(0.2)
 ok(page4.check_les.isChecked() and page4.check_les.isEnabled() and page4.combo_les.isEnabled() and page4.check_bodyforce.isChecked()
    and page4.group_bodyforce.isEnabled() and page4._recon_value() == "weno5" and weno_item.isEnabled()
-   and page4.combo_quadrature.currentText() == "fourth" and page4.tabs.isTabEnabled(hot),
+   and page4.combo_quadrature.currentText() == "fourth" and page4.tabs.isTabEnabled(hot) and page4.combo_limiter.currentIndex() >= 0,
    "unlinking gives the settings back")
 ok(every.isEnabled(), "and Record every with them")
 page4.check_les.setChecked(False)

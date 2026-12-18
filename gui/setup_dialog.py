@@ -1096,6 +1096,8 @@ class SetupDialog(QDialog):
                     self.check_positivity):
             put(box.isChecked, box.setChecked, False)
         put(self.combo_quadrature.currentText, self.combo_quadrature.setCurrentText, "midpoint")
+        self.combo_limiter.setPlaceholderText("Barth-Jespersen")   # the file mesh's own limiter, shown as no choice of the list
+        put(self.combo_limiter.currentIndex, self.combo_limiter.setCurrentIndex, -1)
         texts = {value: text for text, value in self._RECON_LABELS.items()}
         if self._recon_value() == "weno5":
             put(self.combo_recon.currentText, self.combo_recon.setCurrentText, texts["muscl"])
@@ -1263,6 +1265,7 @@ class SetupDialog(QDialog):
                 # refuses what else it cannot run on it.
                 self.sim_params.update(mesh_file=self.file_mesh["mesh_file"], nz=1, use_ibm=False, use_amr=False)
                 self.sim_params.pop("ibm_file", None)
+                self.sim_params.pop("muscl_limiter", None)   # not read on a file mesh
                 self.sim_params.update({f"patch.{name}": bc for name, bc in self.file_mesh["patches"].items()})
             if self.sim_params['nz'] < 1:
                 self._error( "Config Error", "Nz must be at least 1 (1 = 2-D).")
