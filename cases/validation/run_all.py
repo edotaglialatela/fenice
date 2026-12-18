@@ -49,6 +49,8 @@ GROUPS = {
         "shock_blend": (["verification/shock_blend.py"], "quick", 0.01),   # B2: odd-even cure, Sod accuracy, strong-shock tubes
         "ibm_vortex": (["verification/ibm_vortex.py"], "quick", None),   # curved IBM wall against the exact supersonic vortex, curvature correction
         "ibm_wedge": (["verification/ibm_wedge.py"], "quick", None),   # IBM wall against the exact oblique shock
+        "cut_wall_order": (["verification/cut_wall_order.py"], "medium", 2.5),   # no-slip cut wall: order in a square duct (3-D)
+        "cut_wall_order_full": (["verification/cut_wall_order.py", "--full"], "long", None),   # ... and in a pipe (112, 160 cells)
         "mms_time": (["verification/mms_time.py"], "quick", None),   # time order, unsteady manufactured solution (2 minutes)
         "fourier": (["verification/fourier.py"], "quick", None),   # damping and numerical wavenumber of the schemes, checked against closed forms
         "mms": (["verification/mms.py"], "quick", None),   # manufactured solutions, 2-D and 3-D, up to 64^2 / 48^3
