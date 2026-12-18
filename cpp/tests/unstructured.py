@@ -292,6 +292,20 @@ def check_volume(root, exe):
     print("3-D hexahedra against Cartesian", difference, "times", ta, tb)
     assert difference < 1e-12 and ta == tb and np.abs(a[:, 4]).max() > .1
 
+    # Compare uncapped steps on an anisotropic box with a uniform gas at rest.
+    box(mesh, 8, 12, 10, width=1.6, height=1.2)
+    rest = ('[case]\nname = "Rest"\nrequires_3d = true\n[mesh]\nLx = 1.6\nLy = 1.2\nLz = 1.0\n{mesh}\n'
+            '[initial]\nstate = {{rho = 1.0, p = 1.0, u = 0.0, v = 0.0, w = 0.0}}\n')
+    cart.write_text(rest.format(mesh="nx = 8\nny = 12\nnz = 10"))
+    file_case.write_text(rest.format(mesh=f'mesh_file = "{mesh.name}"')
+                         + "".join(f'[[patch]]\nname = "{side}"\nbc = "wall"\n' for side in SIDES))
+    for mu in (0., .02, 1.):
+        opts = dict(max_steps=1, use_viscous=str(mu > 0).lower(), mu=mu, cfl=.5, t_end=1.)
+        ta = solve(exe, cart, root, **opts)[1]
+        tb = solve(exe, file_case, root, **opts)[1]
+        print("3-D box step ratio", mu, tb/ta)
+        assert abs(tb/ta - 1.) < 1e-12
+
     # threads and resume, on a mesh large enough for the threaded loops
     mesh = root / "many.msh"
     box(mesh, 10, 10, 8, cells="tet", jitter=.15)

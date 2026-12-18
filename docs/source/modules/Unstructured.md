@@ -30,9 +30,7 @@ The supported conditions are `wall`, `no_slip`, `moving_wall`, `vel_inlet`, `out
 
 File meshes run Euler or laminar Navier-Stokes with midpoint quadrature, on any number of threads and MPI ranks. They exclude LES, adaptive refinement, immersed bodies, the body-force switch, `nz > 1` (the dimension is the mesh's), built-in initial profiles, interpolated hot starts and sampling outputs.
 
-Each face rotates the momentum vector into normal and tangential components, evaluates the x flux and rotates the momentum back. Each cell gathers the stored fluxes in its face order. The CFL length is four times cell area divided by perimeter on a planar mesh, and six times cell volume divided by surface area on a volume mesh; both are the edge length of a square or a cube. For Euler, the time step uses the largest ratio of local face wave speed to cell length across all cells.
-
-> **Volume meshes need a lower CFL number than the default.** On a box of cubes the step is 1.5 times the step of the Cartesian 3-D solver at the same `cfl`. There the default `cfl = 0.5` is unstable, first order and with MUSCL. Set `cfl = 0.4` or lower.
+Each face rotates the momentum vector into normal and tangential components, evaluates the x flux and rotates the momentum back. Each cell gathers the stored fluxes in its face order. The CFL length is $h = 4 V / \sum_f A_f$, with area and edge lengths in 2-D and volume and face areas in 3-D. On a square this gives the side length. On a rectangular box it gives $2/(1/\Delta x + 1/\Delta y + 1/\Delta z)$, the Cartesian 3-D time-step length. For Euler the solver takes the maximum over cells of the largest local face wave speed divided by $h$.
 
 ## Second-order reconstruction
 

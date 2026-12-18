@@ -345,8 +345,8 @@ void build_volume(UnstructuredMesh& m, std::vector<Solid>& cells, const std::vec
         m.offsets.push_back(static_cast<int>(m.faces.size()));
         m.vertices.insert(m.vertices.end(), c.v.begin(), c.v.end());
         m.vertex_offsets.push_back(static_cast<int>(m.vertices.size()));
-        // Time-step length h = 2 d V / (sum of the face areas), d = 3: the edge on a cube.
-        m.inv_h.push_back(total/(6*c.volume));
+        // On a box, 4 V / surface area gives the Cartesian length 2 / (1/dx + 1/dy + 1/dz).
+        m.inv_h.push_back(total/(4*c.volume));
     }
     name_patches(m, boundary, labels, 3, [&](int f) { return keys[f]; });
     for (size_t f = 0; f < m.area.size(); ++f) {
