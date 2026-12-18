@@ -274,11 +274,11 @@ std::string step_name(const std::string& prefix, int step, const char* ext) {
 
 }   // namespace
 
-void write_unstructured(const std::string& path, const UnstructuredMesh& m, const Field& u, const EOS& eos, bool binary) {
+std::string unstructured_header(const UnstructuredMesh& m, bool binary) {
     std::string s = "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
                     "<UnstructuredGrid><Piece NumberOfPoints=\"" + std::to_string(m.nodes.x.size()) +
-                    "\" NumberOfCells=\"" + std::to_string(u.size()) + "\">\n<Points>\n";
-    std::vector<double> points, rho, pressure, velocity, temperature, mach;
+                    "\" NumberOfCells=\"" + std::to_string(m.type.size()) + "\">\n<Points>\n";
+    std::vector<double> points;
     for (size_t i = 0; i < m.nodes.x.size(); ++i)
         points.insert(points.end(), {m.nodes.x[i], m.nodes.y[i], m.nodes.z[i]});
     data_array(s, "Name=\"Points\" NumberOfComponents=\"3\"", points, 3, 9, binary);
@@ -292,6 +292,12 @@ void write_unstructured(const std::string& path, const UnstructuredMesh& m, cons
     indices("offsets", m.vertex_offsets, 1, "Int32");
     indices("types", m.type, 0, "UInt8");
     s += "</Cells>\n<CellData Scalars=\"Density\" Vectors=\"Velocity\">\n";
+    return s;
+}
+
+void write_unstructured(const std::string& path, const std::string& header, const Field& u, const EOS& eos, bool binary) {
+    std::string s = header;
+    std::vector<double> rho, pressure, velocity, temperature, mach;
     for (const State& cell : u) {
         State w = eos.cons_to_prim(cell);
         rho.push_back(w[0]);

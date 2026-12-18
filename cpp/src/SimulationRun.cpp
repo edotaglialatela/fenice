@@ -349,12 +349,15 @@ void Simulation::solve_unstructured() {
     if (distributed)
         loop.stop_requested = [&] { return engine.ranks().allreduce_max(g_stop_requested.load() ? 1.0 : 0.0) > 0.0; };
     // Rank 0 writes the gathered field: the files of a distributed run are those of a serial one.
+    std::string mesh_header;
     auto snapshot = [&](int step) {
         ProfileScope scope(Section::Snapshot);
         engine.gather(U, all);
         if (!root) return;
         const auto name = file_prefix + "_" + std::to_string(step) + ".vtu";
-        write_unstructured((fs::path(exporter.output_dir()) / name).string(), engine.whole(), all, fluid, p.vtk_format != "ascii");
+        const bool binary = p.vtk_format != "ascii";
+        if (mesh_header.empty()) mesh_header = unstructured_header(engine.whole(), binary);
+        write_unstructured((fs::path(exporter.output_dir()) / name).string(), mesh_header, all, fluid, binary);
     };
     loop.save = [&](int step, const StepResult&, double) {
         snapshot(step);

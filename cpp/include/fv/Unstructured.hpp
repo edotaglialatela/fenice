@@ -69,6 +69,8 @@ private:
     template<bool D3> void convective(const Field& u, const EOS& eos, const RiemannSolver& solver, const BCParams& p);
 };
 
-// Write a snapshot with shared vertices.
-void write_unstructured(const std::string& path, const UnstructuredMesh& m, const Field& u, const EOS& eos, bool binary);
+// Encode shared points and connectivity once for all snapshots of a fixed mesh.
+std::string unstructured_header(const UnstructuredMesh& mesh, bool binary);
+// Write the cell fields with the matching mesh header.
+void write_unstructured(const std::string& path, const std::string& header, const Field& u, const EOS& eos, bool binary);
 }
