@@ -6,6 +6,26 @@
 #include <numeric>
 #include <thread>
 
+TEST(unstructured_shock_blend_default_and_overrides) {
+    Params p = baseline_defaults();
+    p.set("reconstruction", "muscl");
+    CHECK(SimParams::from(p).shock_blend == .2);
+    p.set("mesh_file", "tri.msh");
+    p.set("u_in", "2*shock_blend");
+    const auto linear = SimParams::from(p);
+    CHECK(linear.shock_blend == .1);
+    CHECK(linear.source.num("shock_blend") == .1);
+    CHECK(linear.u_in == .2);
+    p.set("reconstruction", "none");
+    CHECK(SimParams::from(p).shock_blend == .2);
+    p.set("use_muscl", "true");
+    CHECK(SimParams::from(p).shock_blend == .1);
+    for (const char* value : {"0", "0.2", "0.35"}) {
+        p.set("shock_blend", value);
+        CHECK(SimParams::from(p).shock_blend == p.num("shock_blend"));
+    }
+}
+
 TEST(unstructured_geometry) {
     for (int n : {4,12}) {
         auto m = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + (n == 4 ? "/cpp/tests/quad.msh" : "/cpp/tests/tri.msh"));

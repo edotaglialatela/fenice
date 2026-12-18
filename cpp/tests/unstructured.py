@@ -292,6 +292,17 @@ def check_volume(root, exe):
     print("3-D hexahedra against Cartesian", difference, "times", ta, tb)
     assert difference < 1e-12 and ta == tb and np.abs(a[:, 4]).max() > .1
 
+    # Resolve the threshold after the case, config and command-line reconstruction overrides.
+    opts = dict(max_steps=8, reconstruction="muscl", time_scheme="ssprk2")
+    default = solve(exe, file_case, root, **opts)[0]
+    assert default.tobytes() == solve(exe, file_case, root, shock_blend=.1, **opts)[0].tobytes()
+    assert default.tobytes() != solve(exe, file_case, root, shock_blend=.2, **opts)[0].tobytes()
+    config = root / "threshold.cfg"
+    config.write_text("reconstruction=muscl\nshock_blend=0.2\n")
+    for args, expected in (([], .2), (["--set", "shock_blend=auto"], .1), (["--set", "shock_blend=0"], 0.)):
+        text = subprocess.check_output([exe, "--case", file_case, "--config", config, "--print-config", *args], text=True)
+        assert float(next(row.split("=")[1] for row in text.splitlines() if row.startswith("shock_blend ="))) == expected
+
     # Compare uncapped steps on an anisotropic box with a uniform gas at rest.
     box(mesh, 8, 12, 10, width=1.6, height=1.2)
     rest = ('[case]\nname = "Rest"\nrequires_3d = true\n[mesh]\nLx = 1.6\nLy = 1.2\nLz = 1.0\n{mesh}\n'

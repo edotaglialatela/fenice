@@ -8,7 +8,7 @@ order: 30
 > **In short.** The scheme decides how sharp and how robust the solution is. The Riemann solver (`riemann_solver`) computes the flux
 > at each face; the reconstruction (`reconstruction`, default `none`) raises the order of the face states: `none` is first order, `muscl`
 > is second order with a limiter (`muscl_limiter`), and `weno5` is the WENO5-Z scheme (it needs `time_scheme` SSP-RK3).
-> The measurements [below](#measured-behaviour) show what each gains on smooth flow and what it costs. `shock_blend` (default 0.2) blends the flux toward the more dissipative HLL on any face whose pressure jump
+> The measurements [below](#measured-behaviour) show what each gains on smooth flow and what it costs. `shock_blend` (0.1 by default for file-mesh MUSCL, 0.2 otherwise) blends the flux toward the more dissipative HLL on any face whose pressure jump
 > exceeds that fraction of the lower pressure.
 
 ## Riemann solvers

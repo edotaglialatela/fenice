@@ -1,5 +1,6 @@
 """Compare first-order and limited linear reconstruction on file meshes."""
 import argparse
+import hashlib
 import math
 from pathlib import Path
 import subprocess
@@ -15,10 +16,11 @@ METHODS = ("none", "muscl")
 ROOT = Path(__file__).resolve().parents[3]
 OUT = study.study_dir("unstructured") / "reconstruction"
 BENCH = Path(exe()).with_name("bench_unstructured" + Path(exe()).suffix)
+BUILD = hashlib.sha256(BENCH.read_bytes()).hexdigest()[:12]
 
 
 def solve(problem, mesh, method, end, threads=1):
-    tag = f"{mesh.stem}_{method}_{end}_{threads}"
+    tag = f"{BUILD}_{mesh.stem}_{method}_{end}_{threads}"
     dump = OUT / (tag + ".npz")
     if not dump.exists():
         tmp = dump.with_suffix(".tmp.npz")

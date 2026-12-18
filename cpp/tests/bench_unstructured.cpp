@@ -32,11 +32,12 @@ int main(int argc, char** argv) try {
     raw.set("patch.right","transmissive");
     raw.set("patch.bottom",vortex ? "transmissive" : "wall");
     raw.set("patch.top",sod ? "wall" : "transmissive");
-    Unstructured engine(SimParams::from(raw), "");
+    const auto params = SimParams::from(raw);
+    Unstructured engine(params, "");
     const auto& m = engine.grid;
     const int n = static_cast<int>(m.volume.size());
     const EOS eos = EOS::ideal(1.4);
-    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), params.shock_blend);
     BCParams bc{};
     bc.u_in = cylinder ? 3. : 2.;
     Field u(n);

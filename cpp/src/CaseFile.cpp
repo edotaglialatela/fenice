@@ -712,6 +712,8 @@ CaseFile load_case_file(const std::string& path_in) {
     // Check every expression now, so a typo is reported with the file rather than at run time
     Params vars = baseline_defaults();
     vars.merge(cf.params);
+    // The syntax check needs a numeric binding. SimParams resolves the value after all overrides.
+    vars.set("shock_blend", "0.2");
     Evaluator ev(vars, generate_cartesian_mesh(1.0, 1.0, 2, 2));
     try {
         for (const auto& [var, src] : in.state) ev.compile(src, "initial.state." + var);
