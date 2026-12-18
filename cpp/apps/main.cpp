@@ -365,12 +365,12 @@ int main(int argc, char** argv) {
     int rc = 0;
     try {
         fv::Simulation sim;
-        if (size > 1 && !sp.use_amr) {
+        if (size > 1 && !sp.use_amr && sp.source.str("mesh_file").empty()) {
 #ifdef FV_USE_MPI
             sim.p = sp;
             sim.run_mpi(MPI_COMM_WORLD);
 #endif
-        } else {   // serial, or AMR (distributed over the ranks inside solve_amr)
+        } else {   // serial, or AMR and file meshes (distributed over the ranks inside solve)
             sim.setup(sp, rank == 0);
             sim.initialize_field();
             sim.solve();

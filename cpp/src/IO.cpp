@@ -289,7 +289,7 @@ void write_unstructured(const std::string& path, const UnstructuredMesh& m, cons
         s += "</DataArray>\n";
     };
     indices("connectivity", m.vertices, 0, "Int32");
-    indices("offsets", m.offsets, 1, "Int32");
+    indices("offsets", m.vertex_offsets, 1, "Int32");
     indices("types", m.type, 0, "UInt8");
     s += "</Cells>\n<CellData Scalars=\"Density\" Vectors=\"Velocity\">\n";
     for (const State& cell : u) {

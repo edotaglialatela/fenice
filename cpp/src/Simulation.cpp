@@ -185,6 +185,46 @@ void Simulation::update_boundary_values(double stage_time, BoundaryManager& mana
     manager.set_params(values);
 }
 
+#ifdef FV_USE_MPI
+// The communication hooks of a distributed run (AMR leaves or a file mesh) over all ranks.
+static CellComm mpi_cell_comm() {
+    CellComm comm;
+    MPI_Comm_size(MPI_COMM_WORLD, &comm.size);
+    MPI_Comm_rank(MPI_COMM_WORLD, &comm.rank);
+    comm.allgatherv = [](const double* send, int n, double* recv, const int* counts, const int* displs) {
+        MPI_Allgatherv(send, n, MPI_DOUBLE, recv, counts, displs, MPI_DOUBLE, MPI_COMM_WORLD);
+    };
+    comm.allreduce_max = [](double v) {
+        double g = v;
+        MPI_Allreduce(&v, &g, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        return g;
+    };
+    comm.allreduce_sum = [](double v) {
+        double g = v;
+        MPI_Allreduce(&v, &g, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        return g;
+    };
+    comm.exchange = [](const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv) {
+        std::vector<MPI_Request> req;
+        req.reserve(send.size() + recv.size());
+        for (size_t r = 0; r < recv.size(); ++r)
+            if (!recv[r].empty()) {
+                req.emplace_back();
+                MPI_Irecv(recv[r].data(), static_cast<int>(recv[r].size()), MPI_DOUBLE, static_cast<int>(r), 91, MPI_COMM_WORLD,
+                          &req.back());
+            }
+        for (size_t r = 0; r < send.size(); ++r)
+            if (!send[r].empty()) {
+                req.emplace_back();
+                MPI_Isend(send[r].data(), static_cast<int>(send[r].size()), MPI_DOUBLE, static_cast<int>(r), 91, MPI_COMM_WORLD,
+                          &req.back());
+            }
+        MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
+    };
+    return comm;
+}
+#endif
+
 void Simulation::setup(const SimParams& params, bool verbose) {
     p = params;
     test_case = &get_test_case(p.test_case);
@@ -211,7 +251,19 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         mesh = generate_cartesian_mesh(p.Lx, p.Ly, p.nx, p.ny);
         load_boundary_functions();
         boundaries.set_params(bc_params(p));
-        unstructured = std::make_unique<Unstructured>(p, test_case->source);
+        CellComm ranks;
+#ifdef FV_USE_MPI
+        int init = 0, size = 1;
+        MPI_Initialized(&init);
+        if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
+        if (size > 1) ranks = mpi_cell_comm();
+#endif
+        unstructured = std::make_unique<Unstructured>(p, test_case->source, std::move(ranks));
+        if (verbose)
+            std::printf("[MESH] %d-D file mesh: %d cells on %d rank(s), %d on rank 0\n", unstructured->grid.dim, unstructured->cells,
+                        unstructured->ranks().size, unstructured->owned);
+        // source expressions of a volume mesh see the case's Lz
+        if (unstructured->grid.dim == 3) mesh = generate_cartesian_mesh_3d(p.Lx, p.Ly, p.Lz, p.nx, p.ny, 2);
         t = 0;
         return;
     }
@@ -569,38 +621,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         MPI_Initialized(&init);
         if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
         if (size > 1) {
-            cell_comm.size = size;
-            MPI_Comm_rank(MPI_COMM_WORLD, &cell_comm.rank);
-            cell_comm.allgatherv = [](const double* send, int n, double* recv, const int* counts, const int* displs) {
-                MPI_Allgatherv(send, n, MPI_DOUBLE, recv, counts, displs, MPI_DOUBLE, MPI_COMM_WORLD);
-            };
-            cell_comm.allreduce_max = [](double v) {
-                double g = v;
-                MPI_Allreduce(&v, &g, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
-                return g;
-            };
-            cell_comm.allreduce_sum = [](double v) {
-                double g = v;
-                MPI_Allreduce(&v, &g, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-                return g;
-            };
-            cell_comm.exchange = [](const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv) {
-                std::vector<MPI_Request> req;
-                req.reserve(send.size() + recv.size());
-                for (size_t r = 0; r < recv.size(); ++r)
-                    if (!recv[r].empty()) {
-                        req.emplace_back();
-                        MPI_Irecv(recv[r].data(), static_cast<int>(recv[r].size()), MPI_DOUBLE, static_cast<int>(r), 91,
-                                  MPI_COMM_WORLD, &req.back());
-                    }
-                for (size_t r = 0; r < send.size(); ++r)
-                    if (!send[r].empty()) {
-                        req.emplace_back();
-                        MPI_Isend(send[r].data(), static_cast<int>(send[r].size()), MPI_DOUBLE, static_cast<int>(r), 91,
-                                  MPI_COMM_WORLD, &req.back());
-                    }
-                MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
-            };
+            cell_comm = mpi_cell_comm();
             cell_par = std::make_unique<CellParallel>(*cells, *cell_engine, cell_comm);
         }
 #endif
@@ -680,18 +701,22 @@ static void mem_trace(const char* where) {
 void Simulation::initialize_field() {
     if (unstructured) {
         const auto& c = unstructured->grid.centre;
-        U.resize(c.x.size());
+        U.resize(unstructured->owned);
         start_step = 0;
         if (p.resume && fs::exists(checkpoint_path())) {
             start_step = unstructured->restore(checkpoint_path(), U, t);
             return;
         }
-        // Evaluate the case expressions at one centroid at a time with the case domain lengths.
-        Mesh point = generate_cartesian_mesh(p.Lx, p.Ly, 1, 1);
+        // Evaluate the case expressions at one centroid at a time with the case domain lengths. The point mesh of a volume
+        // run is 3-D (two equal layers), so that regions are tested against z as well.
+        const bool volume = unstructured->grid.dim == 3;
+        Mesh point = volume ? generate_cartesian_mesh_3d(p.Lx, p.Ly, p.Lz, 1, 1, 2) : generate_cartesian_mesh(p.Lx, p.Ly, 1, 1);
         point.dx = point.dy = 0;
+        if (volume) point.dz = 0;
         for (size_t i = 0; i < U.size(); ++i) {
             point.x0 = c.x[i];
             point.y0 = c.y[i];
+            if (volume) point.z0 = c.z[i];
             U[i] = test_case->initialize(point, fluid, p.source).front();
         }
         return;

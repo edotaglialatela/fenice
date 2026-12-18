@@ -15,13 +15,30 @@ State rotate(const State& u, double x, double y) {
     return {u[0], x*u[1]+y*u[2], x*u[2]-y*u[1], u[3], u[4]};
 }
 
-State boundary_state(const State& u, double x, double y, BCType bc, const EOS& eos, const BCParams& p) {
+// The momentum in the face frame of a volume mesh (normal, then the two tangents) and back. Slots 1, 2 and 4 hold it.
+State to_face(const State& u, const UnstructuredMesh& m, int f) {
+    const auto along = [&](const Coordinates& a) { return a.x[f]*u[1] + a.y[f]*u[2] + a.z[f]*u[4]; };
+    return {u[0], along(m.normal), along(m.tangent1), u[3], along(m.tangent2)};
+}
+
+State from_face(const State& u, const UnstructuredMesh& m, int f) {
+    const auto back = [&](const std::vector<double>& n, const std::vector<double>& a, const std::vector<double>& b) {
+        return n[f]*u[1] + a[f]*u[2] + b[f]*u[4];
+    };
+    return {u[0], back(m.normal.x, m.tangent1.x, m.tangent2.x), back(m.normal.y, m.tangent1.y, m.tangent2.y), u[3],
+            back(m.normal.z, m.tangent1.z, m.tangent2.z)};
+}
+
+State boundary_state(const State& u, const UnstructuredMesh& m, int f, BCType bc, const EOS& eos, const BCParams& p) {
     if (bc == BCType::Transmissive) return u;
+    const bool volume = m.dim == 3;
+    const double x = m.normal.x[f], y = m.normal.y[f], z = m.normal.z[f];
     State w = eos.cons_to_prim(u);
-    const double vn = x*w[1]+y*w[2];
+    const double vn = volume ? x*w[1]+y*w[2]+z*w[4] : x*w[1]+y*w[2];
     if (bc == BCType::Wall) {
         w[1] -= 2*vn*x;
         w[2] -= 2*vn*y;
+        if (volume) w[4] -= 2*vn*z;
     } else if (bc == BCType::Outlet) {
         if (vn < 0) w[1] = w[2] = w[4] = 0;
         w[3] = std::max(p.p_out, 1e-5);
@@ -41,7 +58,7 @@ std::string identity(const UnstructuredMesh& m) {
         for (size_t i = 0; i < values.size()*sizeof(values[0]); ++i)
             hash = (hash ^ bytes[i])*1099511628211ULL;
     };
-    mix(m.offsets);
+    mix(m.vertex_offsets);
     mix(m.vertices);
     mix(m.nodes.x);
     mix(m.nodes.y);
@@ -50,10 +67,11 @@ std::string identity(const UnstructuredMesh& m) {
 }
 }
 
-Unstructured::Unstructured(const SimParams& p, const std::string& path) {
-    if (p.use_mpi || p.use_amr || p.use_ibm || p.use_les || p.use_channel_wall_model || p.use_bodyforce ||
+Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm communication) : comm(std::move(communication)) {
+    if (p.use_amr || p.use_ibm || p.use_les || p.use_channel_wall_model || p.use_bodyforce ||
         p.use_hot_start || p.nz != 1 || p.flux_quadrature != "midpoint")
-        throw std::invalid_argument("mesh_file requires single-process 2-D flow without LES, body forces, AMR, IBM or hot start");
+        throw std::invalid_argument("mesh_file excludes LES, body forces, AMR, IBM, hot start, fourth-order quadrature and nz > 1 "
+                                    "(the dimension is the mesh's)");
     if (p.reconstruction != "none" && p.reconstruction != "muscl")
         throw std::invalid_argument("mesh_file supports reconstruction = none or muscl");
     const auto file = std::filesystem::path(path).parent_path() / p.source.str("mesh_file");
@@ -70,6 +88,25 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path) {
         if (kv.first.rfind("patch.",0) == 0 &&
             std::find(grid.names.begin(),grid.names.end(),kv.first.substr(6)) == grid.names.end())
             throw std::invalid_argument("unknown " + kv.first);
+    cells = owned = inner = static_cast<int>(grid.volume.size());
+    flux_faces = static_cast<int>(grid.area.size());
+    if (comm.size > 1) {
+        MeshPart part = partition(grid, comm.rank, comm.size);
+        if (comm.rank == 0) full = std::make_shared<const UnstructuredMesh>(std::move(grid));
+        grid = std::move(part.mesh);
+        owned = part.owned;
+        inner = part.inner;
+        flux_faces = part.flux;
+        send = std::move(part.send);
+        receive = std::move(part.receive);
+        halo.resize(part.global.size());
+        outgoing.resize(send.size());
+        incoming.resize(receive.size());
+        for (size_t r = 0; r < send.size(); ++r) {
+            outgoing[r].resize(send[r].size()*kNVar);
+            incoming[r].resize(receive[r].size()*kNVar);
+        }
+    }
     for (int f = 0; f < static_cast<int>(grid.area.size()); ++f)
         if (grid.neighbour[f] < 0) exterior.push_back(f);
     flux.resize(grid.area.size());
@@ -84,53 +121,103 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path) {
     if (viscous) prepare_viscous();
 }
 
+const Field& Unstructured::exchange(const Field& u) {
+    std::copy(u.begin(), u.end(), halo.begin());
+    for (size_t r = 0; r < send.size(); ++r)
+        for (size_t i = 0; i < send[r].size(); ++i)
+            std::copy(u[send[r][i]].begin(), u[send[r][i]].end(), outgoing[r].begin() + i*kNVar);
+    comm.exchange(outgoing, incoming);
+    for (size_t r = 0; r < receive.size(); ++r)
+        for (size_t i = 0; i < receive[r].size(); ++i)
+            std::copy_n(incoming[r].begin() + i*kNVar, kNVar, halo[receive[r][i]].begin());
+    return halo;
+}
+
+void Unstructured::gather(const Field& u, Field& all) const {
+    if (comm.size <= 1) {
+        all = u;
+        return;
+    }
+    std::vector<int> counts(static_cast<size_t>(comm.size)), displs(static_cast<size_t>(comm.size));
+    for (int r = 0; r < comm.size; ++r) {
+        displs[r] = block_begin(cells, r, comm.size)*kNVar;
+        counts[r] = block_begin(cells, r+1, comm.size)*kNVar - displs[r];
+    }
+    all.resize(static_cast<size_t>(cells));
+    comm.allgatherv(u.front().data(), owned*kNVar, all.front().data(), counts.data(), displs.data());
+}
+
 void Unstructured::prepare_least_squares() {
     const auto& m = grid;
+    const bool volume = m.dim == 3;
     const int n = static_cast<int>(m.volume.size());
     primitive.resize(n);
     if (linear) {
-        grad_x.resize(n);
-        grad_y.resize(n);
+        grad_x.resize(inner);
+        grad_y.resize(inner);
+        if (volume) grad_z.resize(inner);
         left_state.resize(flux.size());
         right_state.resize(flux.size());
     }
     weight_x.resize(m.faces.size());
     weight_y.resize(m.faces.size());
-    for (int i = 0; i < n; ++i) {
-        double xx = 0, yy = 0, xy = 0;
+    if (volume) weight_z.resize(m.faces.size());
+    for (int i = 0; i < inner; ++i) {
+        double xx = 0, yy = 0, xy = 0, zz = 0, xz = 0, yz = 0;
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j];
             const double sign = m.owner[f] == i ? 1. : -1.;
             // Inverse squared distance weights, including reflected boundary centres.
-            const double x = sign*m.delta.x[f], y = sign*m.delta.y[f];
-            const double w = 1/(x*x + y*y);
+            const double x = sign*m.delta.x[f], y = sign*m.delta.y[f], z = sign*m.delta.z[f];
+            const double w = volume ? 1/(x*x + y*y + z*z) : 1/(x*x + y*y);
             weight_x[j] = w*x;
             weight_y[j] = w*y;
             xx += w*x*x;
             xy += w*x*y;
             yy += w*y*y;
+            if (volume) {
+                weight_z[j] = w*z;
+                xz += w*x*z;
+                yz += w*y*z;
+                zz += w*z*z;
+            }
         }
-        const double det = xx*yy - xy*xy;
-        if (!(det > 0)) throw std::invalid_argument("singular least-squares stencil");
-        for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
-            const double x = weight_x[j], y = weight_y[j];
-            weight_x[j] = (yy*x - xy*y)/det;
-            weight_y[j] = (xx*y - xy*x)/det;
+        if (volume) {
+            // Cofactors of the symmetric 3x3 normal matrix.
+            const double a = yy*zz - yz*yz, b = xz*yz - xy*zz, c = xy*yz - xz*yy;
+            const double d = xx*zz - xz*xz, e = xy*xz - xx*yz, g = xx*yy - xy*xy;
+            const double det = xx*a + xy*b + xz*c;
+            if (!(det > 0)) throw std::invalid_argument("singular least-squares stencil");
+            for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+                const double x = weight_x[j], y = weight_y[j], z = weight_z[j];
+                weight_x[j] = (a*x + b*y + c*z)/det;
+                weight_y[j] = (b*x + d*y + e*z)/det;
+                weight_z[j] = (c*x + e*y + g*z)/det;
+            }
+        } else {
+            const double det = xx*yy - xy*xy;
+            if (!(det > 0)) throw std::invalid_argument("singular least-squares stencil");
+            for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+                const double x = weight_x[j], y = weight_y[j];
+                weight_x[j] = (yy*x - xy*y)/det;
+                weight_y[j] = (xx*y - xy*x)/det;
+            }
         }
     }
 }
 
+template<bool D3>
 void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p) {
     ProfileScope scope(Section::Reconstruct);
     const auto& m = grid;
-    const int n = static_cast<int>(u.size()), nf = static_cast<int>(flux.size());
+    const int n = static_cast<int>(u.size()), nf = flux_faces, ng = inner;
 #pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
     for (int i = 0; i < n; ++i) primitive[i] = eos.cons_to_prim(u[i]);
 
-#pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
-    for (int i = 0; i < n; ++i) {
-        State gx{}, gy{}, low{}, high{};
-        double tx = 0, ty = 0;
+#pragma omp parallel for schedule(static) if(ng >= kOmpMinWork)
+    for (int i = 0; i < ng; ++i) {
+        State gx{}, gy{}, gz{}, low{}, high{};
+        double tx = 0, ty = 0, tz = 0;
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j], k = m.owner[f] == i ? m.neighbour[f] : m.owner[f];
             const State other = k < 0 ? eos.cons_to_prim(ghost[f]) : primitive[k];
@@ -138,11 +225,13 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
                 const double dt = other[3]/other[0] - primitive[i][3]/primitive[i][0];
                 tx += weight_x[j]*dt;
                 ty += weight_y[j]*dt;
+                if constexpr (D3) tz += weight_z[j]*dt;
             }
             for (int q = 0; q < kNVar; ++q) {
                 const double diff = other[q] - primitive[i][q];
                 gx[q] += weight_x[j]*diff;
                 gy[q] += weight_y[j]*diff;
+                if constexpr (D3) gz[q] += weight_z[j]*diff;
                 low[q] = std::min(low[q], diff);
                 high[q] = std::max(high[q], diff);
             }
@@ -150,6 +239,7 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
         if (viscous) {
             visc_x[i] = {0.,gx[1],gx[2],tx,gx[4]};
             visc_y[i] = {0.,gy[1],gy[2],ty,gy[4]};
+            if constexpr (D3) visc_z[i] = {0.,gz[1],gz[2],tz,gz[4]};
         }
         if (!linear) continue;
         State phi{};
@@ -157,8 +247,10 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j];
             const double x = m.midpoint.x[f]-m.centre.x[i], y = m.midpoint.y[f]-m.centre.y[i];
+            const double z = m.midpoint.z[f]-m.centre.z[i];
             for (int q = 0; q < kNVar; ++q) {
-                const double d = gx[q]*x + gy[q]*y;
+                double d = gx[q]*x + gy[q]*y;
+                if constexpr (D3) d += gz[q]*z;
                 if (d == 0) continue;
                 const double a = d > 0 ? high[q] : low[q];
                 phi[q] = std::min(phi[q], a/d);
@@ -167,13 +259,19 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
         for (int q = 0; q < kNVar; ++q) {
             grad_x[i][q] = phi[q]*gx[q];
             grad_y[i][q] = phi[q]*gy[q];
+            if constexpr (D3) grad_z[i][q] = phi[q]*gz[q];
         }
     }
     if (!linear) return;
     const auto trace = [&](int i, int f) {
         const double x = m.midpoint.x[f]-m.centre.x[i], y = m.midpoint.y[f]-m.centre.y[i];
         State w = primitive[i];
-        for (int q = 0; q < kNVar; ++q) w[q] += grad_x[i][q]*x + grad_y[i][q]*y;
+        if constexpr (D3) {
+            const double z = m.midpoint.z[f]-m.centre.z[i];
+            for (int q = 0; q < kNVar; ++q) w[q] += grad_x[i][q]*x + grad_y[i][q]*y + grad_z[i][q]*z;
+        } else {
+            for (int q = 0; q < kNVar; ++q) w[q] += grad_x[i][q]*x + grad_y[i][q]*y;
+        }
         keep_positive(w, primitive[i], eos.p_inf);
         return eos.prim_to_cons(w);
     };
@@ -186,26 +284,27 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
         }
         left_state[f] = trace(m.owner[f], f);
         right_state[f] = m.neighbour[f] >= 0 ? trace(m.neighbour[f], f) :
-            boundary_state(left_state[f], m.normal.x[f], m.normal.y[f], conditions[m.patch[f]], eos, p);
+            boundary_state(left_state[f], m, f, conditions[m.patch[f]], eos, p);
     }
 }
 
 void Unstructured::prepare_viscous() {
     const auto& m = grid;
-    visc_x.resize(m.volume.size());
-    visc_y.resize(m.volume.size());
-    diffusion.resize(m.volume.size());
+    visc_x.resize(inner);
+    visc_y.resize(inner);
+    if (m.dim == 3) visc_z.resize(inner);
+    diffusion.resize(owned);
     inv_d2.resize(m.area.size());
     inv_dn.resize(m.area.size());
     for (size_t f = 0; f < m.area.size(); ++f) {
-        const double x = m.delta.x[f], y = m.delta.y[f];
-        const double dn = x*m.normal.x[f] + y*m.normal.y[f];
+        const double x = m.delta.x[f], y = m.delta.y[f], z = m.delta.z[f];
+        const double dn = x*m.normal.x[f] + y*m.normal.y[f] + z*m.normal.z[f];
         if (!(dn > 0)) throw std::invalid_argument("nonpositive normal centre spacing");
-        inv_d2[f] = 1/(x*x + y*y);
+        inv_d2[f] = 1/(x*x + y*y + z*z);
         inv_dn[f] = 1/dn;
     }
-    // Both opposite faces contribute. On rectangles this is 2*(1/dx^2 + 1/dy^2).
-    for (size_t i = 0; i < m.volume.size(); ++i) {
+    // Both opposite faces contribute. On rectangles and boxes this is 2*sum(1/h^2).
+    for (int i = 0; i < owned; ++i) {
         double sum = 0;
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j];
@@ -218,7 +317,7 @@ void Unstructured::prepare_viscous() {
 void Unstructured::subtract_viscous(const BCParams& p, double conductivity) {
     ProfileScope scope(Section::Viscous);
     const auto& m = grid;
-    const int nf = static_cast<int>(flux.size());
+    const int nf = flux_faces;
 #pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
     for (int f = 0; f < nf; ++f) {
         const int a = m.owner[f], b = m.neighbour[f];
@@ -289,32 +388,118 @@ void Unstructured::subtract_viscous(const BCParams& p, double conductivity) {
     }
 }
 
-double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const RiemannSolver& solver, const BCParams& p) {
+void Unstructured::subtract_viscous_3d(const BCParams& p, double conductivity) {
+    ProfileScope scope(Section::Viscous);
     const auto& m = grid;
-    const int nb = static_cast<int>(exterior.size()), nf = static_cast<int>(flux.size()), nc = static_cast<int>(u.size());
-    rhs.resize(u.size());
+    const int nf = flux_faces;
+    using Vector = std::array<double,3>;
+    const auto dot = [](const Vector& a, const Vector& b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; };
+    constexpr int slot[3] = {1, 2, 4};
+#pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
+    for (int f = 0; f < nf; ++f) {
+        const int a = m.owner[f], b = m.neighbour[f];
+        const Vector n{m.normal.x[f], m.normal.y[f], m.normal.z[f]};
+        const State& l = primitive[a];
+        const auto cell = [&](int c, int q) { return Vector{visc_x[c][q], visc_y[c][q], visc_z[c][q]}; };
+        Vector grad[3], velocity{};
+        double heat = 0;
+        if (b >= 0) {
+            const State& r = primitive[b];
+            const Vector d{m.delta.x[f], m.delta.y[f], m.delta.z[f]};
+            const auto gradient = [&](int q, double jump) {
+                const Vector left = cell(a, q), right = cell(b, q);
+                Vector g{.5*(left[0]+right[0]), .5*(left[1]+right[1]), .5*(left[2]+right[2])};
+                const double correction = (jump - dot(g, d))*inv_d2[f];
+                for (int k = 0; k < 3; ++k) g[k] += correction*d[k];
+                return g;
+            };
+            for (int i = 0; i < 3; ++i) {
+                grad[i] = gradient(slot[i], r[slot[i]]-l[slot[i]]);
+                velocity[i] = .5*(l[slot[i]]+r[slot[i]]);
+            }
+            heat = conductivity*dot(gradient(3, r[3]/r[0]-l[3]/l[0]), n);
+        } else {
+            const auto bc = conditions[m.patch[f]];
+            const double inverse_distance = 2*inv_dn[f];
+            const Vector inside{l[1], l[2], l[4]};
+            if (bc == BCType::Wall) {
+                // Adiabatic slip: the normal stress of the normal derivative and of the divergence along the wall.
+                const double normal = -dot(n, inside)*inverse_distance;
+                double tangent = 0;
+                for (int i = 0; i < 3; ++i) {
+                    const Vector g = cell(a, slot[i]);
+                    tangent += g[i] - n[i]*dot(g, n);
+                }
+                const double stress = mu*(kMuDiag*normal - kMuOff*tangent);
+                for (int i = 0; i < 3; ++i) flux[f][slot[i]] -= stress*n[i];
+                continue;
+            }
+            if (bc == BCType::Transmissive || bc == BCType::Outlet) {
+                for (int i = 0; i < 3; ++i) {
+                    grad[i] = cell(a, slot[i]);
+                    const double along = dot(grad[i], n);
+                    for (int k = 0; k < 3; ++k) grad[i][k] -= along*n[k];
+                }
+                velocity = inside;
+            } else {
+                if (bc == BCType::MovingWall || bc == BCType::VelInlet) velocity = {p.u_in, p.v_in, 0.};
+                for (int i = 0; i < 3; ++i) {
+                    const double difference = (velocity[i]-inside[i])*inverse_distance;
+                    for (int k = 0; k < 3; ++k) grad[i][k] = difference*n[k];
+                }
+            }
+        }
+        const double divergence = grad[0][0] + grad[1][1] + grad[2][2];
+        Vector traction{};
+        for (int i = 0; i < 3; ++i) {
+            for (int k = 0; k < 3; ++k) {
+                const double stress = i == k ? mu*(2*grad[i][i] - kMuOff*divergence) : mu*(grad[i][k]+grad[k][i]);
+                traction[i] += stress*n[k];
+            }
+        }
+        for (int i = 0; i < 3; ++i) flux[f][slot[i]] -= traction[i];
+        flux[f][3] -= dot(velocity, traction) + heat;
+    }
+}
+
+double Unstructured::residual(const Field& own, Field& rhs, const EOS& eos, const RiemannSolver& solver, const BCParams& p) {
+    const Field& u = comm.size > 1 ? exchange(own) : own;
+    const auto& m = grid;
+    const bool volume = m.dim == 3;
+    const int nb = static_cast<int>(exterior.size()), nf = flux_faces, nc = owned;
+    rhs.resize(own.size());
     {
         ProfileScope scope(Section::Boundary);
 #pragma omp parallel for schedule(static) if(nb >= kOmpMinWork)
         for (int i = 0; i < nb; ++i) {
             int f = exterior[i];
-            ghost[f] = boundary_state(u[m.owner[f]], m.normal.x[f], m.normal.y[f], conditions[m.patch[f]], eos, p);
+            ghost[f] = boundary_state(u[m.owner[f]], m, f, conditions[m.patch[f]], eos, p);
         }
     }
-    if (linear || viscous) reconstruct(u, eos, p);
+    if (linear || viscous) {
+        if (volume) reconstruct<true>(u, eos, p);
+        else reconstruct<false>(u, eos, p);
+    }
     {
         ProfileScope scope(Section::Flux);
 #pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
         for (int f = 0; f < nf; ++f) {
-            double x = m.normal.x[f], y = m.normal.y[f];
             const auto& left = linear ? left_state[f] : u[m.owner[f]];
             const auto& right = linear ? right_state[f] : (m.neighbour[f] < 0 ? ghost[f] : u[m.neighbour[f]]);
-            auto local = solver.face_flux(rotate(left,x,y), rotate(right,x,y), 0, speed[f]);
-            flux[f] = rotate(local,x,-y);
+            if (volume) {
+                flux[f] = from_face(solver.face_flux(to_face(left,m,f), to_face(right,m,f), 0, speed[f]), m, f);
+            } else {
+                double x = m.normal.x[f], y = m.normal.y[f];
+                auto local = solver.face_flux(rotate(left,x,y), rotate(right,x,y), 0, speed[f]);
+                flux[f] = rotate(local,x,-y);
+            }
         }
     }
     const double conductivity = viscous ? eos.transport_law().thermal_conductivity(mu,pr) : 0.;
-    if (viscous) subtract_viscous(p, conductivity);
+    if (viscous) {
+        if (volume) subtract_viscous_3d(p, conductivity);
+        else subtract_viscous(p, conductivity);
+    }
     ProfileScope scope(Section::Divergence);
     // TimeScheme adds 1e-10 to a speed. Apply it before converting speed to a rate
     // and remove the addition that step() will make with min_delta = 1.
@@ -341,13 +526,14 @@ double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const 
 #pragma omp critical
         bound = std::max(bound,largest);
     }
+    if (comm.size > 1) bound = comm.allreduce_max(bound);
     return bound - speed_guard;
 }
 
-void Unstructured::save(const std::string& path, const Field& u, double time, int step) const {
+void Unstructured::save(const std::string& path, const Field& all, double time, int step) const {
     const auto tmp = std::filesystem::path(path).replace_extension("").string() + "_tmp.npz";
     write_npz(tmp, {{"format_version", NpyArray::from_int(1)}, {"mesh", NpyArray::from_strings({fingerprint})},
-                    {"U", field_to_npy(u,5)}, {"t", NpyArray::from_double(time)}, {"step", NpyArray::from_int(step)}});
+                    {"U", field_to_npy(all,5)}, {"t", NpyArray::from_double(time)}, {"step", NpyArray::from_int(step)}});
     rename_replace(tmp,path);
 }
 
@@ -355,13 +541,15 @@ int Unstructured::restore(const std::string& path, Field& u, double& time) const
     auto a = read_npz(path);
     if (!a.count("mesh") || a.at("format_version").scalar() != 1 ||
         a.at("mesh").as_strings() != std::vector<std::string>{fingerprint} ||
-        a.at("U").shape != std::vector<int64_t>{static_cast<int64_t>(grid.volume.size()),5})
+        a.at("U").shape != std::vector<int64_t>{static_cast<int64_t>(cells),5})
         throw std::runtime_error("incompatible checkpoint version or mesh");
     double step = a.at("step").scalar();
     time = a.at("t").scalar();
     if (!(step >= 0 && step <= std::numeric_limits<int>::max() && std::floor(step) == step && std::isfinite(time)))
         throw std::runtime_error("invalid checkpoint step or time");
-    u = npy_to_field(a.at("U"));
+    const Field all = npy_to_field(a.at("U"));
+    const int begin = block_begin(cells, comm.rank, comm.size);
+    u.assign(all.begin() + begin, all.begin() + begin + owned);
     return static_cast<int>(step);
 }
 }

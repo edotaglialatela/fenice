@@ -1,4 +1,4 @@
-"""Small mapped and rectangular MSH 4.1 ASCII fixtures."""
+"""Small MSH 4.1 ASCII fixtures: mapped and rectangular planes, boxes of the four 3-D cell types."""
 import math
 from pathlib import Path
 import random
@@ -89,3 +89,104 @@ def cylinder(path, n=32):
         return -radius*math.cos(angle), radius*math.sin(angle)
 
     rectangle(path, 3*n, 2*n, mapping=map_point)
+
+
+# The faces of the 3-D cells as positions in their node lists, by element type (4 to 7).
+FACES = {
+    4: ((0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)),
+    5: ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)),
+    6: ((0, 2, 1), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)),
+    7: ((0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)),
+}
+
+
+def box(path, nx, ny, nz, *, cells="hex", jitter=0., rotation=None, width=1., height=1., depth=1.):
+    """A box of hexahedra, prisms, tetrahedra or pyramids, sides left/right (x), bottom/top (y), back/front (z).
+
+    `cells` is "hex", "prism" (two per lattice cell), "tet" (six) or "pyramid" (six, round a node at the centre).
+    Jitter is a fraction of the spacing, for interior nodes. `rotation` is a 3x3 matrix applied to every node.
+    """
+    kind = {"tet": 4, "hex": 5, "prism": 6, "pyramid": 7}.get(cells)
+    if kind is None or min(nx, ny, nz, width, height, depth) <= 0 or not 0 <= jitter < .2:
+        raise ValueError("invalid box, cell type or jitter")
+    rng = random.Random(42)
+    nodes, lattice, size = [], {}, (nx, ny, nz)
+    for k in range(nz + 1):
+        for j in range(ny + 1):
+            for i in range(nx + 1):
+                d = jitter if 0 < i < nx and 0 < j < ny and 0 < k < nz else 0
+                lattice[i, j, k] = len(nodes)
+                nodes.append([(index + rng.uniform(-d, d)) * length / n
+                              for index, n, length in zip((i, j, k), size, (width, height, depth))])
+    logical = {tag: key for key, tag in lattice.items()}
+    elements = []
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                c = [lattice[i+a, j+b, k+e] for e in (0, 1) for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))]
+                if kind == 5:
+                    elements.append(c)
+                elif kind == 6:
+                    elements += [[c[0], c[1], c[2], c[4], c[5], c[6]], [c[0], c[2], c[3], c[4], c[6], c[7]]]
+                elif kind == 4:
+                    elements += [[c[0], c[a], c[b], c[6]] for a, b in ((1, 2), (2, 3), (3, 7), (7, 4), (4, 5), (5, 1))]
+                else:
+                    apex = len(nodes)
+                    nodes.append([sum(nodes[n][q] for n in c) / 8 for q in range(3)])
+                    elements += [[c[a] for a in base] + [apex] for base in
+                                 ((0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (3, 2, 6, 7), (0, 3, 7, 4), (1, 5, 6, 2))]
+    seen = {}
+    for element in elements:
+        for face in FACES[kind]:
+            row = [element[a] for a in face]
+            key = frozenset(row)
+            seen[key] = None if key in seen else row
+    names = ["left", "right", "bottom", "top", "back", "front"]
+    sides = [[] for _ in names]
+    for row in (r for r in seen.values() if r is not None):
+        for axis in range(3):
+            values = {logical[n][axis] if n in logical else -1 for n in row}
+            if values in ({0}, {size[axis]}):
+                sides[2*axis + (values != {0})].append(row)
+                break
+        else:
+            raise AssertionError("a face on no side of the box")
+    if rotation is not None:
+        nodes = [[sum(rotation[a][b] * p[b] for b in range(3)) for a in range(3)] for p in nodes]
+
+    blocks = []   # (dimension, entity, element type, rows)
+    for tag, rows in enumerate(sides, 1):
+        for element_type, corners in ((2, 3), (3, 4)):
+            part = [r for r in rows if len(r) == corners]
+            if part:
+                blocks.append((2, tag, element_type, part))
+    blocks.append((3, 1, kind, elements))
+    with Path(path).open("w", encoding="ascii", newline="\r\n") as out:
+        def emit(*args):
+            print(*args, file=out)
+
+        emit("$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$PhysicalNames\n7")
+        for i, name in enumerate(names, 1):
+            emit(2, i, f'"{name}"')
+        emit('3 1 "fluid"\n$EndPhysicalNames\n$Entities\n0 0 6 1')
+        bounds = [min(p[q] for p in nodes) for q in range(3)] + [max(p[q] for p in nodes) for q in range(3)]
+        for i in range(1, 7):
+            emit(i, *bounds, 1, i, 0)
+        emit(1, *bounds, 1, 1, 0)
+        emit("$EndEntities\n$Nodes")
+        emit(1, len(nodes), 1, len(nodes))
+        emit(3, 1, 0, len(nodes))
+        for tag in range(1, len(nodes) + 1):
+            emit(tag)
+        for p in nodes:
+            emit(*p)
+        emit("$EndNodes\n$Elements")
+        total = sum(len(block[3]) for block in blocks)
+        emit(len(blocks), total, 1, total)
+        tag = 0
+        for dim, entity, element_type, rows in blocks:
+            emit(dim, entity, element_type, len(rows))
+            for row in rows:
+                tag += 1
+                emit(tag, *(n + 1 for n in row))
+        emit("$EndElements")
