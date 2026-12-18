@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 import numpy as np
 
@@ -76,6 +77,9 @@ def check(root):
     second, _ = run(**linear)
     assert not np.array_equal(second, u)
     assert second.tobytes() == run(4, **linear)[0].tobytes()
+    for flag in ("FENICE_NO_FUSED", "FENICE_NO_SIMD"):
+        with patch.dict(os.environ, {flag: "1"}):
+            assert second.tobytes() == run(4, **linear)[0].tobytes(), flag
     run(steps=4, **linear)
     assert second.tobytes() == run(4, resume=True, **linear)[0].tobytes()
     print("MUSCL thread and restart checks passed")
@@ -236,6 +240,10 @@ def check_volume(root, exe):
             vtu = read_vtu(sorted(folder.glob("*/*.vtu"))[0])
             volume = geometry(mesh, vtu)[0]
             end = solve(exe, walls, root, max_steps=8, reconstruction=rec)[0]
+            if rec == "muscl":
+                with patch.dict(os.environ, FENICE_NO_FUSED="1", FENICE_NO_SIMD="1"):
+                    reference = solve(exe, walls, root, max_steps=8, reconstruction=rec)[0]
+                assert end.tobytes() == reference.tobytes(), cells
             drift = np.abs(volume @ (end - start)[:, [0, 3]]).max()
             print(f"3-D wall mass and energy {cells} {rec}", drift)
             assert drift < 1e-12 and np.abs(end - start).max() > 1e-3

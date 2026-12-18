@@ -44,6 +44,8 @@ build/release/fenice.exe --case unstructured_wedge --set reconstruction=muscl --
 
 Each cell fits a gradient to primitive differences across its faces by least squares with inverse squared centre distances. The Barth-Jespersen limiter scales each component's gradient so that every face midpoint stays within the range of the cell and its face neighbours, including boundary ghosts. The Cartesian `muscl_limiter` option has no effect on a file mesh. With `boundary_order = 2` the boundary condition acts on the reconstructed interior trace. With `boundary_order = 1` it acts on the cell state.
 
+The solver computes limited gradients per cell, then reconstructs the left and right states in small batches of faces. It rotates the states into the face frame, evaluates the fluxes together and rotates the momentum flux back. Each cell gathers the stored fluxes in a fixed order. For bitwise comparisons, `FENICE_NO_FUSED=1` stores both reconstructed states for every face in a separate pass and `FENICE_NO_SIMD=1` selects scalar fluxes.
+
 Run `python cases/validation/unstructured/reconstruction.py --only vortex` with the test executables built. On meshes with node displacements up to 12% of the spacing, the density error in the area-weighted L1 norm falls by factors of 4.27 on quadrangles and 4.02 on triangles from 80 to 160 subdivisions per side. These are short translations to t = 1 in a square of side 14 with transmissive boundaries.
 
 ## Volume meshes
@@ -101,7 +103,7 @@ Run `python cases/validation/unstructured/viscous.py --check` to generate and ch
 
 ## Output
 
-Each snapshot stores shared points, cell connectivity and fields in a `.vtu` file. In `fenice.read_vtu(path)`, cell i uses indices from `connectivity` starting at the previous offset (zero for the first cell) and ending just before `offsets[i]`. Index `points` with that slice. The `types` array uses 5 for triangles, 9 for quadrangles, 10 for tetrahedra, 12 for hexahedra, 13 for prisms and 14 for pyramids.
+The writing rank encodes the fixed mesh once per run and reuses it for each snapshot. Each snapshot stores shared points, cell connectivity and fields in a `.vtu` file. In `fenice.read_vtu(path)`, cell i uses indices from `connectivity` starting at the previous offset (zero for the first cell) and ending just before `offsets[i]`. Index `points` with that slice. The `types` array uses 5 for triangles, 9 for quadrangles, 10 for tetrahedra, 12 for hexahedra, 13 for prisms and 14 for pyramids.
 
 A restart stores the five conserved components, time, step and mesh identity. Resume requires the same coordinates and indexed connectivity, and works on any number of ranks.
 
