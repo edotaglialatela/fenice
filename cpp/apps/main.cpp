@@ -41,6 +41,7 @@
 #include "fv/Simulation.hpp"
 #include "fv/Switches.hpp"
 #include "fv/ThreadPlacement.hpp"
+#include "fv/Unstructured.hpp"
 
 namespace {
 
@@ -291,6 +292,15 @@ int main(int argc, char** argv) {
             (f.level == fv::CaseFinding::Note ? notes : warnings) += 1;
             const char* const label[] = {"note", "unused", "warning", "error"};
             std::printf("%s: %s\n", label[f.level], f.message.c_str());
+        }
+        // A file mesh is read and set up here: its refusals (the mesh, the patches, what the engine excludes) are those of the run.
+        if (!sp.source.str("mesh_file").empty()) {
+            try {
+                fv::Unstructured probe(sp, fv::get_test_case(case_name).source);
+            } catch (const std::exception& e) {
+                std::printf("error: %s\n", e.what());
+                warnings += 1;
+            }
         }
         std::printf("[CHECK] %s: %d warning(s) or error(s), %d note(s)\n", case_name.c_str(), warnings, notes);
         return warnings > 0 ? 1 : 0;

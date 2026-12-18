@@ -526,6 +526,7 @@ std::string param_section(const std::string& key) {
 void check_parameter_keys(const Params& p, const std::string& where) {
     for (const auto& kv : p.values()) {
         if (kv.first == "test_case" || !param_section(kv.first).empty()) continue;
+        if (kv.first.size() > 6 && kv.first.rfind("patch.", 0) == 0) continue;   // a boundary of a file mesh, named by the mesh
         if (kv.first == "amr_patch_nx" || kv.first == "amr_patch_ny")
             throw std::invalid_argument(where + ": '" + kv.first +
                                         "' was removed: the base mesh (nx x ny) is the level-0 grid, there are no patches");

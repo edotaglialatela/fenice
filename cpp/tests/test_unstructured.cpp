@@ -2,6 +2,7 @@
 #include "fv/UnstructuredMesh.hpp"
 #include "fv/ViscousBound.hpp"
 #include "fake_hub.hpp"
+#include "fv/CaseFile.hpp"
 
 #include <numeric>
 #include <thread>
@@ -243,4 +244,17 @@ TEST(unstructured_distributed_residual_equals_serial) {
             }
         }
     }
+}
+
+TEST(unstructured_patches_from_the_command_line) {
+    Params p;
+    p.set_assignment("patch.inlet=vel_inlet");
+    bool accepted = true;
+    try { check_parameter_keys(p, "--set"); } catch (const std::invalid_argument&) { accepted = false; }
+    CHECK(accepted);
+    Params bad;
+    bad.set_assignment("patch.=wall");
+    bool refused = false;
+    try { check_parameter_keys(bad, "--set"); } catch (const std::invalid_argument&) { refused = true; }
+    CHECK(refused);
 }
