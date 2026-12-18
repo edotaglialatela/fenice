@@ -1,4 +1,4 @@
-"""File mesh checks on temporary cases."""
+"""File mesh checks on temporary cases: planar and volume meshes, threads, restarts and 2-4 MPI ranks against serial."""
 import math
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 
-from fenice import read_vtu
+from fenice import exe as solver_path, read_vtu
 from fenice.msh import FACES, box, rectangle
 
 SIDES = ("left", "right", "bottom", "top", "back", "front")
@@ -19,7 +19,7 @@ def check(root):
     mesh = root / "grid.msh"
     case = root / "case.toml"
     dump = root / "dump.npz"
-    exe = os.environ.get("FENICE_EXE", "build/release/fenice.exe")
+    exe = solver_path()
 
     def run(threads=1, steps=8, resume=False, error=None, folder='tri', reconstruction='none'):
         cmd = [exe, "--case", str(case), "--threads", str(threads)]
@@ -335,7 +335,7 @@ def check_ranks(root, exe):
 
 
 if __name__ == "__main__":
-    exe = os.environ.get("FENICE_EXE", "build/release/fenice.exe")
+    exe = solver_path()
     with tempfile.TemporaryDirectory() as directory:
         check(Path(directory))
     with tempfile.TemporaryDirectory() as directory:
@@ -343,5 +343,7 @@ if __name__ == "__main__":
     if shutil.which("mpiexec"):
         with tempfile.TemporaryDirectory() as directory:
             check_ranks(Path(directory), exe)
+    elif os.environ.get("CI"):
+        raise SystemExit("no mpiexec: the distributed checks cannot run")
     else:
         print("[skip] no mpiexec: the distributed checks did not run")

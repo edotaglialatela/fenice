@@ -1,6 +1,10 @@
 #include "test_common.hpp"
 #include "fv/UnstructuredMesh.hpp"
 #include "fv/ViscousBound.hpp"
+#include "fake_hub.hpp"
+
+#include <numeric>
+#include <thread>
 
 TEST(unstructured_geometry) {
     for (int n : {4,12}) {
@@ -170,4 +174,73 @@ TEST(unstructured_conduction_uses_temperature_jump_with_insulated_walls) {
     engine.residual(u,rhs,eos,solver,{});
     for (size_t i = 0; i < u.size(); ++i)
         CHECK_NEAR(rhs[i][3],x[i] < .5 ? 2*k : -2*k,1e-12);
+}
+
+TEST(unstructured_volume_geometry) {
+    for (const char* cells : {"box_hex.msh", "box_prism.msh", "box_tet.msh", "box_pyramid.msh"}) {
+        const auto m = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + "/cpp/tests/" + cells);
+        CHECK(m.dim == 3);
+        CHECK_NEAR(std::accumulate(m.volume.begin(), m.volume.end(), 0.), 1., 1e-14);
+        const std::set<std::string> expected{"left", "right", "bottom", "top", "back", "front"};
+        CHECK(std::set<std::string>(m.names.begin(), m.names.end()) == expected);
+        for (size_t i = 0; i < m.volume.size(); ++i) {   // every cell is closed
+            double x = 0, y = 0, z = 0;
+            for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+                const int f = m.faces[j];
+                const double a = m.owner[f] == static_cast<int>(i) ? m.area[f] : -m.area[f];
+                x += a*m.normal.x[f];
+                y += a*m.normal.y[f];
+                z += a*m.normal.z[f];
+            }
+            CHECK(std::hypot(x, y, z) < 1e-14);
+        }
+        for (size_t f = 0; f < m.area.size(); ++f) {   // normal and tangents form a right-handed frame
+            const double nx = m.normal.x[f], ny = m.normal.y[f], nz = m.normal.z[f];
+            const double ax = m.tangent1.x[f], ay = m.tangent1.y[f], az = m.tangent1.z[f];
+            const double bx = m.tangent2.x[f], by = m.tangent2.y[f], bz = m.tangent2.z[f];
+            CHECK_NEAR(nx*(ay*bz - az*by) + ny*(az*bx - ax*bz) + nz*(ax*by - ay*bx), 1., 1e-13);
+            CHECK_NEAR(ax*nx + ay*ny + az*nz, 0., 1e-13);
+        }
+    }
+}
+
+// The residual of every rank against the serial one, ranks emulated by threads.
+TEST(unstructured_distributed_residual_equals_serial) {
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    const std::string path = std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml";
+    for (const char* mesh : {"tri.msh", "box_tet.msh", "box_hex.msh"}) {
+        for (const char* method : {"none", "muscl"}) {
+            auto params = params_for("Sod Shock Tube", {{"mesh_file", mesh}, {"use_viscous", "true"}, {"mu", "0.02"},
+                                                        {"reconstruction", method}});
+            const auto names = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + "/cpp/tests/" + mesh).names;
+            for (const auto& side : names) params.source.set("patch." + side, side == "left" ? "no_slip" : "wall");
+            Unstructured serial(params, path);
+            const auto& c = serial.grid.centre;
+            Field whole(serial.cells), rhs;
+            for (int i = 0; i < serial.cells; ++i)
+                whole[i] = eos.prim_to_cons({1. + .2*std::sin(3*c.x[i])*std::cos(2*c.y[i]), .2*c.y[i], -.1*c.x[i],
+                                             1. + .3*c.x[i]*c.y[i] + .1*c.z[i], serial.grid.dim == 3 ? .1*c.x[i] : 0.});
+            BCParams bc{};
+            const double rate = serial.residual(whole, rhs, eos, solver, bc);
+            for (int size = 2; size <= 7; ++size) {
+                FakeHub hub(size);
+                std::vector<std::thread> ranks;
+                std::vector<int> ok(size, 0);
+                for (int r = 0; r < size; ++r)
+                    ranks.emplace_back([&, r] {
+                        Unstructured part(params, path, hub.comm(r));
+                        const int begin = block_begin(serial.cells, r, size);
+                        const Field own(whole.begin() + begin, whole.begin() + begin + part.owned);
+                        Field out, all;
+                        const double speed = part.residual(own, out, eos, solver, bc);
+                        part.gather(own, all);
+                        ok[r] = speed == rate && part.owned == block_begin(serial.cells, r + 1, size) - begin && all == whole &&
+                                std::equal(out.begin(), out.end(), rhs.begin() + begin);
+                    });
+                for (auto& t : ranks) t.join();
+                CHECK(std::accumulate(ok.begin(), ok.end(), 0) == size);
+            }
+        }
+    }
 }

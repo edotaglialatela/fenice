@@ -5,9 +5,9 @@ section: Methods
 order: 75
 ---
 
-The mesh reader accepts MSH 4.1 ASCII files containing linear triangles and convex quadrangles in a plane of constant z. Each exterior edge needs a line element on a curve with one named physical group. Include the fluid surfaces in physical groups when exporting so their cells are saved.
+The mesh reader accepts MSH 4.1 ASCII files of linear elements. A planar mesh holds triangles and convex quadrangles in a plane of constant z. A volume mesh holds tetrahedra, hexahedra, prisms and pyramids, and the file's elements decide which of the two it is. Each exterior edge needs a line element, and each exterior face of a volume a surface element, on an entity with one named physical group. Include the fluid surfaces or volumes in physical groups when exporting so their cells are saved.
 
-The reader maps sparse node tags to dense indices and orders cells along a Morton curve through their centroids. Each shared edge has one normal pointing out of its owner. The neighbouring cell uses the opposite sign. Each cell visits its edges in perimeter order.
+The reader maps sparse node tags to dense indices and orders cells along a Morton curve through their centroids. Each shared face has one normal pointing out of its owner. The neighbouring cell uses the opposite sign. A cell of a planar mesh visits its edges in perimeter order, a volume cell its faces in the order of its element type. A face of a volume cell is fanned into triangles about the mean of its corners. Its area vector is the sum over the triangles, and the cell volume and centroid come from the tetrahedra between those triangles and a point inside the cell. A face that is not flat keeps one area vector and one centroid.
 
 ## Running a case
 
@@ -26,11 +26,13 @@ name = "sides"
 bc = "wall"
 ```
 
-The supported conditions are `wall`, `no_slip`, `moving_wall`, `vel_inlet`, `outlet` and `transmissive`. The usual inlet velocities and outlet pressure apply to all patches of the corresponding type. Define the initial state with expressions and optional regions. They are evaluated at cell centroids. Set `Lx` and `Ly` explicitly when expressions use those lengths.
+The supported conditions are `wall`, `no_slip`, `moving_wall`, `vel_inlet`, `outlet` and `transmissive`. The usual inlet velocities and outlet pressure apply to all patches of the corresponding type; the inlet velocity has no z component. Define the initial state with expressions and optional regions. They are evaluated at cell centroids, in three dimensions on a volume mesh, so a sphere or a box region there needs three coordinates. Set `Lx`, `Ly` and `Lz` explicitly when expressions use those lengths.
 
-Use a single process with any thread count, 2-D Euler or laminar Navier-Stokes and midpoint quadrature. File meshes exclude adaptive refinement, immersed bodies, the body-force switch, built-in initial profiles, interpolated hot starts and sampling outputs.
+File meshes run Euler or laminar Navier-Stokes with midpoint quadrature, on any number of threads and MPI ranks. They exclude LES, adaptive refinement, immersed bodies, the body-force switch, `nz > 1` (the dimension is the mesh's), built-in initial profiles, interpolated hot starts and sampling outputs.
 
-Each face rotates the two momentum vectors into normal and tangential components, evaluates the x flux and rotates its momentum components back. Each cell gathers the stored fluxes in perimeter order. The CFL length is four times cell area divided by perimeter. For Euler, the time step uses the largest ratio of local face wave speed to cell length across all cells.
+Each face rotates the momentum vector into normal and tangential components, evaluates the x flux and rotates the momentum back. Each cell gathers the stored fluxes in its face order. The CFL length is four times cell area divided by perimeter on a planar mesh, and six times cell volume divided by surface area on a volume mesh; both are the edge length of a square or a cube. For Euler, the time step uses the largest ratio of local face wave speed to cell length across all cells.
+
+> **Volume meshes need a lower CFL number than the default.** On a box of cubes the step is 1.5 times the step of the Cartesian 3-D solver at the same `cfl`. There the default `cfl = 0.5` is unstable, first order and with MUSCL. Set `cfl = 0.4` or lower.
 
 ## Second-order reconstruction
 
@@ -43,6 +45,32 @@ build/release/fenice.exe --case unstructured_wedge --set reconstruction=muscl --
 Each cell fits a gradient to primitive differences across its faces by least squares with inverse squared centre distances. The Barth-Jespersen limiter scales each component's gradient so that every face midpoint stays within the range of the cell and its face neighbours, including boundary ghosts. The Cartesian `muscl_limiter` option has no effect on a file mesh. With `boundary_order = 2` the boundary condition acts on the reconstructed interior trace. With `boundary_order = 1` it acts on the cell state.
 
 Run `python cases/validation/unstructured/reconstruction.py --only vortex` with the test executables built. On meshes with node displacements up to 12% of the spacing, the density error in the area-weighted L1 norm falls by factors of 4.27 on quadrangles and 4.02 on triangles from 80 to 160 subdivisions per side. These are short translations to t = 1 in a square of side 14 with transmissive boundaries.
+
+## Volume meshes
+
+`fenice.msh.box` writes boxes of each of the four cell types, with optional node displacements and rotation. A volume case names its six sides:
+
+```python
+from fenice.msh import box
+box("box.msh", 32, 32, 32, cells="tet", jitter=0.15)   # patches left, right, bottom, top, back, front
+```
+
+Run `python cpp/tests/unstructured.py` for the checks. They cover a uniform stream on all four cell types, conservation between walls, a rotated mesh, restarts, thread counts and a box of hexahedra against the Cartesian 3-D solver, which agrees to roundoff at the same time step. Rotating mesh and state together gives the rotated result to roundoff for first order and for the viscous terms. The limiter of MUSCL acts on each velocity component by itself, so with it only rotations that permute the axes are exact.
+
+Run `python cases/validation/unstructured/volume.py` for the convergence study on displaced nodes (15% of the spacing). The error is the volume-weighted L1 norm of the conserved variables at the cell centroids.
+
+| Solution | Cells | Subdivisions per side | Observed orders |
+|---|---|---|---|
+| Gaussian density bump, translated | hexahedra | 16, 32, 64 | 2.03, 1.89 |
+| Gaussian density bump, translated | tetrahedra | 8, 16, 32 | 1.61, 1.56 |
+| Manufactured Navier-Stokes between walls | hexahedra | 8, 16, 32 | 2.05, 1.75 |
+| Manufactured Navier-Stokes between walls | tetrahedra | 8, 16, 32 | 1.58, 1.45 |
+
+The viscous solution on tetrahedra is below second order, and its observed order falls as the mesh is refined, with and without node displacements.
+
+## Parallel runs
+
+With `use_mpi` every rank reads the whole mesh and keeps a contiguous block of the Morton order, two layers of neighbouring cells and the faces of its block and of the first layer. It computes the gradients of the first layer itself, so one exchange of cell states per stage is enough. Geometry and face order are those of the whole mesh: a run on any number of ranks gives the same bits as a serial one, in the fields, the snapshots and the checkpoints, and a checkpoint resumes on another number of ranks. Rank 0 gathers the field and writes the files. Each rank's memory still holds the mesh topology of the whole domain while it is read, and rank 0 keeps it.
 
 ## Laminar Navier-Stokes
 
@@ -57,7 +85,7 @@ $$
 
 This enforces the measured difference along the line of centres even when that line is oblique to the face. The normal component of the temperature gradient gives the heat flux. The viscous energy flux includes the work of the traction at the mean velocity.
 
-Walls are adiabatic. A no-slip wall uses the prescribed wall velocity and the perpendicular distance from the cell centre. A slip wall carries only normal stress. Transmissive and pressure-outlet faces extrapolate velocity along the normal while retaining the tangential derivatives that produce cross-stream shear.
+Walls are adiabatic. A no-slip wall uses the prescribed wall velocity and the perpendicular distance from the cell centre. On a volume mesh the gradient of the velocity along a wall or an outlet is taken over both tangential directions. A slip wall carries only normal stress. Transmissive and pressure-outlet faces extrapolate velocity along the normal while retaining the tangential derivatives that produce cross-stream shear.
 
 The time step uses a combined rate per cell. For cell area $V$ and face lengths $A_f$, the viscous contribution is $D\sum_f A_f/(V d_{n,f})$, where $D$ is the effective momentum or thermal diffusivity and $d_{n,f}$ is the normal centre spacing. Boundary spacing is twice the centre-to-face distance. On rectangles this gives $2D(1/\Delta x^2+1/\Delta y^2)$. Add the convective rate before taking the maximum over cells.
 
@@ -73,9 +101,9 @@ Run `python cases/validation/unstructured/viscous.py --check` to generate and ch
 
 ## Output
 
-Each snapshot stores shared points, cell connectivity and fields in a `.vtu` file. In `fenice.read_vtu(path)`, cell i uses indices from `connectivity` starting at the previous offset (zero for the first cell) and ending just before `offsets[i]`. Index `points` with that slice. The `types` array uses 5 for triangles and 9 for quadrangles.
+Each snapshot stores shared points, cell connectivity and fields in a `.vtu` file. In `fenice.read_vtu(path)`, cell i uses indices from `connectivity` starting at the previous offset (zero for the first cell) and ending just before `offsets[i]`. Index `points` with that slice. The `types` array uses 5 for triangles, 9 for quadrangles, 10 for tetrahedra, 12 for hexahedra, 13 for prisms and 14 for pyramids.
 
-A restart stores the five conserved components, time, step and mesh identity. Resume requires the same coordinates and indexed connectivity.
+A restart stores the five conserved components, time, step and mesh identity. Resume requires the same coordinates and indexed connectivity, and works on any number of ranks.
 
 ## Shock validation
 
