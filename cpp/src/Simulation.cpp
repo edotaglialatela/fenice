@@ -198,6 +198,23 @@ void Simulation::setup(const SimParams& params, bool verbose) {
     const std::string subdir = p.use_amr ? file_prefix + "_amr" : file_prefix;
     exporter = VTKExporter((fs::path(p.output_root) / subdir).string(), verbose, p.vtk_format != "ascii");
 
+    unstructured.reset();
+    if (p.source.str("mesh_file").empty())
+        for (const auto& entry : p.source.values())
+            if (entry.first.rfind("patch.", 0) == 0) throw std::invalid_argument("[[patch]] requires mesh_file");
+    if (!p.source.str("mesh_file").empty()) {
+        if (!test_case->initial.profile.empty() || !test_case->probes.empty() ||
+            !test_case->samples.empty() || !test_case->averages.empty())
+            throw std::invalid_argument("mesh_file requires initial state expressions and no sampling outputs");
+        fluid = lower(p.eos_type) == "ideal gas" ? EOS::ideal(p.gamma) : EOS::stiffened(p.gamma, p.p_inf);
+        riemann = RiemannSolver(fluid, parse_riemann(p.riemann_solver), p.shock_blend);
+        mesh = generate_cartesian_mesh(p.Lx, p.Ly, p.nx, p.ny);
+        load_boundary_functions();
+        boundaries.set_params(bc_params(p));
+        unstructured = std::make_unique<Unstructured>(p, test_case->source);
+        t = 0;
+        return;
+    }
     mesh = generate_cartesian_mesh_3d(p.Lx, p.Ly, p.Lz, p.nx, p.ny, p.nz);
     load_boundary_functions();
     const auto inside_axis = [](double x, double origin, double length) { return x >= origin && x <= origin + length; };
@@ -661,6 +678,24 @@ static void mem_trace(const char* where) {
 }
 
 void Simulation::initialize_field() {
+    if (unstructured) {
+        const auto& c = unstructured->grid.centre;
+        U.resize(c.x.size());
+        start_step = 0;
+        if (p.resume && fs::exists(checkpoint_path())) {
+            start_step = unstructured->restore(checkpoint_path(), U, t);
+            return;
+        }
+        // Evaluate the case expressions at one centroid at a time with the case domain lengths.
+        Mesh point = generate_cartesian_mesh(p.Lx, p.Ly, 1, 1);
+        point.dx = point.dy = 0;
+        for (size_t i = 0; i < U.size(); ++i) {
+            point.x0 = c.x[i];
+            point.y0 = c.y[i];
+            U[i] = test_case->initialize(point, fluid, p.source).front();
+        }
+        return;
+    }
     if (test_case->requires_viscosity && !ns)
         std::printf("[WARNING] This test case requires Navier-Stokes - viscous physics is off!\n");
 

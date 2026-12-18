@@ -30,3 +30,30 @@ TEST(unstructured_bad_file) {
     catch (const std::runtime_error& e) { refused = std::string(e.what()).find("4.1 ASCII") != std::string::npos; }
     CHECK(refused);
 }
+
+TEST(unstructured_euler_balance) {
+    auto params = params_for("Sod Shock Tube", {{"mesh_file","tri.msh"}});
+    for (const char* bc : {"transmissive","wall","no_slip","vel_inlet","outlet"}) {
+        for (const char* side : {"left","right","top","bottom"})
+            params.source.set(std::string("patch.") + side, bc);
+        Unstructured engine(params, std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml");
+        const auto eos = EOS::ideal(1.4);
+        const RiemannSolver solver(eos, parse_riemann("HLLC"), params.shock_blend);
+        BCParams values{};
+        values.u_in = .2;
+        values.v_in = -.1;
+        values.p_out = 1.;
+        Field state(12, eos.prim_to_cons({1.,.2,-.1,1.,0.})), rhs;
+        const std::string kind(bc);
+        if (kind == "outlet") state = uniform_field(eos,12,1.,0.,0.,1.);
+        CHECK(engine.residual(state,rhs,eos,solver,values) > 0);
+        State integral{};
+        for (size_t i = 0; i < state.size(); ++i)
+            for (int q = 0; q < kNVar; ++q) {
+                if (kind != "wall" && kind != "no_slip") CHECK(std::abs(rhs[i][q]) < 1e-12);
+                integral[q] += engine.grid.volume[i]*rhs[i][q];
+            }
+        CHECK(std::abs(integral[0]) < 1e-12);
+        CHECK(std::abs(integral[3]) < 1e-12);
+    }
+}

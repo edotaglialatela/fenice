@@ -1,4 +1,5 @@
 #include "fv/IO.hpp"
+#include "fv/Unstructured.hpp"
 
 #include <array>
 #include <charconv>
@@ -272,6 +273,41 @@ std::string step_name(const std::string& prefix, int step, const char* ext) {
 }
 
 }   // namespace
+
+void write_unstructured(const std::string& path, const UnstructuredMesh& m, const Field& u, const EOS& eos, bool binary) {
+    std::string s = "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+                    "<UnstructuredGrid><Piece NumberOfPoints=\"" + std::to_string(m.nodes.x.size()) +
+                    "\" NumberOfCells=\"" + std::to_string(u.size()) + "\">\n<Points>\n";
+    std::vector<double> points, rho, pressure, velocity, temperature, mach;
+    for (size_t i = 0; i < m.nodes.x.size(); ++i)
+        points.insert(points.end(), {m.nodes.x[i], m.nodes.y[i], m.nodes.z[i]});
+    data_array(s, "Name=\"Points\" NumberOfComponents=\"3\"", points, 3, 9, binary);
+    s += "</Points>\n<Cells>\n";
+    auto indices = [&](const char* name, const std::vector<int>& v, size_t start, const char* type) {
+        s += std::string("<DataArray format=\"ascii\" type=\"") + type + "\" Name=\"" + name + "\">";
+        for (size_t i = start; i < v.size(); ++i) s += std::to_string(v[i]) + " ";
+        s += "</DataArray>\n";
+    };
+    indices("connectivity", m.vertices, 0, "Int32");
+    indices("offsets", m.offsets, 1, "Int32");
+    indices("types", m.type, 0, "UInt8");
+    s += "</Cells>\n<CellData Scalars=\"Density\" Vectors=\"Velocity\">\n";
+    for (const State& cell : u) {
+        State w = eos.cons_to_prim(cell);
+        rho.push_back(w[0]);
+        pressure.push_back(w[3]);
+        velocity.insert(velocity.end(), {w[1],w[2],w[4]});
+        temperature.push_back(w[3]/(w[0]+1e-12));
+        mach.push_back(std::hypot(w[1],w[2],w[4])/(eos.sound_speed(w[3],w[0])+1e-12));
+    }
+    data_array(s, "Name=\"Density\"", rho, 1, 9, binary);
+    data_array(s, "Name=\"Pressure\"", pressure, 1, 9, binary);
+    data_array(s, "Name=\"Velocity\" NumberOfComponents=\"3\"", velocity, 3, 9, binary);
+    data_array(s, "Name=\"Temperature_nondim\"", temperature, 1, 9, binary);
+    data_array(s, "Name=\"Mach\"", mach, 1, 9, binary);
+    s += "</CellData></Piece></UnstructuredGrid></VTKFile>\n";
+    write_file_atomic(path, s);
+}
 
 // ---------------------------------------------------------------------------
 // VTKExporter

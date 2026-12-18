@@ -48,6 +48,7 @@ add_library(fenice_core STATIC
   src/Profile.cpp
   src/ThreadPlacement.cpp
   src/MPIDecomposition.cpp
+  src/Unstructured.cpp
   src/UnstructuredMesh.cpp
   src/Simulation.cpp
   src/SimulationRestart.cpp

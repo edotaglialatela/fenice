@@ -594,10 +594,24 @@ CaseFile load_case_file(const std::string& path_in) {
     std::vector<std::string> top = param_sections();
     top.insert(top.begin(), "case");
     top.push_back("initial");
-    top.insert(top.end(), {"probe", "sample", "force", "average"});
+    top.insert(top.end(), {"patch", "probe", "sample", "force", "average"});
 
     for (const auto& [sk, sv] : tbl) {
         const std::string section(sk.str());
+        if (section == "patch") {
+            const auto* patches = sv.as_array();
+            if (!patches) fail(file, &sv, "expected [[patch]] tables");
+            for (const auto& item : *patches) {
+                const auto* table = item.as_table();
+                if (!table || table->size() != 2) fail(file, &item, "[[patch]] needs name and bc");
+                const auto name = (*table)["name"].value_or(std::string{});
+                const auto bc = (*table)["bc"].value_or(std::string{});
+                if (name.empty() || bc.empty() || cf.params.has("patch." + name))
+                    fail(file, &item, "missing or duplicate patch name or missing bc");
+                cf.params.set("patch." + name, bc);
+            }
+            continue;
+        }
         if (section == "probe" || section == "sample" || section == "force" || section == "average") {
             const toml::array* arr = sv.as_array();
             if (!arr) fail(file, &sv, "write post-processing entries as [[" + section + "]] tables");
@@ -761,6 +775,9 @@ void save_case_file(const CaseFile& cf, const std::string& path_in) {
         if (a.interval != 1) o << "interval = " << a.interval << "\n";
     }
 
+    for (const auto& [key, bc] : cf.params.values())
+        if (key.rfind("patch.", 0) == 0)
+            o << "\n[[patch]]\nname = " << toml_string(key.substr(6)) << "\nbc = " << toml_string(bc) << "\n";
     o << "\n[initial]\n";
     if (!cf.initial.profile.empty()) o << "profile = " << toml_string(cf.initial.profile) << "\n";
     if (!cf.initial.state.empty()) o << "state = " << toml_state(cf.initial.state) << "\n";

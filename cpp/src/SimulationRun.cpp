@@ -315,7 +315,40 @@ void Simulation::advance_body(double dt) {
 // Serial time loop
 // ---------------------------------------------------------------------------
 
+void Simulation::solve_unstructured() {
+    auto& engine = *unstructured;
+    const ResidualFn residual = [&](const Field& u, Field& rhs) {
+        update_boundary_values(scheme->stage_time, boundaries);
+        return engine.residual(u, rhs, fluid, riemann, boundaries.params());
+    };
+    LoopEngine loop;
+    loop.advance = [&](int, double stop) {
+        auto result = scheme->step(U, residual, 1., t, std::min(p.t_end, stop), p.dt_max);
+        t += result.dt;
+        return result;
+    };
+    loop.after_step = [](int) {};
+    auto snapshot = [&](int step) {
+        ProfileScope scope(Section::Snapshot);
+        const auto name = file_prefix + "_" + std::to_string(step) + ".vtu";
+        write_unstructured((fs::path(exporter.output_dir()) / name).string(), engine.grid, U, fluid, p.vtk_format != "ascii");
+    };
+    loop.save = [&](int step, const StepResult&, double) {
+        snapshot(step);
+        ProfileScope scope(Section::Checkpoint);
+        engine.save(checkpoint_path(), U, t, step);
+        std::printf("Step %05d | t = %.10g\\n", step, t);
+    };
+    if (!start_step) snapshot(0);
+    profile_reset();
+    const auto result = run_loop(loop);
+    if (result.snapshot_due || result.step == 0) loop.save(result.step, StepResult{}, result.wall);
+    dump_final_state(result.step);
+    if (profile_enabled()) print_profile(stdout, profile_values(), 1);
+}
+
 void Simulation::solve() {
+    if (unstructured) return solve_unstructured();
     std::printf("=== TIME-MARCHING  (t_end = %g s) ===\n", p.t_end);
     std::fflush(stdout);
     if (cells) {
@@ -963,6 +996,7 @@ void Simulation::solve_amr() {
 
 #ifdef FV_USE_MPI
 void Simulation::run_mpi(MPI_Comm comm) {
+    if (!p.source.str("mesh_file").empty()) throw std::invalid_argument("mesh_file requires a single process");
     int rank = 0;
     MPI_Comm_rank(comm, &rank);
     const bool root = (rank == 0);
