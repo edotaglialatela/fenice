@@ -176,6 +176,50 @@ TEST(unstructured_conduction_uses_temperature_jump_with_insulated_walls) {
         CHECK_NEAR(rhs[i][3],x[i] < .5 ? 2*k : -2*k,1e-12);
 }
 
+TEST(unstructured_wall_tangential_temperature_gradient) {
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    for (const char* mesh : {"tri.msh", "box_tet.msh"}) {
+        const auto names = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + "/cpp/tests/" + mesh).names;
+        for (const char* wall : {"wall", "no_slip", "moving_wall"}) {
+            auto params = params_for("Sod Shock Tube", {{"mesh_file",mesh},{"use_viscous","true"},
+                                 {"mu","0.02"},{"pr","0.72"},{"reconstruction","none"}});
+            for (const auto& side : names) params.source.set("patch." + side, wall);
+            Unstructured engine(params, std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml");
+            const auto& m = engine.grid;
+            // Temperature varies along the walls, except at the two ends of the box.
+            // Exclude the end cells whose insulated ghosts cannot match this field.
+            std::vector<bool> end(m.volume.size()), adjacent(m.volume.size());
+            double x = 0, y = 0;
+            for (int f : engine.exterior) {
+                const auto& side = m.names[m.patch[f]];
+                if (side == "left" || side == "right") {
+                    end[m.owner[f]] = true;
+                    if (side == "right") {
+                        x = m.normal.x[f];
+                        y = m.normal.y[f];
+                    }
+                } else adjacent[m.owner[f]] = true;
+            }
+            Field u(m.volume.size()), rhs;
+            for (size_t i = 0; i < u.size(); ++i) {
+                const double t = 2 + x*m.centre.x[i] + y*m.centre.y[i];
+                u[i] = eos.prim_to_cons({1/t,0.,0.,1.,0.});
+            }
+            engine.residual(u,rhs,eos,solver,{});
+            const double k = eos.transport_law().thermal_conductivity(params.mu,params.pr);
+            int checked = 0;
+            for (size_t f = 0; f < m.area.size(); ++f) {
+                const int a = m.owner[f], b = m.neighbour[f];
+                if (b < 0 || end[a] || end[b] || !(adjacent[a] || adjacent[b])) continue;
+                CHECK_NEAR(engine.flux[f][3], -k*(x*m.normal.x[f]+y*m.normal.y[f]), 1e-12);
+                ++checked;
+            }
+            CHECK(checked > 0);
+        }
+    }
+}
+
 TEST(unstructured_volume_geometry) {
     for (const char* cells : {"box_hex.msh", "box_prism.msh", "box_tet.msh", "box_pyramid.msh"}) {
         const auto m = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + "/cpp/tests/" + cells);

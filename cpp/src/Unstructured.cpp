@@ -171,8 +171,18 @@ void Unstructured::prepare_least_squares() {
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j];
             const double sign = m.owner[f] == i ? 1. : -1.;
-            // Inverse squared distance weights, including reflected boundary centres.
-            const double x = sign*m.delta.x[f], y = sign*m.delta.y[f], z = sign*m.delta.z[f];
+            double x = sign*m.delta.x[f], y = sign*m.delta.y[f], z = sign*m.delta.z[f];
+            if (m.neighbour[f] < 0) {
+                const auto bc = conditions[m.patch[f]];
+                if (bc == BCType::Wall || bc == BCType::NoSlip || bc == BCType::MovingWall) {
+                    // Reflect across the wall plane. A skew face centroid would add a spurious tangential offset.
+                    const double nx = m.normal.x[f], ny = m.normal.y[f], nz = m.normal.z[f];
+                    const double distance = x*nx + y*ny + z*nz;
+                    x = distance*nx;
+                    y = distance*ny;
+                    z = distance*nz;
+                }
+            }
             const double w = volume ? 1/(x*x + y*y + z*z) : 1/(x*x + y*y);
             weight_x[j] = w*x;
             weight_y[j] = w*y;
