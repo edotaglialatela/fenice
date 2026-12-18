@@ -141,7 +141,7 @@ nearer direction first, then the other and the diagonal, a $2\times2$ block; the
 $\alpha_i$ in its own neighbourhood, the others enter with $\beta_i = \min\bigl(1,\ (V_t - V_i)/\sum_r V_r/N_r\bigr)$, $V_t$ half a cell and $N_r$ the number of
 neighbourhoods cell $r$ belongs to. Each neighbourhood gets its weighted average and a limited least-squares slope about its weighted centroid, and every cell is
 set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times each other one's, at its own centroid. The update is conservative to roundoff, keeps
-uniform and linear states, and lets the small cells take the time step of a whole cell. In 3-D the slope's limit (no value at a member's position leaves the range of
+uniform and linear states, and lets the small cells take the time step of a whole cell. In 3-D, on a no-slip wall, the slope's limit (no value at a member's position leaves the range of
 the neighbouring states) also counts the wall's own momentum in that range, the density of the neighbourhood times the rigid velocity at the wall point (zero for a
 fixed body): a profile that falls to zero at a no-slip wall keeps its slope there instead of being cut to first order.
 

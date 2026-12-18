@@ -1767,7 +1767,7 @@ TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall)
     for (const double fluid : {0.15, 0.25, 0.35}) {
         const double xw = (12.0 + fluid) * m.dx;
         Polygon2D slab;
-        slab.pts = {{xw, 0.0501}, {0.9501, 0.0501}, {0.9501, 0.9501}, {xw, 0.9501}};   // (a block: its other walls are not the one tested)
+        slab.pts = {{xw, 0.1501}, {0.8501, 0.1501}, {0.8501, 0.8501}, {xw, 0.8501}};   // (a block, three cells from the sides)
         const CutGeometry3 g = extrude_cut_geometry(m, build_cut_geometry(layer, slab));
         const ImmersedBoundary body(m, "Cylinder", 0.1, 0.5, 0.5, 1.0, 1.0, 0.1);
         CutWall3::Options o;
@@ -1778,6 +1778,7 @@ TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall)
         o.domain[1] = m.ny;
         o.domain[2] = m.nz;
         o.zper = true;
+        o.viscous = true;   // no-slip
         CutWall3 wall(m, g, body, eos, rs, o);
         CHECK(wall.num_small() > 0);
         const double slope = 0.7;

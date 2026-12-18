@@ -1414,14 +1414,17 @@ void CutWall3::post_stage(const Held& keep) {
             std::array<State, 3> gr{};
             State lo = Qs, hi = Qs;
             if (e.grad) {
-                // the wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
+                // a no-slip wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
                 // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
-                double uw[3] = {0.0, 0.0, 0.0};
-                if (opt_.moving) rigid(e.wp, uw);
-                for (int a = 0; a < 3; ++a) {
-                    const double mw = Qs[0] * uw[a];
-                    lo[kMom[a]] = std::min(lo[kMom[a]], mw);
-                    hi[kMom[a]] = std::max(hi[kMom[a]], mw);
+                // (no-slip only: on a slip wall the gas slides along it, and the wall's velocity is not the gas's there)
+                if (opt_.viscous) {
+                    double uw[3] = {0.0, 0.0, 0.0};
+                    if (opt_.moving) rigid(e.wp, uw);
+                    for (int a = 0; a < 3; ++a) {
+                        const double mw = Qs[0] * uw[a];
+                        lo[kMom[a]] = std::min(lo[kMom[a]], mw);
+                        hi[kMom[a]] = std::max(hi[kMom[a]], mw);
+                    }
                 }
                 double gs[3 * kNVar] = {};
                 pair_sum(e.nk, e.kpr, 3 * kNVar, gs, [&](int t, double* o) {
