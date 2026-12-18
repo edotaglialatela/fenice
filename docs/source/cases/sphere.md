@@ -28,17 +28,17 @@ The study writes its own case file (`results/validation/ibm_sphere/`). The showc
 ## Results
 
 <figure>
-<img src="{{root}}img/ibm_sphere.png" style="width:100%">
-<figcaption>Uniform meshes. Left: drag history at 10 and 20 cells per diameter. Right: $C_d$ at $t = 30$ against the cell size.
+<img src="{{root}}img/ibm_sphere.svg" style="width:100%">
+<figcaption>Uniform meshes. Left: drag history at 10 and 20 cells per diameter. Right: mean $C_d$ over $t = 25$-30 against the cell size.
 The flow field at 80 cells per diameter is in the figure of the next section.</figcaption>
 </figure>
 
 | $C_d$, 10 cells / D | $C_d$, 20 cells / D | change |
 |---:|---:|---:|
-| 3.566 | 3.610 | 0.044 (1.2 %) |
+| 3.514 | 3.553 | 0.039 (1.1 %) |
 
-* Both runs are settled ($|\Delta C_d| / C_d < 10^{-4}$ over the last rows).
-* The drag still moves upward with refinement, by 1.2 % (at 40 cells per diameter it is 3.589). Two meshes are not a convergence proof: a third mesh would be needed to
+* Both runs are settled ($|\Delta C_d| / C_d < 10^{-3}$ over the last rows).
+* The drag still moves upward with refinement, by 1.1 %. Two meshes are not a convergence proof: a third mesh would be needed to
   say where it is going. The study's band (a change of at most 3 %) is a regression guard set after the run.
 * The serial and distributed runs of the sphere agree bit for bit (`ibm_wall.py --check`, 2 to 7 ranks).
 

@@ -310,13 +310,13 @@ the only wall), any other value stops the run with a message.
 | square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.5e-2, 9.4e-3, 6.2e-3; 3.3e-3, 2.0e-3, 1.2e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 2.2, 2.2); turned 30 degrees 5.7e-3, 1.7e-3, 2.6e-3 (fitted order 1.8, not monotone) |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.891, 1.895 (0.2 % apart, so no order is read); the control-volume balance of the field 1.88 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
-| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20, 40 cells per diameter (mean over $t = 25$-30, settled to 0.04 %) | 3.566, 3.610, 3.589 (a control-volume balance of the field 3.60-3.63 at 10 and 20); not monotone in $h$ (+0.044, then -0.021), so no observed order; the wall's load of a shortened last step is off the steady value by up to 0.4 %, so read a mean, not the last step |
+| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter (mean over $t = 25$-30, settled to 0.04 %) | 3.514, 3.553 (a control-volume balance of the field 3.52-3.57); two meshes, so no observed order; the wall's load of a shortened last step is off the steady value, so read a mean, not the last step |
 | adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body |
 | adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) |
-| adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.946, 1.921 (+0.5 %, +0.7 % against the uniform mesh: the coarser far field) |
+| adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.898, 1.914 (means over the last time unit; +0.4 %, +1.0 % against the uniform mesh) |
 | adaptive mesh: Mach 2 and Mach 10 cylinders, four schemes | every run finishes with $\rho, p > 0$ |
 | octree: sphere in a closed box (base $16^3$, finest $32^3$ and $64^3$, remeshes), slip walls | mass and energy at the roundoff of the same box without a body |
-| octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.565, 3.616 (the uniform mesh at the same time 3.567, 3.620) |
+| octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.526, 3.554 (the uniform mesh at the same time 3.516, 3.554) |
 | octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) |
 | octree: Mach 2 sphere, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
 | moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) |
