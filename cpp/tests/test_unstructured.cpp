@@ -57,3 +57,41 @@ TEST(unstructured_euler_balance) {
         CHECK(std::abs(integral[3]) < 1e-12);
     }
 }
+
+TEST(unstructured_candidates_preserve_free_stream_and_wall_inventory) {
+    using C = Unstructured::Candidate;
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    for (const char* mesh : {"tri.msh", "quad.msh"}) {
+        auto params = params_for("Sod Shock Tube", {{"mesh_file",mesh}});
+        for (const char* side : {"left","right","top","bottom"})
+            params.source.set(std::string("patch.") + side, "transmissive");
+        Unstructured engine(params, std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml");
+        const auto& m = engine.grid;
+        Field rhs, reference;
+        Field uniform(m.volume.size(), eos.prim_to_cons({1.,.2,-.1,1.,.03}));
+        Field variable = uniform;
+        for (size_t i = 0; i < variable.size(); ++i)
+            variable[i] = eos.prim_to_cons({1.+m.centre.x[i]+m.centre.y[i],.1*m.centre.y[i],-.2,1.+m.centre.y[i],.03});
+        engine.residual(variable, reference, eos, solver, {});
+        for (auto c : {C::LeastBarth, C::LeastVenkat, C::GaussBarth, C::GaussVenkat}) {
+            engine.select_candidate(c);
+            CHECK(engine.residual(uniform, rhs, eos, solver, {}) > 0);
+            for (const auto& row : rhs)
+                for (double v : row) CHECK(std::abs(v) < 1e-12);
+            engine.residual(variable, rhs, eos, solver, {});
+            CHECK(rhs != reference);
+            std::fill(engine.conditions.begin(),engine.conditions.end(),BCType::Wall);
+            engine.residual(variable, rhs, eos, solver, {});
+            for (int q : {0,3}) {
+                double integral = 0;
+                for (size_t i = 0; i < variable.size(); ++i) integral += rhs[i][q]*m.volume[i];
+                CHECK(std::abs(integral) < 1e-12);
+            }
+            std::fill(engine.conditions.begin(),engine.conditions.end(),BCType::Transmissive);
+        }
+        engine.select_candidate(C::First);
+        engine.residual(variable, rhs, eos, solver, {});
+        CHECK(rhs == reference);
+    }
+}

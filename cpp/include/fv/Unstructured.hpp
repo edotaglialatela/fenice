@@ -5,8 +5,12 @@
 #include "fv/Schemes.hpp"
 
 namespace fv {
-// First-order Euler operator with persistent work arrays.
+// Euler operator with persistent work arrays.
 struct Unstructured {
+    // Temporary choices for the reconstruction study only.
+    enum class Candidate { First, LeastBarth, LeastVenkat, GaussBarth, GaussVenkat };
+    // Precompute per-incidence gradient weights for the selected study.
+    void select_candidate(Candidate choice);
     // Static geometry.
     UnstructuredMesh grid;
     // Boundary conditions indexed by physical name.
@@ -27,6 +31,12 @@ struct Unstructured {
     void save(const std::string& path, const Field& u, double time, int step) const;
     // Restore only a checkpoint on this mesh.
     int restore(const std::string& path, Field& u, double& time) const;
+
+private:
+    Candidate candidate = Candidate::First;
+    std::vector<double> weight_x, weight_y;
+    Field primitive, grad_x, grad_y, left_state, right_state;
+    void reconstruct(const Field& u, const EOS& eos, const BCParams& p);
 };
 
 // Write a snapshot with shared vertices.

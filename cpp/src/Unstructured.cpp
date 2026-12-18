@@ -74,6 +74,108 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path) {
     speed.resize(grid.area.size());
 }
 
+void Unstructured::select_candidate(Candidate choice) {
+    candidate = choice;
+    if (choice == Candidate::First) return;
+    const auto& m = grid;
+    const int n = static_cast<int>(m.volume.size());
+    primitive.resize(n);
+    grad_x.resize(n);
+    grad_y.resize(n);
+    left_state.resize(flux.size());
+    right_state.resize(flux.size());
+    weight_x.resize(m.faces.size());
+    weight_y.resize(m.faces.size());
+    const bool ls = choice == Candidate::LeastBarth || choice == Candidate::LeastVenkat;
+    for (int i = 0; i < n; ++i) {
+        double xx = 0, yy = 0, xy = 0;
+        for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+            const int f = m.faces[j];
+            const double sign = m.owner[f] == i ? 1. : -1.;
+            if (ls) {
+                // Inverse squared distance weights, including reflected boundary centres.
+                const double x = sign*m.delta.x[f], y = sign*m.delta.y[f];
+                const double w = 1/(x*x + y*y);
+                weight_x[j] = w*x;
+                weight_y[j] = w*y;
+                xx += w*x*x;
+                xy += w*x*y;
+                yy += w*y*y;
+            } else {
+                // Green-Gauss with the arithmetic mean at each face, in difference form.
+                const double scale = sign*.5*m.area[f]*m.inverse[i];
+                weight_x[j] = scale*m.normal.x[f];
+                weight_y[j] = scale*m.normal.y[f];
+            }
+        }
+        if (!ls) continue;
+        const double det = xx*yy - xy*xy;
+        if (!(det > 0)) throw std::invalid_argument("singular least-squares stencil");
+        for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+            const double x = weight_x[j], y = weight_y[j];
+            weight_x[j] = (yy*x - xy*y)/det;
+            weight_y[j] = (xx*y - xy*x)/det;
+        }
+    }
+}
+
+void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p) {
+    ProfileScope scope(Section::Reconstruct);
+    const auto& m = grid;
+    const int n = static_cast<int>(u.size()), nf = static_cast<int>(flux.size());
+    const bool smooth = candidate == Candidate::LeastVenkat || candidate == Candidate::GaussVenkat;
+#pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
+    for (int i = 0; i < n; ++i) primitive[i] = eos.cons_to_prim(u[i]);
+
+#pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
+    for (int i = 0; i < n; ++i) {
+        State gx{}, gy{}, low{}, high{};
+        for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+            const int f = m.faces[j], k = m.owner[f] == i ? m.neighbour[f] : m.owner[f];
+            const State other = k < 0 ? eos.cons_to_prim(ghost[f]) : primitive[k];
+            for (int q = 0; q < kNVar; ++q) {
+                const double diff = other[q] - primitive[i][q];
+                gx[q] += weight_x[j]*diff;
+                gy[q] += weight_y[j]*diff;
+                low[q] = std::min(low[q], diff);
+                high[q] = std::max(high[q], diff);
+            }
+        }
+        State phi{};
+        phi.fill(1.);
+        const double h = 1/m.inv_h[i];
+        const double eps2 = h*h*h;  // K = 1 in the nondimensional comparison
+        for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
+            const int f = m.faces[j];
+            const double x = m.midpoint.x[f]-m.centre.x[i], y = m.midpoint.y[f]-m.centre.y[i];
+            for (int q = 0; q < kNVar; ++q) {
+                const double d = gx[q]*x + gy[q]*y;
+                if (d == 0) continue;
+                const double a = d > 0 ? high[q] : low[q];
+                const double limit = smooth ? (a*a + 2*a*d + eps2)/(a*a + a*d + 2*d*d + eps2) : a/d;
+                phi[q] = std::min(phi[q], limit);
+            }
+        }
+        for (int q = 0; q < kNVar; ++q) {
+            grad_x[i][q] = phi[q]*gx[q];
+            grad_y[i][q] = phi[q]*gy[q];
+        }
+    }
+    const auto trace = [&](int i, int f) {
+        const double x = m.midpoint.x[f]-m.centre.x[i], y = m.midpoint.y[f]-m.centre.y[i];
+        State w = primitive[i];
+        for (int q = 0; q < kNVar; ++q) w[q] += grad_x[i][q]*x + grad_y[i][q]*y;
+        keep_positive(w, primitive[i], eos.p_inf);
+        return eos.prim_to_cons(w);
+    };
+#pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
+    for (int f = 0; f < nf; ++f) {
+        left_state[f] = trace(m.owner[f], f);
+        right_state[f] = m.neighbour[f] >= 0 ? trace(m.neighbour[f], f) :
+            boundary_state(left_state[f], m.normal.x[f], m.normal.y[f], conditions[m.patch[f]], eos, p);
+    }
+}
+
 double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const RiemannSolver& solver, const BCParams& p) {
     const auto& m = grid;
     const int nb = static_cast<int>(exterior.size()), nf = static_cast<int>(flux.size()), nc = static_cast<int>(u.size());
@@ -86,13 +188,16 @@ double Unstructured::residual(const Field& u, Field& rhs, const EOS& eos, const 
             ghost[f] = boundary_state(u[m.owner[f]], m.normal.x[f], m.normal.y[f], conditions[m.patch[f]], eos, p);
         }
     }
+    const bool linear = candidate != Candidate::First;
+    if (linear) reconstruct(u, eos, p);
     {
         ProfileScope scope(Section::Flux);
 #pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
         for (int f = 0; f < nf; ++f) {
             double x = m.normal.x[f], y = m.normal.y[f];
-            const auto& right = m.neighbour[f] < 0 ? ghost[f] : u[m.neighbour[f]];
-            auto local = solver.face_flux(rotate(u[m.owner[f]],x,y), rotate(right,x,y), 0, speed[f]);
+            const auto& left = linear ? left_state[f] : u[m.owner[f]];
+            const auto& right = linear ? right_state[f] : (m.neighbour[f] < 0 ? ghost[f] : u[m.neighbour[f]]);
+            auto local = solver.face_flux(rotate(left,x,y), rotate(right,x,y), 0, speed[f]);
             flux[f] = rotate(local,x,-y);
         }
     }
