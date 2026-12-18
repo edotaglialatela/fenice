@@ -117,7 +117,8 @@ class FieldView(QWidget):
 
     def _signature(self):
         f = self.frame
-        return (f.kind, f.extent(), self.axis if f.is_3d else "z", self.name, self.cmap)
+        cells = (f.n_total, len(f.polygons)) if f.kind == "cells" else None   # another file mesh is another picture
+        return (f.kind, f.extent(), self.axis if f.is_3d else "z", self.name, self.cmap, cells)
 
     def _pixels(self) -> tuple[int, int]:
         bb = self.ax.bbox
@@ -133,8 +134,11 @@ class FieldView(QWidget):
             self.name = f.names()[0]
         sig = self._signature()
         fresh = self._im is None or sig != self._sig
-        bounds = None if fresh or f.kind == "grid" else (*self.ax.get_xlim(), *self.ax.get_ylim())
-        img, ext = f.picture(self.name, self.axis, self.index, bounds, self._pixels())
+        bounds = None if fresh or f.kind != "amr" else (*self.ax.get_xlim(), *self.ax.get_ylim())
+        if f.kind == "cells":
+            img, ext = f.fields[self.name], f.extent()   # one value per polygon
+        else:
+            img, ext = f.picture(self.name, self.axis, self.index, bounds, self._pixels())
         data = f.fields[self.name]
         if not (self.lock and self._clim):
             lo, hi = float(np.nanmin(data)), float(np.nanmax(data))
@@ -143,9 +147,11 @@ class FieldView(QWidget):
         try:
             if fresh:
                 self._rebuild(img, ext, sig)
+            elif f.kind == "cells":
+                self._im.set_array(img)
             else:
                 self._im.set_data(img)
-                self._im.set_extent(ext if f.kind == "amr" else ext)
+                self._im.set_extent(ext)
             self._im.set_clim(*self._clim)
             self._leaf_outlines(bounds or ext)
         finally:
@@ -160,9 +166,13 @@ class FieldView(QWidget):
         self.cax.set_axis_on()
         cmap = copy.copy(colormaps[self.cmap])
         cmap.set_bad(COLORS["bg_panel"])
-        self._im = self.ax.imshow(img, origin="lower", extent=ext, cmap=cmap, interpolation="nearest", aspect="equal")
+        if f.kind == "cells":
+            self._im = self.ax.add_collection(PolyCollection(f.polygons, array=img, cmap=cmap, edgecolors="face", linewidths=0.3))
+            self.ax.set_aspect("equal")
+        else:
+            self._im = self.ax.imshow(img, origin="lower", extent=ext, cmap=cmap, interpolation="nearest", aspect="equal")
         self.ax.set_autoscale_on(False)
-        full = f.extent() if f.kind == "amr" else ext
+        full = f.extent() if f.kind != "grid" else ext
         self.ax.set_xlim(full[0], full[1])
         self.ax.set_ylim(full[2], full[3])
         lx, ly = _AXIS_LABELS[self.axis if f.is_3d else "z"]
@@ -180,6 +190,9 @@ class FieldView(QWidget):
             self._leaves.remove()
             self._leaves = None
         f = self.frame
+        if f.kind == "cells":
+            self._im.set_edgecolor("black" if self.show_leaves else "face")
+            return
         if not self.show_leaves or f.kind != "amr":
             return
         lv = f.leaves_in(bounds, _LEAF_LIMIT)
@@ -457,7 +470,8 @@ class ViewerPanel(QWidget):
         self.cb_field.setEnabled(bool(names))
         self.cb_cmap.setEnabled(True)
         self.chk_lock.setEnabled(True)
-        self.chk_leaves.setEnabled(frame.kind == "amr")
+        self.chk_leaves.setEnabled(frame.kind != "grid")
+        self.chk_leaves.setText("Cell outlines" if frame.kind == "cells" else "Leaf outlines")
         self.sl_step.setEnabled(len(s.snapshots) > 1)
         self.btn_play.setEnabled(len(s.snapshots) > 1)
         self.slice_row.setVisible(frame.is_3d)
@@ -473,7 +487,7 @@ class ViewerPanel(QWidget):
         self.field.show_frame(frame, self.cb_field.currentText(), self.cb_cmap.currentText(), axis, index,
                               self.chk_lock.isChecked(), self.chk_leaves.isChecked())
         when = f"t = {snap.time:.6g}" if snap.time is not None else "t unknown"
-        extra = f"{frame.n_leaves():,} leaves" if frame.kind == "amr" else f"{frame.nx} x {frame.ny}" + (f" x {frame.nz}" if frame.nz > 1 else "")
+        extra = f"{frame.n_leaves():,} {'leaves' if frame.kind == 'amr' else 'cells'}" if frame.kind != "grid" else f"{frame.nx} x {frame.ny}" + (f" x {frame.nz}" if frame.nz > 1 else "")
         if frame.mid_plane_z is not None:
             extra += f", plane z = {frame.mid_plane_z:g}"
         self.lbl_step.setText(f"snapshot {i + 1}/{len(s.snapshots)}   step {snap.step}   {when}   {extra}")

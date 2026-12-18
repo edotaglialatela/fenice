@@ -1,8 +1,9 @@
 """Loading and sampling of fenice output for the viewer (no Qt: it can be tested without a display).
 
-``Series`` lists the snapshots of a results folder (a ``.vtr`` of a uniform mesh, a ``.vtu`` / ``.pvtu`` of an adaptive one), found
-from the files themselves, because the ``.pvd`` index is only written when a run ends. ``Frame`` is one snapshot: its scalar fields,
-and for an adaptive mesh a rasterisation of the leaves onto the pixels of the view. All reading goes through ``fenice.io``.
+``Series`` lists the snapshots of a results folder (a ``.vtr`` of a uniform mesh, a ``.vtu`` / ``.pvtu`` of an adaptive one or of a
+file mesh), found from the files themselves, because the ``.pvd`` index is only written when a run ends. ``Frame`` is one snapshot:
+its scalar fields, for an adaptive mesh a rasterisation of the leaves onto the pixels of the view, and for a file mesh the polygons
+of its cells. All reading goes through ``fenice.io``.
 """
 from __future__ import annotations
 
@@ -13,13 +14,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from matplotlib.path import Path as Path2D
 
 import fenice
+from fenice.msh import FACES
 
 _SNAPSHOT = re.compile(r"^(?P<prefix>.+)_(?P<step>\d+)\.(?P<ext>vtr|vtu|pvtu)$")
 _FIELD_ORDER = ("Density", "Pressure", "Temperature_nondim", "Mach", "|Velocity|", "Velocity_x", "Velocity_y", "Velocity_z",
                 "AMR_Level", "MPI_Rank")
 _KEY_SHIFT = 32   # leaf (i, j) at a level is packed as i << 32 | j
+_VOLUME_TYPES = {10: 4, 12: 5, 13: 6, 14: 7}   # output cell type of a volume mesh -> element type
 
 
 @dataclass(frozen=True)
@@ -141,16 +145,56 @@ class Series:
         return self._cache[key]
 
 
+def _polygons(raw: dict) -> tuple[list, np.ndarray, float | None]:
+    """The cells of a file mesh as polygons in the x-y plane: (polygons, index of the cell of each, z of the plane or None).
+
+    A planar mesh gives its cells. A volume mesh gives the section at mid-height, taken a hair off so that a plane of faces
+    there cuts the cells of one side only."""
+    points, conn, ends, types = raw["points"], raw["connectivity"], raw["offsets"], raw["types"]
+    starts = np.concatenate([[0], ends[:-1]])
+    if int(types[0]) not in _VOLUME_TYPES:
+        return [points[conn[a:b], :2] for a, b in zip(starts, ends)], np.arange(len(ends)), None
+    z = points[:, 2]
+    lo, hi = float(z.min()), float(z.max())
+    plane = lo + (0.5 + 1e-7) * (hi - lo)
+    low, high = np.minimum.reduceat(z[conn], starts), np.maximum.reduceat(z[conn], starts)
+    edges = {t: sorted({tuple(sorted((f[i], f[(i + 1) % len(f)]))) for f in FACES[e] for i in range(len(f))})
+             for t, e in _VOLUME_TYPES.items()}
+    polygons, cells = [], []
+    for c in np.flatnonzero((low < plane) & (high > plane)):
+        p = points[conn[starts[c]:ends[c]]]
+        cut = [p[a] + (plane - p[a, 2]) / (p[b, 2] - p[a, 2]) * (p[b] - p[a])
+               for a, b in edges[int(types[c])] if (p[a, 2] - plane) * (p[b, 2] - plane) < 0]
+        if len(cut) < 3:
+            continue
+        q = np.array(cut)[:, :2]
+        d = q - q.mean(axis=0)
+        polygons.append(q[np.argsort(np.arctan2(d[:, 1], d[:, 0]))])   # a section of a convex cell is convex
+        cells.append(c)
+    return polygons, np.array(cells), 0.5 * (lo + hi)
+
+
 class Frame:
-    """One snapshot. `kind` is "grid" (uniform mesh; 2-D or 3-D) or "amr" (leaf list). A 3-D adaptive snapshot (an octree) is shown
+    """One snapshot. `kind` is "grid" (uniform mesh; 2-D or 3-D), "cells" (file mesh) or "amr" (leaf list). A 3-D adaptive snapshot (an octree) is shown
     on its mid-plane z = Lz / 2: the leaves that the plane cuts, drawn like those of a 2-D mesh (`n_total` counts all of them)."""
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.kind = "grid" if self.path.suffix == ".vtr" else "amr"
         raw = fenice.read_vtr(self.path) if self.kind == "grid" else fenice.read_vtu(self.path, ranks=True)
+        if self.kind == "amr" and "level" not in raw:
+            self.kind = "cells"
         self.n_total = int(len(raw["level"])) if self.kind == "amr" else 0
         self.mid_plane_z: float | None = None
+        if self.kind == "cells":
+            self.n_total = int(len(raw["offsets"]))
+            self.polygons, shown, self.mid_plane_z = _polygons(raw)
+            self.volume = self.mid_plane_z is not None
+            corners = np.concatenate(self.polygons)
+            self._bounds = (np.array([p.min(axis=0) for p in self.polygons]), np.array([p.max(axis=0) for p in self.polygons]))
+            self._extent = (float(corners[:, 0].min()), float(corners[:, 0].max()),
+                            float(corners[:, 1].min()), float(corners[:, 1].max()))
+            raw = {k: raw[k][shown] for k in ("Density", "Pressure", "Temperature_nondim", "Mach", "Velocity") if k in raw}
         if self.kind == "amr" and "z0" in raw:
             self.mid_plane_z = zc = 0.5 * (float(raw["z0"].min()) + float(raw["z1"].max()))
             cut = (raw["z0"] <= zc) & (zc < raw["z1"])
@@ -172,7 +216,7 @@ class Frame:
             self.nx, self.ny, self.nz = raw["nx"], raw["ny"], raw["nz"]
         else:
             self.nz = 1
-        if not self.is_3d:
+        if not self.is_3d and not (self.kind == "cells" and self.volume):
             self.fields.pop("Velocity_z", None)
         if self.kind == "amr":
             self.x0, self.x1, self.y0, self.y1 = raw["x0"], raw["x1"], raw["y0"], raw["y1"]
@@ -191,13 +235,23 @@ class Frame:
         """xmin, xmax, ymin, ymax of the domain."""
         if self.kind == "grid":
             return float(self.x[0]), float(self.x[-1]), float(self.y[0]), float(self.y[-1])
+        if self.kind == "cells":
+            return self._extent
         return float(self.x0.min()), float(self.x1.max()), float(self.y0.min()), float(self.y1.max())
 
     def slice_count(self, axis: str) -> int:
         return {"z": self.nz, "y": self.ny, "x": self.nx}[axis] if self.kind == "grid" else 1
 
     def n_leaves(self) -> int:
-        return self.n_total if self.kind == "amr" else self.nx * self.ny * self.nz
+        return self.nx * self.ny * self.nz if self.kind == "grid" else self.n_total
+
+    def cell_at(self, x: float, y: float) -> int:
+        """Index of the polygon of a file mesh that holds the point, -1 outside."""
+        low, high = self._bounds
+        for i in np.flatnonzero((low[:, 0] <= x) & (high[:, 0] >= x) & (low[:, 1] <= y) & (high[:, 1] >= y)):
+            if Path2D(self.polygons[i]).contains_point((x, y)):
+                return int(i)
+        return -1
 
     # ---- uniform mesh
     def _slice(self, name: str, axis: str, index: int) -> tuple[np.ndarray, tuple[float, float, float, float]]:
@@ -280,6 +334,9 @@ class Frame:
         if self.kind == "amr":
             leaf = self._lookup(np.array([x]), np.array([y]))[0]
             return None if leaf < 0 else float(self.fields[name][leaf])
+        if self.kind == "cells":
+            i = self.cell_at(x, y)
+            return None if i < 0 else float(self.fields[name][i])
         a, (x0, x1, y0, y1) = self.section(name, axis, index)
         if not (x0 <= x <= x1 and y0 <= y <= y1):
             return None
