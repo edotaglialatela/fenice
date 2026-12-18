@@ -63,6 +63,7 @@ accuracy are measured, not estimated.
 | `mms_amr_boundary.py` | the same solutions on an adaptive mesh with a static refined region (`amr_force_box`) whose seams meet the walls, boundary orders 1 and 2 ([page]({{root}}cases/manufactured-solution.html)); the table is committed next to it |
 | `ibm_wedge.py` | Mach 2 flow along a 10 degree wedge against the exact oblique shock (order 3.6), and the curvature variant on a flat wall ([page]({{root}}modules/Physics.html)) |
 | `ibm_vortex.py` | supersonic vortex around a cylinder against its exact solution: the pressure error of the curved wall, plus the cold-start Mach 2 cylinder bow shock ([page]({{root}}modules/Physics.html)) |
+| `cut_wall_order_2d.py` | no-slip cut wall in 2-D: order of a steady flow in a square cavity held by source terms, against its exact solution (aligned with the grid at cut-cell fluid fractions 0.2, 0.45 and 0.8, and turned 30 degrees) ([page]({{root}}ibm/wall.html)) |
 | `cut_wall_order.py` | no-slip cut wall: order of the steady laminar flow along z in a square duct against its exact profile (aligned with the grid at cut-cell fluid fractions 0.2, 0.45 and 0.8, and turned 30 degrees), and with `--full` in a pipe ([page]({{root}}ibm/wall.html)) |
 
 </details>

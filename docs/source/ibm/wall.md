@@ -141,7 +141,7 @@ nearer direction first, then the other and the diagonal, a $2\times2$ block; the
 $\alpha_i$ in its own neighbourhood, the others enter with $\beta_i = \min\bigl(1,\ (V_t - V_i)/\sum_r V_r/N_r\bigr)$, $V_t$ half a cell and $N_r$ the number of
 neighbourhoods cell $r$ belongs to. Each neighbourhood gets its weighted average and a limited least-squares slope about its weighted centroid, and every cell is
 set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times each other one's, at its own centroid. The update is conservative to roundoff, keeps
-uniform and linear states, and lets the small cells take the time step of a whole cell. In 3-D, on a no-slip wall, the slope's limit (no value at a member's position leaves the range of
+uniform and linear states, and lets the small cells take the time step of a whole cell. On a no-slip wall the slope's limit (no value at a member's position leaves the range of
 the neighbouring states) also counts the wall's own momentum in that range, the density of the neighbourhood times the rigid velocity at the wall point (zero for a
 fixed body): a profile that falls to zero at a no-slip wall keeps its slope there instead of being cut to first order.
 
@@ -160,7 +160,7 @@ $$\mathbf F_f = \sum_{c\ \rm cut}\bigl(p_w\,\mathbf L_c - \boldsymbol\tau_w\math
 M_z = \sum_{c\ \rm cut}(\mathbf x_w-\mathbf x_{\rm ref})\times\bigl(p_w\,\mathbf L_c - \boldsymbol\tau_w\mathbf L_c\bigr),$$
 
 with $\mathbf x_{\rm ref}$ = (`ibm_cx`, `ibm_cy`), carried with the body if it moves. Since the same terms leave the gas, the loads are exactly the momentum the
-fluid loses through the wall; on the Re = 40 cylinder they agree with a control-volume momentum balance of the field to $10^{-3}$. With `monitor_interval` the monitor
+fluid loses through the wall; on the Re = 40 cylinder they agree with a control-volume momentum balance of the field to 1 %. With `monitor_interval` the monitor
 gets $F_x$, $F_y$ and $C_d = F_x/(q A)$, $C_l = F_y/(q A)$, $C_m = -M_z/(q A L)$ (nose-up positive), with $q = \tfrac12\rho_{\rm in}u_{\rm in}^2$, $L$ the chord or
 diameter and $A = L$ per unit depth in 2-D ($L L_z$ in 3-D, $\pi r^2$ for a sphere). Under MPI every rank holds the whole sum, added in the serial order.
 
@@ -307,7 +307,8 @@ the only wall), any other value stops the run with a message.
 | Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 |
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ |
 | square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.1e-2, 6.5e-3, 4.5e-3; 2.4e-3, 1.3e-3, 8.9e-4; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 2.1, 1.8; at 0.2 the error moves by 10 % with the time step); turned 30 degrees 2.9e-3, 8.5e-4, 1.3e-3 (fitted order 1.9, not monotone) |
-| Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.937, 1.908; first order in $h$, extrapolated 1.881 |
+| square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.5e-2, 9.4e-3, 6.2e-3; 3.3e-3, 2.0e-3, 1.2e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 2.2, 2.2); turned 30 degrees 5.7e-3, 1.7e-3, 2.6e-3 (fitted order 1.8, not monotone) |
+| Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.891, 1.895 (0.2 % apart, so no order is read); the control-volume balance of the field 1.88 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
 | sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20, 40 cells per diameter (mean over $t = 25$-30, settled to 0.04 %) | 3.566, 3.610, 3.589 (a control-volume balance of the field 3.60-3.63 at 10 and 20); not monotone in $h$ (+0.044, then -0.021), so no observed order; the wall's load of a shortened last step is off the steady value by up to 0.4 %, so read a mean, not the last step |
 | adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body |

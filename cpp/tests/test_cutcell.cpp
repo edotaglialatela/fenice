@@ -1755,6 +1755,43 @@ TEST(cutcell3d_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     }
 }
 
+TEST(cutcell_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
+    // The 2-D wall's redistribution on the state of the 3-D test below (an in-plane momentum along a flat wall, linear in the distance
+    // from it and zero on it): reproduced at every cell it touches next to that wall
+    const Mesh m = generate_cartesian_mesh(1.0, 1.0, 24, 24);
+    Simulation s;
+    s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
+                                                   {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+            false);
+    for (const double fluid : {0.15, 0.25, 0.35}) {
+        const double xw = (12.0 + fluid) * m.dx;
+        Polygon2D slab;   // (a block, three cells from the sides: its other walls are not the one tested)
+        slab.pts = {{xw, 0.1501}, {0.8501, 0.1501}, {0.8501, 0.8501}, {xw, 0.8501}};
+        const auto gsh = std::make_shared<const CutGeometry>(build_cut_geometry(m, slab));
+        CutWall2 wall(m, gsh, *s.ibm, s.fluid, s.riemann, s.cut_options());
+        CHECK(wall.num_small() > 0);
+        Field U(static_cast<size_t>(m.num_cells()));
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const int k = gsh->cut_index(c);
+            const double x = k >= 0 ? gsh->centroid[k][0] : m.xc(c % m.nx);
+            U[c] = s.fluid.prim_to_cons({1.0, 0.0, 0.7 * (xw - x), 1.0, 0.0});
+        }
+        const Field U0 = U;
+        wall.redistribute(U);
+        double worst = 0.0;
+        int tested = 0;
+        for (const int c : wall.touched()) {
+            if (std::abs(m.xc(c % m.nx) - xw) > 2.5 * m.dx || std::abs(m.yc(c / m.nx) - 0.5) > 0.25) continue;
+            ++tested;
+            worst = std::max(worst, std::abs(U[c][kMom[1]] - U0[c][kMom[1]]));
+        }
+        std::printf("    fluid fraction %.2f: %zu small cells, %d cells tested, momentum profile changed by at most %.2e\n", fluid, wall.num_small(),
+                    tested, worst);
+        CHECK(tested > 5);
+        CHECK(worst < 1e-12);
+    }
+}
+
 TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
     // A flat wall across the grid (z periodic) cutting its row of cells to fluid fractions 0.15 .. 0.35 (small cells, redistributed), and a
     // momentum along the wall that is linear in the distance from it and zero on it. The wall's zero momentum is a value of the limiter's

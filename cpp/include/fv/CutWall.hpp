@@ -201,6 +201,7 @@ private:
         double dx[24] = {}, dy[24] = {}, w[24] = {};
         double inv[3] = {0.0, 0.0, 0.0};
         bool grad = false;
+        double wp[2] = {0.0, 0.0};   // the wall point of the small cell: its rigid velocity is the wall's momentum in the limiter's range
     };
 
     Mesh m_;

@@ -985,6 +985,8 @@ void CutWall2::srd_setup() {
         if (!(link_alpha_[c] * area < vt) || link_[c] >= 0) continue;
         Srd e;
         e.cell = c;
+        e.wp[0] = g.wall_mid[kc][0];
+        e.wp[1] = g.wall_mid[kc][1];
         const int i = c % nx, j = c / nx;
         const double L = std::hypot(g.wall_vec[kc][0], g.wall_vec[kc][1]);
         const double nfx = L > 0.0 ? -g.wall_vec[kc][0] / L : 0.0, nfy = L > 0.0 ? -g.wall_vec[kc][1] / L : 0.0;
@@ -1141,6 +1143,18 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
         const State& Q = srd_Q_[s];
         State gx{}, gy{}, lo = Q, hi = Q;
         if (e.grad) {
+            // a no-slip wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
+            // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
+            // (no-slip only: on a slip wall the gas slides along it, and the wall's velocity is not the gas's there)
+            if (opt_.viscous) {
+                double uw[3] = {0.0, 0.0, 0.0};
+                if (opt_.moving) body_.rigid_velocity(e.wp[0], e.wp[1], 0.0, uw[0], uw[1], uw[2]);
+                for (int a = 0; a < 2; ++a) {
+                    const double mw = Q[0] * uw[a];
+                    lo[kMom[a]] = std::min(lo[kMom[a]], mw);
+                    hi[kMom[a]] = std::max(hi[kMom[a]], mw);
+                }
+            }
             for (int t = 0; t < e.nk; ++t) {
                 const State& Vk = nb_value(e.k[t]);
                 for (int q = 0; q < kNVar; ++q) {
