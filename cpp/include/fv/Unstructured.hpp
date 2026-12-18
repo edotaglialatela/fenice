@@ -64,7 +64,9 @@ private:
     void prepare_least_squares();
     std::vector<double> weight_x, weight_y, weight_z;
     Field primitive, grad_x, grad_y, grad_z, left_state, right_state;
-    template<bool D3> void reconstruct(const Field& u, const EOS& eos, const BCParams& p);
+    bool two_pass = false;
+    template<bool D3> void gradients(const Field& u, const EOS& eos);
+    template<bool D3> void convective(const Field& u, const EOS& eos, const RiemannSolver& solver, const BCParams& p);
 };
 
 // Write a snapshot with shared vertices.

@@ -1,6 +1,7 @@
 #include "fv/Unstructured.hpp"
 #include "fv/IO.hpp"
 #include "fv/Profile.hpp"
+#include "fv/Switches.hpp"
 #include "fv/ViscousBound.hpp"
 
 #include <algorithm>
@@ -156,6 +157,9 @@ void Unstructured::prepare_least_squares() {
         grad_x.resize(inner);
         grad_y.resize(inner);
         if (volume) grad_z.resize(inner);
+    }
+    two_pass = linear && switch_on("FENICE_NO_FUSED");
+    if (two_pass) {
         left_state.resize(flux.size());
         right_state.resize(flux.size());
     }
@@ -207,10 +211,10 @@ void Unstructured::prepare_least_squares() {
 }
 
 template<bool D3>
-void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p) {
+void Unstructured::gradients(const Field& u, const EOS& eos) {
     ProfileScope scope(Section::Reconstruct);
     const auto& m = grid;
-    const int n = static_cast<int>(u.size()), nf = flux_faces, ng = inner;
+    const int n = static_cast<int>(u.size()), ng = inner;
 #pragma omp parallel for schedule(static) if(n >= kOmpMinWork)
     for (int i = 0; i < n; ++i) primitive[i] = eos.cons_to_prim(u[i]);
 
@@ -262,7 +266,14 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
             if constexpr (D3) grad_z[i][q] = phi[q]*gz[q];
         }
     }
-    if (!linear) return;
+}
+
+template<bool D3>
+void Unstructured::convective(const Field& u, const EOS& eos, const RiemannSolver& solver, const BCParams& p) {
+    if (linear || viscous) gradients<D3>(u, eos);
+    ProfileScope scope(Section::Flux);
+    const auto& m = grid;
+    const int nf = flux_faces;
     const auto trace = [&](int i, int f) {
         const double x = m.midpoint.x[f]-m.centre.x[i], y = m.midpoint.y[f]-m.centre.y[i];
         State w = primitive[i];
@@ -275,16 +286,52 @@ void Unstructured::reconstruct(const Field& u, const EOS& eos, const BCParams& p
         keep_positive(w, primitive[i], eos.p_inf);
         return eos.prim_to_cons(w);
     };
-#pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
-    for (int f = 0; f < nf; ++f) {
-        if (m.neighbour[f] < 0 && !reconstruct_boundary) {
-            left_state[f] = u[m.owner[f]];
-            right_state[f] = ghost[f];
-            continue;
+    const auto states = [&](int f, State& left, State& right) {
+        const int a = m.owner[f], b = m.neighbour[f];
+        if (b < 0 && !reconstruct_boundary) {
+            left = u[a];
+            right = ghost[f];
+            return;
         }
-        left_state[f] = trace(m.owner[f], f);
-        right_state[f] = m.neighbour[f] >= 0 ? trace(m.neighbour[f], f) :
-            boundary_state(left_state[f], m, f, conditions[m.patch[f]], eos, p);
+        left = trace(a, f);
+        right = b >= 0 ? trace(b, f) :
+            boundary_state(left, m, f, conditions[m.patch[f]], eos, p);
+    };
+    // Keep the separate face pass for bit comparisons.
+    if (two_pass) {
+#pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
+        for (int f = 0; f < nf; ++f) states(f, left_state[f], right_state[f]);
+    }
+    constexpr int batch = 32;
+    static constexpr int axes[batch] = {};
+#pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
+    for (int start = 0; start < nf; start += batch) {
+        State l[batch], r[batch], local[batch];
+        const int count = std::min(batch, nf-start);
+        const auto normal = [&](const State& w, int f) {
+            if constexpr (D3) return to_face(w,m,f);
+            else return rotate(w,m.normal.x[f],m.normal.y[f]);
+        };
+        for (int j = 0; j < count; ++j) {
+            const int f = start+j, a = m.owner[f], b = m.neighbour[f];
+            if (two_pass) {
+                l[j] = normal(left_state[f], f);
+                r[j] = normal(right_state[f], f);
+            } else if (!linear || (b < 0 && !reconstruct_boundary)) {
+                l[j] = normal(u[a], f);
+                r[j] = normal(b < 0 ? ghost[f] : u[b], f);
+            } else {
+                const State left = trace(a, f);
+                l[j] = normal(left, f);
+                r[j] = normal(b >= 0 ? trace(b, f) :
+                    boundary_state(left, m, f, conditions[m.patch[f]], eos, p), f);
+            }
+        }
+        solver.face_flux_batch(l,r,axes,count,local,speed.data()+start);
+        for (int j = 0; j < count; ++j) {
+            const int f = start+j;
+            flux[f] = D3 ? from_face(local[j],m,f) : rotate(local[j],m.normal.x[f],-m.normal.y[f]);
+        }
     }
 }
 
@@ -466,7 +513,7 @@ double Unstructured::residual(const Field& own, Field& rhs, const EOS& eos, cons
     const Field& u = comm.size > 1 ? exchange(own) : own;
     const auto& m = grid;
     const bool volume = m.dim == 3;
-    const int nb = static_cast<int>(exterior.size()), nf = flux_faces, nc = owned;
+    const int nb = static_cast<int>(exterior.size()), nc = owned;
     rhs.resize(own.size());
     {
         ProfileScope scope(Section::Boundary);
@@ -476,38 +523,8 @@ double Unstructured::residual(const Field& own, Field& rhs, const EOS& eos, cons
             ghost[f] = boundary_state(u[m.owner[f]], m, f, conditions[m.patch[f]], eos, p);
         }
     }
-    if (linear || viscous) {
-        if (volume) reconstruct<true>(u, eos, p);
-        else reconstruct<false>(u, eos, p);
-    }
-    {
-        ProfileScope scope(Section::Flux);
-        constexpr int batch = 32;
-        static constexpr int axes[batch] = {};
-#pragma omp parallel for schedule(static) if(nf >= kOmpMinWork)
-        for (int start = 0; start < nf; start += batch) {
-            State l[batch], r[batch], local[batch];
-            const int count = std::min(batch, nf-start);
-            for (int j = 0; j < count; ++j) {
-                const int f = start+j;
-                const auto& left = linear ? left_state[f] : u[m.owner[f]];
-                const auto& right = linear ? right_state[f] : (m.neighbour[f] < 0 ? ghost[f] : u[m.neighbour[f]]);
-                if (volume) {
-                    l[j] = to_face(left,m,f);
-                    r[j] = to_face(right,m,f);
-                } else {
-                    const double x = m.normal.x[f], y = m.normal.y[f];
-                    l[j] = rotate(left,x,y);
-                    r[j] = rotate(right,x,y);
-                }
-            }
-            solver.face_flux_batch(l,r,axes,count,local,speed.data()+start);
-            for (int j = 0; j < count; ++j) {
-                const int f = start+j;
-                flux[f] = volume ? from_face(local[j],m,f) : rotate(local[j],m.normal.x[f],-m.normal.y[f]);
-            }
-        }
-    }
+    if (volume) convective<true>(u, eos, solver, p);
+    else convective<false>(u, eos, solver, p);
     const double conductivity = viscous ? eos.transport_law().thermal_conductivity(mu,pr) : 0.;
     if (viscous) {
         if (volume) subtract_viscous_3d(p, conductivity);
