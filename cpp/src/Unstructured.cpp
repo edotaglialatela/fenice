@@ -1,5 +1,6 @@
 #include "fv/Unstructured.hpp"
 #include "fv/IO.hpp"
+#include "SchemesSimd.hpp"
 #include "fv/Profile.hpp"
 #include "fv/Switches.hpp"
 #include "fv/ViscousBound.hpp"
@@ -68,6 +69,189 @@ std::string identity(const UnstructuredMesh& m) {
 }
 }
 
+// Two-ring viscous reconstruction. Coefficients in each cell are ordered
+// x,y[,z],xx,xy[,xz],yy[,yz,zz]. Each row holds u,v,T,w.
+struct ViscousQuadratic {
+    using Row = std::array<double, 4>;
+    using Basis = std::array<double, 9>;
+    std::vector<int> offsets{0}, cells;
+    std::vector<double> weights;
+    std::vector<Row> coefficients;
+    int dim, terms;
+    std::vector<int> fallback;
+    int linear_count = 0;
+
+    ViscousQuadratic(const UnstructuredMesh& m, int count) : dim(m.dim), terms(dim == 3 ? 9 : 5) {
+        coefficients.resize(static_cast<size_t>(count) * terms);
+        // Upper bound before deduplication, for reserving contiguous stencil storage.
+        size_t estimate = 0;
+        for (int i = 0; i < count; ++i)
+            for (int j = m.offsets[i]; j < m.offsets[i + 1]; ++j) {
+                const int f = m.faces[j], b = m.owner[f] == i ? m.neighbour[f] : m.owner[f];
+                if (b >= 0) estimate += m.offsets[b + 1] - m.offsets[b];
+            }
+        offsets.reserve(count + 1);
+        cells.reserve(estimate);
+        weights.reserve(estimate * terms);
+        std::vector<int> ids;
+        std::vector<Basis> rows;
+        std::vector<double> scales;
+
+        for (int i = 0; i < count; ++i) {
+            ids.clear();
+            const auto collect = [&](int c) {
+                for (int j = m.offsets[c]; j < m.offsets[c + 1]; ++j) {
+                    const int f = m.faces[j], b = m.owner[f] == c ? m.neighbour[f] : m.owner[f];
+                    if (b >= 0 && b != i && std::find(ids.begin(), ids.end(), b) == ids.end()) ids.push_back(b);
+                }
+            };
+            collect(i);
+            const int first = static_cast<int>(ids.size());
+            for (int j = 0; j < first; ++j) collect(ids[j]);
+            if (static_cast<int>(ids.size()) >= terms && fit(m, i, ids, rows, scales))
+                cells.insert(cells.end(), ids.begin(), ids.end());
+            offsets.push_back(static_cast<int>(cells.size()));
+        }
+        // Only boundary and fallback faces read the linear viscous gradients.
+        fallback.assign(count, -1);
+        for (int i = 0; i < count; ++i)
+            for (int j = m.offsets[i]; j < m.offsets[i + 1]; ++j) {
+                const int f = m.faces[j], b = m.owner[f] == i ? m.neighbour[f] : m.owner[f];
+                if (b < 0 || b >= count || !available(i, b)) {
+                    fallback[i] = linear_count++;
+                    break;
+                }
+            }
+    }
+
+    bool fit(const UnstructuredMesh& m, int i, const std::vector<int>& ids, std::vector<Basis>& rows,
+             std::vector<double>& scales) {
+        rows.resize(ids.size());
+        scales.resize(ids.size());
+        const double inv = m.inv_h[i];
+        // Reject stretched planar cells, using perimeter squared / (16 area).
+        if (dim == 2 && m.volume[i] * inv * inv > 3.) return false;
+        for (size_t j = 0; j < ids.size(); ++j) {
+            const int b = ids[j];
+            const double d[3] = {(m.centre.x[b] - m.centre.x[i]) * inv, (m.centre.y[b] - m.centre.y[i]) * inv,
+                                 (m.centre.z[b] - m.centre.z[i]) * inv};
+            const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (!(r > 0)) return false;
+            scales[j] = 1 / r;
+            auto& row = rows[j];
+            for (int k = 0; k < dim; ++k) row[k] = d[k] / r;
+            int t = dim;
+            for (int k = 0; k < dim; ++k)
+                for (int l = k; l < dim; ++l) row[t++] = (k == l ? .5 : 1.) * d[k] * d[l] / r;
+        }
+        // Reorthogonalized QR of the scaled, inverse-distance weighted matrix.
+        Basis R[9]{};
+        for (int k = 0; k < terms; ++k) {
+            for (int pass = 0; pass < 2; ++pass)
+                for (int l = 0; l < k; ++l) {
+                    double dot = 0;
+                    for (const auto& row : rows) dot += row[k] * row[l];
+                    R[l][k] += dot;
+                    for (auto& row : rows) row[k] -= dot * row[l];
+                }
+            double sum = 0;
+            for (const auto& row : rows) sum += row[k] * row[k];
+            const double norm = std::sqrt(sum);
+            if (!(norm > 1.e-7)) return false;
+            R[k][k] = norm;
+            for (auto& row : rows) row[k] /= norm;
+        }
+        // Bound amplification of perturbations in the dimensionless weighted fit.
+        // For A=QR, ||A||_F ||A^+||_F = ||R||_F ||R^-1||_F.
+        double norm2 = 0, inverse2 = 0;
+        for (int j = 0; j < terms; ++j) {
+            Basis column{};
+            for (int k = j; k >= 0; --k) {
+                double rhs = k == j ? 1. : 0.;
+                for (int l = k + 1; l <= j; ++l) rhs -= R[k][l] * column[l];
+                column[k] = rhs / R[k][k];
+                norm2 += R[k][j] * R[k][j];
+                inverse2 += column[k] * column[k];
+            }
+        }
+        if (!(norm2 * inverse2 <= 100. * 100.)) return false;
+        for (size_t j = 0; j < ids.size(); ++j) {
+            auto& row = rows[j];
+            for (int k = terms - 1; k >= 0; --k) {
+                for (int l = k + 1; l < terms; ++l) row[k] -= R[k][l] * row[l];
+                row[k] /= R[k][k];
+            }
+            for (int k = 0; k < terms; ++k) weights.push_back(row[k] * scales[j] * (k < dim ? inv : inv * inv));
+        }
+        return true;
+    }
+
+    template <int K> void accumulate(const Field& w, int count) {
+#pragma omp parallel for schedule(static) if (count >= kOmpMinWork)
+        for (int i = 0; i < count; ++i) {
+            Row out[K]{};
+            const State& a = w[i];
+            const double temp = a[3] / a[0];
+            for (int j = offsets[i]; j < offsets[i + 1]; ++j) {
+                const State& b = w[cells[j]];
+                const Row diff = {b[1] - a[1], b[2] - a[2], b[3] / b[0] - temp, b[4] - a[4]};
+                const double* wt = weights.data() + static_cast<size_t>(j) * K;
+                for (int k = 0; k < K; ++k)
+                    for (int q = 0; q < 4; ++q) out[k][q] += wt[k] * diff[q];
+            }
+            std::copy_n(out, K, coefficients.data() + static_cast<size_t>(i) * K);
+        }
+    }
+
+    void evaluate(const Field& w, int count) {
+#ifdef FV_SIMD
+        if (detail::simd_available()) {
+#pragma omp parallel for schedule(static) if (count >= kOmpMinWork)
+            for (int i = 0; i < count; ++i)
+                detail::quadratic_simd(w.data(), i, terms, offsets.data(), cells.data(), weights.data(),
+                                       coefficients.data() + static_cast<size_t>(i) * terms);
+            return;
+        }
+#endif
+        if (dim == 3)
+            accumulate<9>(w, count);
+        else
+            accumulate<5>(w, count);
+    }
+
+    bool available(int a, int b) const { return offsets[a] != offsets[a + 1] && offsets[b] != offsets[b + 1]; }
+
+    template <int D>
+    std::array<Row, D> face(const UnstructuredMesh& m, int f, const State& l, const State& r, double inv_d2) const {
+        const int a = m.owner[f], b = m.neighbour[f];
+        constexpr int K = D == 3 ? 9 : 5;
+        const Row* left = coefficients.data() + static_cast<size_t>(a) * K;
+        const Row* right = coefficients.data() + static_cast<size_t>(b) * K;
+        const double d[3] = {m.delta.x[f], m.delta.y[f], m.delta.z[f]};
+        const double shift[3] = {m.midpoint.x[f] - .5 * (m.centre.x[a] + m.centre.x[b]),
+                                 m.midpoint.y[f] - .5 * (m.centre.y[a] + m.centre.y[b]),
+                                 m.midpoint.z[f] - .5 * (m.centre.z[a] + m.centre.z[b])};
+        Row jump = {r[1] - l[1], r[2] - l[2], r[3] / r[0] - l[3] / l[0], r[4] - l[4]};
+        std::array<Row, D> g;
+        for (int k = 0; k < D; ++k)
+            for (int q = 0; q < 4; ++q) {
+                g[k][q] = .5 * (left[k][q] + right[k][q]);
+                jump[q] -= g[k][q] * d[k];
+            }
+        for (int k = 0; k < D; ++k)
+            for (int q = 0; q < 4; ++q) g[k][q] += jump[q] * inv_d2 * d[k];
+        int t = D;
+        for (int k = 0; k < D; ++k)
+            for (int j = k; j < D; ++j, ++t)
+                for (int q = 0; q < 4; ++q) {
+                    const double h = .5 * (left[t][q] + right[t][q]);
+                    g[k][q] += h * shift[j];
+                    if (j != k) g[j][q] += h * shift[k];
+                }
+        return g;
+    }
+};
+
 Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm communication) : comm(std::move(communication)) {
     if (p.use_amr || p.use_ibm || p.use_les || p.use_channel_wall_model || p.use_bodyforce ||
         p.use_hot_start || p.nz != 1 || p.flux_quadrature != "midpoint")
@@ -91,8 +275,9 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm
             throw std::invalid_argument("unknown " + kv.first);
     cells = owned = inner = static_cast<int>(grid.volume.size());
     flux_faces = static_cast<int>(grid.area.size());
+    const bool two_ring = p.use_viscous && p.viscous_gradient == "quadratic";
     if (comm.size > 1) {
-        MeshPart part = partition(grid, comm.rank, comm.size);
+        MeshPart part = partition(grid, comm.rank, comm.size, two_ring);
         if (comm.rank == 0) full = std::make_shared<const UnstructuredMesh>(std::move(grid));
         grid = std::move(part.mesh);
         owned = part.owned;
@@ -119,7 +304,10 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm
     mu = p.mu;
     pr = p.pr;
     if (linear || viscous) prepare_least_squares();
-    if (viscous) prepare_viscous();
+    if (viscous) {
+        if (two_ring) quadratic = std::make_shared<ViscousQuadratic>(grid, inner);
+        prepare_viscous();
+    }
 }
 
 const Field& Unstructured::exchange(const Field& u) {
@@ -220,6 +408,10 @@ void Unstructured::prepare_least_squares() {
     }
 }
 
+int Unstructured::viscous_index(int cell) const {
+    return quadratic ? quadratic->fallback[cell] : cell;
+}
+
 template<bool D3>
 void Unstructured::gradients(const Field& u, const EOS& eos) {
     ProfileScope scope(Section::Reconstruct);
@@ -230,12 +422,13 @@ void Unstructured::gradients(const Field& u, const EOS& eos) {
 
 #pragma omp parallel for schedule(static) if(ng >= kOmpMinWork)
     for (int i = 0; i < ng; ++i) {
+        const int vi = viscous ? viscous_index(i) : -1;
         State gx{}, gy{}, gz{}, low{}, high{};
         double tx = 0, ty = 0, tz = 0;
         for (int j = m.offsets[i]; j < m.offsets[i+1]; ++j) {
             const int f = m.faces[j], k = m.owner[f] == i ? m.neighbour[f] : m.owner[f];
             const State other = k < 0 ? eos.cons_to_prim(ghost[f]) : primitive[k];
-            if (viscous) {
+            if (vi >= 0) {
                 const double dt = other[3]/other[0] - primitive[i][3]/primitive[i][0];
                 tx += weight_x[j]*dt;
                 ty += weight_y[j]*dt;
@@ -250,10 +443,10 @@ void Unstructured::gradients(const Field& u, const EOS& eos) {
                 high[q] = std::max(high[q], diff);
             }
         }
-        if (viscous) {
-            visc_x[i] = {0.,gx[1],gx[2],tx,gx[4]};
-            visc_y[i] = {0.,gy[1],gy[2],ty,gy[4]};
-            if constexpr (D3) visc_z[i] = {0.,gz[1],gz[2],tz,gz[4]};
+        if (vi >= 0) {
+            visc_x[vi] = {0.,gx[1],gx[2],tx,gx[4]};
+            visc_y[vi] = {0.,gy[1],gy[2],ty,gy[4]};
+            if constexpr (D3) visc_z[vi] = {0.,gz[1],gz[2],tz,gz[4]};
         }
         if (!linear) continue;
         State phi{};
@@ -347,9 +540,10 @@ void Unstructured::convective(const Field& u, const EOS& eos, const RiemannSolve
 
 void Unstructured::prepare_viscous() {
     const auto& m = grid;
-    visc_x.resize(inner);
-    visc_y.resize(inner);
-    if (m.dim == 3) visc_z.resize(inner);
+    const int count = quadratic ? quadratic->linear_count : inner;
+    visc_x.resize(count);
+    visc_y.resize(count);
+    if (m.dim == 3) visc_z.resize(count);
     diffusion.resize(owned);
     inv_d2.resize(m.area.size());
     inv_dn.resize(m.area.size());
@@ -386,9 +580,13 @@ void Unstructured::subtract_viscous(const BCParams& p, double conductivity) {
             const State& r = primitive[b];
             const double dx = m.delta.x[f], dy = m.delta.y[f];
             // Enforce grad(q) dot d = q_R - q_L without changing the component perpendicular to d.
+            const bool fitted = quadratic && quadratic->available(a, b);
+            std::array<ViscousQuadratic::Row, 2> g{};
+            if (fitted) g = quadratic->face<2>(m, f, l, r, inv_d2[f]);
             auto gradient = [&](int q, double jump) {
-                const double x = .5*(visc_x[a][q]+visc_x[b][q]);
-                const double y = .5*(visc_y[a][q]+visc_y[b][q]);
+                if (fitted) return std::array<double,2>{g[0][q-1], g[1][q-1]};
+                const double x = .5*(visc_x[viscous_index(a)][q]+visc_x[viscous_index(b)][q]);
+                const double y = .5*(visc_y[viscous_index(a)][q]+visc_y[viscous_index(b)][q]);
                 const double correction = (jump - x*dx - y*dy)*inv_d2[f];
                 return std::array<double,2>{x + correction*dx, y + correction*dy};
             };
@@ -406,8 +604,8 @@ void Unstructured::subtract_viscous(const BCParams& p, double conductivity) {
             if (bc == BCType::Wall) {
                 // Adiabatic slip. Only the normal stress acts, with no work.
                 const double normal = -(nx*l[1]+ny*l[2])*inverse_distance;
-                const double tangent = ny*ny*visc_x[a][1] + nx*nx*visc_y[a][2]
-                                     - nx*ny*(visc_y[a][1]+visc_x[a][2]);
+                const double tangent = ny*ny*visc_x[viscous_index(a)][1] + nx*nx*visc_y[viscous_index(a)][2]
+                                     - nx*ny*(visc_y[viscous_index(a)][1]+visc_x[viscous_index(a)][2]);
                 const double stress = mu*(kMuDiag*normal - kMuOff*tangent);
                 flux[f][1] -= stress*nx;
                 flux[f][2] -= stress*ny;
@@ -415,8 +613,8 @@ void Unstructured::subtract_viscous(const BCParams& p, double conductivity) {
             }
             if (bc == BCType::Transmissive || bc == BCType::Outlet) {
                 // Extrapolate in the normal direction only. Cross-stream shear still acts on the face.
-                const double ut = -ny*visc_x[a][1] + nx*visc_y[a][1];
-                const double vt = -ny*visc_x[a][2] + nx*visc_y[a][2];
+                const double ut = -ny*visc_x[viscous_index(a)][1] + nx*visc_y[viscous_index(a)][1];
+                const double vt = -ny*visc_x[viscous_index(a)][2] + nx*visc_y[viscous_index(a)][2];
                 ux = -ny*ut; uy = nx*ut;
                 vx = -ny*vt; vy = nx*vt;
                 wn = 0;
@@ -457,13 +655,20 @@ void Unstructured::subtract_viscous_3d(const BCParams& p, double conductivity) {
         const int a = m.owner[f], b = m.neighbour[f];
         const Vector n{m.normal.x[f], m.normal.y[f], m.normal.z[f]};
         const State& l = primitive[a];
-        const auto cell = [&](int c, int q) { return Vector{visc_x[c][q], visc_y[c][q], visc_z[c][q]}; };
+        const auto cell = [&](int c, int q) {
+            const int i = viscous_index(c);
+            return Vector{visc_x[i][q], visc_y[i][q], visc_z[i][q]};
+        };
         Vector grad[3], velocity{};
         double heat = 0;
         if (b >= 0) {
             const State& r = primitive[b];
             const Vector d{m.delta.x[f], m.delta.y[f], m.delta.z[f]};
+            const bool fitted = quadratic && quadratic->available(a, b);
+            std::array<ViscousQuadratic::Row, 3> rows{};
+            if (fitted) rows = quadratic->face<3>(m, f, l, r, inv_d2[f]);
             const auto gradient = [&](int q, double jump) {
+                if (fitted) return Vector{rows[0][q-1], rows[1][q-1], rows[2][q-1]};
                 const Vector left = cell(a, q), right = cell(b, q);
                 Vector g{.5*(left[0]+right[0]), .5*(left[1]+right[1]), .5*(left[2]+right[2])};
                 const double correction = (jump - dot(g, d))*inv_d2[f];
@@ -537,6 +742,7 @@ double Unstructured::residual(const Field& own, Field& rhs, const EOS& eos, cons
     else convective<false>(u, eos, solver, p);
     const double conductivity = viscous ? eos.transport_law().thermal_conductivity(mu,pr) : 0.;
     if (viscous) {
+        if (quadratic) quadratic->evaluate(primitive, inner);
         if (volume) subtract_viscous_3d(p, conductivity);
         else subtract_viscous(p, conductivity);
     }

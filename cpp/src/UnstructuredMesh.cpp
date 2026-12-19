@@ -469,9 +469,9 @@ int block_begin(int cells, int rank, int size) {
 }
 
 namespace {
-// The two layers of cells round the block [begin, end): face neighbours of the block, then theirs, each in ascending order.
-std::array<std::vector<int>,2> halo_layers(const UnstructuredMesh& m, int begin, int end, std::vector<char>& seen) {
-    std::array<std::vector<int>,2> layer;
+// Collect successive layers of face neighbours in ascending order around the block [begin, end).
+std::vector<std::vector<int>> halo_layers(const UnstructuredMesh& m, int begin, int end, std::vector<char>& seen, bool wide) {
+    std::vector<std::vector<int>> layer(wide ? 3 : 2);
     std::vector<int> front(static_cast<size_t>(end - begin));
     std::iota(front.begin(), front.end(), begin);
     for (int c : front) seen[c] = 1;
@@ -494,14 +494,14 @@ std::array<std::vector<int>,2> halo_layers(const UnstructuredMesh& m, int begin,
 }
 }
 
-MeshPart partition(const UnstructuredMesh& m, int rank, int size) {
+MeshPart partition(const UnstructuredMesh& m, int rank, int size, bool wide) {
     const int n = static_cast<int>(m.volume.size());
     if (size < 1 || rank < 0 || rank >= size || n < size)
         throw std::invalid_argument("a file mesh needs at least one cell per rank");
     MeshPart part;
     std::vector<char> seen(static_cast<size_t>(n), 0);
     const int begin = block_begin(n, rank, size), end = block_begin(n, rank+1, size);
-    const auto layers = halo_layers(m, begin, end, seen);
+    const auto layers = halo_layers(m, begin, end, seen, wide);
     part.owned = end - begin;
     part.inner = part.owned + static_cast<int>(layers[0].size());
     part.global.resize(static_cast<size_t>(part.owned));
@@ -522,7 +522,7 @@ MeshPart partition(const UnstructuredMesh& m, int rank, int size) {
     }
     for (int q = 0; q < size; ++q) {
         if (q == rank) continue;
-        const auto theirs = halo_layers(m, block_begin(n, q, size), block_begin(n, q+1, size), seen);
+        const auto theirs = halo_layers(m, block_begin(n, q, size), block_begin(n, q+1, size), seen, wide);
         std::vector<int> mine;
         for (const auto& layer : theirs)
             for (int c : layer)
@@ -531,9 +531,10 @@ MeshPart partition(const UnstructuredMesh& m, int rank, int size) {
         for (int c : mine) part.send[q].push_back(local[c]);
     }
 
-    // Faces of the own cells first, then the other faces of the first layer; each group in the order of the whole mesh.
+    // Owned faces first, then the remaining stencil faces, preserving whole-mesh order within each group.
+    const int adjacent = part.inner + (wide ? static_cast<int>(layers[1].size()) : 0);
     std::vector<char> group(m.area.size(), 0);
-    for (int i = 0; i < part.inner; ++i) {
+    for (int i = 0; i < adjacent; ++i) {
         const int c = part.global[i];
         for (int j = m.offsets[c]; j < m.offsets[c+1]; ++j) {
             char& g = group[m.faces[j]];
@@ -571,7 +572,7 @@ MeshPart partition(const UnstructuredMesh& m, int rank, int size) {
         s.inverse.push_back(m.inverse[c]);
         s.inv_h.push_back(m.inv_h[c]);
         s.type.push_back(m.type[c]);
-        if (i < part.inner)
+        if (i < adjacent)
             for (int j = m.offsets[c]; j < m.offsets[c+1]; ++j) s.faces.push_back(face[m.faces[j]]);
         s.offsets.push_back(static_cast<int>(s.faces.size()));
     }

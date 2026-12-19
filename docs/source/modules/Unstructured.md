@@ -72,13 +72,13 @@ The viscous solution on tetrahedra is below second order, and its observed order
 
 ## Parallel runs
 
-With `use_mpi` every rank reads the whole mesh and keeps a contiguous block of the Morton order, two layers of neighbouring cells and the faces of its block and of the first layer. It computes the gradients of the first layer itself, so one exchange of cell states per stage is enough. Geometry and face order are those of the whole mesh: a run on any number of ranks gives the same bits as a serial one, in the fields, the snapshots and the checkpoints, and a checkpoint resumes on another number of ranks. Rank 0 gathers the field and writes the files. Each rank's memory still holds the mesh topology of the whole domain while it is read, and rank 0 keeps it.
+With `use_mpi` every rank reads the whole mesh and keeps a contiguous block of the Morton order, two layers of neighbouring cells and the faces of its block and of the first layer. With `viscous_gradient = "quadratic"` it also keeps the faces of the second layer and a third layer of cell states. It computes the gradients of the first layer itself, so one exchange of cell states per stage is enough. Geometry and face order are those of the whole mesh: a run on any number of ranks gives the same bits as a serial one, in the fields, the snapshots and the checkpoints, and a checkpoint resumes on another number of ranks. Rank 0 gathers the field and writes the files. Each rank's memory still holds the mesh topology of the whole domain while it is read, and rank 0 keeps it.
 
 ## Laminar Navier-Stokes
 
 Set `use_viscous = true` in `[physics]` with constant dynamic viscosity `mu` and Prandtl number `pr`. File meshes support `[source]` expressions evaluated at cell centroids. A steady source is sampled once. A source containing time is evaluated at the time of each integration stage.
 
-The viscous flux uses unlimited least-squares gradients of velocity and temperature $T=p/\rho$. For a scalar $q$, let $\mathbf d$ point from the owner centroid to the neighbour centroid and let $\bar{\mathbf g}$ be the arithmetic mean of their gradients. The interior face uses
+The default `viscous_gradient = "linear"` uses unlimited least-squares gradients of velocity and temperature $T=p/\rho$. For a scalar $q$, let $\mathbf d$ point from the owner centroid to the neighbour centroid and let $\bar{\mathbf g}$ be the arithmetic mean of their gradients. The interior face uses
 
 $$
 \mathbf g_f = \bar{\mathbf g} +
@@ -86,6 +86,19 @@ $$
 $$
 
 This enforces the measured difference along the line of centres even when that line is oblique to the face. The normal component of the temperature gradient gives the heat flux. The viscous energy flux includes the work of the traction at the mean velocity.
+
+To fit curvature on the interior faces of a viscous file mesh, set
+
+```toml
+[numerics]
+viscous_gradient = "quadratic"
+```
+
+This option works with either `reconstruction = "none"` or `"muscl"`. It leaves convection, limiting and the wall treatment unchanged. The fit uses differences to the distinct real cells one or two faces away, with inverse squared distance weights. The solver computes the weights once per mesh. At each stage it recovers the gradient and Hessian of each velocity component and of $T$.
+
+The centre-line correction above gives the gradient at the midpoint of the two cell centres. To evaluate it at the face centroid, add the mean Hessian times the displacement from that midpoint to the face centroid. This correction vanishes when the two points coincide.
+
+Both cells need a usable fit. The solver reverts to the linear face formula if either stencil lacks five independent differences in 2-D or nine in 3-D, or if the scaled fit is poorly conditioned. The condition check bounds the product of the Frobenius norms of the triangular factor and its inverse by 100. In 2-D the solver also rejects stretched cells with $P^2/(16 A)>3$, where $P$ is perimeter and $A$ is area. Boundary faces always use linear gradients. The quadratic option needs more storage per cell. Check convergence on the intended mesh, especially on thin layers or grids with many pyramids where fallback can be frequent.
 
 Walls are adiabatic. A no-slip wall uses the prescribed wall velocity and the perpendicular distance from the cell centre. On a volume mesh the gradient of the velocity along a wall or an outlet is taken over both tangential directions. A slip wall carries only normal stress. Transmissive and pressure-outlet faces extrapolate velocity along the normal while retaining the tangential derivatives that produce cross-stream shear.
 

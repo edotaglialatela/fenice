@@ -21,6 +21,29 @@ namespace detail {
 
 using namespace simd;   // V and its operations
 
+template <int K>
+static void quadratic_rows(const State* w, int i, const int* offsets, const int* cells, const double* weights,
+                           std::array<double, 4>* out) {
+    const auto fields = [](const State& a) { return set4(a[1], a[2], a[3] / a[0], a[4]); };
+    const V centre = fields(w[i]);
+    V acc[K];
+    for (int k = 0; k < K; ++k) acc[k] = set1(0.);
+    for (int j = offsets[i]; j < offsets[i + 1]; ++j) {
+        const V diff = sub(fields(w[cells[j]]), centre);
+        const double* wt = weights + static_cast<size_t>(j) * K;
+        for (int k = 0; k < K; ++k) acc[k] = add(acc[k], mul(set1(wt[k]), diff));
+    }
+    for (int k = 0; k < K; ++k) store(out[k].data(), acc[k]);
+}
+
+void quadratic_simd(const State* w, int i, int terms, const int* offsets, const int* cells, const double* weights,
+                    std::array<double, 4>* out) {
+    if (terms == 9)
+        quadratic_rows<9>(w, i, offsets, cells, weights, out);
+    else
+        quadratic_rows<5>(w, i, offsets, cells, weights, out);
+}
+
 namespace {
 
 constexpr double kDenomEps = 1e-14;   // as in Schemes.cpp

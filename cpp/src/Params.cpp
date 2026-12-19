@@ -152,6 +152,7 @@ const std::vector<ParamSpec>& parameter_table() {
 
     {"riemann_solver", "numerics", "HLLC"},
     {"reconstruction", "numerics", "none"},
+    {"viscous_gradient", "numerics", "linear"},
     {"flux_quadrature", "numerics", "midpoint"},
     {"muscl_limiter", "numerics", "Van Leer"},
     {"weno_epsilon", "numerics", "1e-6"},
@@ -287,6 +288,11 @@ SimParams SimParams::from(const Params& input) {
     s.write_interval_time = p.num("write_interval_time", 0.0);
     s.dt_max = p.num("dt_max", 0.0);
     s.use_viscous = p.flag("use_viscous");
+    s.viscous_gradient = lower(p.str("viscous_gradient", "linear"));
+    if (s.viscous_gradient != "linear" && s.viscous_gradient != "quadratic")
+        throw std::invalid_argument("viscous_gradient must be linear or quadratic");
+    if (s.viscous_gradient == "quadratic" && (p.str("mesh_file").empty() || !s.use_viscous))
+        throw std::invalid_argument("viscous_gradient = quadratic needs mesh_file and use_viscous = true");
     s.use_les = p.flag("use_les");
     s.use_channel_wall_model = p.flag("use_channel_wall_model");
     s.ibm_wall_model = lower(p.str("ibm_wall_model", "resolved"));
