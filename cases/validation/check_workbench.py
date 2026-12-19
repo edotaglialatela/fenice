@@ -4,6 +4,7 @@ the editors bound to a solver, the Low-Mach switch and the geometry edits reachi
     python cases/validation/check_workbench.py        # exit 0 if every check passes; needs PyQt6, matplotlib and a built solver
 """
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -214,7 +215,7 @@ pump(0.3)
 ok(page3.input_amr_refine_every.text() == "5" and geo3.amr_fields["amr_refine_every"].text() == "5", "a case that sets its own AMR value keeps it")
 
 # ---- the Mesh file node: an unstructured mesh in place of the Geometry node
-from gui.solver import check_run  # noqa: E402
+from gui.solver import check_run, solver_exe, write_config  # noqa: E402
 
 s4 = w.add_node("solver", QPointF(500, 520))
 m4 = w.add_node("mesh", QPointF(150, 520))
@@ -238,10 +239,42 @@ ok(any("mesh_file supports" in m for m in found), f"a reconstruction the mesh ca
 found = [m for level, m in check_run(dict(p4, test_case="LES Compressible HIT")) if level == "error"]
 ok(any("initial state" in m for m in found), f"a case the mesh cannot start is refused before the run ({found[:1]})")
 
+
+def resolved(params):
+    """What the solver makes of the parameters the GUI sends (--print-config)."""
+    fd, cfg = tempfile.mkstemp(suffix=".cfg")
+    os.close(fd)
+    write_config(params, cfg)
+    out = subprocess.run([solver_exe(), "--config", cfg, "--print-config", "--no-logo"], capture_output=True, text=True).stdout
+    os.remove(cfg)
+    return dict(line.split(" = ", 1) for line in out.splitlines() if " = " in line)
+
+
+texts4 = {v: t for t, v in page4._RECON_LABELS.items()}
+first = resolved(page4.peek_params())
+page4.combo_recon.setCurrentText(texts4["muscl"])
+second = resolved(page4.peek_params())
+page4.check_blend.setChecked(False)
+off = resolved(page4.peek_params())
+page4.check_blend.setChecked(True)
+ok((float(first["shock_blend"]), float(second["shock_blend"]), float(off["shock_blend"])) == (0.2, 0.1, 0.0),
+   "the shock-face threshold is the solver's on a file mesh: 0.2 first order, 0.1 MUSCL, 0 when unticked "
+   f"({first['shock_blend']}, {second['shock_blend']}, {off['shock_blend']})")
+ok(page4.combo_gradient.isEnabled() and page4.combo_gradient.currentText() == "linear", "a file mesh offers the viscous gradients")
+page4.check_viscous.setChecked(True)
+page4.combo_gradient.setCurrentText("quadratic")
+quad = page4.peek_params()
+ok(quad.get("viscous_gradient") == "quadratic" and not [m for level, m in check_run(quad) if level == "error"],
+   "quadratic viscous gradients reach the run and the solver accepts them")
+page4.check_viscous.setChecked(False)
+ok(page4.peek_params().get("viscous_gradient") == "linear", "without viscous fluxes the run asks for no quadratic fit")
+page4.combo_gradient.setCurrentText("linear")
+
 # the settings a file mesh cannot use are greyed, show what will run, and come back when it is unlinked
 link4 = next(l for l in w.graph.links if l.src == m4.node_id)
 w._remove_link(link4)
-texts4 = {v: t for t, v in page4._RECON_LABELS.items()}
+ok(not page4.combo_gradient.isEnabled() and page4.combo_gradient.currentIndex() == -1
+   and page4.peek_params().get("viscous_gradient") is None, "without a mesh the viscous gradients are greyed and not sent")
 weno_item = page4.combo_recon.model().item(page4.combo_recon.findText(texts4["weno5"]))
 page4.check_viscous.setChecked(True)
 page4.combo_recon.setCurrentText(texts4["weno5"])

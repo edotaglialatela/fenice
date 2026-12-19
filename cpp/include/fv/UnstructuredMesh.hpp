@@ -40,11 +40,9 @@ struct UnstructuredMesh {
     static UnstructuredMesh read(const std::string& path);
 };
 
-// The part of a mesh one rank works on: its own block of cells, two layers of neighbours, and the faces of the block and of
-// the first layer. Geometry and the face order of every cell are copies of the whole mesh, so results do not depend on the cut.
+// Each rank stores its block and two halo layers, or three for a two-ring fit at first-layer cells.
 struct MeshPart {
-    // Local cells: the own block first, then the first layer, then the second. Local faces: those of own cells first. Nodes and
-    // cell-to-node connectivity are left out (output uses the whole mesh).
+    // Owned cells precede the halo layers. Faces touching owned cells come first. The whole mesh supplies output nodes.
     UnstructuredMesh mesh;
     // Index of each local cell in the whole mesh.
     std::vector<int> global;
@@ -56,6 +54,6 @@ struct MeshPart {
 
 // First cell of a rank's block in the whole mesh; block_begin(cells, size, size) == cells.
 int block_begin(int cells, int rank, int size);
-// Cut the whole mesh for one rank of `size`.
-MeshPart partition(const UnstructuredMesh& whole, int rank, int size);
+// Cut the mesh for one rank. A wide stencil also needs the second layer's faces.
+MeshPart partition(const UnstructuredMesh& whole, int rank, int size, bool wide = false);
 }

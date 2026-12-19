@@ -73,6 +73,22 @@ def check(root):
     print("restart identical")
 
     run(reconstruction="weno5", error="mesh_file supports reconstruction")
+
+    # On a displaced mesh the fit must be active. Thin triangles must revert to the linear flux.
+    opts = dict(reconstruction="muscl", use_viscous="true", mu=.02, max_steps=8)
+    for thin in (False, True):
+        if thin:
+            rectangle(mesh, 20, 20, triangles=True, height=.05)
+        baseline = solve(exe, case, root, folder="linear", **opts)[0]
+        fit = dict(opts, viscous_gradient="quadratic")
+        trial = solve(exe, case, root, threads=4, folder="quadratic", **fit)[0]
+        assert np.isfinite(trial).all()
+        assert (trial.tobytes() == baseline.tobytes()) == thin
+        with patch.dict(os.environ, FENICE_NO_SIMD="1"):
+            scalar = solve(exe, case, root, folder="scalar", **fit)[0]
+        assert scalar.tobytes() == trial.tobytes()
+    setup()
+    print("quadratic gradient, stretched fallback and scalar agreement passed")
     linear = dict(folder="muscl", reconstruction="muscl")
     second, _ = run(**linear)
     assert not np.array_equal(second, u)
@@ -292,6 +308,31 @@ def check_volume(root, exe):
     print("3-D hexahedra against Cartesian", difference, "times", ta, tb)
     assert difference < 1e-12 and ta == tb and np.abs(a[:, 4]).max() > .1
 
+    # Resolve the threshold after the case, config and command-line reconstruction overrides.
+    opts = dict(max_steps=8, reconstruction="muscl", time_scheme="ssprk2")
+    default = solve(exe, file_case, root, **opts)[0]
+    assert default.tobytes() == solve(exe, file_case, root, shock_blend=.1, **opts)[0].tobytes()
+    assert default.tobytes() != solve(exe, file_case, root, shock_blend=.2, **opts)[0].tobytes()
+    config = root / "threshold.cfg"
+    config.write_text("reconstruction=muscl\nshock_blend=0.2\n")
+    for args, expected in (([], .2), (["--set", "shock_blend=auto"], .1), (["--set", "shock_blend=0"], 0.)):
+        text = subprocess.check_output([exe, "--case", file_case, "--config", config, "--print-config", *args], text=True)
+        assert float(next(row.split("=")[1] for row in text.splitlines() if row.startswith("shock_blend ="))) == expected
+
+    # Compare uncapped steps on an anisotropic box with a uniform gas at rest.
+    box(mesh, 8, 12, 10, width=1.6, height=1.2)
+    rest = ('[case]\nname = "Rest"\nrequires_3d = true\n[mesh]\nLx = 1.6\nLy = 1.2\nLz = 1.0\n{mesh}\n'
+            '[initial]\nstate = {{rho = 1.0, p = 1.0, u = 0.0, v = 0.0, w = 0.0}}\n')
+    cart.write_text(rest.format(mesh="nx = 8\nny = 12\nnz = 10"))
+    file_case.write_text(rest.format(mesh=f'mesh_file = "{mesh.name}"')
+                         + "".join(f'[[patch]]\nname = "{side}"\nbc = "wall"\n' for side in SIDES))
+    for mu in (0., .02, 1.):
+        opts = dict(max_steps=1, use_viscous=str(mu > 0).lower(), mu=mu, cfl=.5, t_end=1.)
+        ta = solve(exe, cart, root, **opts)[1]
+        tb = solve(exe, file_case, root, **opts)[1]
+        print("3-D box step ratio", mu, tb/ta)
+        assert abs(tb/ta - 1.) < 1e-12
+
     # threads and resume, on a mesh large enough for the threaded loops
     mesh = root / "many.msh"
     box(mesh, 10, 10, 8, cells="tet", jitter=.15)
@@ -321,6 +362,8 @@ def check_ranks(root, exe):
             ("tetrahedra, viscous, MUSCL", volume_case(root, "rank_tet", root / "rank_tet.msh", "no_slip", extra=viscous),
              dict(reconstruction="muscl")),
             ("hexahedra, first order", volume_case(root, "rank_hex", root / "rank_hex.msh", "wall"), dict(reconstruction="none"))]
+    for label, case, sets in (runs[0], runs[2]):
+        runs.append((label + ", quadratic", case, dict(sets, viscous_gradient="quadratic")))
     for label, case, sets in runs:
         serial, t, _, folder = solve(exe, case, root, max_steps=8, folder=f"s_{case.stem}_{sets['reconstruction']}", **sets)
         files = {f.name: f.read_bytes() for pattern in ("*/*.vtu", "*/*_restart.npz") for f in folder.glob(pattern)}
@@ -332,14 +375,19 @@ def check_ranks(root, exe):
             written = {f.name: f.read_bytes() for pattern in ("*/*.vtu", "*/*_restart.npz") for f in other.glob(pattern)}
             assert written == files, (label, ranks, sorted(written))
         print(f"2, 3 and 4 ranks equal serial: {label}")
-    label, case, sets = runs[2]
+    for run in (runs[2], runs[-1]):
+        check_rank_resume(root, exe, run)
+
+
+def check_rank_resume(root, exe, run):
+    _, case, sets = run
     serial = solve(exe, case, root, max_steps=8, folder="rs", **sets)[0]
     for ranks in (3, 1):
-        folder = f"resume_ranks_{ranks}"
+        folder = f"resume_ranks_{ranks}_{sets.get('viscous_gradient', 'linear')}"
         solve(exe, case, root, ranks=2, max_steps=4, folder=folder, **sets)
         again = solve(exe, case, root, ranks=ranks, max_steps=4, resume="true", folder=folder, **sets)[0]
         assert serial.tobytes() == again.tobytes()
-    print("checkpoint of 2 ranks resumed on 3 and on 1")
+    print("checkpoint of 2 ranks resumed on 3 and on 1", sets.get("viscous_gradient", "linear"))
 
 
 if __name__ == "__main__":

@@ -152,6 +152,7 @@ const std::vector<ParamSpec>& parameter_table() {
 
     {"riemann_solver", "numerics", "HLLC"},
     {"reconstruction", "numerics", "none"},
+    {"viscous_gradient", "numerics", "linear"},
     {"flux_quadrature", "numerics", "midpoint"},
     {"muscl_limiter", "numerics", "Van Leer"},
     {"weno_epsilon", "numerics", "1e-6"},
@@ -159,7 +160,7 @@ const std::vector<ParamSpec>& parameter_table() {
     {"boundary_order", "numerics", "2"},
     {"time_scheme", "numerics", "auto"},
     {"cfl", "numerics", "0.5"},
-    {"shock_blend", "numerics", "0.2"},
+    {"shock_blend", "numerics", "auto"},
     // use_muscl: the retired switch of the second-order path, still read as an alias of reconstruction (SimParams::from)
     {"use_muscl", "numerics", nullptr},
 
@@ -240,9 +241,29 @@ Params baseline_defaults() {
     return p;
 }
 
-SimParams SimParams::from(const Params& p) {
+SimParams SimParams::from(const Params& input) {
     SimParams s;
-    s.source = p;
+    s.source = input;
+    const Params& p = s.source;
+    s.reconstruction = lower(p.str("reconstruction", "none"));
+    s.flux_quadrature = lower(p.str("flux_quadrature", "midpoint"));
+    if (p.has("use_muscl")) {   // the retired switch of the second-order path, read with its old meaning
+        s.use_muscl_alias = true;
+        if (!p.flag("use_muscl")) {
+            if (s.reconstruction == "weno5")
+                throw std::invalid_argument("use_muscl = false contradicts reconstruction = " + s.reconstruction +
+                                            " (use_muscl is retired: remove it and set reconstruction alone)");
+            s.reconstruction = "none";   // use_muscl = false with reconstruction = muscl (its old default) was first order
+        } else if (s.reconstruction == "none") {
+            s.reconstruction = "muscl";
+        }
+    }
+    // Resolve after the reconstruction alias and before compiling expressions that use the threshold.
+    if (lower(p.str("shock_blend", "auto")) == "auto") {
+        const bool mesh_muscl = !p.str("mesh_file").empty() && s.reconstruction == "muscl";
+        s.source.set("shock_blend", mesh_muscl ? "0.1" : "0.2");
+    }
+    s.shock_blend = p.num("shock_blend", 0.2);
     s.test_case = p.str("test_case");
     s.Lx = p.num("Lx");
     s.Ly = p.num("Ly");
@@ -267,6 +288,11 @@ SimParams SimParams::from(const Params& p) {
     s.write_interval_time = p.num("write_interval_time", 0.0);
     s.dt_max = p.num("dt_max", 0.0);
     s.use_viscous = p.flag("use_viscous");
+    s.viscous_gradient = lower(p.str("viscous_gradient", "linear"));
+    if (s.viscous_gradient != "linear" && s.viscous_gradient != "quadratic")
+        throw std::invalid_argument("viscous_gradient must be linear or quadratic");
+    if (s.viscous_gradient == "quadratic" && (p.str("mesh_file").empty() || !s.use_viscous))
+        throw std::invalid_argument("viscous_gradient = quadratic needs mesh_file and use_viscous = true");
     s.use_les = p.flag("use_les");
     s.use_channel_wall_model = p.flag("use_channel_wall_model");
     s.ibm_wall_model = lower(p.str("ibm_wall_model", "resolved"));
@@ -366,25 +392,11 @@ SimParams SimParams::from(const Params& p) {
     s.ibm_damp_z = p.num("ibm_damp_z", 0.0);
     s.reynolds = p.num("reynolds", 0.0);
     s.muscl_limiter = p.str("muscl_limiter", "Van Leer");
-    s.reconstruction = lower(p.str("reconstruction", "none"));
-    s.flux_quadrature = lower(p.str("flux_quadrature", "midpoint"));
-    if (p.has("use_muscl")) {   // the retired switch of the second-order path, read with its old meaning
-        s.use_muscl_alias = true;
-        if (!p.flag("use_muscl")) {
-            if (s.reconstruction == "weno5")
-                throw std::invalid_argument("use_muscl = false contradicts reconstruction = " + s.reconstruction +
-                                            " (use_muscl is retired: remove it and set reconstruction alone)");
-            s.reconstruction = "none";   // use_muscl = false with reconstruction = muscl (its old default) was first order
-        } else if (s.reconstruction == "none") {
-            s.reconstruction = "muscl";
-        }
-    }
     // auto: SSP-RK2 with the MUSCL reconstruction, Explicit Euler otherwise (the first-order default)
     if (lower(s.time_scheme) == "auto") s.time_scheme = s.reconstruction != "muscl" ? "Explicit Euler" : "SSP Runge-Kutta 2";
     s.weno_epsilon = p.num("weno_epsilon", 1e-6);
     s.positivity_fallback = p.flag("positivity_fallback");
     s.boundary_order = p.integer("boundary_order", 2);
-    s.shock_blend = p.num("shock_blend", 0.2);
     s.use_hot_start = p.flag("use_hot_start");
     s.hot_start_file = p.str("hot_start_file");
     s.hot_start_src_nx = p.integer("hot_start_src_nx", 0);

@@ -30,9 +30,7 @@ The supported conditions are `wall`, `no_slip`, `moving_wall`, `vel_inlet`, `out
 
 File meshes run Euler or laminar Navier-Stokes with midpoint quadrature, on any number of threads and MPI ranks. They exclude LES, adaptive refinement, immersed bodies, the body-force switch, `nz > 1` (the dimension is the mesh's), built-in initial profiles, interpolated hot starts and sampling outputs.
 
-Each face rotates the momentum vector into normal and tangential components, evaluates the x flux and rotates the momentum back. Each cell gathers the stored fluxes in its face order. The CFL length is four times cell area divided by perimeter on a planar mesh, and six times cell volume divided by surface area on a volume mesh; both are the edge length of a square or a cube. For Euler, the time step uses the largest ratio of local face wave speed to cell length across all cells.
-
-> **Volume meshes need a lower CFL number than the default.** On a box of cubes the step is 1.5 times the step of the Cartesian 3-D solver at the same `cfl`. There the default `cfl = 0.5` is unstable, first order and with MUSCL. Set `cfl = 0.4` or lower.
+Each face rotates the momentum vector into normal and tangential components, evaluates the x flux and rotates the momentum back. Each cell gathers the stored fluxes in its face order. The CFL length is $h = 4 V / \sum_f A_f$, with area and edge lengths in 2-D and volume and face areas in 3-D. On a square this gives the side length. On a rectangular box it gives $2/(1/\Delta x + 1/\Delta y + 1/\Delta z)$, the Cartesian 3-D time-step length. For Euler the solver takes the maximum over cells of the largest local face wave speed divided by $h$.
 
 ## Second-order reconstruction
 
@@ -42,7 +40,9 @@ Set `reconstruction = "muscl"` under `[numerics]` for linear reconstruction. The
 build/release/fenice.exe --case unstructured_wedge --set reconstruction=muscl --set time_scheme=auto --set cfl=0.35 --set write_interval_time=0
 ```
 
-Each cell fits a gradient to primitive differences across its faces by least squares with inverse squared centre distances. The Barth-Jespersen limiter scales each component's gradient so that every face midpoint stays within the range of the cell and its face neighbours, including boundary ghosts. The Cartesian `muscl_limiter` option has no effect on a file mesh. With `boundary_order = 2` the boundary condition acts on the reconstructed interior trace. With `boundary_order = 1` it acts on the cell state.
+Each cell fits a gradient to primitive differences across its faces by least squares with inverse squared centre distances. The Barth-Jespersen limiter scales each component's gradient so that every face midpoint stays within the range of the cell and its face neighbours, including boundary ghosts. At slip, no-slip and moving walls the least-squares fit reflects the cell centre across the wall plane. This keeps the ghost displacement normal to the wall even when the perpendicular from the cell centre misses the face centroid. The Cartesian `muscl_limiter` option has no effect on a file mesh. With `boundary_order = 2` the boundary condition acts on the reconstructed interior trace. With `boundary_order = 1` it acts on the cell state.
+
+With `shock_blend = "auto"` the relative pressure jump threshold is 0.1 for MUSCL and 0.2 for first order. Above the threshold, the flux blends toward HLL. At twice the threshold it uses HLL fully. A lower threshold adds dissipation earlier, which can reduce shock oscillations near the nose of a blunt body and broaden some shocks. Set `shock_blend = 0.2` to use the Cartesian threshold or `shock_blend = 0` to disable blending.
 
 The solver computes limited gradients per cell, then reconstructs the left and right states in small batches of faces. It rotates the states into the face frame, evaluates the fluxes together and rotates the momentum flux back. Each cell gathers the stored fluxes in a fixed order. For bitwise comparisons, `FENICE_NO_FUSED=1` stores both reconstructed states for every face in a separate pass and `FENICE_NO_SIMD=1` selects scalar fluxes.
 
@@ -66,19 +66,19 @@ Run `python cases/validation/unstructured/volume.py` for the convergence study o
 | Gaussian density bump, translated | hexahedra | 16, 32, 64 | 2.03, 1.89 |
 | Gaussian density bump, translated | tetrahedra | 8, 16, 32 | 1.61, 1.56 |
 | Manufactured Navier-Stokes between walls | hexahedra | 8, 16, 32 | 2.05, 1.75 |
-| Manufactured Navier-Stokes between walls | tetrahedra | 8, 16, 32 | 1.58, 1.45 |
+| Manufactured Navier-Stokes between walls | tetrahedra | 8, 16, 32 | 1.63, 1.53 |
 
-The viscous solution on tetrahedra is below second order, and its observed order falls as the mesh is refined, with and without node displacements. Displaced nodes leave the faces of a hexahedron not flat. Such a face is still treated with one area vector and one centroid, and the order on those meshes falls with refinement too. Hexahedra with flat faces stay close to second order.
+The viscous solution on tetrahedra is below second order, and its observed order falls as the mesh is refined, on these displaced meshes. Displaced nodes leave the faces of a hexahedron not flat. Such a face is still treated with one area vector and one centroid, and the order on those meshes falls with refinement too. Hexahedra with flat faces stay close to second order.
 
 ## Parallel runs
 
-With `use_mpi` every rank reads the whole mesh and keeps a contiguous block of the Morton order, two layers of neighbouring cells and the faces of its block and of the first layer. It computes the gradients of the first layer itself, so one exchange of cell states per stage is enough. Geometry and face order are those of the whole mesh: a run on any number of ranks gives the same bits as a serial one, in the fields, the snapshots and the checkpoints, and a checkpoint resumes on another number of ranks. Rank 0 gathers the field and writes the files. Each rank's memory still holds the mesh topology of the whole domain while it is read, and rank 0 keeps it.
+With `use_mpi` every rank reads the whole mesh and keeps a contiguous block of the Morton order, two layers of neighbouring cells and the faces of its block and of the first layer. With `viscous_gradient = "quadratic"` it also keeps the faces of the second layer and a third layer of cell states. It computes the gradients of the first layer itself, so one exchange of cell states per stage is enough. Geometry and face order are those of the whole mesh: a run on any number of ranks gives the same bits as a serial one, in the fields, the snapshots and the checkpoints, and a checkpoint resumes on another number of ranks. Rank 0 gathers the field and writes the files. Each rank's memory still holds the mesh topology of the whole domain while it is read, and rank 0 keeps it.
 
 ## Laminar Navier-Stokes
 
 Set `use_viscous = true` in `[physics]` with constant dynamic viscosity `mu` and Prandtl number `pr`. File meshes support `[source]` expressions evaluated at cell centroids. A steady source is sampled once. A source containing time is evaluated at the time of each integration stage.
 
-The viscous flux uses unlimited least-squares gradients of velocity and temperature $T=p/\rho$. For a scalar $q$, let $\mathbf d$ point from the owner centroid to the neighbour centroid and let $\bar{\mathbf g}$ be the arithmetic mean of their gradients. The interior face uses
+The default `viscous_gradient = "linear"` uses unlimited least-squares gradients of velocity and temperature $T=p/\rho$. For a scalar $q$, let $\mathbf d$ point from the owner centroid to the neighbour centroid and let $\bar{\mathbf g}$ be the arithmetic mean of their gradients. The interior face uses
 
 $$
 \mathbf g_f = \bar{\mathbf g} +
@@ -87,9 +87,22 @@ $$
 
 This enforces the measured difference along the line of centres even when that line is oblique to the face. The normal component of the temperature gradient gives the heat flux. The viscous energy flux includes the work of the traction at the mean velocity.
 
+To fit curvature on the interior faces of a viscous file mesh, set
+
+```toml
+[numerics]
+viscous_gradient = "quadratic"
+```
+
+This option works with either `reconstruction = "none"` or `"muscl"`. It leaves convection, limiting and the wall treatment unchanged. The fit uses differences to the distinct real cells one or two faces away, with inverse squared distance weights. The solver computes the weights once per mesh. At each stage it recovers the gradient and Hessian of each velocity component and of $T$.
+
+The centre-line correction above gives the gradient at the midpoint of the two cell centres. To evaluate it at the face centroid, add the mean Hessian times the displacement from that midpoint to the face centroid. This correction vanishes when the two points coincide.
+
+Both cells need a usable fit. The solver reverts to the linear face formula if either stencil lacks five independent differences in 2-D or nine in 3-D, or if the scaled fit is poorly conditioned. The condition check bounds the product of the Frobenius norms of the triangular factor and its inverse by 100. In 2-D the solver also rejects stretched cells with $P^2/(16 A)>3$, where $P$ is perimeter and $A$ is area. Boundary faces always use linear gradients. The quadratic option needs more storage per cell. Check convergence on the intended mesh, especially on thin layers or grids with many pyramids where fallback can be frequent.
+
 Walls are adiabatic. A no-slip wall uses the prescribed wall velocity and the perpendicular distance from the cell centre. On a volume mesh the gradient of the velocity along a wall or an outlet is taken over both tangential directions. A slip wall carries only normal stress. Transmissive and pressure-outlet faces extrapolate velocity along the normal while retaining the tangential derivatives that produce cross-stream shear.
 
-The time step uses a combined rate per cell. For cell area $V$ and face lengths $A_f$, the viscous contribution is $D\sum_f A_f/(V d_{n,f})$, where $D$ is the effective momentum or thermal diffusivity and $d_{n,f}$ is the normal centre spacing. Boundary spacing is twice the centre-to-face distance. On rectangles this gives $2D(1/\Delta x^2+1/\Delta y^2)$. Add the convective rate before taking the maximum over cells.
+The time step uses a combined rate per cell. For cell area $V$ and face lengths $A_f$, the viscous contribution is $D\sum_f A_f/(V d_{n,f})$, where $D$ is the effective momentum or thermal diffusivity and $d_{n,f}$ is the normal centre spacing. Boundary spacing is twice the perpendicular distance to the face plane. On rectangles this gives $2D(1/\Delta x^2+1/\Delta y^2)$. Add the convective rate before taking the maximum over cells.
 
 ### Viscous verification
 
@@ -97,7 +110,7 @@ Run `python cases/validation/unstructured/viscous.py --check` to generate and ch
 
 <img src="{{root}}img/unstructured_viscous.svg" alt="Triangle error against second-order decay, parabolic channel velocity and flat-plate profile against Blasius" style="width:100%">
 
-* **Manufactured solution.** The viscous box has slip and no-slip walls. Splitting each square into two triangles gives 512, 2048 and 8192 cells. At time 0.05 the sum of the four conserved L1 errors is 0.006712, 0.001711 and 0.000515. The two observed orders are 1.97 and 1.73.
+* **Manufactured solution.** The viscous box has slip and no-slip walls. Splitting each square into two triangles gives 512, 2048 and 8192 cells. At time 0.05 the sum of the four conserved L1 errors is 0.005984, 0.001411 and 0.000361. The two observed orders are 2.08 and 1.97.
 * **Poiseuille flow.** A constant streamwise momentum source of 0.0024 drives a unit-height channel from rest with viscosity 0.02 and transmissive ends. At time 30, the RMS difference from $u=0.06y(1-y)$ is 0.117% of the peak. The mean speed differs from 0.01 by 0.071%.
 * **Flat plate.** The Mach 0.2 stream passes over a slip section from $x=-0.5$ to the leading edge at zero, then a no-slip plate. At time 15 and $x=1.00625$ the RMS velocity difference from [Blasius](https://ntrs.nasa.gov/api/citations/20010069266/downloads/20010069266.pdf#page=87) through similarity coordinate 6 is 2.82% of the free-stream speed. The local skin-friction coefficient is 0.010145, 8.37% above $0.664/\sqrt{Re_x}$.
 

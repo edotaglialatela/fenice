@@ -308,6 +308,7 @@ int main(int argc, char** argv) {
         return warnings > 0 ? 1 : 0;
     }
     if (print_config) {
+        merged.set("shock_blend", sp.source.str("shock_blend"));
         for (const auto& kv : merged.values()) {
             if (explain) std::printf("%s = %s   # %s\n", kv.first.c_str(), kv.second.c_str(), fv::param_origin(layers, kv.first).c_str());
             else std::printf("%s = %s\n", kv.first.c_str(), kv.second.c_str());

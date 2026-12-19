@@ -60,7 +60,9 @@ private:
     bool reconstruct_boundary = false;
     bool viscous = false;
     double mu = 0, pr = 0;
-    // Unlimited velocity and temperature gradients, with T in slot 3.
+    std::shared_ptr<struct ViscousQuadratic> quadratic;
+    int viscous_index(int cell) const;
+    // Unlimited linear velocity and temperature gradients, with T in slot 3.
     Field visc_x, visc_y, visc_z;
     std::vector<double> diffusion, inv_d2, inv_dn;
     void prepare_viscous();

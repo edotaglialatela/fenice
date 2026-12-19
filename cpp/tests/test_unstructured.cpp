@@ -7,6 +7,72 @@
 #include <numeric>
 #include <thread>
 
+TEST(unstructured_shock_blend_default_and_overrides) {
+    Params p = baseline_defaults();
+    p.set("reconstruction", "muscl");
+    CHECK(SimParams::from(p).shock_blend == .2);
+    p.set("mesh_file", "tri.msh");
+    p.set("u_in", "2*shock_blend");
+    const auto linear = SimParams::from(p);
+    CHECK(linear.shock_blend == .1);
+    CHECK(linear.source.num("shock_blend") == .1);
+    CHECK(linear.u_in == .2);
+    p.set("reconstruction", "none");
+    CHECK(SimParams::from(p).shock_blend == .2);
+    p.set("use_muscl", "true");
+    CHECK(SimParams::from(p).shock_blend == .1);
+    for (const char* value : {"0", "0.2", "0.35"}) {
+        p.set("shock_blend", value);
+        CHECK(SimParams::from(p).shock_blend == p.num("shock_blend"));
+    }
+}
+
+TEST(unstructured_viscous_gradient_options) {
+    Params p = baseline_defaults();
+    CHECK(SimParams::from(p).viscous_gradient == "linear");
+    auto rejected = [&] {
+        try { SimParams::from(p); }
+        catch (const std::invalid_argument& e) { return std::string(e.what()).find("viscous_gradient") != std::string::npos; }
+        return false;
+    };
+    p.set("viscous_gradient", "quadratic");
+    p.set("use_viscous", "true");
+    CHECK(rejected());
+    p.set("mesh_file", "tri.msh");
+    CHECK(SimParams::from(p).viscous_gradient == "quadratic");
+    p.set("use_viscous", "false");
+    CHECK(rejected());
+    p.set("viscous_gradient", "cubic");
+    CHECK(rejected());
+}
+
+TEST(unstructured_quadratic_viscous_fallback_and_conservation) {
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    const auto dir = std::string(FV_PROJECT_ROOT) + "/cpp/tests/";
+    for (const std::string mesh : {"quad.msh", "box_tet.msh"}) {
+        auto p = params_for("Sod Shock Tube", {{"mesh_file", mesh.c_str()}, {"use_viscous", "true"}, {"mu", "0.02"}});
+        for (const auto& side : UnstructuredMesh::read(dir + mesh).names) p.source.set("patch." + side, "no_slip");
+        Unstructured linear(p, dir + "case.toml");
+        p.viscous_gradient = "quadratic";
+        Unstructured quadratic(p, dir + "case.toml");
+        Field u(linear.cells), a, b;
+        const auto& c = linear.grid.centre;
+        for (int i = 0; i < linear.cells; ++i)
+            u[i] = eos.prim_to_cons({1., .2*c.y[i]*c.y[i], .1*c.x[i]*c.z[i], 1.+.3*c.x[i]*c.x[i], .05*c.z[i]});
+        const double rate = linear.residual(u, a, eos, solver, {});
+        CHECK(quadratic.residual(u, b, eos, solver, {}) == rate);
+        // Four quadrilaterals cannot supply five independent differences.
+        if (mesh == "quad.msh") CHECK(a == b);
+        else CHECK(a != b);
+        for (int q : {0, 3}) {
+            double total = 0;
+            for (int i = 0; i < linear.cells; ++i) total += linear.grid.volume[i]*b[i][q];
+            CHECK_NEAR(total, 0., 1e-12);
+        }
+    }
+}
+
 TEST(unstructured_geometry) {
     for (int n : {4,12}) {
         auto m = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + (n == 4 ? "/cpp/tests/quad.msh" : "/cpp/tests/tri.msh"));
@@ -177,6 +243,50 @@ TEST(unstructured_conduction_uses_temperature_jump_with_insulated_walls) {
         CHECK_NEAR(rhs[i][3],x[i] < .5 ? 2*k : -2*k,1e-12);
 }
 
+TEST(unstructured_wall_tangential_temperature_gradient) {
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    for (const char* mesh : {"tri.msh", "box_tet.msh"}) {
+        const auto names = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + "/cpp/tests/" + mesh).names;
+        for (const char* wall : {"wall", "no_slip", "moving_wall"}) {
+            auto params = params_for("Sod Shock Tube", {{"mesh_file",mesh},{"use_viscous","true"},
+                                 {"mu","0.02"},{"pr","0.72"},{"reconstruction","none"}});
+            for (const auto& side : names) params.source.set("patch." + side, wall);
+            Unstructured engine(params, std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml");
+            const auto& m = engine.grid;
+            // Temperature varies along the walls, except at the two ends of the box.
+            // Exclude the end cells whose insulated ghosts cannot match this field.
+            std::vector<bool> end(m.volume.size()), adjacent(m.volume.size());
+            double x = 0, y = 0;
+            for (int f : engine.exterior) {
+                const auto& side = m.names[m.patch[f]];
+                if (side == "left" || side == "right") {
+                    end[m.owner[f]] = true;
+                    if (side == "right") {
+                        x = m.normal.x[f];
+                        y = m.normal.y[f];
+                    }
+                } else adjacent[m.owner[f]] = true;
+            }
+            Field u(m.volume.size()), rhs;
+            for (size_t i = 0; i < u.size(); ++i) {
+                const double t = 2 + x*m.centre.x[i] + y*m.centre.y[i];
+                u[i] = eos.prim_to_cons({1/t,0.,0.,1.,0.});
+            }
+            engine.residual(u,rhs,eos,solver,{});
+            const double k = eos.transport_law().thermal_conductivity(params.mu,params.pr);
+            int checked = 0;
+            for (size_t f = 0; f < m.area.size(); ++f) {
+                const int a = m.owner[f], b = m.neighbour[f];
+                if (b < 0 || end[a] || end[b] || !(adjacent[a] || adjacent[b])) continue;
+                CHECK_NEAR(engine.flux[f][3], -k*(x*m.normal.x[f]+y*m.normal.y[f]), 1e-12);
+                ++checked;
+            }
+            CHECK(checked > 0);
+        }
+    }
+}
+
 TEST(unstructured_volume_geometry) {
     for (const char* cells : {"box_hex.msh", "box_prism.msh", "box_tet.msh", "box_pyramid.msh"}) {
         const auto m = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + "/cpp/tests/" + cells);
@@ -210,10 +320,11 @@ TEST(unstructured_distributed_residual_equals_serial) {
     const auto eos = EOS::ideal(1.4);
     const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
     const std::string path = std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml";
+    for (const char* fit : {"linear", "quadratic"})
     for (const char* mesh : {"tri.msh", "box_tet.msh", "box_hex.msh"}) {
         for (const char* method : {"none", "muscl"}) {
             auto params = params_for("Sod Shock Tube", {{"mesh_file", mesh}, {"use_viscous", "true"}, {"mu", "0.02"},
-                                                        {"reconstruction", method}});
+                                                        {"reconstruction", method}, {"viscous_gradient", fit}});
             const auto names = UnstructuredMesh::read(std::string(FV_PROJECT_ROOT) + "/cpp/tests/" + mesh).names;
             for (const auto& side : names) params.source.set("patch." + side, side == "left" ? "no_slip" : "wall");
             Unstructured serial(params, path);

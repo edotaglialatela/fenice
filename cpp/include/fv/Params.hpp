@@ -119,6 +119,8 @@ struct SimParams {
     std::string reconstruction = "none";
     // True if the input set the retired key use_muscl (read as an alias of reconstruction; Simulation::setup prints a note)
     bool use_muscl_alias = false;
+    // File-mesh viscous gradients use a linear or two-ring quadratic fit.
+    std::string viscous_gradient = "linear";
     // Flux quadrature of the uniform mesh: midpoint (default: the flux of the face-averaged states) or fourth (point values and a
     // transverse correction, fourth order in space with weno5; reconstructs the conserved averages)
     std::string flux_quadrature = "midpoint";

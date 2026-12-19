@@ -22,6 +22,9 @@ namespace detail {
 // True if this CPU and operating system run the vector kernels (AVX2 is checked at run time, NEON is part of every ARM64 CPU) and
 // the user has not switched them off (FENICE_NO_SIMD).
 bool simd_available();
+// Accumulate the four viscous fields in the same neighbour order as the scalar fit.
+void quadratic_simd(const State* w, int i, int terms, const int* offsets, const int* cells,
+                    const double* weights, std::array<double,4>* out);
 // Fluxes and wave speeds of the faces 0 .. n-1 (n a multiple of 4).
 void riemann_batch_simd(const EOS& eos, RiemannType type, double sb, const State* UL, const State* UR, const int* axis,
                         int n, State* F, double* smax);

@@ -166,6 +166,7 @@ class SetupDialog(QDialog):
 
         self.sim_params = {}
         self.file_mesh: dict | None = None   # an unstructured mesh in place of the Cartesian one (set_file_mesh)
+        self._case_has_blend = True   # the loaded case leaves the shock-face dissipation on
         self._mesh_saved: list = []   # (restore function) of each setting a file mesh changed or greyed
 
         # Connect signals after all widgets have been created
@@ -317,6 +318,14 @@ class SetupDialog(QDialog):
         f2b.addRow("", self.check_viscous)
         f2b.addRow(self.label_mu, self.input_mu)
         f2b.addRow(self.label_pr, self.input_pr)
+        self.label_gradient = QLabel("Viscous gradients:")
+        self.combo_gradient = QComboBox()
+        self.combo_gradient.addItems(["linear", "quadratic"])
+        self.combo_gradient.setPlaceholderText("file meshes only")
+        self.combo_gradient.setToolTip("File meshes: linear fits each cell to its face neighbours; quadratic fits two rings, with a "
+                                       "linear fallback, and takes more memory and time per cell")
+        self._gradient_choice = 0   # kept while the list is greyed (no file mesh)
+        f2b.addRow(self.label_gradient, self.combo_gradient)
         f2b.addRow(self.check_les, self.combo_les)
         self.label_wall_model = QLabel("IBM wall shear")
         f2b.addRow(self.label_wall_model, self.combo_wall_model)
@@ -400,7 +409,8 @@ class SetupDialog(QDialog):
         self.check_blend = QCheckBox("Shock-face dissipation")
         self.check_blend.setChecked(True)
         self.check_blend.setToolTip("Faces with a large pressure jump (shocks) blend the HLLC flux toward HLL, which cures odd-even "
-                                    "decoupling of shocks and helps strong-shock problems (shock_blend = 0.2). Untick to switch it off "
+                                    "decoupling of shocks and helps strong-shock problems. The threshold is the case's, else 0.1 for MUSCL on a file "
+                                    "mesh and 0.2 otherwise. Untick to switch it off "
                                     "(shock_blend = 0): sharper contacts on smooth flow, no cure for the instability.")
         f4.addRow(self.label_recon, self.combo_recon)
         f4.addRow(self.label_bo, self.combo_bo)
@@ -689,6 +699,7 @@ class SetupDialog(QDialog):
         self.label_wall_model.setVisible(checked)
         self.combo_wall_model.setVisible(checked)
         self.label_pr.setVisible(checked); self.input_pr.setVisible(checked)
+        self.label_gradient.setVisible(checked); self.combo_gradient.setVisible(checked)
 
     def _toggle_bodyforce_inputs(self, checked):
         self.label_gx.setVisible(checked); self.input_gx.setVisible(checked)
@@ -859,6 +870,7 @@ class SetupDialog(QDialog):
 
     def _apply_test_case_defaults(self, name):
         defaults = _gui_values(case_defaults(name))
+        self._case_has_blend = float(defaults.get("shock_blend", 0.2)) > 0
         self._release_mesh_limits()   # the case loads into the free settings; the limits go back on below
         self._time_follows_recon = False
         def set_combo(combo, text):
@@ -893,6 +905,7 @@ class SetupDialog(QDialog):
             'muscl_limiter': lambda v: set_combo(self.combo_limiter, v),
             'boundary_order': lambda v: self.combo_bo.setCurrentIndex(0 if int(v) == 2 else 1),
             'shock_blend': lambda v: self.check_blend.setChecked(float(v) > 0),
+            'viscous_gradient': lambda v: set_combo(self.combo_gradient, v),
             'use_amr':                lambda v: self.check_amr.setChecked(bool(v)),
             'amr_max_level':          lambda v: self.input_amr_max_level.setText(str(v)),
             'amr_indicator':          lambda v: self.input_amr_indicator.setText(str(v)),
@@ -973,7 +986,7 @@ class SetupDialog(QDialog):
         combo_fields = {"eos_type": self.eos_combo, "bc_xmin": self.bc_xmin, "bc_xmax": self.bc_xmax, "bc_ymin": self.bc_ymin,
                         "bc_ymax": self.bc_ymax, "bc_zmin": self.bc_zmin, "bc_zmax": self.bc_zmax,
                         "riemann_solver": self.combo_riemann, "time_scheme": self.combo_time, "muscl_limiter": self.combo_limiter, "les_model": self.combo_les,
-                        "ibm_wall_model": self.combo_wall_model,
+                        "ibm_wall_model": self.combo_wall_model, "viscous_gradient": self.combo_gradient,
                         "ibm_shape": self.combo_shape}
         for key, combo in combo_fields.items():
             if key in values:
@@ -990,7 +1003,8 @@ class SetupDialog(QDialog):
         if "boundary_order" in values:
             self.combo_bo.setCurrentIndex(0 if int(values["boundary_order"]) == 2 else 1)
         if "shock_blend" in values:
-            self.check_blend.setChecked(float(values["shock_blend"]) > 0)
+            text = str(values["shock_blend"])
+            self.check_blend.setChecked(text == "auto" or float(text) > 0)
         if "flux_quadrature" in values:
             self.combo_quadrature.setCurrentText(str(values["flux_quadrature"]).lower())
         if "positivity_fallback" in values:
@@ -1079,6 +1093,7 @@ class SetupDialog(QDialog):
 
     def _limit_to_file_mesh(self) -> None:
         """With a file mesh, the settings the solver refuses or does not read on it show what will run, greyed."""
+        self._update_gradient_choice()
         if self.file_mesh is None:
             return
         def note(widget):
@@ -1110,6 +1125,16 @@ class SetupDialog(QDialog):
         self.tabs.setTabEnabled(hot, False)
         self._mesh_saved.append(lambda: self.tabs.setTabEnabled(hot, True))
         self._update_scheme_warning()
+
+    def _update_gradient_choice(self) -> None:
+        """The viscous gradients are a choice on a file mesh only: without one the list is greyed and says so."""
+        on, combo = self.file_mesh is not None, self.combo_gradient
+        if not on and combo.currentIndex() >= 0:
+            self._gradient_choice = combo.currentIndex()
+            combo.setCurrentIndex(-1)
+        elif on and combo.currentIndex() < 0:
+            combo.setCurrentIndex(self._gradient_choice)
+        combo.setEnabled(on)
 
     def _release_mesh_limits(self) -> None:
         """Give back what _limit_to_file_mesh changed: the settings and their enabled state."""
@@ -1228,7 +1253,6 @@ class SetupDialog(QDialog):
                                    and self.check_les.isChecked() and self.check_ibm.isChecked() else 'resolved'),
                 'reconstruction': self._recon_value(),
                 'boundary_order': self._boundary_order(),
-                'shock_blend': 0.2 if self.check_blend.isChecked() else 0.0,
                 'use_hot_start': self.check_hot_start.isChecked(),
                 'hot_start_file': self.input_hot_start_file.text(),
                 'hot_start_src_nx': int(self.input_src_nx.text()) if self.input_src_nx.text() else 0,
@@ -1245,6 +1269,11 @@ class SetupDialog(QDialog):
                 'flux_quadrature':        self.combo_quadrature.currentText(),
                 'positivity_fallback':    self.check_positivity.isChecked(),
             }
+            # Ticked, the threshold is the case's or the solver's "auto" (it depends on the mesh and the reconstruction).
+            if not self.check_blend.isChecked():
+                self.sim_params['shock_blend'] = 0.0
+            elif not self._case_has_blend:
+                self.sim_params['shock_blend'] = "auto"
             for key, *_ in BODY_KEYS:   # an empty field is not sent: the solver's default applies
                 text = self._body_rows[key][1].text().strip()
                 if text:
@@ -1266,6 +1295,8 @@ class SetupDialog(QDialog):
                 self.sim_params.update(mesh_file=self.file_mesh["mesh_file"], nz=1, use_ibm=False, use_amr=False)
                 self.sim_params.pop("ibm_file", None)
                 self.sim_params.pop("muscl_limiter", None)   # not read on a file mesh
+                self.sim_params["viscous_gradient"] = (self.combo_gradient.currentText() if self.check_viscous.isChecked()
+                                                       else "linear")
                 self.sim_params.update({f"patch.{name}": bc for name, bc in self.file_mesh["patches"].items()})
             if self.sim_params['nz'] < 1:
                 self._error( "Config Error", "Nz must be at least 1 (1 = 2-D).")

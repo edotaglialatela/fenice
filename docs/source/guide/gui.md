@@ -89,6 +89,9 @@ the `.msh` of the same name beside it.
 * **The run.** The node writes `mesh_file` and one `patch.<name>` per boundary into its linked solvers. The domain, the dimension and the
   sides come from the file; the case still gives the initial state, the fluid and the inlet and outlet values, set on the Solver page.
   Initial-state expressions that use `Lx` or `Ly` take the case's values, not the size of the mesh.
+* **Settings of a file mesh.** With viscous fluxes on, **Viscous gradients** offers `linear` or `quadratic`
+  ([`viscous_gradient`]({{root}}modules/Unstructured.html#laminar-navier-stokes)); without a mesh the list is greyed. With
+  **Shock-face dissipation** ticked the threshold is the case's, else the solver's: 0.1 for MUSCL on a file mesh, 0.2 otherwise.
 * **Greyed settings.** While the mesh is linked, what a file mesh cannot use is greyed and shows what will run: LES, body forces, hot
   start, WENO5-Z, the fourth-order flux, the slope limiter (a file mesh has its own), the positivity fallback and the monitor interval;
   AMR and the immersed body are off. Unlinking gives the previous values back. A case with a built-in initial profile or sampling outputs
