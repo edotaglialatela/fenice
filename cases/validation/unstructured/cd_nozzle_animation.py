@@ -6,7 +6,7 @@ from cases/cd_nozzle/cd_nozzle.geo with -2 -clscale 0.75.
 import numpy as np
 from PIL import Image
 
-from cd_nozzle import cut, shock_location
+from cd_nozzle import colormaps, cut, mach_norm, shock_location
 from fenice import read_vtu, study
 STUDY = "unstructured/cd_nozzle_animation"
 
@@ -52,7 +52,10 @@ def render(data, panels, name, dpi=160, stride=1):
     fig, axes = plt.subplots(2, 1, figsize=(study.FULL, 5.55), dpi=dpi, sharex=True,
                              layout="none", gridspec_kw={"hspace": .25})
     fig.subplots_adjust(left=.095, right=.865, bottom=.095, top=.885)
-    cmap = plt.get_cmap("viridis")
+    mach_map, pressure_map = colormaps()
+    # each panel: its colour map, its norm, its 112 palette slots
+    scales = [(mach_map, mach_norm(limit)) if symbol == r"$M$" else (pressure_map, colors.Normalize(0, limit))
+              for _, _, symbol, limit in panels]
     xs = shock_location()
     fig.text(.095, .957, rf"Steady shock (quasi-1D)   $x_s={xs:.3f}$", va="center")
     clock = fig.text(.86, .957, "", va="center", ha="right", usetex=False)
@@ -65,14 +68,13 @@ def render(data, panels, name, dpi=160, stride=1):
             ax.set_xlabel(r"$x$")
         box = ax.get_position()
         bar = fig.add_axes([.89, box.y0, .018, box.height])
-        fig.colorbar(cm.ScalarMappable(colors.Normalize(0, limit), cmap), cax=bar,
-                     ticks=np.linspace(0, limit, 6), label=symbol)
+        fig.colorbar(cm.ScalarMappable(scales[i][1], scales[i][0]), cax=bar, label=symbol)
     fig.canvas.draw()
     base = fig.canvas.copy_from_bbox(fig.bbox)
     finder = tri.Triangulation(*data["points"][:, :2].T,
                                data["connectivity"].reshape(-1, 3)).get_trifinder()
     # Reserve the same colours for each frame to prevent palette flicker.
-    palette = np.vstack([cmap(np.linspace(0, 1, 224))[:, :3],
+    palette = np.vstack([*(m(np.linspace(0, 1, 112))[:, :3] for m, _ in scales),
                          np.repeat(np.linspace(0, 1, 32)[:, None], 3, axis=1)])
     pal = Image.new("P", (1, 1))
     pal.putpalette(np.rint(255*palette).astype("uint8").tobytes())
@@ -80,7 +82,7 @@ def render(data, panels, name, dpi=160, stride=1):
     template = np.array(background.quantize(palette=pal, dither=Image.Dither.NONE))
     h, w = template.shape
     maps = []
-    for ax, (values, _, _, limit) in zip(axes, panels):
+    for slot, (ax, (values, _, _, limit), (_, norm)) in enumerate(zip(axes, panels, scales)):
         x0, y0, x1, y1 = np.rint(ax.bbox.extents).astype(int)
         yy, xx = np.mgrid[y0:y1, x0:x1]
         x, y = ax.transData.inverted().transform(np.c_[xx.ravel()+.5, yy.ravel()+.5]).T
@@ -89,7 +91,7 @@ def render(data, panels, name, dpi=160, stride=1):
         inside = cells >= 0
         marker = inside & (np.abs(x-xs) < .009) & (yy.ravel() % 16 < 10)
         maps.append((pixels[inside], cells[inside], pixels[marker],
-                     np.rint(values*(223/limit)).clip(0, 223).astype("uint8")))
+                     (112*slot + np.rint(111*np.clip(norm(values), 0, 1))).astype("uint8")))
 
     def frames():
         for step in range(0, 261, stride):

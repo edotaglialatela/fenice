@@ -29,6 +29,21 @@ def section(data, x):
             np.average(data["Pressure"][cells], weights=dy), dy @ flux)
 
 
+def colormaps():
+    """Mach number: teal below the sonic line, terracotta above, cream at M = 1 (use with mach_norm); pressure: cream to teal."""
+    from matplotlib.colors import LinearSegmentedColormap
+    mach = LinearSegmentedColormap.from_list("nozzle_mach", ["#0f2a36", "#1b5361", "#5f9ea6", "#f6f6ef",
+                                                             "#e0a17f", "#b64e40", "#5e2018"])
+    pressure = LinearSegmentedColormap.from_list("nozzle_p", ["#f6f6ef", "#a9cfcf", "#4f8f9a", "#1b5361", "#0f2a36"])
+    return mach, pressure
+
+
+def mach_norm(top=2.3):
+    """Colour scale of the Mach number: linear on each side of M = 1."""
+    from matplotlib.colors import TwoSlopeNorm
+    return TwoSlopeNorm(1., 0., top)
+
+
 def height(x):
     return .5 + np.where(x < 0, .35*(1 - np.cos(np.pi*x/2)),
                          .30*(1 - np.cos(np.pi*x/4)))
@@ -139,11 +154,12 @@ def analyze(folder, axes, label, color, check):
 
 def contours(plt, data, tag, label, docs=False):
     fig, axes = plt.subplots(2, 1, figsize=(study.FULL, 3.4), layout="constrained", sharex=True)
+    mach, pressure = colormaps()
     for ax, field in zip(axes, ("Mach", "Pressure")):
         ax.set_aspect("equal")
+        scale = dict(cmap=mach, norm=mach_norm()) if field == "Mach" else dict(cmap=pressure, vmin=0, vmax=P0)
         im = ax.tripcolor(*data["points"][:, :2].T, data["connectivity"].reshape(-1, 3),
-                          facecolors=data[field], cmap="viridis", rasterized=True,
-                          vmin=0, vmax=2.3 if field == "Mach" else P0)
+                          facecolors=data[field], rasterized=True, **scale)
         fig.colorbar(im, ax=ax, label=field)
         ax.set_ylabel("y")
     axes[-1].set_xlabel("x")

@@ -11,7 +11,7 @@ import csv
 import numpy as np
 from matplotlib.tri import LinearTriInterpolator, Triangulation
 
-from cd_nozzle import P0, T0, height, invert, shock_location
+from cd_nozzle import P0, T0, colormaps, height, invert, mach_norm, shock_location
 from cd_nozzle_convergence import ORDERS, SCALES, STUDY as RUNS
 from fenice import moc, read_vtu, study
 
@@ -59,6 +59,73 @@ def snapshot(order, scale):
     side = np.all(np.abs(ends[..., 0] + 2) < 1e-9, axis=2) | np.all(np.abs(ends[..., 0] - 4) < 1e-9, axis=2)
     on_axis, on_wall = axis_edge.any(axis=1), (boundary & ~axis_edge & ~side).any(axis=1)
     return corner.mean(axis=1), area, data["Mach"], on_axis, on_wall
+
+
+def net(xs, n=9):
+    """Segments of the C+ and C- characteristics of a march from n start points, cut at xs."""
+    rows = moc.march(moc.sauer_line(X0, .5, RADIUS, n, top=float(height(X0))), height, slope, xs)["rows"]
+    pieces = []
+    for a, b in zip(rows[:-1], rows[1:]):
+        lower, upper = (np.c_[a], np.c_[b]) if len(a[0]) > len(b[0]) else (np.c_[b], np.c_[a])
+        start, end = (lower, upper) if len(a[0]) > len(b[0]) else (upper, lower)
+        k = np.arange(len(upper))   # upper = the shorter row; lower point k and k + 1 meet it at k
+        if start is lower:   # full row -> interior row
+            pieces += [np.stack([start[k], end[k]], 1), np.stack([start[k + 1], end[k]], 1)]
+        else:                 # interior row -> full row
+            pieces += [np.stack([start[k], end[k + 1]], 1), np.stack([start[k], end[k]], 1)]
+    segments = np.concatenate(pieces)
+    return segments[segments[:, :, 0].max(axis=1) < xs]
+
+
+def contours(plt, xs, mach_at, field, docs):
+    """2-D Mach field with its iso-Mach lines and the characteristics' ones; the characteristic net."""
+    from matplotlib.collections import LineCollection
+    folder = study.study_dir(RUNS) / f"MUSCL_{SCALES[0]}"
+    data = read_vtu(sorted(folder.glob("*/*.vtu"), key=lambda p: int(p.stem.split("_")[-1]))[-1])
+    points, cells = data["points"][:, :2], data["connectivity"].reshape(-1, 3)
+    corner = points[cells]
+    area = .5 * np.abs((corner[:, 1, 0] - corner[:, 0, 0]) * (corner[:, 2, 1] - corner[:, 0, 1])
+                       - (corner[:, 1, 1] - corner[:, 0, 1]) * (corner[:, 2, 0] - corner[:, 0, 0]))
+    nodes, weight = np.zeros(len(points)), np.zeros(len(points))
+    for k in range(3):   # node values: area-weighted mean of the cells around each node
+        np.add.at(nodes, cells[:, k], area * data["Mach"])
+        np.add.at(weight, cells[:, k], area)
+    mesh = Triangulation(*points.T, cells)
+    x, y, _, mach = field["points"]
+    chars = Triangulation(x, y)
+    centre = np.c_[x[chars.triangles].mean(axis=1), y[chars.triangles].mean(axis=1)]
+    chars.set_mask(centre[:, 1] > height(centre[:, 0]))
+    lines = Triangulation(*points.T, cells)
+    lines.set_mask(corner[:, :, 0].mean(axis=1) > xs - .15)
+    levels = np.arange(1.1, 2.05, .1)
+    cmap, _ = colormaps()
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(study.FULL, 4.3), layout="constrained", sharex=True)
+    shown = top.tripcolor(mesh, facecolors=data["Mach"], cmap=cmap, norm=mach_norm(), rasterized=True)
+    a = top.tricontour(lines, nodes / weight, levels, colors="k", linewidths=.8)
+    from matplotlib import patheffects
+    from matplotlib.patches import Rectangle
+    outline = [patheffects.withStroke(linewidth=2.2, foreground=".15")]
+    b = top.tricontour(chars, mach, levels, colors="w", linewidths=1.1, linestyles="dashed")
+    b.set_path_effects(outline)
+    top.clabel(a, levels[::2], fontsize=7, fmt="%.1f")
+    top.plot([], [], color="k", lw=.8, label="2-D, MUSCL")
+    top.plot([], [], color="w", lw=1.1, ls="--", path_effects=outline, label="Characteristics")
+    top.legend(loc="upper left", fontsize=8, framealpha=1)
+    top.set_title(r"Iso-Mach lines, $M = 1.1$ to $2.0$")
+    core = Rectangle((X0, 0), xs - .05 - X0, 1, transform=bottom.transData)   # clean end before the shock
+    bottom.tripcolor(chars, mach, cmap=cmap, norm=mach_norm(), shading="gouraud", rasterized=True).set_clip_path(core)
+    bottom.add_collection(LineCollection(net(xs), colors="k", linewidths=.4, alpha=.55)).set_clip_path(core)
+    b.set_clip_path(Rectangle((X0, 0), xs - .05 - X0, 1, transform=top.transData))
+    bottom.set_title(r"Characteristic net from 9 points on the start line at $x = %.2f$" % X0)
+    q = np.linspace(-.2, 2.8, 300)
+    for ax in (top, bottom):
+        ax.plot(q, height(q), color="k", lw=.8)
+        ax.set(aspect="equal", xlim=(-.2, 2.8), ylim=(0, 1.), ylabel=r"$y$")
+        ax.axvline(xs, color=".3", lw=.8, ls=":")
+    bottom.set_xlabel(r"$x$")
+    fig.colorbar(shown, ax=(top, bottom), label=r"$M$", shrink=.8)
+    study.save(fig, STUDY, "cd_nozzle_moc_field.png", docs=docs)
+    plt.close(fig)
 
 
 def main():
@@ -121,6 +188,8 @@ def main():
     right.minorticks_off()
     right.legend(fontsize=8)
     study.save(fig, STUDY, "cd_nozzle_moc.png", docs=args.docs)
+    plt.close(fig)
+    contours(plt, xs, mach_at, field, args.docs)
 
 
 if __name__ == "__main__":

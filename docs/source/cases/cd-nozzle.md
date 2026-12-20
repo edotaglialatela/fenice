@@ -82,6 +82,12 @@ at the throat, 81 points from the axis to the wall, and ends at $x_s$.
 
 <img src="{{root}}img/cd_nozzle_moc.svg" alt="Mach number on the axis and at the wall from the method of characteristics, quasi-1D theory and the 2-D cells next to the axis and the wall; L1 difference between the 2-D runs and the characteristics on four meshes" style="width:100%">
 
+<img src="{{root}}img/cd_nozzle_moc_field.svg" alt="Mach field of the finest MUSCL run with its iso-Mach lines and those of the characteristics, and the characteristic net over the supersonic core" style="width:100%">
+
+The upper panel draws the iso-Mach lines of the finest MUSCL run (solid) over its Mach field and those of the characteristics
+(dashed); the lower one draws the net of a coarse march from 9 points: each C+ characteristic leaves the axis, reflects at the wall
+as a C- one and returns. The colour scale is centred on the sonic line, $M = 1$.
+
 The Mach number at the wall is about 0.1 above the axis value, on either side of the quasi-1D curve, and the 2-D cells
 next to the axis and the wall follow the characteristics. Over the cells from $x = 0.4$ to 0.3 before the shock, MUSCL
 differs from the characteristics by 4.3e-3 to 4.7e-3 (L1) on all four meshes, on average 3.3e-3 to 3.8e-3 above them; first order's

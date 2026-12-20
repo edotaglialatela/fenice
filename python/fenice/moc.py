@@ -126,12 +126,14 @@ def _wall(lower, wall, wall_slope, gamma):
 
 def march(line, wall, wall_slope, x_end, gamma=1.4):
     """March from the initial line (x, y, theta, M from the axis to the wall) until both the axis and the wall
-    point pass x_end. Returns dict(axis=(x, M), wall=(x, M), points=(x, y, theta, M))."""
+    point pass x_end. Returns dict(axis=(x, M), wall=(x, M), points=(x, y, theta, M), rows=[(x, y), ...]); the rows
+    alternate between n points (axis to wall) and the n - 1 interior points between them, so the C+ characteristic runs
+    from point i of a full row to point i of the next row and the C- from point i + 1."""
     x, y, theta, mach = (np.asarray(v, dtype=float) for v in line)
     if np.any(mach <= 1):
         raise ValueError("the initial line must be supersonic")
     row = (x, y, theta, prandtl_meyer(mach, gamma))
-    axis, top, cloud = [(x[0], mach[0])], [(x[-1], mach[-1])], [np.c_[x, y, theta, mach]]
+    axis, top, cloud, rows = [(x[0], mach[0])], [(x[-1], mach[-1])], [np.c_[x, y, theta, mach]], [(x, y)]
     while min(axis[-1][0], top[-1][0]) < x_end:
         mid = _interior(tuple(v[:-1] for v in row), tuple(v[1:] for v in row), gamma)
         inner = _interior(tuple(v[:-1] for v in mid), tuple(v[1:] for v in mid), gamma)
@@ -142,6 +144,7 @@ def march(line, wall, wall_slope, x_end, gamma=1.4):
             raise ValueError("characteristics of one family crossed (a compression wave steepened into a shock)")
         for pts in (mid, row):
             cloud.append(np.c_[pts[0], pts[1], pts[2], mach_from_nu(pts[3], gamma)])
+            rows.append((pts[0], pts[1]))
         axis.append((a[0], float(mach_from_nu(a[3], gamma))))
         top.append((w[0], float(mach_from_nu(w[3], gamma))))
-    return dict(axis=np.array(axis).T, wall=np.array(top).T, points=np.vstack(cloud).T)
+    return dict(axis=np.array(axis).T, wall=np.array(top).T, points=np.vstack(cloud).T, rows=rows)
