@@ -4,7 +4,7 @@ nav: Nozzle (file mesh)
 section: Test cases
 order: 56
 group: Shocks and Riemann problems
-thumb: img/cd_nozzle_startup.gif cover
+thumb: img/cd_nozzle_mach.webp cover
 summary: A planar nozzle on triangles: the start-up, a normal shock held in the diverging part, quasi-1D theory, characteristics and a mesh study.
 ---
 
@@ -33,13 +33,15 @@ The throat has half-height 0.5 at $x = 0$, the inlet 1.2 and the outlet 1.1. The
 total-pressure loss across it lets the subsonic flow behind it reach the outlet pressure. That gives
 $x_s = 2.4918$, a pre-shock Mach number of 2.09, total-pressure recovery 0.6774 (a loss of 32.26 %) and a half-channel mass flow of 0.41084.
 
+Quasi-1D theory is a model, not the exact solution of this flow. It takes the state uniform across each section, the sonic line straight across the throat and the shock a flat front at one position. In the 2-D flow the Mach number at the wall differs from the axis value by about 0.1 in the diverging part, the sonic line is curved, so the throat passes slightly less mass than the 1-D value, and the shock is curved. So the 2-D solution does not converge to the quasi-1D numbers under mesh refinement: what is left at the finest meshes is the difference between the two models, not a discretisation error. For the supersonic core the [method of characteristics](#method-of-characteristics) gives the 2-D reference.
+
 ## Start-up
 
 From the uniform start the gas accelerates through the throat, the throat chokes, and a starting shock is swept into the diverging part until
 it settles near the quasi-1D position. The animation shows the second-order run (MUSCL, SSP-RK2) from $t = 0$ to 26 on a finer mesh,
 reflected about the axis; the dashed mark is $x_s$.
 
-<img src="{{root}}img/cd_nozzle_startup.gif" alt="Mach number and pressure in the nozzle during start-up: a starting shock moves into the diverging part and stops near the quasi-1D position" style="width:100%">
+<img src="{{root}}img/cd_nozzle_startup.webp" alt="Mach number and pressure in the nozzle during start-up: a starting shock moves into the diverging part and stops near the quasi-1D position" style="width:100%">
 
 ## Steady state against quasi-1D theory
 
@@ -66,8 +68,9 @@ taken over $t = 40$ to 60:
 | Total-pressure loss | 32.52 → 32.36 % | 32.22 to 32.28 % | 32.26 % |
 | Shock position, standard deviation | below 6e-6 | below 2.7e-4 | |
 
-First order converges towards the MUSCL values. MUSCL's mass flow is 0.3 % below the quasi-1D value on every mesh, because the
-2-D sonic line is curved. With MUSCL the shock position has a standard deviation below 2.7e-4, while the pressure fluctuation behind the shock grows with refinement,
+First order converges towards the MUSCL values. MUSCL itself changes little with the mesh, and the remaining gaps to the quasi-1D column are the model's,
+not the discretisation's: the mass flow is 0.3 % below the 1-D value on every mesh, because the 2-D sonic line is curved, and the shock midpoint moves
+to 0.02 downstream of the quasi-1D position as the 2-D shock is resolved. With MUSCL the shock position has a standard deviation below 2.7e-4, while the pressure fluctuation behind the shock grows with refinement,
 from 0.05 to 0.12 %. On triangles split from quadrangles, with diagonals running across the shock, MC lets the shock wander (standard deviation 0.042); the
 [limiter table]({{root}}modules/Unstructured.html#second-order-reconstruction) gives the limiters that hold it still.
 

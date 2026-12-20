@@ -110,10 +110,47 @@ def render(data, panels, name, dpi=160, stride=1):
             yield image
 
     path = study.study_dir(STUDY) / name
-    stream = frames()
-    next(stream).save(path, save_all=True, append_images=stream, optimize=False,
-                      loop=0, duration=[40*stride]*(260//stride) + [1000], disposal=1)
+    save(path, frames(), [40*stride]*(260//stride) + [1000])
     plt.close(fig)
+    print(path)
+    return path
+
+
+def save(path, frames, durations, quality=None):
+    """An animated GIF, or an animated WebP (lossless, or lossy at `quality`) when the name ends in .webp."""
+    first = next(frames)
+    if path.suffix == ".webp":
+        options = dict(lossless=True) if quality is None else dict(quality=quality)
+        first.convert("RGB").save(path, save_all=True, append_images=(f.convert("RGB") for f in frames),
+                                  loop=0, duration=durations, method=6, **options)
+    else:
+        first.save(path, save_all=True, append_images=frames, optimize=False, loop=0, duration=durations, disposal=1)
+
+
+def tile(data, mach, name, size=(720, 450), stride=2):
+    """The Mach number alone, edge to edge and without axes: the gallery tile's animation (16:10)."""
+    from matplotlib import tri
+    width, height = size
+    x0, x1 = -.9, 3.9
+    half = (x1 - x0) * height / width / 2
+    x = x0 + (np.arange(width) + .5) * (x1 - x0) / width
+    y = half - (np.arange(height) + .5) * 2 * half / height
+    xx, yy = np.meshgrid(x, y)
+    cells = tri.Triangulation(*data["points"][:, :2].T, data["connectivity"].reshape(-1, 3)).get_trifinder()(
+        xx.ravel(), np.abs(yy.ravel()))
+    inside = cells >= 0
+    cmap, _ = colormaps()
+    table = np.vstack([np.rint(255 * cmap(np.linspace(0, 1, 255))[:, :3]), [255, 255, 255]]).astype("uint8")
+    index = np.rint(254 * np.clip(mach_norm()(mach), 0, 1)).astype("uint8")
+
+    def frames():
+        for step in range(0, 261, stride):
+            pixels = np.full(width * height, 255, dtype="uint8")
+            pixels[inside] = index[step, cells[inside]]
+            yield Image.fromarray(table[pixels.reshape(height, width)])
+
+    path = study.study_dir(STUDY) / name
+    save(path, frames(), [40 * stride] * (260 // stride) + [1500], quality=80)
     print(path)
     return path
 
@@ -121,7 +158,7 @@ def render(data, panels, name, dpi=160, stride=1):
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--docs", action="store_true", help="also write a lighter startup animation into docs/img/")
+    parser.add_argument("--docs", action="store_true", help="also write the startup animation and the gallery tile (WebP) into docs/img/")
     docs = parser.parse_args().docs
     first, second = snapshots()
     data = read_vtu(first[0])
@@ -133,8 +170,8 @@ def main():
     render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "startup.gif")
     render(data, [(m1, "Mach number, first order", r"$M$", 2.2), mach], "orders.gif")
     if docs:
-        study.copy_to_docs(render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "cd_nozzle_startup.gif",
-                                  dpi=100, stride=2))
+        study.copy_to_docs(render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "cd_nozzle_startup.webp"))
+        study.copy_to_docs(tile(data, m2, "cd_nozzle_mach.webp"))
 
 
 if __name__ == "__main__":

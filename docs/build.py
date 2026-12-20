@@ -16,7 +16,7 @@ Pages are Markdown files in ``docs/source/`` with a small front-matter block::
     ---
 
 Optional keys: ``layout: home`` with ``tagline:`` (the landing page); on a case page ``group:`` (one of
-``GROUPS``), ``thumb: img/NAME.png`` (add ``cover`` to fill the tile, a GIF gives a still frame) and ``summary:``
+``GROUPS``), ``thumb: img/NAME.png`` (add ``cover`` to fill the tile; an animated GIF or WebP gives a still frame and plays on hover) and ``summary:``
 (one sentence, also the page description) put it in the gallery.
 
 Directives inside a page:
@@ -605,12 +605,24 @@ def thumbnail(spec: str):
         return rel, im.width, im.height, fit
 
 
-def tile(cur, p, animate=False) -> str:
+def animated(src: str) -> bool:
+    """True for a GIF or WebP with more than one frame (without Pillow: any GIF)."""
+    if not src.lower().endswith((".gif", ".webp")):
+        return False
+    try:
+        from PIL import Image
+    except ImportError:
+        return src.lower().endswith(".gif")
+    with Image.open(DOCS / src) as im:
+        return getattr(im, "n_frames", 1) > 1
+
+
+def tile(cur, p) -> str:
     src, w, h, fit = thumbnail(p.meta["thumb"])
     size = f' width="{w}" height="{h}"' if w else ""
-    gif = p.meta["thumb"].split()[0]
-    # the landing mosaic and the gallery's showcase: site.js plays the animation behind the still on hover (when the still is a separate thumbnail)
-    anim = f' data-anim="{cur.rel_root}{gif}"' if animate and gif.lower().endswith(".gif") and src != gif else ""
+    anim_src = p.meta["thumb"].split()[0]
+    # site.js plays the animation behind the still on hover (when the still is a separate thumbnail)
+    anim = f' data-anim="{cur.rel_root}{anim_src}"' if animated(anim_src) and src != anim_src else ""
     return (f'<a class="tile fit-{fit}" href="{link(cur, p)}"><span class="tile-img"><img src="{cur.rel_root}{src}" '
             f'alt="" loading="lazy" decoding="async"{size}{anim}></span><span class="tile-name">{label(p)}</span>'
             f'<span class="tile-sum">{html.escape(p.meta.get("summary", ""))}</span></a>')
@@ -626,14 +638,14 @@ def gallery_md(pages, cur) -> str:
     for g in GROUPS:
         group = [p for p in cases if p.meta["group"] == g]
         if group:
-            out.append(f'## {g}\n\n<div class="tiles">{"".join(tile(cur, p, animate=g == "Showcase") for p in group)}</div>\n')
+            out.append(f'## {g}\n\n<div class="tiles">{"".join(tile(cur, p) for p in group)}</div>\n')
     return "\n".join(out)
 
 
 def showcase_md(pages, cur) -> str:
     """{{showcase}}: the SHOWCASE case pages as a mosaic."""
     by_name = {p.src.stem: p for p in pages if p.meta.get("thumb")}
-    return f'\n<div class="showcase">{"".join(tile(cur, by_name[s], animate=True) for s in SHOWCASE)}</div>\n'
+    return f'\n<div class="showcase">{"".join(tile(cur, by_name[s]) for s in SHOWCASE)}</div>\n'
 
 
 def finish_html(text: str) -> str:
