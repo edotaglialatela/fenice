@@ -50,7 +50,7 @@ accuracy are measured, not estimated.
 | `taylor_green_animation.py` | animation of the Taylor-Green vorticity surface decaying, against the exact solution |
 | `poiseuille.py` | Poiseuille parabola, grid convergence; serial vs 4 MPI ranks |
 | `mms_time.py` | time accuracy: unsteady manufactured solution, Euler / SSP-RK2 / SSP-RK3 against a small-step reference; `--full` adds the Navier-Stokes solution ([page]({{root}}cases/manufactured-solution.html)) |
-| `mms.py` | manufactured solutions (Euler, Navier-Stokes, 2-D and 3-D, periodic and with walls / outflow): source transcription, truncation error, observed orders ([page]({{root}}cases/manufactured-solution.html)) |
+| `mms.py` | manufactured solutions (Euler, Navier-Stokes, ideal and stiffened gas, 2-D and 3-D, periodic and with walls, inlets and outlets): source transcription, truncation error, observed orders ([page]({{root}}cases/manufactured-solution.html)) |
 | `blast_waves.py` | Woodward-Colella blast waves: conservation, positivity, self-convergence against a 3200-cell run ([page]({{root}}cases/blast-waves.html)) |
 | `implosions.py` | Noh implosion against its exact solution, Sedov blast scaling laws ([page]({{root}}cases/implosions.html)) |
 | `kelvin_helmholtz.py` | linear growth rate of a smooth shear layer against the analytic value ([page]({{root}}cases/kelvin-helmholtz.html)) |

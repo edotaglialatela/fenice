@@ -114,7 +114,7 @@ def main():
     args = ap.parse_args()
     grids = (16, 32, 64, 128) if args.full else (16, 32, 64)
     h = [1.0 / n for n in grids]
-    sols = [s for s in mms.default_solutions() if s.kind == "periodic" and s.dim == 2 and not s.unsteady]
+    sols = [s for s in mms.default_solutions() if s.kind == "periodic" and s.dim == 2 and not s.unsteady and not s.p_inf]
     rows = ["| solution | scheme | norm | worst variable | orders per grid pair | finest error (rho) | L2 ratio to uniform n (per grid) | "
             "L2 ratio to uniform 2n (per grid) | leaves (finest) | band |", "|---|---|---|---|---|---|---|---|---|---|"]
     failed = False

@@ -84,7 +84,7 @@ def main():
     args = ap.parse_args()
     grids_all = base.GRIDS_FULL if args.full else base.GRIDS_QUICK
     plt = study.use_style()
-    sols = [s for s in mms.default_solutions() if not s.unsteady and s.kind == "periodic"]
+    sols = [s for s in mms.default_solutions() if not s.unsteady and s.kind == "periodic" and not s.p_inf]
     failed = False
     rows, curves, resid = [], {}, {}
 

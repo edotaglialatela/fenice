@@ -5,8 +5,8 @@ residual that remains is the source term S that makes U_m an exact (steady) solu
 
     dU/dt + div(F - F_v) = S,     S = div(F(U_m) - F_v(U_m)),
 
-with U = [rho, rho u, rho v, rho E, rho w] (the slot order of the solver), the ideal gas rho E = p/(gamma-1) +
-rho |u|^2 / 2, the Stokes stress tau_ij = mu (u_i,j + u_j,i) - 2/3 mu delta_ij div u and the Fourier heat flux
+with U = [rho, rho u, rho v, rho E, rho w] (the slot order of the solver), the energy rho E = (p + gamma p_inf) /
+(gamma-1) + rho |u|^2 / 2 (ideal gas: p_inf = 0; stiffened gas otherwise), the Stokes stress tau_ij = mu (u_i,j + u_j,i) - 2/3 mu delta_ij div u and the Fourier heat flux
 q = -k grad T with T = p / rho and k = mu gamma / (Pr (gamma - 1)) (read off cpp/src/Physics.cpp). The solution is
 non-separable (different wave numbers and phases in every variable, the sine and cosine arguments mix x, y, z), so
 that every derivative term of the truncation error is exercised: a pure product solution would let cross terms
@@ -39,6 +39,7 @@ x, y, z, t = sp.symbols("x y z t", real=True)
 SLOTS = ("source_rho", "source_mx", "source_my", "source_E", "source_mz")   # order of the state [rho, mx, my, E, mz]
 K = 2 * sp.pi   # wave number of the unit domain [0, 1]^d
 U_WALL = "0.1"   # velocity of the moving bottom wall of the "walls" solution
+IN_OUT = {"u_in": "0.4", "v_in": "0.1", "rho_in": "1.0", "p_out": "1.0"}   # inlet and outlet of "inflow" / "massflow"
 
 
 def _r(value: str) -> sp.Rational:
@@ -60,6 +61,12 @@ class Solution:
       y = 0 and y = 1, v odd about both, u - U_WALL odd about y = 0 and u even about y = 1;
     * "outflow": y periodic; left NoSlip, right Transmissive. rho, p even about x = 0 and x = 1, u and v odd about
       x = 0 and even about x = 1 (zero normal gradient);
+    * "inflow" / "massflow": y periodic; left velocity inlet / mass-flow inlet, right pressure outlet, IN_OUT. rho even
+      about x = 0 and x = 1, u and v even about x = 1, and p - p_out = O((1 - x)^4): the outlet writes p_out itself
+      into the ghost cell. At x = 0 the Euler solution has u - u_in and v - v_in odd (the reflection of the inlet);
+      with viscosity they are O(x^4), because the viscous ghost of an inlet copies the interior cell (zero normal
+      gradient) while the convective one reflects. The mean of rho over y is rho_in at every x, so the mass-flow
+      inlet's velocity rho_in u_in / mean(rho) is u_in;
     * "box": walls on all four sides, of both kinds at every corner: left NoSlip, right Wall (slip), bottom Wall (slip), top NoSlip.
       rho, p even about all four sides; u odd about x = 0 and x = 1, even about y = 0 and odd about y = 1; v odd about x = 0, even
       about x = 1, odd about y = 0 and y = 1. The four corners are no-slip/slip, slip/slip, no-slip/no-slip and slip/no-slip; the
@@ -79,14 +86,15 @@ class Solution:
     gamma: float = 1.4
     kind: str = "periodic"
     unsteady: bool = False
+    p_inf: float = 0.0   # stiffness pressure: a stiffened gas when positive (2-D and 3-D, every kind)
 
     def __post_init__(self):
         if self.dim not in (2, 3):
             raise ValueError("dim must be 2 or 3")
-        if self.kind not in ("periodic", "walls", "outflow", "box"):
-            raise ValueError("kind must be periodic, walls, outflow or box")
+        if self.kind not in ("periodic", "walls", "outflow", "box", "inflow", "massflow"):
+            raise ValueError("kind must be periodic, walls, outflow, box, inflow or massflow")
         if self.kind not in ("periodic", "box") and self.dim != 2:
-            raise ValueError("the walls and outflow solutions are 2-D")
+            raise ValueError("the walls, outflow, inflow and massflow solutions are 2-D")
         if self.unsteady and (self.kind != "periodic" or self.dim != 2):
             raise ValueError("the unsteady solution is the 2-D periodic one")
         tt = t if self.unsteady else 0   # a zero phase disappears from the expression: the steady text is unchanged
@@ -111,6 +119,19 @@ class Solution:
             self.w = sp.Integer(0)
             self.p = 1 + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * c) + _r("0.1") * c
             self.check_symmetry()
+        elif self.kind in ("inflow", "massflow"):
+            c = sp.cos(sp.pi * x)   # even about x = 0 and x = 1
+            flat_out = ((1 + c) / 2) ** 2   # O((1 - x)^4) at the outlet
+            # the velocity's departure from the inlet value: odd about x = 0 (Euler) or O(x^4) there (viscous), even about x = 1
+            ramp = ((1 - c) / 2) ** 2 if self.viscous else sp.sin(sp.pi * x / 2)
+            self.rho = 1 + _r("0.2") * sp.sin(k * y + _r("0.4") + _r("0.5") * c) * (_r("0.7") + _r("0.3") * c)
+            self.u = _r(IN_OUT["u_in"]) + ramp * (_r("0.15") * sp.sin(k * y + _r("0.5") + _r("0.6") * c)
+                                                  + _r("0.05") * sp.cos(2 * k * y + _r("0.3") * c))
+            self.v = _r(IN_OUT["v_in"]) + ramp * (-_r("0.2") * sp.cos(k * y + _r("0.2") + _r("0.4") * c)
+                                                  + _r("0.05") * sp.sin(2 * k * y + _r("0.9") - _r("0.3") * c))
+            self.w = sp.Integer(0)
+            self.p = _r(IN_OUT["p_out"]) + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * c) * flat_out
+            self.check_inflow()
         elif self.kind == "box" and self.dim == 3:
             cx, cy, cz = sp.cos(sp.pi * x), sp.cos(sp.pi * y), sp.cos(sp.pi * z)   # even about both ends of their axis
             even = _r("0.7") + _r("0.3") * cx * cy * cz
@@ -186,6 +207,33 @@ class Solution:
         for what, d in checks.items():
             assert np.max(np.abs(d)) < tol, f"manufactured solution '{self.kind}' is not symmetric: {what} ({np.max(np.abs(d)):.2e})"
 
+    def check_inflow(self, tol=1e-12):
+        """What the inlet and outlet ghost cells assume, at random points (raises AssertionError)."""
+        rng = np.random.default_rng(7)
+        f = sp.lambdify((x, y), [self.rho, self.u, self.v, self.p], "numpy")
+        t, s = rng.random(20), rng.random(20) * 0.4
+        u_in, v_in, p_out = (float(IN_OUT[key]) for key in ("u_in", "v_in", "p_out"))
+
+        def ev(a):
+            return [np.broadcast_to(np.asarray(q, float), t.shape) for q in f(a, t)]
+
+        lo, mid, hi, hi_m = ev(-s), ev(s), ev(1 + s), ev(1 - s)
+        exact = {"rho even at x=0": lo[0] - mid[0], "rho even at x=1": hi[0] - hi_m[0], "u even at x=1": hi[1] - hi_m[1],
+                 "v even at x=1": hi[2] - hi_m[2], "p even at x=1": hi[3] - hi_m[3], "p even at x=0": lo[3] - mid[3]}
+        flat = {"p - p_out at x=1": hi[3] - p_out}
+        if self.viscous:   # even and flat: zero normal gradient and, to fourth order, the reflection
+            exact.update({"u even at x=0": lo[1] - mid[1], "v even at x=0": lo[2] - mid[2]})
+            flat.update({"u - u_in at x=0": mid[1] - u_in, "v - v_in at x=0": mid[2] - v_in})
+        else:
+            exact.update({"u - u_in odd at x=0": lo[1] + mid[1] - 2 * u_in, "v - v_in odd at x=0": lo[2] + mid[2] - 2 * v_in})
+        for what, d in exact.items():
+            assert np.max(np.abs(d)) < tol, f"manufactured solution '{self.kind}' is not symmetric: {what} ({np.max(np.abs(d)):.2e})"
+        for what, d in flat.items():   # (pi s / 2)^4 times an amplitude of at most 0.25
+            assert np.all(np.abs(d) <= 0.25 * (np.pi * s / 2) ** 4 + tol), f"manufactured solution '{self.kind}' is not flat: {what}"
+        ys = np.arange(64) / 64   # the mass-flow inlet divides by the mean density of the inlet cells
+        mean = np.mean(np.broadcast_to(np.asarray(f(0.01, ys)[0], float), ys.shape))
+        assert abs(mean - float(IN_OUT["rho_in"])) < tol, f"manufactured solution '{self.kind}': mean rho is {mean}, not rho_in"
+
     def check_symmetry_3d(self, tol=1e-12):
         """The parities of the 3-D box, checked at random points (raises AssertionError)."""
         rng = np.random.default_rng(7)
@@ -206,7 +254,8 @@ class Solution:
     def conservative(self):
         """[rho, rho u, rho v, rho E, rho w]."""
         rho, u, v, w, p = self.rho, self.u, self.v, self.w, self.p
-        E = p / (sp.Float(self.gamma) - 1) + rho * (u ** 2 + v ** 2 + w ** 2) / 2
+        stiff = p + sp.Float(self.gamma) * sp.Float(self.p_inf) if self.p_inf else p   # ideal gas: the expression as it was
+        E = stiff / (sp.Float(self.gamma) - 1) + rho * (u ** 2 + v ** 2 + w ** 2) / 2
         return [rho, rho * u, rho * v, E, rho * w]
 
     def source(self) -> dict[str, sp.Expr]:
@@ -268,15 +317,20 @@ class Solution:
         return {k: tinyexpr(e) for k, e in self.source().items() if not (self.dim == 2 and k == "source_mz")}
 
     def name(self) -> str:
-        return ("Manufactured Solution" + {"periodic": "", "walls": " Walls", "outflow": " Outflow", "box": " Box"}[self.kind] +
+        return ("Manufactured Solution" + {"periodic": "", "walls": " Walls", "outflow": " Outflow", "box": " Box",
+                                          "inflow": " Inflow", "massflow": " Mass Flow"}[self.kind] +
+                (" Stiffened" if self.p_inf else "") +
                 (" Unsteady" if self.unsteady else "") + ("" if self.viscous else " Euler") +
                 (" 3D" if self.dim == 3 else ""))
 
     def kind_label(self) -> str:
         if self.unsteady:
             return "periodic, unsteady"
+        if self.p_inf:
+            return "periodic, stiffened gas" if self.kind == "periodic" else "stiffened gas"
         return {"periodic": "periodic", "walls": "moving and slip walls", "outflow": "no-slip wall and outflow",
-                "box": "no-slip and slip walls on four sides"}[self.kind]
+                "box": f"no-slip and slip walls on {'six' if self.dim == 3 else 'four'} sides",
+                "inflow": "velocity inlet and pressure outlet", "massflow": "mass-flow inlet and pressure outlet"}[self.kind]
 
     def boundaries(self) -> dict[str, str]:
         """bc_xmin ... bc_ymax of the case file."""
@@ -284,6 +338,9 @@ class Solution:
             return {"bc_xmin": "periodic", "bc_xmax": "periodic", "bc_ymin": "moving_wall", "bc_ymax": "wall"}
         if self.kind == "outflow":
             return {"bc_xmin": "no_slip", "bc_xmax": "transmissive", "bc_ymin": "periodic", "bc_ymax": "periodic"}
+        if self.kind in ("inflow", "massflow"):
+            return {"bc_xmin": "vel_inlet" if self.kind == "inflow" else "massflow_inlet", "bc_xmax": "outlet",
+                    "bc_ymin": "periodic", "bc_ymax": "periodic"}
         if self.kind == "box":
             sides = {"bc_xmin": "no_slip", "bc_xmax": "wall", "bc_ymin": "wall", "bc_ymax": "no_slip"}
             if self.dim == 3:
@@ -299,7 +356,7 @@ class Solution:
         m = np.ones((n, n), bool)
         if self.kind == "walls":
             m[:margin, :] = m[-margin:, :] = False
-        elif self.kind == "outflow":
+        elif self.kind in ("outflow", "inflow", "massflow"):
             m[:, :margin] = m[:, -margin:] = False
         elif self.kind == "box":
             m[:margin, :] = m[-margin:, :] = False
@@ -312,15 +369,21 @@ class Solution:
     def case_toml(self) -> str:
         """The text of cases/<folder>/case.toml."""
         order = {("periodic", 2, True): 100, ("periodic", 2, False): 101, ("periodic", 3, True): 102,
-                 ("walls", 2, True): 103, ("outflow", 2, True): 104, ("box", 2, True): 106}.get((self.kind, self.dim, self.viscous), 105)
+                 ("walls", 2, True): 103, ("outflow", 2, True): 104, ("box", 2, True): 106,
+                 ("inflow", 2, True): 108, ("massflow", 2, True): 109, ("box", 3, True): 112}.get((self.kind, self.dim, self.viscous), 105)
         if self.unsteady:
             order = 107 if self.viscous else 105
+        if self.p_inf:
+            order = 110 if self.viscous else 111
         n = 32 if self.dim == 2 else 16
         lines = [
             f"# Manufactured solution of the {'Navier-Stokes' if self.viscous else 'Euler'} equations, {self.dim}-D, "
             + {"periodic": "periodic unit", "walls": "moving wall below, slip wall above, periodic in x,",
                "outflow": "no-slip wall on the left, transmissive on the right, periodic in y,",
-               "box": "no-slip walls left and top, slip walls right and bottom,"}[self.kind],
+               "inflow": "velocity inlet on the left, pressure outlet on the right, periodic in y,",
+               "massflow": "mass-flow inlet on the left, pressure outlet on the right, periodic in y,",
+               "box": "no-slip walls at x = 0, y = 1 and z = 0, slip walls on the other three sides," if self.dim == 3 else
+                      "no-slip walls left and top, slip walls right and bottom,"}[self.kind],
             "# domain (Roache 2009, ch. 3). GENERATED by `python -m fenice.mms --write`: do not edit by hand. The source",
             *(["# terms S = dU/dt + div(F - F_v) of the exact solution below are evaluated at the cell centres and at the",
                "# time of every stage (t); the initial state is the solution at t = 0 and the error against the exact",
@@ -344,7 +407,9 @@ class Solution:
             *([f"nz = {n}"] if self.dim == 3 else []),
             "",
             "[thermo]",
+            *(['eos_type = "Stiffened Gas"'] if self.p_inf else []),
             f"gamma = {self.gamma}",
+            *([f"p_inf = {self.p_inf}"] if self.p_inf else []),
             "",
             "[physics]",
             f"use_viscous = {'true' if self.viscous else 'false'}",
@@ -353,6 +418,7 @@ class Solution:
             "[boundaries]",
             *[f'{k} = "{v}"' for k, v in self.boundaries().items()],
             *([f"u_in = {U_WALL}"] if self.kind == "walls" else []),
+            *([f"{key} = {value}" for key, value in IN_OUT.items()] if self.kind in ("inflow", "massflow") else []),
             "",
             "[numerics]",
             'riemann_solver = "HLLC"',
@@ -411,7 +477,9 @@ def tinyexpr(e: sp.Expr) -> str:
 def default_solutions() -> list[Solution]:
     """The manufactured cases of the repository."""
     return [Solution(2, True), Solution(2, False), Solution(3, True), Solution(kind="walls"), Solution(kind="outflow"),
-            Solution(2, False, unsteady=True), Solution(kind="box"), Solution(2, True, unsteady=True)]
+            Solution(2, False, unsteady=True), Solution(kind="box"), Solution(2, True, unsteady=True),
+            Solution(kind="inflow"), Solution(kind="massflow"), Solution(2, True, gamma=4.4, p_inf=1.0),
+            Solution(2, False, gamma=4.4, p_inf=1.0), Solution(3, True, kind="box")]
 
 
 def main(argv=None) -> int:

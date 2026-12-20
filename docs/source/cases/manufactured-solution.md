@@ -8,7 +8,7 @@ thumb: img/mms.png
 summary: Exact solutions built for the equations: observed orders of every term, in space and time.
 ---
 
-> **Run it:** `build\release\fenice.exe --case "Manufactured Solution"`, or one of its variants (`Manufactured Solution Euler`, `... 3D`, `... Walls`, `... Outflow`, `... Unsteady Euler`, `... Unsteady`, `... Box`); output in `results/`, [how to open it]({{root}}guide/getting-started.html#your-first-run).
+> **Run it:** `build\release\fenice.exe --case "Manufactured Solution"`, or one of its variants (`Manufactured Solution Euler`, `... 3D`, `... Walls`, `... Outflow`, `... Unsteady Euler`, `... Unsteady`, `... Box`, `... Box 3D`, `... Inflow`, `... Mass Flow`, `... Stiffened`, `... Stiffened Euler`); output in `results/`, [how to open it]({{root}}guide/getting-started.html#your-first-run).
 
 Exact solutions of the full compressible Navier-Stokes equations hardly exist, and the few that do
 exercise only some terms. The **method of manufactured solutions** (MMS) turns the problem around: a
@@ -18,8 +18,9 @@ solution of the modified equations,
 
 $$\frac{\partial U}{\partial t} + \nabla\cdot\bigl(F - F_v\bigr) = S, \qquad S = \nabla\cdot\bigl(F(U_m) - F_v(U_m)\bigr),$$
 
-with $U = [\rho, \rho u, \rho v, \rho E, \rho w]$, the ideal-gas energy
-$\rho E = p/(\gamma - 1) + \tfrac12\rho|\mathbf u|^2$, the Stokes stress
+with $U = [\rho, \rho u, \rho v, \rho E, \rho w]$, the energy
+$\rho E = (p + \gamma p_\infty)/(\gamma - 1) + \tfrac12\rho|\mathbf u|^2$ ($p_\infty = 0$ for the ideal gas,
+positive for the [stiffened gas]({{root}}modules/Physics.html)), the Stokes stress
 $\tau_{ij} = \mu(\partial_j u_i + \partial_i u_j) - \tfrac23\mu\,\delta_{ij}\nabla\cdot\mathbf u$ and the Fourier heat flux
 $\mathbf q = -k\nabla T$, $T = p/\rho$, $k = \mu\gamma/(\mathrm{Pr}(\gamma - 1))$. The solution does not have to be
 physical, only smooth and non-trivial. The code is then run on a sequence of grids and the error against
@@ -72,6 +73,12 @@ error cannot hide below the convective one.
 | `Manufactured Solution 3D` | 3-D Navier-Stokes | 16³ |
 | `Manufactured Solution Walls` | 2-D Navier-Stokes, moving wall below, slip wall above, periodic in x | 32² |
 | `Manufactured Solution Outflow` | 2-D Navier-Stokes, no-slip wall on the left, transmissive on the right, periodic in y | 32² |
+| `Manufactured Solution Inflow` | 2-D Navier-Stokes, velocity inlet on the left, pressure outlet on the right, periodic in y | 32² |
+| `Manufactured Solution Mass Flow` | the same solution with a mass-flow inlet | 32² |
+| `Manufactured Solution Stiffened` | 2-D Navier-Stokes, stiffened gas ($\gamma = 4.4$, $p_\infty = 1$), periodic | 32² |
+| `Manufactured Solution Stiffened Euler` | 2-D Euler, stiffened gas, periodic | 32² |
+| `Manufactured Solution Box` | 2-D Navier-Stokes, no-slip and slip walls on all four sides | 32² |
+| `Manufactured Solution Box 3D` | 3-D Navier-Stokes, no-slip and slip walls on all six sides | 16³ |
 
 ```powershell
 build\release\fenice.exe --case "Manufactured Solution" --set nx=64 --set ny=64
@@ -83,12 +90,12 @@ python -m fenice.mms --check                           # are the committed case 
 
 The case files are **generated** (`fenice.mms`, which needs sympy): the source expressions are the sympy
 derivatives of the solution, written with `pow()` and parenthesised so that the expression parser's precedence
-rules cannot matter, and are up to 34 000 characters long. Do not edit them by hand: change the solution in
+rules cannot matter, and are up to 128 000 characters long. Do not edit them by hand: change the solution in
 `mms.py` and regenerate. The study checks that the committed files match the generator.
 
 ## The study
 
-`verification/mms.py` runs four steps on all five cases. The expected orders were fixed before the first run (for the cases with boundaries they are the periodic ones,
+`verification/mms.py` runs four steps on ten of these cases (all but the 2-D box, which is in the boundary studies below). The expected orders were fixed before the first run (for the cases with boundaries they are the periodic ones,
 unchanged): first order is
 $1.0 \pm 0.1$ in every norm; for MUSCL, between 1.5 and 2.5 in $L_1$ and $L_2$ and between 1.0 and 2.5 in $L_\infty$
 (a TVD limiter clips the reconstruction at smooth extrema, which costs order, most of all in $L_\infty$; above
@@ -103,13 +110,13 @@ figure and the table of this page come from it.
 1. **Transcription of the source.** On a uniform state, one Explicit Euler step must move every cell by
    $\Delta t\,S(x, y, z)$, with $S$ evaluated independently by sympy. This isolates the parsing of the
    expressions, their place in the state and the cell-centre positions from everything else. It holds to
-   $5\cdot10^{-14}$ against sources of size 20 to 32.
+   $5\cdot10^{-14}$ against sources of size 6 to 32.
 2. **Truncation error.** From the exact state, one Euler step gives $(U_1 - U_0)/\Delta t = R_h(U_m) + S$, the local
    truncation error. It must fall with refinement: a floor would mean that the generator's equations differ from
    the solver's. It falls at 0.90 to 0.99 for the first-order scheme and at 1.4 to 1.55 for MUSCL (the clipped extrema,
    $h^{1/2}\cdot h$ in the rms).
 3. **Order of accuracy.** The run starts from the exact state and the error of $\rho$, $u$, $v$, ($w$), $p$ is
-   measured at $t = 0.5$ on grids refined by 2 in every direction (16² to 128², and 12³ to 96³; the 2-D cases with boundaries use the same grids) with the CFL fixed,
+   measured at $t = 0.5$ on grids refined by 2 in every direction (16² to 128², and 12³ to 96³) with the CFL fixed,
    in the $L_1$, $L_2$ and $L_\infty$ norms. This is a fixed-time error of a steady manufactured solution, not a
    steady-state error, and the time step shrinks with the mesh, so the order is the combined one of the scheme
    (MUSCL with Van Leer's limiter, SSP-RK2; or Godunov with SSP-RK2).
@@ -157,6 +164,36 @@ Observed orders (finest pair), from `results/validation/mms/mms_table.md`:
 | Manufactured Solution Outflow | 1st order | L1 | 0.98 | 0.96 | 0.93 | - | 0.97 | 0.9 to 1.1 | ok |
 | Manufactured Solution Outflow | 1st order | L2 | 0.98 | 0.96 | 0.94 | - | 0.98 | 0.9 to 1.1 | ok |
 | Manufactured Solution Outflow | 1st order | Linf | 0.96 | 0.96 | 0.95 | - | 0.97 | 0.9 to 1.1 | ok |
+| Manufactured Solution Inflow | MUSCL | L1 | 2.08 | 2.02 | 2.23 | - | 2.10 | 1.5 to 2.5 | ok |
+| Manufactured Solution Inflow | MUSCL | L2 | 2.09 | 2.00 | 2.19 | - | 2.13 | 1.5 to 2.5 | ok |
+| Manufactured Solution Inflow | MUSCL | Linf | 2.01 | 1.73 | 2.06 | - | 1.99 | 1.0 to 2.5 | ok |
+| Manufactured Solution Inflow | 1st order | L1 | 1.02 | 0.96 | 0.94 | - | 1.01 | 0.9 to 1.1 | ok |
+| Manufactured Solution Inflow | 1st order | L2 | 1.02 | 0.96 | 0.93 | - | 1.01 | 0.9 to 1.1 | ok |
+| Manufactured Solution Inflow | 1st order | Linf | 1.00 | 0.97 | 0.86 | - | 1.00 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Mass Flow | MUSCL | L1 | 2.08 | 2.02 | 2.23 | - | 2.10 | 1.5 to 2.5 | ok |
+| Manufactured Solution Mass Flow | MUSCL | L2 | 2.09 | 2.00 | 2.19 | - | 2.12 | 1.5 to 2.5 | ok |
+| Manufactured Solution Mass Flow | MUSCL | Linf | 2.01 | 1.73 | 2.06 | - | 1.99 | 1.0 to 2.5 | ok |
+| Manufactured Solution Mass Flow | 1st order | L1 | 1.02 | 0.96 | 0.94 | - | 1.01 | 0.9 to 1.1 | ok |
+| Manufactured Solution Mass Flow | 1st order | L2 | 1.02 | 0.96 | 0.93 | - | 1.01 | 0.9 to 1.1 | ok |
+| Manufactured Solution Mass Flow | 1st order | Linf | 1.00 | 0.97 | 0.86 | - | 1.00 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Stiffened | MUSCL | L1 | 2.15 | 2.30 | 2.39 | - | 2.40 | 1.5 to 2.5 | ok |
+| Manufactured Solution Stiffened | MUSCL | L2 | 2.15 | 2.34 | 2.38 | - | 2.35 | 1.5 to 2.5 | ok |
+| Manufactured Solution Stiffened | MUSCL | Linf | 1.72 | 2.31 | 2.16 | - | 1.74 | 1.0 to 2.5 | ok |
+| Manufactured Solution Stiffened | 1st order | L1 | 0.90 | 0.87 | 0.88 | - | 0.84 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Stiffened | 1st order | L2 | 0.90 | 0.86 | 0.87 | - | 0.86 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Stiffened | 1st order | Linf | 0.85 | 0.83 | 0.83 | - | 0.93 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Stiffened Euler | MUSCL | L1 | 2.46 | 2.33 | 2.37 | - | 2.19 | 1.5 to 2.5 | ok |
+| Manufactured Solution Stiffened Euler | MUSCL | L2 | 2.42 | 2.29 | 2.25 | - | 2.20 | 1.5 to 2.5 | ok |
+| Manufactured Solution Stiffened Euler | MUSCL | Linf | 1.91 | 1.94 | 1.79 | - | 2.06 | 1.0 to 2.5 | ok |
+| Manufactured Solution Stiffened Euler | 1st order | L1 | 0.86 | 0.82 | 0.86 | - | 0.62 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Stiffened Euler | 1st order | L2 | 0.82 | 0.79 | 0.82 | - | 0.70 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Stiffened Euler | 1st order | Linf | 0.67 | 0.63 | 0.63 | - | 0.73 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Box 3D | MUSCL | L1 | 1.78 | 1.56 | 1.56 | 1.59 | 1.72 | 1.5 to 2.5 | ok |
+| Manufactured Solution Box 3D | MUSCL | L2 | 1.47 | 1.53 | 1.48 | 1.52 | 1.48 | 1.5 to 2.5 | outside (explained) |
+| Manufactured Solution Box 3D | MUSCL | Linf | 0.91 | 1.44 | 1.43 | 1.44 | 0.91 | 1.0 to 2.5 | outside (explained) |
+| Manufactured Solution Box 3D | 1st order | L1 | 0.95 | 0.93 | 0.94 | 0.95 | 0.99 | 0.9 to 1.1 | ok |
+| Manufactured Solution Box 3D | 1st order | L2 | 0.93 | 0.92 | 0.94 | 0.95 | 0.96 | 0.9 to 1.1 | ok |
+| Manufactured Solution Box 3D | 1st order | Linf | 0.79 | 0.88 | 0.92 | 0.91 | 0.79 | 0.9 to 1.1 | outside (explained) |
 
 </details>
 
@@ -165,18 +202,23 @@ Observed orders (finest pair), from `results/validation/mms/mms_table.md`:
   the cross-derivatives, the heat flux, the periodic seams and the 3-D stencils are all exercised by the same
   solution.
 * **Euler, second order.** 2.14 to 2.30 in $L_1$ and $L_2$ and 1.8 to 2.0 in $L_\infty$.
-* **Euler, first order: outside the band, explained.** The orders approach 1 from below ($\rho$: 0.83, 0.90, 0.91, 0.92
+* **Euler, first order: outside the band, explained.** The orders approach 1 from below ($\rho$: 0.87, 0.90, 0.91, 0.92
   over the five grids up to 256²; $p$: 1.00, 0.79, 0.73, 0.81), independently of the CFL number and of the time
-  scheme, so the cause is spatial. A fit $e = a h + b h^2$ describes the density error to 8 % ($1.46h - 4.88h^2$):
+  scheme, so the cause is spatial. A fit $e = a h + b h^2$ describes the density error to 9 % ($1.44h - 4.11h^2$):
   the leading term is first order and an $h^2$ term of opposite sign competes with it, the behaviour Roache (2009,
   sec. 8.1.1) describes for first-order methods. The pressure error is less regular (29 % misfit), so its asymptotic
   order is not established on these grids. The truncation error of the same case falls at 0.95 to 0.99, so the scheme
   is first-order consistent. The band was not moved; the table marks the entries "outside (explained)".
+* **Stiffened gas.** MUSCL gives 2.15 to 2.46 in $L_1$ and $L_2$ and 1.7 to 2.3 in $L_\infty$. The first-order scheme is
+  outside its band as on the ideal-gas Euler case, and climbs towards 1 on finer grids (the finest $L_2$ orders are 0.92 to
+  0.94 for Navier-Stokes on 256² and 0.84 to 0.94 for Euler on 512²). The sound speed is higher, so the scheme's own
+  dissipation is larger and the asymptotic range starts later. The heat flux uses $T = p/\rho$ for this gas too, as the
+  solver does ([Physics]({{root}}modules/Physics.html)): the test verifies the equations the solver discretises.
 
 ## Solutions with boundaries
 
-A periodic solution cannot test a boundary condition. The two cases with boundaries are built so that the **ghost
-state the solver puts across the boundary is exactly the extension of the manufactured solution**: the variables
+A periodic solution cannot test a boundary condition. The cases with boundaries are built so that the **ghost
+state the solver puts across the boundary is the extension of the manufactured solution**: the variables
 are even or odd about the boundary the way the boundary condition mirrors them, and `fenice.mms` checks the parities
 numerically when it builds the solution (it refuses to write a case that violates them).
 
@@ -190,8 +232,27 @@ numerically when it builds the solution (it refuses to write a case that violate
 | Box | right, $x = 1$ | `wall` (slip) | $\rho$, $p$, $v$ even, $u$ odd |
 | Box | bottom, $y = 0$ | `wall` (slip) | $\rho$, $p$, $u$ even, $v$ odd |
 | Box | top, $y = 1$ | `no_slip` | $\rho$, $p$ even, $u$, $v$ odd |
+| Box 3D | $x = 0$, $y = 1$, $z = 0$ / the other three sides | `no_slip` / `wall` (slip) | as the 2-D box, on each axis |
+| Inflow, Mass Flow | left, $x = 0$ | `vel_inlet` / `massflow_inlet` | $\rho$, $p$ even; $u - u_{in}$, $v - v_{in}$ odd (Euler) or $O(x^4)$ (viscous) |
+| Inflow, Mass Flow | right, $x = 1$ | `outlet` | $\rho$, $u$, $v$ even, $p - p_{out} = O((1-x)^4)$ |
 
-In the walls and outflow cases the other axis is periodic, so there are no corners; the box case has four non-periodic sides and all four corner combinations (no-slip/slip, slip/slip, no-slip/no-slip, slip/no-slip), with zero velocity on every wall (a moving wall cannot meet a side wall in a smooth solution). The parities come from $\cos(\pi y)$ (even about both walls),
+An inlet sets the velocity and copies density and pressure, and an outlet sets the pressure and copies the rest, so
+they cannot mirror an arbitrary solution: the solution is made to fit them. The velocity leaves $u_{in} = 0.4$,
+$v_{in} = 0.1$ as the reflection of the convective ghost cell requires (odd) for Euler; with viscosity it must also
+suit the viscous ghost cell of an inlet, which copies the interior one, so it leaves them as $x^4$. The pressure
+reaches $p_{out} = 1$ as $(1-x)^4$, and the mean density over $y$ is 1 at every $x$, so that the mass-flow inlet's
+velocity is $u_{in}$. A flow with a normal gradient of velocity at the inlet, or of pressure at the outlet, is first
+order there; these two cases verify the implementation of the conditions, not their accuracy on such a flow.
+
+With the velocity or mass-flow inlet and the pressure outlet, MUSCL gives 1.7 to 2.2 in every norm, and the two inlets
+give the same orders. The first-order $L_\infty$ order of $v$ (0.86) is below its band and rises with refinement (0.77,
+0.86, 0.92 up to 256²).
+
+The 3-D box loses order with MUSCL and first-order boundary faces as the 2-D wall cases do: $L_2$ 1.47 to 1.53 and
+$L_\infty$ 0.9 to 1.4. With `boundary_order = 2` it gives $L_2$ 2.1 to 2.35 and $L_\infty$ 1.6 to 2.55 (finest pair of 12³,
+24³, 48³). Its first-order $L_\infty$ orders (0.79 to 0.92) rise with refinement.
+
+In the walls, outflow and inlet cases the other axis is periodic, so there are no corners; the box case has four non-periodic sides and all four corner combinations (no-slip/slip, slip/slip, no-slip/no-slip, slip/no-slip), with zero velocity on every wall (a moving wall cannot meet a side wall in a smooth solution). The parities come from $\cos(\pi y)$ (even about both walls),
 $\sin(\pi y)$ (odd about both) and $\sin(\pi y/2)$ (odd about 0, even about 1), mixed into the phases of the
 periodic waves so that the solution stays non-separable. The momentum slot of a wall is the mirrored one, so the
 no-slip, moving-wall and slip-wall ghosts, the viscous padded state and the adiabatic heat flux at the wall are all
@@ -288,12 +349,11 @@ What it shows:
 * **Limits of the test.** Both the initial state and the source terms are evaluated at the cell centres (second order in
   the cell averages), so no order above 2 can show here for any scheme: WENO5-Z is at the limit of the data, not of the scheme. The
   solutions are built so that the mirror is the exact extension, which is also what makes the ghost layers exact; a transmissive or
-  outlet condition on a real flow with a normal gradient is consistent only to first order whatever the reconstruction, and the inlets
-  set a value (first order by construction). A corner where two walls meet is not treated specially (its padded value is one of the two mirrors); the box
+  outlet condition on a real flow with a normal gradient is consistent only to first order whatever the reconstruction, and so is an
+  inlet on a flow whose velocity has a normal gradient there. A corner where two walls meet is not treated specially (its padded value is one of the two mirrors); the box
   case above tests it.
 
-What the cases leave untested: moving walls on the left/right, the inlets and the outlets (their ghost states set a value
-instead of mirroring one, so they are first order by construction and no manufactured solution matches them), the non-reflecting
+What the cases leave untested: moving walls on the left/right, the non-reflecting
 outlet, and a corner that meets a moving wall.
 
 ### On an adaptive mesh
@@ -507,10 +567,10 @@ failure).
 
 ## What it does not verify
 
-* **Most boundary conditions.** Only the wall, moving-wall, no-slip and transmissive ghosts are verified (see above).
+* **Every boundary condition.** The non-reflecting outlet has no manufactured solution; it has its own tests.
   Roache (sec. 3.4) shows how one solution also serves Dirichlet, Neumann and Robin conditions with boundary
-  data taken from it; the solver has no boundary condition that reads its value from an expression, so the inlets and
-  outlets are checked by the analytic cases (Poiseuille, cavity) and the non-reflecting-outlet tests instead.
+  data taken from it; the solver has no boundary condition that reads its value from an expression in space, so the
+  inlets and outlets are verified with solutions fitted to their constant values (see above).
 * **Conservation.** The method verifies the order, not that the scheme conserves exactly (Roache, sec. 3.4): the
   conservation tests of `fenice_tests` do.
 * **Shocks and discontinuities.** The solution is smooth; the treatment of shocks by the limiters and the Riemann
