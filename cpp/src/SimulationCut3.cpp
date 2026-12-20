@@ -161,6 +161,7 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
                : std::max(std::abs(pose.x - old.x) / m.dx, std::abs(pose.y - old.y) / m.dy) +
                      (round ? 0.0 : std::abs(pose.angle - old.angle) * ibm->rotation_reach() / std::min(m.dx, m.dy));
     std::vector<std::pair<int, State>> extra;   // the step's transpiration, given back (cut_added_), then the face exchanges
+    std::vector<CutOrphanVolume> orphans;      // the swept volumes between two cells without fluid at the start (in the remap)
     extra.swap(cut_added_);
     const double dt = cut_step_dt_;
     cut_step_dt_ = 0.0;
@@ -306,7 +307,7 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
             if (phi == 0.0) continue;
             const int gain = phi > 0.0 ? lo : hi, give = phi > 0.0 ? hi : lo;
             const int src = a.alpha_of(give) > 0.0 ? give : a.alpha_of(gain) > 0.0 ? gain : -1;
-            if (src < 0) continue;
+            if (src < 0) { orphans.push_back({gain, give, std::abs(phi)}); continue; }   // (two cells without fluid: their donors' state, in the remap)
             State t, mt;
             for (int q = 0; q < kNVar; ++q) {
                 t[q] = (*U)[static_cast<size_t>(src)][q] * std::abs(phi);
@@ -315,7 +316,7 @@ void Simulation::cut3_move(const ImmersedBoundary::BodyPose& pose, Field* U, con
             extra.push_back({gain, t});
             extra.push_back({give, mt});
         }
-        cut_remap3(m, a, b, *U, &extra);
+        cut_remap3(m, a, b, *U, &extra, &orphans);
     }
     cut3_ = wall;
     if (!sphere) cut3_layer_ = layer_now;

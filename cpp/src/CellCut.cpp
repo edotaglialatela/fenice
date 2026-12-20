@@ -355,6 +355,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     // the substep's swept volume: phi = -dt (bbar - beta_old) A (u_w . n) per face, exchanged with the state of the cell that gives it (as the
     // uniform solver's cut_move)
     std::vector<std::pair<int, State>> extra;
+    std::vector<CutOrphanVolume> orphans;
     for (const auto& e : given) extra.push_back({wcell(e.first), e.second});
     const auto exchange = [&](int ca, int cb, int f, bool xface, double x, double y) {
         const double db = bbar[static_cast<size_t>(f)] - a.beta[static_cast<size_t>(f)];
@@ -365,7 +366,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
         if (phi == 0.0) return;
         const int gain = phi > 0.0 ? ca : cb, give = phi > 0.0 ? cb : ca;
         const int src = a.alpha[static_cast<size_t>(give)] > 0.0 ? give : a.alpha[static_cast<size_t>(gain)] > 0.0 ? gain : -1;
-        if (src < 0) return;   // (two cells without fluid: no state to carry)
+        if (src < 0) { orphans.push_back({gain, give, std::abs(phi)}); return; }   // (two cells without fluid: their donors' state, in the remap)
         State t, mt;
         for (int q = 0; q < kNVar; ++q) {
             t[q] = Uw[static_cast<size_t>(src)][q] * std::abs(phi);
@@ -386,7 +387,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
             const double mid = 0.5 * (a.face_mid[static_cast<size_t>(f)] + g->face_mid[static_cast<size_t>(f)]);
             exchange(win.cell(i, j - 1), win.cell(i, j), f, false, m.x0 + (i0 + i + mid) * hx, m.y0 + (j0 + j) * hy);
         }
-    cut_remap(win, a, *g, Uw, &extra);
+    cut_remap(win, a, *g, Uw, &extra, &orphans);
     cut_geo_ = g;
     cut_wall_ = wall;
     // the remapped states: a sliver's control volume one state, the small cells redistributed; back to the leaves

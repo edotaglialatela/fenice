@@ -1438,7 +1438,8 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     loads_[2] += mz;
     return S;
 }
-CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& b, Field& U, const std::vector<std::pair<int, State>>* extra) {
+CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& b, Field& U, const std::vector<std::pair<int, State>>* extra,
+                        const std::vector<CutOrphanVolume>* orphans) {
     const int nx = m.nx, ny = m.ny, n = m.num_cells();
     if (static_cast<int>(a.alpha.size()) != n || static_cast<int>(b.alpha.size()) != n || a.i0 != b.i0 || a.j0 != b.j0)
         throw std::invalid_argument("cut_remap: the two geometries are not on the same window");
@@ -1508,6 +1509,38 @@ CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& 
             for (int q = 0; q < kNVar; ++q) s[q] += e.second[q];
             receives[static_cast<size_t>(e.first)] = 1;
         }
+    // uncovered cells: pooled with a donor that had fluid
+    std::map<int, std::vector<int>> pools;
+    std::vector<char> pooled(static_cast<size_t>(n), 0);
+    for (const int c : changed) {
+        if (a.alpha[static_cast<size_t>(c)] > 0.0 || !(b.alpha[static_cast<size_t>(c)] > 0.0)) continue;
+        const int d = partner(c, b, a, true);
+        if (d < 0) throw std::runtime_error("the cut-cell wall: a cell the moving body uncovered has no fluid neighbour (the body travelled too far in a step)");
+        pools[d].push_back(c);
+        pooled[static_cast<size_t>(c)] = 1;
+        ++cnt.uncovered;
+    }
+    // the swept volumes between two cells without fluid at `from`: exchanged with the state of a donor (the pools depend on the geometries only)
+    if (orphans) {
+        std::map<int, int> donor;
+        for (const auto& pl : pools)
+            for (const int c : pl.second) donor[c] = pl.first;
+        for (const CutOrphanVolume& o : *orphans) {
+            auto it = donor.find(o.give);
+            if (it == donor.end()) it = donor.find(o.gain);
+            if (it == donor.end()) continue;   // (neither cell is fluid at `to`: the volume only passed through)
+            const State& src = U[static_cast<size_t>(it->second)];
+            State& gain = amt(o.gain);
+            State& give = amt(o.give);   // (references into a map stay valid)
+            for (int q = 0; q < kNVar; ++q) {
+                const double t = src[q] * o.volume;
+                gain[q] += t;
+                give[q] -= t;
+            }
+            receives[static_cast<size_t>(o.gain)] = 1;
+            receives[static_cast<size_t>(o.give)] = 1;
+        }
+    }
     // covered cells (and a cell without fluid that was given an amount) give their amount to a cell that stays fluid
     std::vector<int> givers;
     for (const auto& kv : amount)
@@ -1524,17 +1557,6 @@ CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& 
         amt(c) = State{};
         receives[static_cast<size_t>(r)] = 1;
         if (a.alpha[static_cast<size_t>(c)] > 0.0) ++cnt.covered;
-    }
-    // uncovered cells: pooled with a donor that had fluid
-    std::map<int, std::vector<int>> pools;
-    std::vector<char> pooled(static_cast<size_t>(n), 0);
-    for (const int c : changed) {
-        if (a.alpha[static_cast<size_t>(c)] > 0.0 || !(b.alpha[static_cast<size_t>(c)] > 0.0)) continue;
-        const int d = partner(c, b, a, true);
-        if (d < 0) throw std::runtime_error("the cut-cell wall: a cell the moving body uncovered has no fluid neighbour (the body travelled too far in a step)");
-        pools[d].push_back(c);
-        pooled[static_cast<size_t>(c)] = 1;
-        ++cnt.uncovered;
     }
     for (const int c : changed)   // every cell whose fluid changed has an amount (in ascending order: the map's)
         if (b.alpha[static_cast<size_t>(c)] > 0.0) amt(c);

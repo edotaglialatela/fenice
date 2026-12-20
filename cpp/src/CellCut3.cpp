@@ -380,6 +380,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     // the given amounts (window cells), then the substep's swept volume across the faces whose aperture changed
     // (phi = -dt (bbar - beta_old) A u_b . n, as the uniform solver's)
     std::vector<std::pair<int, State>> extra;
+    std::vector<CutOrphanVolume> orphans;
     for (const auto& e : given)
         extra.push_back({wm.cell(e.first % NX - g.i0, (e.first / NX) % NY - g.j0, e.first / (NX * NY) - g.k0), e.second});
     const double A[3] = {hy * hz, hx * hz, hx * hy};
@@ -402,7 +403,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
         if (phi == 0.0) continue;
         const int gain = phi > 0.0 ? lo : hi, give = phi > 0.0 ? hi : lo;
         const int src = a.alpha_of(give) > 0.0 ? give : a.alpha_of(gain) > 0.0 ? gain : -1;
-        if (src < 0) continue;
+        if (src < 0) { orphans.push_back({gain, give, std::abs(phi)}); continue; }   // (two cells without fluid: their donors' state, in the remap)
         State t, mt;
         for (int q = 0; q < kNVar; ++q) {
             t[q] = Uw[static_cast<size_t>(src)][q] * std::abs(phi);
@@ -411,7 +412,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
         extra.push_back({gain, t});
         extra.push_back({give, mt});
     }
-    cut_remap3(wm, a, g, Uw, &extra);
+    cut_remap3(wm, a, g, Uw, &extra, &orphans);
     cut_wall3_ = wall;
     if (!sphere) cut3_layer_ = g2;
     {   // the remapped states: a sliver's control volume one state, the small cells redistributed

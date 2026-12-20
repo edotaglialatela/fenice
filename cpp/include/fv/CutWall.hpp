@@ -261,17 +261,24 @@ private:
 // `extra`: amounts added to cells first (the transpiration's convected part, the face exchanges of the step's swept volume); a cell without
 // fluid at `to` that holds an amount gives it on like a covered cell. Mass, momentum and energy (with the extra amounts) are kept to
 // roundoff; the cells whose fluid did not change and that receive nothing keep their bits. Throws if a covered cell has no receiver or an
-// uncovered one no donor (the body travelled too far in a step).
+// uncovered one no donor (the body travelled too far in a step). `orphans`: the swept volumes between two cells without fluid at `from` (no
+// state of their own to carry): exchanged with the state of the giving cell's donor, else of the gaining cell's, before the covered cells give
+// on (a uniform state then fills every pooled volume exactly); skipped when neither cell is fluid at `to` (the volume only passed through).
 struct CutRemapCount {
     int changed = 0, covered = 0, uncovered = 0;
 };
+// A swept volume between two cells that had no fluid at `from`: `gain` takes `volume`, `give` loses it.
+struct CutOrphanVolume {
+    int gain = -1, give = -1;
+    double volume = 0.0;
+};
 // Returns the numbers of cells whose fluid changed, of covered and of uncovered cells.
 CutRemapCount cut_remap(const Mesh& m, const CutGeometry& from, const CutGeometry& to, Field& U,
-                        const std::vector<std::pair<int, State>>* extra = nullptr);
+                        const std::vector<std::pair<int, State>>* extra = nullptr, const std::vector<CutOrphanVolume>* orphans = nullptr);
 struct CutGeometry3;
 // The same on a 3-D uniform mesh (whole-mesh geometries): the six face neighbours first, then the others of the 3 x 3 x 3 block.
 CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& from, const CutGeometry3& to, Field& U,
-                         const std::vector<std::pair<int, State>>* extra = nullptr);
+                         const std::vector<std::pair<int, State>>* extra = nullptr, const std::vector<CutOrphanVolume>* orphans = nullptr);
 
 // The window of the 3-D mesh `m` round the box [lo, hi] (the body's bounding box): `m` with the window's cell counts (origin, spacing and
 // extent kept) and its first cell and counts along x, y, z in `win`. The window keeps kCutWindowMargin cells beyond the body's cells; it spans

@@ -1644,6 +1644,7 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
         // The difference is a volume per face, phi = -dt (bbar - beta_old) A (u_w . n), equal and opposite for its two cells: exchanged here
         // with the state of the cell that gives it (conservative; a uniform state then fills the new volumes exactly)
         std::vector<std::pair<int, State>> extra;
+        std::vector<CutOrphanVolume> orphans;
         for (const auto& e : given) {
             const int i = e.first % mesh.nx - i0, j = e.first / mesh.nx - j0;
             if (i < 0 || i >= nx || j < 0 || j >= ny) throw std::logic_error("cut-cell wall: a cut cell of the step lies outside the window");
@@ -1658,7 +1659,7 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
             if (phi == 0.0) return;
             const int gain = phi > 0.0 ? ca : cb, give = phi > 0.0 ? cb : ca;
             const int src = a.alpha[static_cast<size_t>(give)] > 0.0 ? give : a.alpha[static_cast<size_t>(gain)] > 0.0 ? gain : -1;
-            if (src < 0) return;   // (two cells without fluid: no state to carry)
+            if (src < 0) { orphans.push_back({gain, give, std::abs(phi)}); return; }   // (two cells without fluid: their donors' state, in the remap)
             State t, mt;
             for (int q = 0; q < kNVar; ++q) {
                 t[q] = Uw[static_cast<size_t>(src)][q] * std::abs(phi);
@@ -1679,7 +1680,7 @@ void Simulation::cut_move(const ImmersedBoundary::BodyPose& pose, Field* U, cons
                 const double mid = 0.5 * (a.face_mid[static_cast<size_t>(f)] + g->face_mid[static_cast<size_t>(f)]);
                 exchange(win.cell(i, j - 1), win.cell(i, j), f, false, mesh.x0 + (i0 + i + mid) * mesh.dx, mesh.y0 + (j0 + j) * mesh.dy);
             }
-        cut_remap(win, a, *g, Uw, &extra);
+        cut_remap(win, a, *g, Uw, &extra, &orphans);
         // the remapped states: a sliver's control volume one state, the small cells redistributed; back to U (the read set holds every cell
         // these write)
         wall->link_states(Uw);
