@@ -5,7 +5,7 @@ section: Test cases
 order: 56
 group: Shocks and Riemann problems
 thumb: img/cd_nozzle_startup.gif cover
-summary: A planar nozzle on triangles: the start-up, a normal shock held in the diverging part, quasi-1D theory and a mesh study.
+summary: A planar nozzle on triangles: the start-up, a normal shock held in the diverging part, quasi-1D theory, characteristics and a mesh study.
 ---
 
 > **Run it** (output in `results/`; [how to open it]({{root}}guide/getting-started.html#your-first-run)):
@@ -16,7 +16,7 @@ summary: A planar nozzle on triangles: the start-up, a normal shock held in the 
 A reservoir drives an inviscid gas through a planar converging-diverging nozzle. The throat chokes, the flow turns supersonic
 in the diverging part, and the outlet pressure puts a normal shock at $x_s \approx 2.49$, where the flow returns to subsonic.
 The case runs on a [file mesh]({{root}}modules/Unstructured.html) of triangles with the
-[total-pressure inlet]({{root}}modules/Unstructured.html#running-a-case) and checks the steady solution against quasi-1D theory.
+[total-pressure inlet]({{root}}modules/Unstructured.html#running-a-case) and checks the steady solution against quasi-1D theory and the method of characteristics.
 
 ## Set-up
 
@@ -72,8 +72,27 @@ First order converges towards the MUSCL values. MUSCL's mass flow is 0.3 % below
 
 <img src="{{root}}img/cd_nozzle_convergence.svg" alt="Shock position, shock width, mass flow, total-pressure loss, end flow mismatch and downstream pressure fluctuation on four meshes" style="width:100%">
 
+## Method of characteristics
+
+Between the throat and the shock the flow is homentropic and irrotational, so the method of characteristics gives the whole
+2-D field there (`fenice.moc`; second order, checked on source flow in a wedge by `cases/validation/check_analysis.py`).
+The march starts on Sauer's transonic solution at $x = 0.25$, built with the 5.40 radius of curvature of the diverging wall
+at the throat, 81 points from the axis to the wall, and ends at $x_s$.
+
+<img src="{{root}}img/cd_nozzle_moc.svg" alt="Mach number on the axis and at the wall from the method of characteristics, quasi-1D theory and the 2-D cells next to the axis and the wall; L1 difference between the 2-D runs and the characteristics on four meshes" style="width:100%">
+
+The Mach number at the wall is about 0.1 above the axis value, on either side of the quasi-1D curve, and the 2-D cells
+next to the axis and the wall follow the characteristics. Over the cells from $x = 0.4$ to 0.3 before the shock, MUSCL
+differs from the characteristics by 4.3e-3 to 4.7e-3 (L1) on all four meshes, and first order falls to the same level
+(7.9e-3 to 4.8e-3). Both orders converge to one 2-D field, on average 3.8e-3 above the characteristics. That offset is the start line's:
+Sauer's solution is first order in the throat's height over its radius and has no input for the converging wall, which is
+4.7 times more curved (radius 1.16). Its line carries a mass flow of 0.41054, 0.22 % more than the 2-D throat's 0.4096, and a larger mass flow
+through the same area lowers the supersonic Mach number by about 0.25 % at $M = 1.5$, the offset measured. The march itself
+keeps the start line's mass flow to 1e-5. The bend in the wall curve near $x = 1.15$ is a wave from the start line's wall end, whose flow angle
+is 4.4e-3 rad below the wall's, reflected at the axis.
+
 The figures come from `cases/validation/unstructured/cd_nozzle.py --docs` (supplied mesh, both orders, `--check` tests choking,
-shock position and conservation), `cd_nozzle_convergence.py --docs` (the mesh study) and `cd_nozzle_animation.py --docs`
+shock position and conservation), `cd_nozzle_convergence.py --docs` (the mesh study), `cd_nozzle_moc.py --docs` (the characteristics, from the mesh-study runs) and `cd_nozzle_animation.py --docs`
 (the start-up; it needs `fine.msh`, see the script).
 
 ## Default parameters

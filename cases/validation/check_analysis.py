@@ -1,4 +1,4 @@
-"""Known-answer checks of the analysis layer: fenice.uq, fenice.modal, fenice.spectra.
+"""Known-answer checks of the analysis layer: fenice.uq, fenice.modal, fenice.spectra, fenice.moc.
 
     python cases/validation/check_analysis.py
 
@@ -19,6 +19,9 @@ Every check compares with an exact or analytic answer; the bands are fixed here,
             non-periodic line: the peak of the Hann and of the mirrored spectrum within one dk of the exact wavenumber, Parseval to
             1e-12, leakage (power above 4 k_peak) of the Hann spectrum at most a hundredth of the raw line's, of the mirrored one not above it (first version: a tenth for both; the mirror removes the jump but keeps a break of the slope, and measured only 1.4 times below the raw line); the resampling of a complete
             leaf set equals the uniform array exactly, a merged leaf is piecewise constant, `coarsened`, `cells` and a gap error as expected.
+  moc       planar source flow in a straight 8 degree wedge (M from A/A* = r/r*, flow angle = polar angle): the march from
+            21 and from 81 points on a vertical start line; the Mach number error on the axis, on the wall and at every point and
+            the flow angle error fall at an observed order of at least 1.8 (the march is second order).
 Exit code 0 when everything holds.
 """
 import itertools
@@ -29,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 import fenice
-from fenice import modal, spectra, uq
+from fenice import moc, modal, spectra, uq
 
 failures = []
 
@@ -311,10 +314,27 @@ def test_spectra():
     check(s0 < 1e-12 and d0 < 1e-12, f"Helmholtz: solenoidal part of a gradient {s0:.1e}, dilatational part of a curl {d0:.1e}")
 
 
+def test_moc():
+    half = np.radians(8.)
+    errors = []
+    for n in (21, 81):
+        y = np.linspace(0, 1.2 * np.tan(half), n)
+        r = np.hypot(1.2, y)
+        line = (np.full(n, 1.2), y, np.arctan2(y, 1.2), moc.mach_from_area(r))
+        f = moc.march(line, lambda x: x * np.tan(half), lambda x: np.tan(half) + 0 * x, 3.)
+        (xa, ma), (xw, mw), (xp, yp, tp, mp) = f["axis"], f["wall"], f["points"]
+        errors.append([np.abs(ma - moc.mach_from_area(xa)).max(), np.abs(mw - moc.mach_from_area(xw / np.cos(half))).max(),
+                       np.abs(mp - moc.mach_from_area(np.hypot(xp, yp))).max(), np.abs(tp - np.arctan2(yp, xp)).max()])
+    orders = np.log(np.divide(*errors)) / np.log(4)
+    check(np.all(orders >= 1.8), "moc, source flow in a wedge: observed orders " + " ".join(f"{o:.2f}" for o in orders)
+          + " (axis, wall, every point, angle; band >= 1.8)")
+
+
 if __name__ == "__main__":
     test_uq()
     test_modal()
     test_spectra()
+    test_moc()
     test_spectra_derived()
     print("ALL PASSED" if not failures else f"FAILED: {failures}")
     sys.exit(1 if failures else 0)
