@@ -182,7 +182,7 @@ bc_ymax = "wall"
             # The same limiter on both meshes: the file mesh reduces to the Cartesian slopes in 1-D.
             for mode, limiter in LIMITERS.items():
                 name = f"{kind}_{mesh}_{mode}"
-                d = study.run_cached(STUDY, name, str(case.resolve()),
+                d = study.run_cached(STUDY, f"{name}_t{END}", str(case.resolve()),
                                      f"reconstruction={'none' if mode == 'none' else 'muscl'}",
                                      f"muscl_limiter={limiter}", "shock_blend=0.1", "time_scheme=ssprk2",
                                      "dt_max=0.004", f"t_end={END}", f"write_interval_time={END/100}", threads=1)
@@ -198,7 +198,7 @@ bc_ymax = "wall"
 def sensor_controls():
     path = prepare("seeded", "quad")
     for threshold in ("0.1", "0.01", "0.001", "1e-8", "1e-13"):
-        folder = study.run_cached(STUDY, "threshold_" + threshold, str(path.resolve()),
+        folder = study.run_cached(STUDY, f"threshold_{threshold}_t{END}", str(path.resolve()),
                                   "reconstruction=muscl", "muscl_limiter=MC", "time_scheme=ssprk2",
                                   f"shock_blend={threshold}", "dt_max=0.004", f"t_end={END}",
                                   f"write_interval_time={END/100}", threads=1)
