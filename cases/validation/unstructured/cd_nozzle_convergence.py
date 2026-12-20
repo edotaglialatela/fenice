@@ -141,7 +141,7 @@ def analyze(folder, scale, order):
     return row, x, m, p
 
 
-def plot(results):
+def plot(results, docs=False):
     plt = study.use_style()
     fig, axes = plt.subplots(3, 2, figsize=(study.FULL, 6.7), sharex=True)
     metrics = [("shock", r"Shock midpoint $x_s$", XS),
@@ -167,16 +167,20 @@ def plot(results):
         ax.set_xlabel("Half-domain cells")
     handles, labels = axes[0, 0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="outside upper center", ncols=3, frameon=False)
-    study.save(fig, STUDY, "convergence.png")
+    study.save(fig, STUDY, "cd_nozzle_convergence.png" if docs else "convergence.png", docs=docs)
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--docs", action="store_true", help="also copy the figure into docs/img/")
+    docs = parser.parse_args().docs
     results = [analyze(folder, *pair) for folder, pair in zip(runs(), product(SCALES, ORDERS))]
     with (study.study_dir(STUDY) / "summary.csv").open("w", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=results[0][0].keys())
         writer.writeheader()
         writer.writerows(r[0] for r in results)
-    plot(results)
+    plot(results, docs)
     print("Reference", XS, CHOKED, 100*(1-RECOVERY))
 
 

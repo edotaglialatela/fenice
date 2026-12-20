@@ -1,0 +1,81 @@
+---
+title: Converging-diverging nozzle on a triangle mesh
+nav: Nozzle (file mesh)
+section: Test cases
+order: 56
+group: Shocks and Riemann problems
+thumb: img/cd_nozzle_startup.gif cover
+summary: A planar nozzle on triangles: the start-up, a normal shock held in the diverging part, quasi-1D theory and a mesh study.
+---
+
+> **Run it** (output in `results/`; [how to open it]({{root}}guide/getting-started.html#your-first-run)):
+>
+> * `build\release\fenice.exe --case cd_nozzle` (first order)
+> * `build\release\fenice.exe --case cd_nozzle --set reconstruction=muscl --set time_scheme=ssprk2`
+
+A reservoir drives an inviscid gas through a planar converging-diverging nozzle. The throat chokes, the flow turns supersonic
+in the diverging part, and the outlet pressure puts a normal shock at $x_s \approx 2.49$, where the flow returns to subsonic.
+The case runs on a [file mesh]({{root}}modules/Unstructured.html) of triangles with the
+[total-pressure inlet]({{root}}modules/Unstructured.html#running-a-case) and checks the steady solution against quasi-1D theory.
+
+## Set-up
+
+The upper half of the nozzle is meshed: $-2 \le x \le 4$, $0 \le y \le h(x)$, with
+
+$$h(x) = 0.5 + \begin{cases} 0.35\,\bigl(1-\cos(\pi x/2)\bigr), & x < 0 \\ 0.30\,\bigl(1-\cos(\pi x/4)\bigr), & x \ge 0 \end{cases}$$
+
+The throat has half-height 0.5 at $x = 0$, the inlet 1.2 and the outlet 1.1. The mesh `cases/cd_nozzle/cd_nozzle.msh`
+(2132 triangles, from `cd_nozzle.geo` in the same folder) has four boundaries:
+`INLET` is a total-pressure inlet with $p_0 = 1.2$ and $T_0 = 1$, `OUTLET` holds $p = 1/1.4$, and `WALL` and the symmetry line
+`AXIS` are slip walls. The gas starts uniform with $\rho = 1$, $u = 0.27$, $p = 1$ ($\gamma = 1.4$).
+
+**Quasi-1D reference.** The throat is sonic, so $A/A^*$ gives the Mach number on each side. The shock sits where the
+total-pressure loss across it lets the subsonic flow behind it reach the outlet pressure. That gives
+$x_s = 2.4918$, a pre-shock Mach number of 2.09, total-pressure recovery 0.6774 (a loss of 32.26 %) and a half-channel mass flow of 0.41084.
+
+## Start-up
+
+From the uniform start the gas accelerates through the throat, the throat chokes, and a starting shock is swept into the diverging part until
+it settles near the quasi-1D position. The animation shows the second-order run (MUSCL, SSP-RK2) from $t = 0$ to 26 on a finer mesh,
+reflected about the axis; the dashed mark is $x_s$.
+
+<img src="{{root}}img/cd_nozzle_startup.gif" alt="Mach number and pressure in the nozzle during start-up: a starting shock moves into the diverging part and stops near the quasi-1D position" style="width:100%">
+
+## Steady state against quasi-1D theory
+
+The figure averages Mach number and pressure over vertical sections of the supplied mesh at $t = 240$, weighted by
+the cut length. Upstream of the shock both orders follow the isentropic profile. First order puts the steepest Mach drop at $x = 2.43$
+and MUSCL at $x = 2.51$; the section total pressure at the inlet is within 0.06 % of $p_0$.
+
+<img src="{{root}}img/cd_nozzle_quasi1d.svg" alt="Section-mean Mach number and pressure of the first-order and MUSCL runs against quasi-1D theory" style="width:100%">
+
+The 2-D solution has what quasi-1D cannot: the Mach number varies across each section, and the shock is slightly curved.
+
+<img src="{{root}}img/cd_nozzle_contours.svg" alt="Mach number and pressure of the MUSCL run in the nozzle at t = 240" style="width:100%">
+
+## Mesh study
+
+Four meshes scale the size field of `cd_nozzle.geo` by 1.333, 1, 0.75 and 0.5625 (1225 to 6580 triangles). Statistics are
+taken over $t = 40$ to 60:
+
+| | First order | MUSCL + SSP-RK2 | Quasi-1D |
+|---|---|---|---|
+| Shock midpoint $x_s$ | 2.410 → 2.473 | 2.489 → 2.510 | 2.492 |
+| Shock width $\Delta x_{10-90}$ | 0.178 → 0.123 | 0.144 → 0.107 | 0 |
+| Throat mass flow | 0.4039 → 0.4072 | 0.4096 to 0.4097 | 0.41084 |
+| Total-pressure loss | 32.52 → 32.36 % | 32.22 to 32.28 % | 32.26 % |
+| Shock position, standard deviation | below 6e-6 | below 2.7e-4 | |
+
+First order converges towards the MUSCL values. MUSCL's mass flow is 0.3 % below the quasi-1D value on every mesh, because the
+2-D sonic line is curved. With MUSCL the shock is steady on these meshes. On a mesh whose cells are aligned with the shock it can move more; the
+[limiter table]({{root}}modules/Unstructured.html#second-order-reconstruction) gives the limiter that holds it still.
+
+<img src="{{root}}img/cd_nozzle_convergence.svg" alt="Shock position, shock width, mass flow, total-pressure loss, end flow mismatch and downstream pressure fluctuation on four meshes" style="width:100%">
+
+The figures come from `cases/validation/unstructured/cd_nozzle.py --docs` (supplied mesh, both orders, `--check` tests choking,
+shock position and conservation), `cd_nozzle_convergence.py --docs` (the mesh study) and `cd_nozzle_animation.py --docs`
+(the start-up; it needs `fine.msh`, see the script).
+
+## Default parameters
+
+{{defaults:cd_nozzle}}

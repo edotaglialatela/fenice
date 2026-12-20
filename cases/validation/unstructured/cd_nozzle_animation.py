@@ -45,11 +45,11 @@ def fields(files):
     return mach, pressure, shock
 
 
-def render(data, panels, name):
-    """Sample each output pixel in the original triangle, reflecting y only."""
+def render(data, panels, name, dpi=160, stride=1):
+    """Sample each output pixel in the original triangle, reflecting y only; every `stride`-th snapshot."""
     from matplotlib import cm, colors, tri
     plt = study.use_style()
-    fig, axes = plt.subplots(2, 1, figsize=(study.FULL, 5.55), dpi=160, sharex=True,
+    fig, axes = plt.subplots(2, 1, figsize=(study.FULL, 5.55), dpi=dpi, sharex=True,
                              layout="none", gridspec_kw={"hspace": .25})
     fig.subplots_adjust(left=.095, right=.865, bottom=.095, top=.885)
     cmap = plt.get_cmap("viridis")
@@ -92,7 +92,7 @@ def render(data, panels, name):
                      np.rint(values*(223/limit)).clip(0, 223).astype("uint8")))
 
     def frames():
-        for step in range(261):
+        for step in range(0, 261, stride):
             frame = template.copy()
             for pixels, cells, marker, values in maps:
                 frame.flat[pixels] = values[step, cells]
@@ -110,12 +110,17 @@ def render(data, panels, name):
     path = study.study_dir(STUDY) / name
     stream = frames()
     next(stream).save(path, save_all=True, append_images=stream, optimize=False,
-                      loop=0, duration=[40]*260 + [1000], disposal=1)
+                      loop=0, duration=[40*stride]*(260//stride) + [1000], disposal=1)
     plt.close(fig)
     print(path)
+    return path
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--docs", action="store_true", help="also write a lighter startup animation into docs/img/")
+    docs = parser.parse_args().docs
     first, second = snapshots()
     data = read_vtu(first[0])
     m1, _, s1 = fields(first)
@@ -125,6 +130,9 @@ def main():
     mach = (m2, "Mach number, MUSCL + SSP-RK2", r"$M$", 2.2)
     render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "startup.gif")
     render(data, [(m1, "Mach number, first order", r"$M$", 2.2), mach], "orders.gif")
+    if docs:
+        study.copy_to_docs(render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "cd_nozzle_startup.gif",
+                                  dpi=100, stride=2))
 
 
 if __name__ == "__main__":

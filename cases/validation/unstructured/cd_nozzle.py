@@ -137,7 +137,7 @@ def analyze(folder, axes, label, color, check):
     return data
 
 
-def contours(plt, data, tag, label):
+def contours(plt, data, tag, label, docs=False):
     fig, axes = plt.subplots(2, 1, figsize=(study.FULL, 3.4), layout="constrained", sharex=True)
     for ax, field in zip(axes, ("Mach", "Pressure")):
         ax.set_aspect("equal")
@@ -148,7 +148,7 @@ def contours(plt, data, tag, label):
         ax.set_ylabel("y")
     axes[-1].set_xlabel("x")
     fig.suptitle(label + r" at $t=240$")
-    study.save(fig, "unstructured/" + tag, "cd_nozzle.png")
+    study.save(fig, "unstructured/" + tag, "cd_nozzle_contours.png" if docs else "cd_nozzle.png", docs=docs)
     plt.close(fig)
 
 
@@ -156,6 +156,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--force", action="store_true", help="rerun both orders")
+    parser.add_argument("--docs", action="store_true", help="also copy the figures into docs/img/")
     args = parser.parse_args()
     plt = study.use_style()
     fig, axes = plt.subplots(2, 2, figsize=(study.FULL, 4.35), sharex=True, sharey="row")
@@ -166,11 +167,11 @@ def main():
         print(label)
         folder = study.run_cached("unstructured", tag, "cd_nozzle", *overrides, threads=1, force=args.force)
         data = analyze(folder, axes[:, column], label, color, args.check)
-        contours(plt, data, tag, label)
+        contours(plt, data, tag, label, args.docs and bool(overrides))
     for ax in axes[:, 1]:
         ax.set_ylabel("")
     axes[0, 0].legend(loc="upper left", fontsize=8)
-    study.save(fig, STUDY, "comparison.png")
+    study.save(fig, STUDY, "cd_nozzle_quasi1d.png" if args.docs else "comparison.png", docs=args.docs)
 
 
 if __name__ == "__main__":
