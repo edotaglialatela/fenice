@@ -165,6 +165,48 @@ TEST(unstructured_muscl_preserves_free_stream_and_wall_inventory) {
     }
 }
 
+TEST(unstructured_total_inlet_recovers_reservoir_and_outgoing_characteristic) {
+    auto params = params_for("Sod Shock Tube", {{"mesh_file","quad.msh"},{"p0_in","1.2"},{"T0_in","1.1"}});
+    params.source.set("patch.left", "total_inlet");
+    for (const char* side : {"right","top","bottom"})
+        params.source.set(std::string("patch.") + side, "transmissive");
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    const std::string path = std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml";
+    for (const char* method : {"none","muscl"}) {
+        params.reconstruction = method;
+        params.boundary_order = params.reconstructs() ? 2 : 1;
+        Unstructured engine(params, path);
+        Field rhs;
+        for (double speed : {.3, -3., 6.}) {
+            const Field u = uniform_field(eos,4,1.,speed,.1,1.);
+            engine.residual(u,rhs,eos,solver,{});
+            int count = 0;
+            for (int f : engine.exterior) {
+                if (engine.conditions[engine.grid.patch[f]] != BCType::TotalInlet) continue;
+                ++count;
+                const auto w = eos.cons_to_prim(engine.ghost[f]);
+                if (!params.reconstructs()) CHECK_NEAR(engine.flux[f][0],-w[0]*w[1],1e-12);
+                const double a = eos.sound_speed(w[3],w[0]);
+                CHECK_NEAR(w[2],0.,1e-14);
+                CHECK_NEAR(w[3]/w[0]+w[1]*w[1]/7.,1.1,1e-12);
+                CHECK_NEAR(w[3]*std::pow(1.1*w[0]/w[3],3.5),1.2,1e-12);
+                if (speed == .3) {
+                    CHECK_NEAR(5*a-w[1],5*std::sqrt(1.4)-speed,1e-12);
+                } else {
+                    CHECK_NEAR(w[1],speed < 0 ? 0. : a,1e-12);
+                }
+            }
+            CHECK(count > 0);
+        }
+    }
+    params.source.set("T0_in","0");
+    bool rejected = false;
+    try { Unstructured invalid(params,path); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+}
+
 TEST(unstructured_viscous_shear_and_combined_cfl) {
     auto params = params_for("Sod Shock Tube", {{"mesh_file","quad.msh"},{"use_viscous","true"},
                              {"mu","0.02"},{"pr","0.72"}});

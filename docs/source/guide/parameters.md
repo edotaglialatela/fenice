@@ -78,6 +78,8 @@ cells are reset to rest after the step, so the source acts on the fluid only.
 | `bc_zmin`, `bc_zmax` | `periodic` | 3-D only: the $z = 0$ and $z = L_z$ sides, same choices |
 | `u_in` | `0.0` | Inlet velocity / moving-wall x-velocity [m/s]; may be an expression of `t` |
 | `v_in` | `0.0` | Moving-wall y-velocity [m/s]; may be an expression of `t` |
+| `p0_in` | `1.0` | Reservoir stagnation pressure for `total_inlet` file-mesh patches, in the same units as static pressure |
+| `T0_in` | `1.0` | Reservoir stagnation temperature for `total_inlet`, in the solver convention $T=p/\rho$ (use $R T_0$ for dimensional data) |
 | `rho_in` | `1.0` | Mass-flow inlet density [kg/m³]; also the IBM reference density; may be an expression of `t` |
 | `p_out` | `1.0` | Outlet pressure [Pa]; also the IBM reference pressure and the far-field pressure of `nonreflecting`; may be an expression of `t` |
 | `u_in_table`, `v_in_table` | *(empty)* | Optional CSV path with `t,value` columns for the inlet / wall velocity component; linearly interpolated, holding the first and last values outside the table range |

@@ -1,0 +1,47 @@
+[case]
+name = "cd_nozzle"
+description = "Planar converging-diverging nozzle with centerline symmetry"
+
+[mesh]
+mesh_file = "cd_nozzle.msh"
+Lx = 6.0
+Ly = 1.2
+
+[physics]
+use_viscous = false
+
+[boundaries]
+p0_in = 1.2
+T0_in = 1.0
+p_out = 0.7142857142857143
+
+[[patch]]
+name = "INLET"
+bc = "total_inlet"
+
+[[patch]]
+name = "OUTLET"
+bc = "outlet"
+
+[[patch]]
+name = "WALL"
+bc = "wall"
+
+# Reflect only the normal velocity at y = 0.
+[[patch]]
+name = "AXIS"
+bc = "wall"
+
+[numerics]
+riemann_solver = "HLLC"
+reconstruction = "none"
+time_scheme = "Explicit Euler"
+cfl = 0.45
+
+[run]
+t_end = 240.0
+save_interval = 1000000000
+write_interval_time = 60.0
+
+[initial]
+state = {rho = 1.0, u = 0.27, v = 0.0, p = 1.0}

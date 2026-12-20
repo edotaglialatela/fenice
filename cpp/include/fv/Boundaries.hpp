@@ -12,7 +12,7 @@
 namespace fv {
 
 // Boundary-condition types (see the module page for the ghost-state formulas).
-enum class BCType { Wall, NoSlip, MovingWall, VelInlet, MassflowInlet, Outlet, Transmissive, Periodic, NonReflecting };
+enum class BCType { Wall, NoSlip, MovingWall, VelInlet, MassflowInlet, Outlet, Transmissive, Periodic, NonReflecting, TotalInlet };
 
 // Accepts both internal names ("no_slip") and GUI labels ("Viscous Wall (No-Slip)").
 BCType parse_bc(const std::string& s);

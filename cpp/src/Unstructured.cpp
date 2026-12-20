@@ -32,12 +32,25 @@ State from_face(const State& u, const UnstructuredMesh& m, int f) {
             back(m.normal.z, m.tangent1.z, m.tangent2.z)};
 }
 
-State boundary_state(const State& u, const UnstructuredMesh& m, int f, BCType bc, const EOS& eos, const BCParams& p) {
+State boundary_state(const State& u, const UnstructuredMesh& m, int f, BCType bc, const EOS& eos, const BCParams& p,
+                     double p0, double t0) {
     if (bc == BCType::Transmissive) return u;
     const bool volume = m.dim == 3;
     const double x = m.normal.x[f], y = m.normal.y[f], z = m.normal.z[f];
     State w = eos.cons_to_prim(u);
     const double vn = volume ? x*w[1]+y*w[2]+z*w[4] : x*w[1]+y*w[2];
+    if (bc == BCType::TotalInlet) {
+        // Outgoing invariant J = vn + a/k. For normal inflow vn = -q,
+        // a = k(J+q) and a^2 + k q^2 = gamma T0. Bound q by rest and sonic inflow.
+        const double g = eos.gamma, k = .5*(g-1.), a02 = g*t0;
+        const double sonic = std::sqrt(a02/(1.+k));
+        const double j = std::clamp(vn + eos.sound_speed(w[3],w[0])/k,
+                                    sonic*(1./k-1.), std::sqrt(a02)/k);
+        const double q = std::clamp((std::sqrt((1.+k)*a02/k - k*j*j) - k*j)/(1.+k), 0., sonic);
+        const double ratio = 1. - k*q*q/a02;
+        const double pressure = p0*std::pow(ratio,g/(g-1.));
+        return eos.prim_to_cons({pressure/(t0*ratio), -q*x, -q*y, pressure, volume ? -q*z : 0.});
+    }
     if (bc == BCType::Wall) {
         w[1] -= 2*vn*x;
         w[2] -= 2*vn*y;
@@ -271,7 +284,16 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm
     fingerprint = identity(grid);
     for (const auto& name : grid.names) {
         if (!p.source.has("patch."+name)) throw std::invalid_argument("missing [[patch]] for " + name);
-        auto bc = parse_bc(p.source.str("patch."+name));
+        const auto value = p.source.str("patch."+name);
+        const auto bc = value == "total_inlet" ? BCType::TotalInlet : parse_bc(value);
+        if (bc == BCType::TotalInlet) {
+            inlet_pressure = p.source.num("p0_in", 1.);
+            inlet_temperature = p.source.num("T0_in", 1.);
+            if (p.use_viscous || p.p_inf != 0. || !(p.gamma > 1. && p.gamma < 3.) ||
+                !(inlet_pressure > 0. && inlet_temperature > 0.) ||
+                !std::isfinite(inlet_pressure) || !std::isfinite(inlet_temperature))
+                throw std::invalid_argument("total_inlet requires inviscid ideal gas, 1 < gamma < 3 and positive finite p0_in, T0_in");
+        }
         if (bc == BCType::Periodic || bc == BCType::NonReflecting || bc == BCType::MassflowInlet)
             throw std::invalid_argument("unsupported mesh_file patch " + name + ": " + bc_name(bc));
         conditions.push_back(bc);
@@ -305,6 +327,11 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm
     flux.resize(grid.area.size());
     ghost.resize(grid.area.size());
     speed.resize(grid.area.size());
+#ifdef FV_TRACE_CELL
+    stage_phi.resize(inner);
+    stage_left.resize(flux_faces);
+    stage_right.resize(flux_faces);
+#endif
     linear = p.reconstruction == "muscl";
     reconstruct_boundary = p.boundary_order == 2;
     viscous = p.use_viscous;
@@ -470,6 +497,9 @@ void Unstructured::gradients(const Field& u, const EOS& eos) {
                 phi[q] = std::min(phi[q], a/d);
             }
         }
+#ifdef FV_TRACE_CELL
+        stage_phi[i] = phi;
+#endif
         for (int q = 0; q < kNVar; ++q) {
             grad_x[i][q] = phi[q]*gx[q];
             grad_y[i][q] = phi[q]*gy[q];
@@ -505,7 +535,7 @@ void Unstructured::convective(const Field& u, const EOS& eos, const RiemannSolve
         }
         left = trace(a, f);
         right = b >= 0 ? trace(b, f) :
-            boundary_state(left, m, f, conditions[m.patch[f]], eos, p);
+            boundary_state(left, m, f, conditions[m.patch[f]], eos, p, inlet_pressure, inlet_temperature);
     };
     // Keep the separate face pass for bit comparisons.
     if (two_pass) {
@@ -534,8 +564,14 @@ void Unstructured::convective(const Field& u, const EOS& eos, const RiemannSolve
                 const State left = trace(a, f);
                 l[j] = normal(left, f);
                 r[j] = normal(b >= 0 ? trace(b, f) :
-                    boundary_state(left, m, f, conditions[m.patch[f]], eos, p), f);
+                    boundary_state(left, m, f, conditions[m.patch[f]], eos, p, inlet_pressure, inlet_temperature), f);
             }
+            // Use the physical flux of the characteristic face state.
+            if (b < 0 && conditions[m.patch[f]] == BCType::TotalInlet) l[j] = r[j];
+#ifdef FV_TRACE_CELL
+            stage_left[f] = l[j];
+            stage_right[f] = r[j];
+#endif
         }
         solver.face_flux_batch(l,r,axes,count,local,speed.data()+start);
         for (int j = 0; j < count; ++j) {
@@ -742,7 +778,7 @@ double Unstructured::residual(const Field& own, Field& rhs, const EOS& eos, cons
 #pragma omp parallel for schedule(static) if(nb >= kOmpMinWork)
         for (int i = 0; i < nb; ++i) {
             int f = exterior[i];
-            ghost[f] = boundary_state(u[m.owner[f]], m, f, conditions[m.patch[f]], eos, p);
+            ghost[f] = boundary_state(u[m.owner[f]], m, f, conditions[m.patch[f]], eos, p, inlet_pressure, inlet_temperature);
         }
     }
     if (volume) convective<true>(u, eos, solver, p);

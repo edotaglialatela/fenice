@@ -228,7 +228,14 @@ mesh4.set_path(fixture)
 pump(0.2)
 names = [mesh4.table.item(r, 0).text() for r in range(mesh4.table.rowCount())]
 ok(sorted(names) == ["bottom", "left", "right", "top"], f"the named boundaries of the mesh are listed ({names})")
-mesh4.table.cellWidget(names.index("left"), 1).setCurrentIndex(mesh4.table.cellWidget(names.index("left"), 1).findData("transmissive"))
+left_patch = mesh4.table.cellWidget(names.index("left"), 1)
+left_patch.setCurrentIndex(left_patch.findData("total_inlet"))
+page4.input_p0_in.setText("1.2")
+page4.input_T0_in.setText("1.1")
+reservoir = page4.peek_params() or {}
+ok(reservoir.get("patch.left") == "total_inlet" and reservoir.get("p0_in") == 1.2
+   and reservoir.get("T0_in") == 1.1, "reservoir conditions reach the file mesh")
+left_patch.setCurrentIndex(left_patch.findData("transmissive"))
 p4 = page4.peek_params() or {}
 ok(p4.get("mesh_file") == fixture.as_posix() and p4.get("patch.left") == "transmissive" and p4.get("patch.top") == "wall"
    and p4.get("nz") == 1 and p4.get("use_amr") is False and p4.get("use_ibm") is False, "the mesh and its conditions reach the run's parameters")

@@ -17,7 +17,7 @@ from pathlib import Path
 from gui.modules import ModuleSpec, Port
 
 # The conditions a boundary of a file mesh can take (the solver's names); the labels are the setup page's.
-CONDITIONS = ("wall", "no_slip", "moving_wall", "vel_inlet", "outlet", "transmissive")
+CONDITIONS = ("wall", "no_slip", "moving_wall", "vel_inlet", "total_inlet", "outlet", "transmissive")
 
 
 def guess_condition(name: str) -> str:
@@ -63,6 +63,7 @@ def _make(project):
     from gui.theme import COLORS
 
     labels = {value: text for text, value in SetupDialog._BC_LABELS.items()}
+    labels["total_inlet"] = "Reservoir Inlet"
     colours = ("#B64E40", "#1B5361", "#C08A2E", "#5B7F3B", "#7A4E8C", "#2E6FB0", "#8A8A80")
 
     class MeshPanel(QWidget):

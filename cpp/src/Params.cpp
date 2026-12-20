@@ -141,6 +141,8 @@ const std::vector<ParamSpec>& parameter_table() {
     {"bc_zmax", "boundaries", "periodic"},
     {"u_in", "boundaries", "0.0"},
     {"v_in", "boundaries", "0.0"},
+    {"p0_in", "boundaries", "1.0"},
+    {"T0_in", "boundaries", "1.0"},
     {"rho_in", "boundaries", "1.0"},
     {"p_out", "boundaries", "1.0"},
     {"u_in_table", "boundaries", ""},

@@ -23,6 +23,10 @@ struct Unstructured {
     std::vector<int> exterior;
     // Fluxes and boundary states.
     Field flux, ghost;
+#ifdef FV_TRACE_CELL
+    // Actual component limiters and face-frame states supplied to the flux kernel.
+    Field stage_phi, stage_left, stage_right;
+#endif
     // Face wave speeds.
     std::vector<double> speed;
     // Identity of the whole mesh, saved in checkpoints.
@@ -45,6 +49,7 @@ struct Unstructured {
     int restore(const std::string& path, Field& u, double& time) const;
 
 private:
+    double inlet_pressure = 1., inlet_temperature = 1.;
     CellComm comm;
     // Kept by rank 0 of a distributed run for output.
     std::shared_ptr<const UnstructuredMesh> full;

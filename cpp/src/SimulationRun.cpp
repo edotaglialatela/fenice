@@ -320,6 +320,20 @@ void Simulation::solve_unstructured() {
     const auto& centres = engine.grid.centre;
     const int n = engine.owned;
     const bool root = engine.ranks().rank == 0, distributed = engine.ranks().size > 1;
+#ifdef FV_TRACE_CELL
+    const int cell = FV_TRACE_CELL;
+    if (distributed || cell >= n || p.reconstruction != "muscl" || p.use_viscous || p.use_source)
+        throw std::invalid_argument("FV_TRACE_CELL needs a valid cell on one inviscid MUSCL rank without sources");
+    std::ofstream stages;
+    stages.exceptions(std::ios::badbit | std::ios::failbit);
+    stages.open(fs::path(exporter.output_dir()) / "stages.csv");
+    stages.precision(17);
+    stages << "step,stage,time,cell,face,other,area,volume,p,p_other,p_inside,p_outside";
+    for (const char* group : {"phi","adj_phi","U","flux","rhs"})
+        for (int q = 0; q < kNVar; ++q) stages << ',' << group << q;
+    stages << '\n';
+    int trace_step = 0, stage = 0;
+#endif
     Field source(p.use_source ? n : 0), all;
     const auto sample_source = [&](double time) {
         evaluate_source_points(mesh, p.source, time, centres.x.data(), centres.y.data(), n, source.data(),
@@ -329,6 +343,28 @@ void Simulation::solve_unstructured() {
     const ResidualFn residual = [&](const Field& u, Field& rhs) {
         update_boundary_values(scheme->stage_time, boundaries);
         const double bound = engine.residual(u, rhs, fluid, riemann, boundaries.params());
+#ifdef FV_TRACE_CELL
+        ++stage;
+        const auto& grid = engine.grid;
+        for (int slot = grid.offsets[cell]; slot < grid.offsets[cell+1]; ++slot) {
+            const int f = grid.faces[slot];
+            const bool owner = grid.owner[f] == cell;
+            const int other = owner ? grid.neighbour[f] : grid.owner[f];
+            const double pl = fluid.cons_to_prim(engine.stage_left[f])[3];
+            const double pr = fluid.cons_to_prim(engine.stage_right[f])[3];
+            stages << trace_step << ',' << stage << ',' << scheme->stage_time << ',' << cell << ',' << f
+                   << ',' << other << ',' << grid.area[f] << ',' << grid.volume[cell]
+                   << ',' << fluid.cons_to_prim(u[cell])[3]
+                   << ',' << fluid.cons_to_prim(other < 0 ? engine.ghost[f] : u[other])[3]
+                   << ',' << (owner ? pl : pr) << ',' << (owner ? pr : pl);
+            for (double v : engine.stage_phi[cell]) stages << ',' << v;
+            for (double v : other < 0 ? State{} : engine.stage_phi[other]) stages << ',' << v;
+            for (double v : u[cell]) stages << ',' << v;
+            for (double v : engine.flux[f]) stages << ',' << (owner ? v : -v);
+            for (double v : rhs[cell]) stages << ',' << v;
+            stages << '\n';
+        }
+#endif
         if (p.use_source) {
             ProfileScope scope(Section::Source);
             if (p.source_unsteady) sample_source(scheme->stage_time);
@@ -339,7 +375,13 @@ void Simulation::solve_unstructured() {
         return bound;
     };
     LoopEngine loop;
-    loop.advance = [&](int, double stop) {
+    loop.advance = [&](int step, double stop) {
+#ifdef FV_TRACE_CELL
+        trace_step = step;
+        stage = 0;
+#else
+        (void)step;
+#endif
         auto result = scheme->step(U, residual, 1., t, std::min(p.t_end, stop), p.dt_max);
         t += result.dt;
         return result;

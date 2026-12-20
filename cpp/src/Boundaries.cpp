@@ -31,6 +31,7 @@ std::string bc_name(BCType t) {
     case BCType::Wall: return "wall";
     case BCType::NoSlip: return "no_slip";
     case BCType::MovingWall: return "moving_wall";
+    case BCType::TotalInlet: return "total_inlet";
     case BCType::VelInlet: return "vel_inlet";
     case BCType::MassflowInlet: return "massflow_inlet";
     case BCType::Outlet: return "outlet";

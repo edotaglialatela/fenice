@@ -1,0 +1,132 @@
+"""Animate the planar nozzle startup with a reflected half-domain.
+
+Generate fine.msh in results/validation/unstructured/cd_nozzle_animation
+from cases/cd_nozzle/cd_nozzle.geo with -2 -clscale 0.75.
+"""
+import numpy as np
+from PIL import Image
+
+from cd_nozzle import cut, shock_location
+from fenice import read_vtu, study
+STUDY = "unstructured/cd_nozzle_animation"
+
+
+def snapshots():
+    mesh = study.study_dir(STUDY) / "fine.msh"
+    runs = []
+    for tag, settings in (("first", ()), ("second", ("reconstruction=muscl", "time_scheme=ssprk2"))):
+        root = study.run_cached(STUDY, tag + "_fine", "cd_nozzle", f"mesh_file={mesh.resolve().as_posix()}", "t_end=40", "write_interval_time=0.1",
+                                *settings, threads=1)
+        files = sorted(root.glob("*/*.vtu"), key=lambda p: int(p.stem.split("_")[-1]))
+        if len(files) != 401:
+            raise ValueError(f"{tag}: expected 401 snapshots, got {len(files)}")
+        runs.append(files)
+    return runs
+
+
+def history(data, mach):
+    """Steepest section Mach drop in the diverging part after choking."""
+    x = np.arange(.01, 4., .02)
+    means = []
+    for station in x:
+        cells, widths = cut(data, station)
+        means.append(np.average(mach[:, cells], weights=widths, axis=1))
+    means = np.array(means).T
+    shock = x[np.argmin(np.diff(means, axis=1), axis=1)] + .01
+    shock[means.max(axis=1) < 1.1] = np.nan
+    return shock
+
+
+def fields(files):
+    frames = [read_vtu(p) for p in files]
+    mach, pressure = (np.stack([f[key] for f in frames]) for key in ("Mach", "Pressure"))
+    shock = history(frames[0], mach)
+    print(len(mach[0]), mach.max(), pressure.min(), pressure.max(), shock[::20])
+    return mach, pressure, shock
+
+
+def render(data, panels, name):
+    """Sample each output pixel in the original triangle, reflecting y only."""
+    from matplotlib import cm, colors, tri
+    plt = study.use_style()
+    fig, axes = plt.subplots(2, 1, figsize=(study.FULL, 5.55), dpi=160, sharex=True,
+                             layout="none", gridspec_kw={"hspace": .25})
+    fig.subplots_adjust(left=.095, right=.865, bottom=.095, top=.885)
+    cmap = plt.get_cmap("viridis")
+    xs = shock_location()
+    fig.text(.095, .957, rf"Steady shock (quasi-1D)   $x_s={xs:.3f}$", va="center")
+    clock = fig.text(.86, .957, "", va="center", ha="right", usetex=False)
+    for i, (ax, (values, title, symbol, limit)) in enumerate(zip(axes, panels)):
+        ax.set(aspect="equal", xlim=(-2, 4), ylim=(-1.25, 1.25), ylabel=r"$y$")
+        ax.set_yticks([-1, 0, 1])
+        ax.grid(False)
+        ax.set_title(title)
+        if i:
+            ax.set_xlabel(r"$x$")
+        box = ax.get_position()
+        bar = fig.add_axes([.89, box.y0, .018, box.height])
+        fig.colorbar(cm.ScalarMappable(colors.Normalize(0, limit), cmap), cax=bar,
+                     ticks=np.linspace(0, limit, 6), label=symbol)
+    fig.canvas.draw()
+    base = fig.canvas.copy_from_bbox(fig.bbox)
+    finder = tri.Triangulation(*data["points"][:, :2].T,
+                               data["connectivity"].reshape(-1, 3)).get_trifinder()
+    # Reserve the same colours for each frame to prevent palette flicker.
+    palette = np.vstack([cmap(np.linspace(0, 1, 224))[:, :3],
+                         np.repeat(np.linspace(0, 1, 32)[:, None], 3, axis=1)])
+    pal = Image.new("P", (1, 1))
+    pal.putpalette(np.rint(255*palette).astype("uint8").tobytes())
+    background = Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[:, :, :3])
+    template = np.array(background.quantize(palette=pal, dither=Image.Dither.NONE))
+    h, w = template.shape
+    maps = []
+    for ax, (values, _, _, limit) in zip(axes, panels):
+        x0, y0, x1, y1 = np.rint(ax.bbox.extents).astype(int)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        x, y = ax.transData.inverted().transform(np.c_[xx.ravel()+.5, yy.ravel()+.5]).T
+        cells = finder(x, np.abs(y))
+        pixels = (h-1-yy.ravel())*w + xx.ravel()
+        inside = cells >= 0
+        marker = inside & (np.abs(x-xs) < .009) & (yy.ravel() % 16 < 10)
+        maps.append((pixels[inside], cells[inside], pixels[marker],
+                     np.rint(values*(223/limit)).clip(0, 223).astype("uint8")))
+
+    def frames():
+        for step in range(261):
+            frame = template.copy()
+            for pixels, cells, marker, values in maps:
+                frame.flat[pixels] = values[step, cells]
+                frame.flat[marker] = 255
+            fig.canvas.restore_region(base)
+            clock.set_text(rf"$t = {step/10:.1f}$")
+            fig.draw_artist(clock)
+            region = np.s_[:int(.07*h), int(.65*w):]
+            grey = np.asarray(fig.canvas.buffer_rgba())[region][:, :, 0]
+            frame[region] = 224 + grey//8
+            image = Image.fromarray(frame)
+            image.putpalette(pal.getpalette())
+            yield image
+
+    path = study.study_dir(STUDY) / name
+    stream = frames()
+    next(stream).save(path, save_all=True, append_images=stream, optimize=False,
+                      loop=0, duration=[40]*260 + [1000], disposal=1)
+    plt.close(fig)
+    print(path)
+
+
+def main():
+    first, second = snapshots()
+    data = read_vtu(first[0])
+    m1, _, s1 = fields(first)
+    m2, p2, s2 = fields(second)
+    np.savetxt(study.study_dir(STUDY) / "shock.csv", np.c_[np.arange(len(s1))/10, s1, s2],
+               delimiter=",", header="t,x_first,x_second", comments="", fmt="%.3f")
+    mach = (m2, "Mach number, MUSCL + SSP-RK2", r"$M$", 2.2)
+    render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "startup.gif")
+    render(data, [(m1, "Mach number, first order", r"$M$", 2.2), mach], "orders.gif")
+
+
+if __name__ == "__main__":
+    main()
+

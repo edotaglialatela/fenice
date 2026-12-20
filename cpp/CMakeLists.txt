@@ -85,6 +85,13 @@ target_link_libraries(fenice_core PUBLIC fenice_tinyexpr)
 # Project root: logo, cases/ folder, default results/ folder
 get_filename_component(FV_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 target_compile_definitions(fenice_core PUBLIC FV_PROJECT_ROOT="${FV_ROOT}")
+set(FV_TRACE_CELL "" CACHE STRING "Record file-mesh MUSCL stages around this zero-based cell (serial diagnostics)")
+if(NOT FV_TRACE_CELL STREQUAL "")
+  if(NOT FV_TRACE_CELL MATCHES "^(0|[1-9][0-9]*)$")
+    message(FATAL_ERROR "FV_TRACE_CELL must be a nonnegative decimal index")
+  endif()
+  target_compile_definitions(fenice_core PUBLIC FV_TRACE_CELL=${FV_TRACE_CELL})
+endif()
 
 if(MSVC)
   # /fp:precise (no contraction / fast-math) keeps results bit-identical to the regression references

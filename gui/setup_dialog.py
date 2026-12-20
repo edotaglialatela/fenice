@@ -370,6 +370,11 @@ class SetupDialog(QDialog):
         self.label_rho_in = QLabel("Inlet Density (rho_in) [kg/m³]:"); self.input_rho_in = QLineEdit("1.0")
         self.label_p_out = QLabel("Outlet Pressure (p_out) [Pa]:"); self.input_p_out = QLineEdit("1.0")
         f3.addRow(self.label_u_in, self.input_u_in); f3.addRow(self.label_rho_in, self.input_rho_in)
+        self.input_p0_in = QLineEdit("1.0")
+        self.input_T0_in = QLineEdit("1.0")
+        f3.addRow("Stagnation pressure (p0_in)", self.input_p0_in)
+        f3.addRow("Stagnation temperature (T0_in, p/rho)", self.input_T0_in)
+        self.reservoir_form = f3
         f3.addRow(self.label_p_out, self.input_p_out)
         g3.setLayout(f3)
         add_group("Domain and boundaries", g3)
@@ -655,7 +660,9 @@ class SetupDialog(QDialog):
         patches = (getattr(self, "file_mesh", None) or {}).get("patches")
         if patches is not None:   # a file mesh: the values its named boundaries need, not those of the Cartesian sides
             labels = {value: text for text, value in self._BC_LABELS.items()}
-            bcs = [labels[condition] for condition in patches.values()]
+            bcs = [labels.get(condition, condition) for condition in patches.values()]
+        for field in (self.input_p0_in, self.input_T0_in):
+            self.reservoir_form.setRowVisible(field, "total_inlet" in bcs)
         needs_uin   = ("Velocity Inlet" in bcs) or ("Mass Flow Inlet" in bcs) or ("Moving Wall" in bcs)
         needs_rhoin = ("Mass Flow Inlet" in bcs)
         needs_pout  = ("Pressure Outlet" in bcs)
@@ -893,6 +900,8 @@ class SetupDialog(QDialog):
             'bc_xmax': lambda v: set_combo(self.bc_xmax, v), 'bc_ymin': lambda v: set_combo(self.bc_ymin, v),
             'bc_ymax': lambda v: set_combo(self.bc_ymax, v), 'riemann_solver': lambda v: set_combo(self.combo_riemann, v),
             'time_scheme': lambda v: set_combo(self.combo_time, v), 'u_in': lambda v: self.input_u_in.setText(str(v)),
+            'p0_in': lambda v: self.input_p0_in.setText(str(v)),
+            'T0_in': lambda v: self.input_T0_in.setText(str(v)),
             'rho_in': lambda v: self.input_rho_in.setText(str(v)), 'p_out': lambda v: self.input_p_out.setText(str(v)),
             'use_bodyforce': lambda v: self.check_bodyforce.setChecked(bool(v)), 'gx': lambda v: self.input_gx.setText(str(v)),
             'gy': lambda v: self.input_gy.setText(str(v)), 'resume': lambda v: self.check_resume.setChecked(bool(v)),
@@ -962,6 +971,7 @@ class SetupDialog(QDialog):
             "Lx": self.input_Lx, "Ly": self.input_Ly, "Lz": self.input_Lz, "nx": self.input_nx, "ny": self.input_ny,
             "nz": self.input_nz, "gamma": self.input_gamma, "p_inf": self.input_p_inf, "mu": self.input_mu, "pr": self.input_pr,
             "gx": self.input_gx, "gy": self.input_gy, "gz": self.input_gz, "u_in": self.input_u_in, "rho_in": self.input_rho_in,
+            "p0_in": self.input_p0_in, "T0_in": self.input_T0_in,
             "p_out": self.input_p_out, "cfl": self.input_cfl, "t_end": self.input_t_end, "save_interval": self.input_save_interval,
             "ibm_radius": self.input_radius, "ibm_cx": self.input_cx, "ibm_cy": self.input_cy, "ibm_cz": self.input_cz,
             "amr_max_level": self.input_amr_max_level, "amr_criterion": self.input_amr_criterion,
@@ -1292,6 +1302,8 @@ class SetupDialog(QDialog):
                     return False
                 # The file holds the mesh and its dimension, and takes no immersed body and no refinement; the solver
                 # refuses what else it cannot run on it.
+                if "total_inlet" in self.file_mesh["patches"].values():
+                    self.sim_params.update(p0_in=float(self.input_p0_in.text()), T0_in=float(self.input_T0_in.text()))
                 self.sim_params.update(mesh_file=self.file_mesh["mesh_file"], nz=1, use_ibm=False, use_amr=False)
                 self.sim_params.pop("ibm_file", None)
                 self.sim_params.pop("muscl_limiter", None)   # not read on a file mesh
