@@ -1335,7 +1335,8 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
         for (int s = 0; s < 4; ++s) {
             const int f = fs[s], n = ns4[s];
             if (!(g.beta[f] > 0.0)) continue;
-            if (link_[c] == n || link_[n] == c) continue;   // inside a sliver's control volume: no flux (it would cancel)
+            // inside a sliver's control volume (a sliver and its root, or two slivers of one root): no flux (it would cancel)
+            if (link_[c] == n || link_[n] == c || (link_[c] >= 0 && link_[c] == link_[n])) continue;
             const bool xface = s < 2, upper = s == 1 || s == 3;   // upper: the cell is on the left / bottom of the face
             const int kn = band_of_[n];
             const double sign = upper ? 1.0 : -1.0;

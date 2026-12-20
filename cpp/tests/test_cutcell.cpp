@@ -1845,6 +1845,48 @@ TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall)
     }
 }
 
+TEST(cutcell_two_slivers_of_one_root_keep_the_viscous_wall_finite) {
+    // A square duct in a solid frame whose walls run just off grid lines: at each inner corner the corner cell and the slivers beside it
+    // are one control volume, at one position, so a face between two of them must carry no viscous flux (its gradient has no length to
+    // divide by: it was 0 / 0). Fluid fraction of the cells along the x walls 0.04, along the y walls 0.2 and 0.04; 2-D and 3-D
+    const double L = 2.5, h = L / 64, o0 = 5.45 * h, o1 = L - o0, chord = o1 - o0;
+    for (const double fy : {0.2, 0.04}) {
+        const double x0 = (15 - 0.04) * h, x1 = L - x0, y0 = (15 - fy) * h, y1 = L - y0;
+        const fs::path file = tmp_dir() / "sliver_duct.dat";
+        {
+            std::ofstream out(file);
+            out.precision(17);
+            const double pts[][2] = {{o0, o0}, {o1, o0}, {o1, o1}, {o0, o1}, {o0, 1.25}, {x0, 1.25},
+                                     {x0, y1}, {x1, y1}, {x1, y0}, {x0, y0}, {x0, 1.25}, {o0, 1.25}};
+            for (const auto& q : pts) out << q[0] << ' ' << q[1] << '\n';
+        }
+        const auto text = [](double v) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.17g", v);
+            return std::string(buf);
+        };
+        const std::string dat = file.generic_string(), ch = text(chord), cx = text(o0 + 0.25 * chord), cy = text(o0);
+        for (const char* nz : {"1", "4"}) {
+            Simulation s;
+            s.setup(params_for("Lid Driven Cavity", {{"use_ibm", "true"}, {"ibm_shape", "Airfoil"}, {"ibm_file", dat.c_str()},
+                                                     {"ibm_chord", ch.c_str()}, {"ibm_cx", cx.c_str()}, {"ibm_cy", cy.c_str()},
+                                                     {"Lx", "2.5"}, {"Ly", "2.5"}, {"nx", "64"}, {"ny", "64"}, {"nz", nz}, {"Lz", "0.15625"},
+                                                     {"mu", "0.1"}, {"bc_xmin", "wall"}, {"bc_xmax", "wall"}, {"bc_ymin", "wall"},
+                                                     {"bc_ymax", "wall"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"},
+                                                     {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}, {"use_mpi", "false"}}),
+                    false);
+            const Mesh& m = s.mesh;
+            Field U(static_cast<size_t>(m.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0})), R;
+            s.residual(U, R);
+            size_t bad = 0;
+            for (const State& r : R)
+                for (const double v : r) bad += std::isfinite(v) ? 0 : 1;
+            std::printf("    x walls 0.04, y walls %.2f, nz = %s: %zu residual entries not finite\n", fy, nz, bad);
+            CHECK(bad == 0);
+        }
+    }
+}
+
 TEST(cutcell3d_remap_of_a_moving_sphere_conserves_and_leaves_the_other_cells_alone) {
     // ibm_wall = cut, a moving sphere: the remap between two poses keeps every inventory to roundoff, gives the new fluid physical states and
     // leaves every cell away from the moving wall bit for bit

@@ -1778,7 +1778,8 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             }
             if (kb < 0) continue;
             const Band3& bb = C.band[static_cast<size_t>(kb)];
-            if (C.link[static_cast<size_t>(b.slot)] == bb.slot || C.link[static_cast<size_t>(bb.slot)] == b.slot) continue;
+            const int la = C.link[static_cast<size_t>(b.slot)], lb = C.link[static_cast<size_t>(bb.slot)];
+            if (la == bb.slot || lb == b.slot || (la >= 0 && la == lb)) continue;   // inside one control volume, two slivers of a root too
             if (!active_.empty() && !held(b.cell) && !held(bb.cell)) continue;   // a rank's share: faces of its cells only (the order kept)
             vfaces.push_back({ka, kb, d, sd});
         }
