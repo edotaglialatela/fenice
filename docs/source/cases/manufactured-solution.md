@@ -103,7 +103,7 @@ $1.0 \pm 0.1$ in every norm; for MUSCL, between 1.5 and 2.5 in $L_1$ and $L_2$ a
 
 The default run is a **quick mode** (grids up to 64² and 48³, a few minutes) meant to catch gross regressions:
 it allows 0.1 below the lower bounds and enforces no upper bound, because the coarse grids are still pre-asymptotic.
-`--full` adds 128² and 96³ (about 20 minutes), enforces the bands as fixed above and runs the diagnostic below; the
+`--full` adds 128² and 96³ (about 25 minutes), enforces the bands as fixed above and runs the diagnostic below; the
 figure and the table of this page come from it.
 
 0. **The case files are what the generator writes.**
@@ -211,8 +211,7 @@ Observed orders (finest pair), from `results/validation/mms/mms_table.md`:
   is first-order consistent. The band was not moved; the table marks the entries "outside (explained)".
 * **Stiffened gas.** MUSCL gives 2.15 to 2.46 in $L_1$ and $L_2$ and 1.7 to 2.3 in $L_\infty$. The first-order scheme is
   outside its band as on the ideal-gas Euler case, and climbs towards 1 on finer grids (the finest $L_2$ orders are 0.92 to
-  0.94 for Navier-Stokes on 256² and 0.84 to 0.94 for Euler on 512²). The sound speed is higher, so the scheme's own
-  dissipation is larger and the asymptotic range starts later. The heat flux uses $T = p/\rho$ for this gas too, as the
+  0.94 for Navier-Stokes on 256² and 0.84 to 0.94 for Euler on 512²). The heat flux uses $T = p/\rho$ for this gas too, as the
   solver does ([Physics]({{root}}modules/Physics.html)): the test verifies the equations the solver discretises.
 
 ## Solutions with boundaries
@@ -249,7 +248,7 @@ give the same orders. The first-order $L_\infty$ order of $v$ (0.86) is below it
 0.86, 0.92 up to 256²).
 
 The 3-D box loses order with MUSCL and first-order boundary faces as the 2-D wall cases do: $L_2$ 1.47 to 1.53 and
-$L_\infty$ 0.9 to 1.4. With `boundary_order = 2` it gives $L_2$ 2.1 to 2.35 and $L_\infty$ 1.6 to 2.55 (finest pair of 12³,
+$L_\infty$ 0.9 to 1.4. With `boundary_order = 2` it gives $L_2$ 2.1 to 2.4 and $L_\infty$ 1.6 to 2.55 (finest pair of 12³,
 24³, 48³). Its first-order $L_\infty$ orders (0.79 to 0.92) rise with refinement.
 
 In the walls, outflow and inlet cases the other axis is periodic, so there are no corners; the box case has four non-periodic sides and all four corner combinations (no-slip/slip, slip/slip, no-slip/no-slip, slip/no-slip), with zero velocity on every wall (a moving wall cannot meet a side wall in a smooth solution). The parities come from $\cos(\pi y)$ (even about both walls),
