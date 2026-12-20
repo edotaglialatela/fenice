@@ -67,8 +67,9 @@ taken over $t = 40$ to 60:
 | Shock position, standard deviation | below 6e-6 | below 2.7e-4 | |
 
 First order converges towards the MUSCL values. MUSCL's mass flow is 0.3 % below the quasi-1D value on every mesh, because the
-2-D sonic line is curved. With MUSCL the shock is steady on these meshes. On a mesh whose cells are aligned with the shock it can move more; the
-[limiter table]({{root}}modules/Unstructured.html#second-order-reconstruction) gives the limiter that holds it still.
+2-D sonic line is curved. With MUSCL the shock position has a standard deviation below 2.7e-4, while the pressure fluctuation behind the shock grows with refinement,
+from 0.05 to 0.12 %. On triangles split from quadrangles, with diagonals running across the shock, MC lets the shock wander (standard deviation 0.042); the
+[limiter table]({{root}}modules/Unstructured.html#second-order-reconstruction) gives the limiters that hold it still.
 
 <img src="{{root}}img/cd_nozzle_convergence.svg" alt="Shock position, shock width, mass flow, total-pressure loss, end flow mismatch and downstream pressure fluctuation on four meshes" style="width:100%">
 
@@ -83,8 +84,8 @@ at the throat, 81 points from the axis to the wall, and ends at $x_s$.
 
 The Mach number at the wall is about 0.1 above the axis value, on either side of the quasi-1D curve, and the 2-D cells
 next to the axis and the wall follow the characteristics. Over the cells from $x = 0.4$ to 0.3 before the shock, MUSCL
-differs from the characteristics by 4.3e-3 to 4.7e-3 (L1) on all four meshes, and first order falls to the same level
-(7.9e-3 to 4.8e-3). Both orders converge to one 2-D field, on average 3.8e-3 above the characteristics. That offset is the start line's:
+differs from the characteristics by 4.3e-3 to 4.7e-3 (L1) on all four meshes, on average 3.3e-3 to 3.8e-3 above them; first order's
+difference falls to the same L1 level (7.9e-3 to 4.8e-3) with no common sign. The MUSCL offset is the start line's:
 Sauer's solution is first order in the throat's height over its radius and has no input for the converging wall, which is
 4.7 times more curved (radius 1.16). Its line carries a mass flow of 0.41054, 0.22 % more than the 2-D throat's 0.4096, and a larger mass flow
 through the same area lowers the supersonic Mach number by about 0.25 % at $M = 1.5$, the offset measured. The march itself
