@@ -84,6 +84,12 @@ difference $a = W_i - W_{i-1}$ and the downwind difference $b = W_{i+1} - W_i$:
 All five return zero at extrema ($ab \le 0$) and stay inside the TVD region
 $|\phi| \le 2\min(|a|, |b|)$.
 
+A shock held still for a long time can tell the limiters apart. A planar normal shock that lies along a grid line picks up a
+transverse velocity from roundoff with Van Leer (Mach 2, 64 x 16 cells: $\max|v|$ about $4\cdot10^{-5}$ of the inflow speed at
+$t = 32$, then 0.25 to 2 % from $t = 40$), and Minmod keeps it at roundoff. A curved shock does not do this: the bow shock of a
+cylinder at Mach 2 (200 x 300 cells, Van Leer, to $t = 40$) keeps its layer mirror symmetric to the last digit. For a long steady
+run with a planar shock along the grid, take Minmod.
+
 {{widget:limitersTVD}}
 
 ## MUSCL reconstruction
