@@ -806,52 +806,156 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
                 }
                 if (c >= xlo && a <= xhi) near.push_back(static_cast<int>(ti));
             }
-            std::vector<int> tris;
-            std::vector<P2> half, q;
-            std::map<int, std::vector<std::vector<P2>>> strips;
-            for (int k = 1; k < kCutSweepSamples; ++k) {
-                const double s = static_cast<double>(k) / kCutSweepSamples, Xs = X - s * t[static_cast<size_t>(d)];
-                tris.clear();
-                for (const int ti : near) {   // the triangles straddling Xs (a vertex on it counts as above, as in the builder)
-                    bool above = false, below = false;
-                    for (const int vi : body.t[static_cast<size_t>(ti)]) (body.v[static_cast<size_t>(vi)][static_cast<size_t>(d)] >= Xs ? above : below) = true;
-                    if (above && below) tris.push_back(ti);
-                }
-                std::vector<std::vector<P2>> loops;
-                if (!tris.empty()) loops = slice(body, tris, d, Xs);
-                for (auto& loop : loops)
-                    for (P2& pt : loop) {
-                        pt[0] += s * t[static_cast<size_t>(du)];
-                        pt[1] += s * t[static_cast<size_t>(dv)];
+            const double td = t[static_cast<size_t>(d)], tu = t[static_cast<size_t>(du)], tv = t[static_cast<size_t>(dv)];
+            // the open fraction of a face at s from the body's slice at s, segment by segment: with the solid on the left of the slice's
+            // loops, the solid area inside the face is -sum over the segments of the integral of clamp(v, v0, v1) - v0 du over the face's
+            // column u0 <= u <= u1 (a vertical line through the column meets the loops in pairs), so only the triangles that reach the
+            // column take part
+            const auto seg = [&](const P2& a, const P2& c, double u0, double u1, double v0, double v1) {
+                if (a[0] == c[0]) return 0.0;
+                const double lo = std::max(std::min(a[0], c[0]), u0), hi = std::min(std::max(a[0], c[0]), u1);
+                if (!(hi > lo)) return 0.0;
+                const double k = (c[1] - a[1]) / (c[0] - a[0]);
+                const auto v_at = [&](double u) { return a[1] + k * (u - a[0]); };
+                const auto f = [&](double u) { return std::min(std::max(v_at(u), v0), v1) - v0; };
+                double cuts[4] = {lo, 0.0, 0.0, hi};   // the pieces between the crossings of v = v0 and v = v1 (f linear on each)
+                int nc = 1;
+                if (k != 0.0)
+                    for (const double vl : {v0, v1}) {
+                        const double uc = a[0] + (vl - a[1]) / k;
+                        if (uc > lo && uc < hi) cuts[nc++] = uc;
                     }
-                // the slice clipped to the column strip u0 <= u <= u0 + h of each column of faces, once per column (the same
-                // operations a face would do; the faces of a column share them)
-                strips.clear();
-                for (const size_t fi : list) {
-                    const SweptFace& f = faces[fi];
-                    const int idx[3] = {off[0] + f.i, off[1] + f.j, off[2] + f.k};
-                    const double u0 = o3[du] + idx[du] * h3[du], v0 = o3[dv] + idx[dv] * h3[dv];
-                    auto col = strips.find(idx[du]);
-                    if (col == strips.end()) {
-                        std::vector<std::vector<P2>> cs(loops.size());
-                        for (size_t li = 0; li < loops.size(); ++li) {
-                            clip2(loops[li], 0, u0, true, half);
-                            clip2(half, 0, u0 + h3[du], false, cs[li]);
+                cuts[nc++] = hi;
+                std::sort(cuts, cuts + nc);
+                double in = 0.0;
+                for (int q = 0; q + 1 < nc; ++q) in += 0.5 * (cuts[q + 1] - cuts[q]) * (f(cuts[q]) + f(cuts[q + 1]));
+                return c[0] > a[0] ? -in : in;
+            };
+            const auto open_at = [&](double s, const std::vector<int>& col, double u0, double v0) {
+                const double Xs = X - s * td, u1 = u0 + h3[du], v1 = v0 + h3[dv];
+                double a = 0.0;
+                for (const int ti : col) {
+                    const auto& tri = body.t[static_cast<size_t>(ti)];
+                    bool up[3];
+                    for (int e = 0; e < 3; ++e) up[e] = body.v[static_cast<size_t>(tri[static_cast<size_t>(e)])][static_cast<size_t>(d)] >= Xs;
+                    if (up[0] == up[1] && up[1] == up[2]) continue;
+                    P2 from{}, to{};   // as slice(): from the edge where + turns -, to the edge where - turns +, round the triangle
+                    for (int e = 0; e < 3; ++e) {
+                        if (up[e] == up[(e + 1) % 3]) continue;
+                        const int ia = tri[static_cast<size_t>(e)], ic = tri[static_cast<size_t>((e + 1) % 3)];
+                        const V3& p0 = body.v[static_cast<size_t>(std::min(ia, ic))];
+                        const V3& p1 = body.v[static_cast<size_t>(std::max(ia, ic))];
+                        const double w = (Xs - p0[static_cast<size_t>(d)]) / (p1[static_cast<size_t>(d)] - p0[static_cast<size_t>(d)]);
+                        const P2 pt = {p0[static_cast<size_t>(du)] + w * (p1[static_cast<size_t>(du)] - p0[static_cast<size_t>(du)]) + s * tu,
+                                       p0[static_cast<size_t>(dv)] + w * (p1[static_cast<size_t>(dv)] - p0[static_cast<size_t>(dv)]) + s * tv};
+                        (up[e] ? from : to) = pt;
+                    }
+                    a += seg(from, to, u0, u1, v0, v1);
+                }
+                return std::min(std::max(1.0 - a / A, 0.0), 1.0);
+            };
+            // the triangles of each column of faces: those whose u extent over the step reaches it
+            const double mg = 1e-6 * std::max(h3[du], h3[dv]);   // generous: an extra event costs time only, a missed one exactness
+            std::map<int, std::vector<int>> columns;
+            std::vector<int> local;
+            std::vector<double> ev;
+            for (const size_t fi : list) {
+                const SweptFace& f = faces[fi];
+                const int idx[3] = {off[0] + f.i, off[1] + f.j, off[2] + f.k};
+                const double u0 = o3[du] + idx[du] * h3[du], v0 = o3[dv] + idx[dv] * h3[dv], u1 = u0 + h3[du], v1 = v0 + h3[dv];
+                auto colit = columns.find(idx[du]);
+                if (colit == columns.end()) {
+                    std::vector<int> col;
+                    for (const int ti : near) {
+                        double lo = 1e300, hi = -1e300;
+                        for (const int vi : body.t[static_cast<size_t>(ti)]) {
+                            lo = std::min(lo, body.v[static_cast<size_t>(vi)][static_cast<size_t>(du)]);
+                            hi = std::max(hi, body.v[static_cast<size_t>(vi)][static_cast<size_t>(du)]);
                         }
-                        col = strips.emplace(idx[du], std::move(cs)).first;
+                        if (hi + std::max(tu, 0.0) >= u0 - mg && lo + std::min(tu, 0.0) <= u1 + mg) col.push_back(ti);
                     }
-                    double a = 0.0;
-                    for (const std::vector<P2>& strip : col->second) {
-                        if (strip.empty()) continue;
-                        clip2(strip, 1, v0, true, half);
-                        clip2(half, 1, v0 + h3[dv], false, q);
-                        if (q.size() < 3) continue;
-                        double qa, mu, mv;
-                        poly_area2(q, u0 + 0.5 * h3[du], v0 + 0.5 * h3[dv], qa, mu, mv);
-                        a += qa;
-                    }
-                    inner[fi] += std::min(std::max(1.0 - a / A, 0.0), 1.0);
+                    colit = columns.emplace(idx[du], std::move(col)).first;
                 }
+                const std::vector<int>& col = colit->second;
+                local.clear();   // the column's triangles that reach the face (its events)
+                for (const int ti : col) {
+                    double lo = 1e300, hi = -1e300;
+                    for (const int vi : body.t[static_cast<size_t>(ti)]) {
+                        lo = std::min(lo, body.v[static_cast<size_t>(vi)][static_cast<size_t>(dv)]);
+                        hi = std::max(hi, body.v[static_cast<size_t>(vi)][static_cast<size_t>(dv)]);
+                    }
+                    if (hi + std::max(tv, 0.0) >= v0 - mg && lo + std::min(tv, 0.0) <= v1 + mg) local.push_back(ti);
+                }
+                const auto inside = [&](double u, double v) { return u >= u0 - mg && u <= u1 + mg && v >= v0 - mg && v <= v1 + mg; };
+                const auto keep = [&](double sv) {
+                    if (sv > 0.0 && sv < 1.0) ev.push_back(sv);
+                };
+                // the events of the translation, between which the clipped slice's corners move linearly (its area is quadratic in s)
+                ev.clear();
+                for (const int ti : local) {
+                    const auto& tri = body.t[static_cast<size_t>(ti)];
+                    for (int e = 0; e < 3; ++e) {
+                        const V3& P = body.v[static_cast<size_t>(tri[static_cast<size_t>(e)])];
+                        const V3& Q = body.v[static_cast<size_t>(tri[static_cast<size_t>((e + 1) % 3)])];
+                        // a vertex crosses the moving plane (the slice changes its corners)
+                        if (td != 0.0) {
+                            const double sv = (X - P[static_cast<size_t>(d)]) / td;
+                            if (inside(P[static_cast<size_t>(du)] + sv * tu, P[static_cast<size_t>(dv)] + sv * tv)) keep(sv);
+                        }
+                        // a corner of the slice (the crossing of edge PQ) crosses a line of the face's sides
+                        const double ed = Q[static_cast<size_t>(d)] - P[static_cast<size_t>(d)];
+                        if (ed == 0.0) continue;
+                        const double l0 = (X - P[static_cast<size_t>(d)]) / ed, l1 = -td / ed;   // lambda(s) = l0 + l1 s
+                        const double cu0 = P[static_cast<size_t>(du)] + l0 * (Q[static_cast<size_t>(du)] - P[static_cast<size_t>(du)]);
+                        const double cu1 = l1 * (Q[static_cast<size_t>(du)] - P[static_cast<size_t>(du)]) + tu;
+                        const double cv0 = P[static_cast<size_t>(dv)] + l0 * (Q[static_cast<size_t>(dv)] - P[static_cast<size_t>(dv)]);
+                        const double cv1 = l1 * (Q[static_cast<size_t>(dv)] - P[static_cast<size_t>(dv)]) + tv;
+                        const auto cross = [&](double c0, double c1, double line) {
+                            if (c1 == 0.0) return;
+                            const double sv = (line - c0) / c1, lam = l0 + l1 * sv;
+                            if (lam >= -1e-9 && lam <= 1.0 + 1e-9 && inside(cu0 + cu1 * sv, cv0 + cv1 * sv)) keep(sv);
+                        };
+                        cross(cu0, cu1, u0);
+                        cross(cu0, cu1, u1);
+                        cross(cv0, cv1, v0);
+                        cross(cv0, cv1, v1);
+                    }
+                    // a side of the slice (the triangle's plane) passes a corner of the face
+                    const V3& A0 = body.v[static_cast<size_t>(tri[0])];
+                    const V3& B0 = body.v[static_cast<size_t>(tri[1])];
+                    const V3& C0 = body.v[static_cast<size_t>(tri[2])];
+                    const double e1[3] = {B0[0] - A0[0], B0[1] - A0[1], B0[2] - A0[2]}, e2[3] = {C0[0] - A0[0], C0[1] - A0[1], C0[2] - A0[2]};
+                    const double n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+                    const double den = n[d] * td + n[du] * tu + n[dv] * tv;
+                    if (den == 0.0) continue;
+                    const double cn = n[0] * A0[0] + n[1] * A0[1] + n[2] * A0[2];
+                    double lo[3], hi[3];
+                    for (int a3 = 0; a3 < 3; ++a3) {
+                        lo[a3] = std::min({A0[static_cast<size_t>(a3)], B0[static_cast<size_t>(a3)], C0[static_cast<size_t>(a3)]}) - mg;
+                        hi[a3] = std::max({A0[static_cast<size_t>(a3)], B0[static_cast<size_t>(a3)], C0[static_cast<size_t>(a3)]}) + mg;
+                    }
+                    for (const double cu : {u0, u1})
+                        for (const double cv : {v0, v1}) {
+                            const double sv = (n[d] * X + n[du] * cu + n[dv] * cv - cn) / den;
+                            const double pu = cu - sv * tu, pv = cv - sv * tv;   // the corner in the body's frame at s
+                            if (pu >= lo[du] && pu <= hi[du] && pv >= lo[dv] && pv <= hi[dv]) keep(sv);
+                        }
+                }
+                std::sort(ev.begin(), ev.end());
+                ev.erase(std::unique(ev.begin(), ev.end()), ev.end());
+                // Simpson's rule on each interval (exact for the quadratic pieces); the ends too from the body's slices (the geometries'
+                // values to roundoff, and the body's own where a crossed cell below kCutMinFraction was made solid and its faces closed;
+                // the moves pass the body of either pose)
+                double s0 = 0.0, b0 = open_at(0.0, col, u0, v0), sum = 0.0;
+                const double b1 = open_at(1.0, col, u0, v0);
+                ev.push_back(1.0);
+                for (const double sv : ev) {
+                    const double bs = sv == 1.0 ? b1 : open_at(sv, col, u0, v0), bm = open_at(0.5 * (s0 + sv), col, u0, v0);
+                    sum += (sv - s0) * (b0 + 4.0 * bm + bs) / 6.0;
+                    s0 = sv;
+                    b0 = bs;
+                }
+                inner[fi] = sum;
             }
         } catch (...) {
             plane_error[static_cast<size_t>(task)] = std::current_exception();
@@ -861,7 +965,7 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
         if (e) std::rethrow_exception(e);
     std::vector<double> out(faces.size(), std::numeric_limits<double>::quiet_NaN());
     for (const auto& pl : planes)
-        for (const size_t fi : *pl.second) out[fi] = (0.5 * (faces[fi].b0 + faces[fi].b1) + inner[fi]) / kCutSweepSamples;
+        for (const size_t fi : *pl.second) out[fi] = inner[fi];
     return out;
 }
 

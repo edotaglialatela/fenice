@@ -83,8 +83,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body, int i0 = 0,
 // or, with `edges`, v = wall_vec_edges (the consistency of the face apertures with the clipped edges); unit-test helpers.
 std::vector<double> cut_closure_defects(const Mesh& m, const CutGeometry& g, bool edges = false);
 
-// Number of sub-intervals of a step on which the apertures of a moving wall are sampled where they are not integrated exactly (a turning
-// polygon, a translating sphere).
+// Number of sub-intervals of a step on which the apertures of a turning polygon are sampled (a translation is integrated exactly).
 constexpr int kCutSweepSamples = 8;
 
 // A face of a mesh for the swept apertures: its axis (0: the face below cell (i, j, k) along x, 1: along y, 2: along z) and that cell (window
@@ -163,9 +162,11 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
 std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);
 
 // The open fractions of `faces` (SweptFace, window numbers of the window (i0, j0, k0) of the 3-D mesh `m`) averaged over a step in which the
-// closed triangulated body translates from `body` (s = 0) by `t` (s = 1): the trapezoid rule on kCutSweepSamples sub-intervals, the end
-// values the faces' b0, b1, the inner samples 1 - (solid area of the face) / (its area) from the slices of the translated body (as
-// build_cut_geometry3's). With parts > 1 only the planes of faces numbered part, part + parts, ... (ascending (axis, plane)) are
+// closed triangulated body translates from `body` (s = 0) by `t` (s = 1), exactly: between the events (a vertex crosses the face's plane, a
+// corner of the slice crosses a line of the face's sides, a side of the slice passes a corner of the face) the clipped slice's corners move
+// linearly and its area is quadratic in s, so Simpson's rule on each interval is exact. The values are 1 - (solid area of the face) / (its
+// area) from the slices of the translated body (as build_cut_geometry3's), the ends included (the geometries' values to roundoff; where a
+// crossed cell below kCutMinFraction was made solid, the body's own: its fluid neighbour keeps its whole fluid fraction). b0, b1 unused. With parts > 1 only the planes of faces numbered part, part + parts, ... (ascending (axis, plane)) are
 // computed, the other faces left NaN: the ranks of a run share the planes (each face's value is that of the whole computation).
 std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const std::array<double, 3>& t, const std::vector<SweptFace>& faces,
                                      int i0 = 0, int j0 = 0, int k0 = 0, int part = 0, int parts = 1);

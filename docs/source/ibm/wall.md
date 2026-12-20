@@ -222,9 +222,12 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 * the apertures of the faces of the cut cells averaged over the step, $\bar\beta_f = \int_0^1\beta_f(s)\,ds$ along the body's motion, enter as a
   volume per face, $\phi_f = -\Delta t\,(\bar\beta_f-\beta_f^{n})A_f\,\mathbf u_w\cdot\mathbf n_f$, passed between the face's two cells with the state
   of the cell that gives it, so a cell's volume changes by the swept volume of the wall. For a translating polygon the wetted length of a face is
-  linear in $s$ between the instants where a vertex crosses the face's line or an edge passes an end of the face: the average is exact there and
-  a uniform state moving with the body stays uniform to roundoff. A turning polygon and a sphere are averaged by the trapezoid rule on eight
-  sub-intervals of the step. The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error
+  linear in $s$ between the instants where a vertex crosses the face's line or an edge passes an end of the face. For a translating triangulated
+  surface (the sphere) the open area of a face is quadratic in $s$ between the instants where a vertex crosses the face's plane, a corner of the
+  body's slice crosses a side of the face or a side of the slice passes a corner of the face, and Simpson's rule on each interval is exact.
+  A uniform state moving with the body then stays uniform to roundoff (the free-stream study: below $10^{-11}$ in 2-D and on a uniform 3-D mesh;
+  the 3-D adaptive runs end at $2\times10^{-10}$). A face that the geometry closes because a crossed cell keeps less than $10^{-9}$ of its volume takes
+  the body's own aperture at that end. A turning polygon is averaged by the trapezoid rule on eight sub-intervals of the step. The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error
   per step of order $(|\mathbf u_w|\Delta t/h)^2$ that does not shrink with the mesh at a fixed CFL number;
 * every cell keeps its amount $\alpha V\mathbf U$ over its new volume; a cell the body covers gives its amount to its neighbour across its most
   wetted face; a cell the body uncovers takes a share of a neighbour's amount (the two take the state of their pooled amount over their pooled volume);

@@ -2664,10 +2664,10 @@ TEST(cutcell_swept_apertures_make_a_translation_conserve_volume) {
     }
 }
 
-TEST(cutcell3d_swept_apertures_shrink_the_volume_defect_of_a_moving_sphere) {
-    // A sphere translated obliquely by less than half a cell: with its faces' open fractions averaged over the move (swept_apertures3, the
-    // trapezoid rule on kCutSweepSamples sub-intervals) the largest change of a cell's fluid volume that the faces do not account for is far
-    // below that of the trapezoid rule on the two poses
+TEST(cutcell3d_swept_apertures_account_for_the_volume_change_of_a_moving_sphere) {
+    // A sphere translated obliquely by less than half a cell: with its faces' open fractions averaged over the move (swept_apertures3, exact
+    // for a translation) every change of a cell's fluid volume is accounted for by its faces, to the geometries' own rounding of the fluid
+    // volume (the sphere of the second pose is built at its centre, not moved); the trapezoid rule on the two poses misses 8e-2 of a cell
     const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 16, 16, 16);
     const double r = 0.27, edge = 0.25 * m.dx, T[3] = {0.31 * m.dx, -0.22 * m.dy, 0.13 * m.dz};
     const TriMesh b0 = sphere_tri_mesh(0.5, 0.5, 0.5, r, edge), b1 = sphere_tri_mesh(0.5 + T[0], 0.5 + T[1], 0.5 + T[2], r, edge);
@@ -2691,7 +2691,7 @@ TEST(cutcell3d_swept_apertures_shrink_the_volume_defect_of_a_moving_sphere) {
         sf.push_back({d, idx[0] + (d == 0 ? 1 : 0), idx[1] + (d == 1 ? 1 : 0), idx[2] + (d == 2 ? 1 : 0), a.face_beta(m, lo, 2 * d + 1),
                       b.face_beta(m, lo, 2 * d + 1)});
     }
-    // from the new pose back to the old one (as the moves do): the same samples
+    // from the new pose back to the old one (as the moves do)
     const std::vector<double> avg = swept_apertures3(m, b1, {-T[0], -T[1], -T[2]}, sf);
     const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
     const auto defects = [&](bool trapezoid, double& worst, double& sum) {
@@ -2718,7 +2718,8 @@ TEST(cutcell3d_swept_apertures_shrink_the_volume_defect_of_a_moving_sphere) {
     defects(false, w, s);
     defects(true, wt, st);
     std::printf("    largest volume defect %.2e (trapezoid on the two poses %.2e), sums %.1e, %.1e\n", w, wt, s, st);
-    CHECK(w < wt / 20.0);
+    CHECK(w < 1e-9);
+    CHECK(wt > 1e-2);   // (the defect the averages remove)
     // (the faces cancel in the sum: what is left is the geometries' own rounding of the fluid volume, the same for both)
     CHECK(std::abs(s - st) < 1e-11 && std::abs(s) < 1e-9);
 }
