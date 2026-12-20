@@ -389,7 +389,15 @@ class SetupDialog(QDialog):
         self.combo_time.addItems(["Explicit Euler", "SSP Runge-Kutta 2", "SSP Runge-Kutta 3"])
         self.input_cfl = QLineEdit("0.5")
         self.combo_limiter = QComboBox()
-        self.combo_limiter.addItems(["Van Leer", "MC", "Koren", "Minmod", "Superbee"])
+        self.combo_limiter.addItems(["Auto", "Van Leer", "MC", "Koren", "Minmod", "Superbee"])
+        for i, tip in enumerate(("Van Leer on a Cartesian mesh, MC on a file mesh",
+                                 "General use: sharp shocks, smooth extrema kept",
+                                 "Sharpest of the symmetric limiters: smooth or unsteady flow; on tetrahedra the only one "
+                                 "that stays second order",
+                                 "Third-order upwind-biased slopes (Cartesian meshes only)",
+                                 "Most dissipative: holds a steady normal shock still, e.g. a 2-D nozzle run to a steady state",
+                                 "Most compressive (Cartesian meshes only)")):
+            self.combo_limiter.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
         self.label_limiter = QLabel("Slope Limiter:")
         self.combo_recon = QComboBox()
         self.combo_recon.addItems(list(self._RECON_LABELS))
@@ -911,7 +919,7 @@ class SetupDialog(QDialog):
             'ibm_cy': lambda v: self.input_cy.setText(str(v)),
             'ibm_wall_model': lambda v: set_combo(self.combo_wall_model, v),
             'les_model': lambda v: set_combo(self.combo_les, v),
-            'muscl_limiter': lambda v: set_combo(self.combo_limiter, v),
+            'muscl_limiter': lambda v: set_combo(self.combo_limiter, self._limiter_label(v)),
             'boundary_order': lambda v: self.combo_bo.setCurrentIndex(0 if int(v) == 2 else 1),
             'shock_blend': lambda v: self.check_blend.setChecked(float(v) > 0),
             'viscous_gradient': lambda v: set_combo(self.combo_gradient, v),
@@ -1101,6 +1109,12 @@ class SetupDialog(QDialog):
         self._update_bc_inputs()
         self.file_mesh_changed.emit()
 
+    def _limiter_label(self, value) -> str:
+        """The limiter list's entry for a solver value, which is case-insensitive and may be written vanleer."""
+        text = "Van Leer" if str(value).lower().replace(" ", "") == "vanleer" else str(value)
+        idx = self.combo_limiter.findText(text, Qt.MatchFlag.MatchFixedString)
+        return self.combo_limiter.itemText(idx) if idx >= 0 else text
+
     def _limit_to_file_mesh(self) -> None:
         """With a file mesh, the settings the solver refuses or does not read on it show what will run, greyed."""
         self._update_gradient_choice()
@@ -1121,15 +1135,20 @@ class SetupDialog(QDialog):
                     self.check_positivity):
             put(box.isChecked, box.setChecked, False)
         put(self.combo_quadrature.currentText, self.combo_quadrature.setCurrentText, "midpoint")
-        self.combo_limiter.setPlaceholderText("Barth-Jespersen")   # the file mesh's own limiter, shown as no choice of the list
-        put(self.combo_limiter.currentIndex, self.combo_limiter.setCurrentIndex, -1)
+        # A file mesh runs the symmetric limiters only (one coefficient per cell and variable)
+        for name in ("Koren", "Superbee"):
+            item = self.combo_limiter.model().item(self.combo_limiter.findText(name))
+            item.setEnabled(False)
+            self._mesh_saved.insert(0, lambda item=item: item.setEnabled(True))
+        if self.combo_limiter.currentText() in ("Koren", "Superbee"):
+            put(self.combo_limiter.currentText, self.combo_limiter.setCurrentText, "Auto")
         texts = {value: text for text, value in self._RECON_LABELS.items()}
         if self._recon_value() == "weno5":
             put(self.combo_recon.currentText, self.combo_recon.setCurrentText, texts["muscl"])
         item = self.combo_recon.model().item(self.combo_recon.findText(texts["weno5"]))
         item.setEnabled(False)
         self._mesh_saved.insert(0, lambda: item.setEnabled(True))   # before the choice that needs it comes back
-        for widget in (self.check_les, self.group_bodyforce, self.check_positivity, self.combo_quadrature, self.combo_limiter):
+        for widget in (self.check_les, self.group_bodyforce, self.check_positivity, self.combo_quadrature):
             note(widget)
         hot = self.tabs.indexOf(self.hotstart_tab)
         self.tabs.setTabEnabled(hot, False)
@@ -1306,7 +1325,6 @@ class SetupDialog(QDialog):
                     self.sim_params.update(p0_in=float(self.input_p0_in.text()), T0_in=float(self.input_T0_in.text()))
                 self.sim_params.update(mesh_file=self.file_mesh["mesh_file"], nz=1, use_ibm=False, use_amr=False)
                 self.sim_params.pop("ibm_file", None)
-                self.sim_params.pop("muscl_limiter", None)   # not read on a file mesh
                 self.sim_params["viscous_gradient"] = (self.combo_gradient.currentText() if self.check_viscous.isChecked()
                                                        else "linear")
                 self.sim_params.update({f"patch.{name}": bc for name, bc in self.file_mesh["patches"].items()})

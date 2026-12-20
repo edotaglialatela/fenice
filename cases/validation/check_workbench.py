@@ -289,6 +289,7 @@ page4.check_les.setChecked(True)
 page4.check_bodyforce.setChecked(True)
 page4.check_positivity.setChecked(True)
 page4.combo_quadrature.setCurrentText("fourth")
+page4.combo_limiter.setCurrentText("Superbee")
 w.connect_nodes(m4.node_id, "geometry", s4.node_id, "geometry")
 pump(0.2)
 hot = page4.tabs.indexOf(page4.hotstart_tab)
@@ -296,7 +297,7 @@ hot = page4.tabs.indexOf(page4.hotstart_tab)
 
 def greyed():
     return (not any(x.isEnabled() for x in (page4.check_les, page4.combo_les, page4.check_channel_wall, page4.group_bodyforce,
-                                            page4.check_positivity, page4.combo_quadrature, page4.combo_limiter, weno_item))
+                                            page4.check_positivity, page4.combo_quadrature, weno_item))
             and not page4.tabs.isTabEnabled(hot)
             and not any(x.isChecked() for x in (page4.check_les, page4.check_bodyforce, page4.check_positivity))
             and page4.combo_quadrature.currentText() == "midpoint" and page4._recon_value() != "weno5")
@@ -305,8 +306,11 @@ def greyed():
 ok(greyed(), "what a file mesh cannot use is greyed and shows what will run")
 every = s4.face.widget().findChild(QSpinBox)
 ok(not every.isEnabled(), "the node's Record every is greyed too (a mesh run writes no monitor file)")
-ok(page4.combo_limiter.currentIndex() == -1 and page4.combo_limiter.placeholderText() == "Barth-Jespersen"
-   and "muscl_limiter" not in page4.peek_params(), "the greyed limiter names the one that runs, and none is sent")
+limits = page4.combo_limiter.model()
+ok(page4.combo_limiter.isEnabled() and page4.combo_limiter.currentText() == "Auto"
+   and not any(limits.item(page4.combo_limiter.findText(n)).isEnabled() for n in ("Koren", "Superbee"))
+   and page4.peek_params().get("muscl_limiter") == "Auto",
+   "the limiter stays a choice, Koren and Superbee are greyed, and the choice is sent")
 ok(page4.check_viscous.isEnabled() and page4.check_viscous.isChecked() and page4.check_mpi.isEnabled()
    and page4.combo_recon.isEnabled(), "viscous terms, MPI and the reconstruction stay free")
 page4.combo_testcase.setCurrentText("LES Turbulent Channel")
@@ -320,13 +324,15 @@ page4.combo_recon.setCurrentText(texts4["weno5"])
 page4.check_les.setChecked(True)
 page4.check_bodyforce.setChecked(True)
 page4.combo_quadrature.setCurrentText("fourth")
+page4.combo_limiter.setCurrentText("Superbee")
 w.connect_nodes(m4.node_id, "geometry", s4.node_id, "geometry")
 pump(0.2)
 w._remove_link(next(l for l in w.graph.links if l.src == m4.node_id))
 pump(0.2)
 ok(page4.check_les.isChecked() and page4.check_les.isEnabled() and page4.combo_les.isEnabled() and page4.check_bodyforce.isChecked()
    and page4.group_bodyforce.isEnabled() and page4._recon_value() == "weno5" and weno_item.isEnabled()
-   and page4.combo_quadrature.currentText() == "fourth" and page4.tabs.isTabEnabled(hot) and page4.combo_limiter.currentIndex() >= 0,
+   and page4.combo_quadrature.currentText() == "fourth" and page4.tabs.isTabEnabled(hot) and page4.combo_limiter.currentText() == "Superbee"
+   and limits.item(page4.combo_limiter.findText("Superbee")).isEnabled(),
    "unlinking gives the settings back")
 ok(every.isEnabled(), "and Record every with them")
 page4.check_les.setChecked(False)

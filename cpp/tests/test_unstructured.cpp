@@ -411,3 +411,53 @@ TEST(unstructured_patches_from_the_command_line) {
     try { check_parameter_keys(bad, "--set"); } catch (const std::invalid_argument&) { refused = true; }
     CHECK(refused);
 }
+
+TEST(unstructured_limiters_reduce_to_the_cartesian_slopes_in_1d) {
+    // A cell between neighbours that differ by dm (left) and dp (right) at spacing 1: the least-squares gradient is
+    // central, each face moves the state by d = +-(dm + dp)/4, and the bound is the largest change to a neighbour.
+    for (Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC}) {
+        for (int k = 0; k < 400; ++k) {
+            const double dm = std::sin(1.7*k + .3)*(1 + k % 7), dp = std::cos(2.3*k)*(1 + k % 5);
+            const double high = std::max({0., dp, -dm}), low = std::min({0., dp, -dm}), d = .25*(dm + dp);
+            double phi = 1;
+            for (double face : {d, -d}) {
+                if (face == 0) continue;
+                phi = std::min(phi, file_mesh_limiter(lim, (face > 0 ? high : low)/face));
+            }
+            CHECK_NEAR(phi*.5*(dm + dp), apply_limiter(lim, dm, dp), 1e-12);
+        }
+    }
+}
+
+TEST(unstructured_limiter_choice) {
+    const auto eos = EOS::ideal(1.4);
+    const RiemannSolver solver(eos, parse_riemann("HLLC"), .2);
+    auto params = params_for("Sod Shock Tube", {{"mesh_file","tri.msh"}});
+    for (const char* side : {"left","right","top","bottom"})
+        params.source.set(std::string("patch.") + side, "transmissive");
+    params.reconstruction = "muscl";
+    const auto path = std::string(FV_PROJECT_ROOT) + "/cpp/tests/case.toml";
+    for (const char* name : {"Koren", "Superbee"}) {
+        params.muscl_limiter = name;
+        bool refused = false;
+        try { Unstructured engine(params, path); }
+        catch (const std::invalid_argument& e) { refused = std::string(e.what()).find("Minmod, Van Leer or MC") != std::string::npos; }
+        CHECK(refused);
+    }
+    std::vector<Field> results;
+    for (const char* name : {"Minmod", "Van Leer", "MC"}) {
+        params.muscl_limiter = name;
+        Unstructured engine(params, path);
+        const auto& m = engine.grid;
+        Field rhs, uniform(m.volume.size(), eos.prim_to_cons({1.,.2,-.1,1.,0.}));
+        engine.residual(uniform, rhs, eos, solver, {});
+        for (const auto& row : rhs)
+            for (double v : row) CHECK(std::abs(v) < 1e-12);
+        Field variable = uniform;
+        for (size_t i = 0; i < variable.size(); ++i)
+            variable[i] = eos.prim_to_cons({1.+m.centre.x[i]*m.centre.x[i],.1,-.2,1.+.5*m.centre.y[i],0.});
+        engine.residual(variable, rhs, eos, solver, {});
+        results.push_back(rhs);
+    }
+    CHECK(results[0] != results[1] && results[1] != results[2] && results[0] != results[2]);
+}

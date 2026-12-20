@@ -156,7 +156,7 @@ const std::vector<ParamSpec>& parameter_table() {
     {"reconstruction", "numerics", "none"},
     {"viscous_gradient", "numerics", "linear"},
     {"flux_quadrature", "numerics", "midpoint"},
-    {"muscl_limiter", "numerics", "Van Leer"},
+    {"muscl_limiter", "numerics", "auto"},
     {"weno_epsilon", "numerics", "1e-6"},
     {"positivity_fallback", "numerics", "false"},
     {"boundary_order", "numerics", "2"},
@@ -393,7 +393,9 @@ SimParams SimParams::from(const Params& input) {
     s.ibm_damp_y = p.num("ibm_damp_y", 0.0);
     s.ibm_damp_z = p.num("ibm_damp_z", 0.0);
     s.reynolds = p.num("reynolds", 0.0);
-    s.muscl_limiter = p.str("muscl_limiter", "Van Leer");
+    // auto: Van Leer on a Cartesian mesh, MC (Barth-Jespersen) on a file mesh
+    s.muscl_limiter = p.str("muscl_limiter", "auto");
+    if (lower(s.muscl_limiter) == "auto") s.muscl_limiter = p.str("mesh_file").empty() ? "Van Leer" : "MC";
     // auto: SSP-RK2 with the MUSCL reconstruction, Explicit Euler otherwise (the first-order default)
     if (lower(s.time_scheme) == "auto") s.time_scheme = s.reconstruction != "muscl" ? "Explicit Euler" : "SSP Runge-Kutta 2";
     s.weno_epsilon = p.num("weno_epsilon", 1e-6);

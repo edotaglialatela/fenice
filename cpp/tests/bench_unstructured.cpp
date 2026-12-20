@@ -26,7 +26,11 @@ int main(int argc, char** argv) try {
     const bool vortex = problem == "vortex", sod = problem == "sod";
     if (!(wedge || cylinder || vortex || sod)) throw std::invalid_argument("unknown problem");
     Params raw = baseline_defaults();
-    raw.set("reconstruction",argv[3]);
+    // "muscl:Minmod" picks the limiter as well.
+    const std::string method = argv[3];
+    const auto colon = method.find(':');
+    raw.set("reconstruction",method.substr(0, colon));
+    if (colon != std::string::npos) raw.set("muscl_limiter",method.substr(colon+1));
     raw.set("mesh_file",argv[2]);
     raw.set("patch.left",cylinder ? "wall" : wedge ? "vel_inlet" : "transmissive");
     raw.set("patch.right","transmissive");

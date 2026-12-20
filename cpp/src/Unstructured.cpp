@@ -333,6 +333,11 @@ Unstructured::Unstructured(const SimParams& p, const std::string& path, CellComm
     stage_right.resize(flux_faces);
 #endif
     linear = p.reconstruction == "muscl";
+    if (linear) {
+        limiter = parse_limiter(p.muscl_limiter);
+        if (limiter != Limiter::Minmod && limiter != Limiter::VanLeer && limiter != Limiter::MC)
+            throw std::invalid_argument("muscl_limiter = " + p.muscl_limiter + " is not available on a file mesh: use Minmod, Van Leer or MC");
+    }
     reconstruct_boundary = p.boundary_order == 2;
     viscous = p.use_viscous;
     mu = p.mu;
@@ -494,7 +499,7 @@ void Unstructured::gradients(const Field& u, const EOS& eos) {
                 if constexpr (D3) d += gz[q]*z;
                 if (d == 0) continue;
                 const double a = d > 0 ? high[q] : low[q];
-                phi[q] = std::min(phi[q], a/d);
+                phi[q] = std::min(phi[q], file_mesh_limiter(limiter, a/d));
             }
         }
 #ifdef FV_TRACE_CELL

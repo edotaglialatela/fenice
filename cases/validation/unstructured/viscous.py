@@ -85,7 +85,8 @@ def solve(tag, case, bcs, end, nx, ny, **options):
 def manufactured():
     solution = mms.Solution(kind="box")
     exact = solution.exact()
-    case = solution.case_toml()
+    # the file-mesh default limiter (the generated case names the Cartesian one)
+    case = solution.case_toml().replace('muscl_limiter = "Van Leer"\n', "")
     boundaries = solution.boundaries()
     bcs = [boundaries[key] for key in ("bc_xmin", "bc_xmax", "bc_ymin", "bc_ymax")]
     errors = []

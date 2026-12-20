@@ -13,6 +13,8 @@ from fenice.msh import rectangle
 from shocks import weak_angle
 
 METHODS = ("none", "muscl")
+# The other file-mesh limiters, compared on the vortex ("muscl" runs the file-mesh default, MC).
+LIMITED = ("muscl:Minmod", "muscl:Van Leer")
 ROOT = Path(__file__).resolve().parents[3]
 OUT = study.study_dir("unstructured") / "reconstruction"
 BENCH = Path(exe()).with_name("bench_unstructured" + Path(exe()).suffix)
@@ -20,7 +22,7 @@ BUILD = hashlib.sha256(BENCH.read_bytes()).hexdigest()[:12]
 
 
 def solve(problem, mesh, method, end, threads=1):
-    tag = f"{BUILD}_{mesh.stem}_{method}_{end}_{threads}"
+    tag = f"{BUILD}_{mesh.stem}_{method.replace(':', '-').replace(' ', '')}_{end}_{threads}"
     dump = OUT / (tag + ".npz")
     if not dump.exists():
         tmp = dump.with_suffix(".tmp.npz")
@@ -89,7 +91,7 @@ def main():
                     mesh = OUT / f"{label}_{jitter}_{n}.msh"
                     if not mesh.exists():
                         rectangle(mesh, n, n, width=14., height=14., triangles=triangles, jitter=jitter)
-                    for method in METHODS:
+                    for method in METHODS + LIMITED:
                         d = solve("vortex", mesh, method, 1)
                         err = np.average(abs(d["U"][:, 0]-d["exact"]), weights=d["area"])
                         order = math.log2(previous.get(method, err)/err)

@@ -10,6 +10,15 @@
 namespace fv {
 struct TestCase;
 
+// The limiter coefficient a file-mesh face allows, from r = (largest change to a neighbour on the side of the face) /
+// (unlimited change from the cell centre to the face midpoint), r >= 0. A cell takes the smallest over its faces. On a
+// uniform 1-D stencil with the central gradient this gives the Cartesian MC, Minmod and Van Leer slopes.
+inline double file_mesh_limiter(Limiter limiter, double r) {
+    if (limiter == Limiter::MC) return r;
+    if (limiter == Limiter::Minmod) return .5*r;
+    return r < 2 ? .25*r*(4 - r) : 1.;
+}
+
 // Throws where a case needs what a file-mesh run does not do: a built-in initial profile, or sampling outputs.
 void require_file_mesh_case(const TestCase& test);
 
@@ -62,6 +71,8 @@ private:
     const Field& exchange(const Field& u);
 
     bool linear = false;
+    // MUSCL limiter: Minmod, Van Leer or MC, as one coefficient per cell and component.
+    Limiter limiter = Limiter::MC;
     bool reconstruct_boundary = false;
     bool viscous = false;
     double mu = 0, pr = 0;

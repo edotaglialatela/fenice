@@ -64,7 +64,8 @@ def solve(root, tag, mesh, case, end):
 
 def body(solution):
     """The case file of the manufactured solution with the patches of the box instead of the Cartesian boundaries."""
-    text = solution.case_toml()
+    # the file-mesh default limiter (the generated case names the Cartesian one)
+    text = solution.case_toml().replace('muscl_limiter = "Van Leer"\n', "")
     start, stop = text.index("[boundaries]"), text.index("[numerics]")
     text = text[:start] + text[stop:]
     for side, key in zip(SIDES, KEYS):

@@ -260,6 +260,8 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         if (verbose)
             std::printf("[MESH] %d-D file mesh: %d cells on %d rank(s), %d on rank 0\n", unstructured->grid.dim, unstructured->cells,
                         unstructured->ranks().size, unstructured->owned);
+        if (verbose && p.reconstruction == "muscl")
+            std::printf("[SOLVER] Least-squares MUSCL active (Limiter: %s)\n", p.muscl_limiter.c_str());
         // source expressions of a volume mesh see the case's Lz
         if (unstructured->grid.dim == 3) mesh = generate_cartesian_mesh_3d(p.Lx, p.Ly, p.Lz, p.nx, p.ny, 2);
         t = 0;

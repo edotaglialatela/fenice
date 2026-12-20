@@ -159,6 +159,10 @@ def controls():
     return [simulate((kind,"quad")) for kind in ("exact","seeded","seeded_half","seeded_low","exact_low")]
 
 
+LIMITERS = {"minmod": "Minmod", "vanleer": "Van Leer", "mc": "MC", "none": "Van Leer"}
+END = 8
+
+
 def matched():
     from fenice import read_vtr
     signals = {}
@@ -175,11 +179,13 @@ bc_ymax = "wall"
 """ + text.split("[numerics]")[1]
         cart.write_bytes(text.replace("\n", "\r\n").encode())
         for mesh, case in (("Cartesian", cart), ("Mapped", path)):
-            for mode in ("muscl", "none"):
+            # The same limiter on both meshes: the file mesh reduces to the Cartesian slopes in 1-D.
+            for mode, limiter in LIMITERS.items():
                 name = f"{kind}_{mesh}_{mode}"
-                d = study.run_cached(STUDY, name, str(case.resolve()), f"reconstruction={mode}",
-                                     "muscl_limiter=MC", "shock_blend=0.1", "time_scheme=ssprk2",
-                                     "dt_max=0.004", "t_end=4", "write_interval_time=0.04", threads=1)
+                d = study.run_cached(STUDY, name, str(case.resolve()),
+                                     f"reconstruction={'none' if mode == 'none' else 'muscl'}",
+                                     f"muscl_limiter={limiter}", "shock_blend=0.1", "time_scheme=ssprk2",
+                                     "dt_max=0.004", f"t_end={END}", f"write_interval_time={END/100}", threads=1)
                 cartesian = mesh == "Cartesian"
                 files = sorted(d.glob("*/*.vtr" if cartesian else "*/*.vtu"),
                                key=lambda f: int(f.stem.split("_")[-1]))
@@ -193,8 +199,9 @@ def sensor_controls():
     path = prepare("seeded", "quad")
     for threshold in ("0.1", "0.01", "0.001", "1e-8", "1e-13"):
         folder = study.run_cached(STUDY, "threshold_" + threshold, str(path.resolve()),
-                                  "reconstruction=muscl", "time_scheme=ssprk2", f"shock_blend={threshold}",
-                                  "dt_max=0.004", "t_end=4", "write_interval_time=0.04", threads=1)
+                                  "reconstruction=muscl", "muscl_limiter=MC", "time_scheme=ssprk2",
+                                  f"shock_blend={threshold}", "dt_max=0.004", f"t_end={END}",
+                                  f"write_interval_time={END/100}", threads=1)
         files = sorted(folder.glob("*/*.vtu"), key=lambda f: int(f.stem.split("_")[-1]))
         v = np.array([np.max(abs(read_vtu(f)["Velocity"][:, 1])) for f in files[:101]])
         print("Threshold", threshold, v[[25, 50, 100]])
@@ -212,7 +219,7 @@ def main():
         writer.writerows(r[0] for r in results)
     signals = matched()
     signals.update({"blend_"+key: val for key, val in sensor_controls()})
-    t = np.arange(101)*.04
+    t = np.arange(101)*END/100
     np.savetxt(root / "transverse.csv", np.column_stack([t, *signals.values()]),
                header="time,"+",".join(signals), comments="", delimiter=",")
     plt = study.use_style()
@@ -228,16 +235,17 @@ def main():
     fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=3, frameon=False)
     study.save(fig, STUDY, "topology.png")
 
-    fig, axes = plt.subplots(1, 2, figsize=(study.FULL, 2.95), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(study.FULL, 3.2), sharey=True)
     for ax, kind, title in zip(axes, ("exact", "seeded"), ("Unperturbed", r"Alternating $10^{-10}$ perturbation")):
-        for mesh, label, colour in (("Mapped", "File mesh", "#b34919"), ("Cartesian", "Cartesian", "#166998")):
-            for mode, line, method in (("muscl", "-", "MUSCL"), ("none", "--", "first order")):
+        for mode, method, colour in (("minmod", "Minmod", "#268264"), ("vanleer", "Van Leer", "#166998"),
+                                     ("mc", "MC", "#b34919"), ("none", "first order", "#777777")):
+            for mesh, line, label in (("Mapped", "-", "file mesh"), ("Cartesian", "--", "Cartesian")):
                 values = signals[f"{kind}_{mesh}_{mode}"]
                 ax.semilogy(t, np.where(values > 0, values, np.nan), line,
-                            label=f"{label}, {method}", color=colour)
-        ax.set(title=title, xlabel=r"$t$", xlim=(0, 4), ylim=(1e-18, 1))
+                            label=f"{method}, {label}", color=colour)
+        ax.set(title=title, xlabel=r"$t$", xlim=(0, END), ylim=(1e-18, 1))
     axes[0].set_ylabel(r"$\max |v|$")
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=2, frameon=False)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=4, frameon=False)
     study.save(fig, STUDY, "growth.png")
 
 
