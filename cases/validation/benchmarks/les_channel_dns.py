@@ -23,6 +23,14 @@ run builds the start state (density 1, p = 25 / gamma, the filtered velocity) an
 
 Marks, fixed before the first run: bulk U+ in [19.5, 20.5] and |U+ - DNS| <= 0.6 in cells 2 to 16 (cell 1 and the fluctuations
 are reported, not judged), as time means over the window.
+
+score also prints the global budget of the resolved kinetic energy K = mean(rho |u|^2 / 2), every term divided by the power of the forcing:
+    dK/dt = forcing + pressure + molecular + subgrid + wall + numerical
+(a sink is negative). The viscous, subgrid and wall terms are u . (the solver's discrete momentum fluxes), rebuilt from each snapshot
+(viscous_momentum); pressure is -u . grad p with central differences; numerical is what remains: the dissipation of the flux and the time
+step, and the difference between the central pressure gradient here and the pressure in the fluxes. No split into components is given: the
+pressure-strain term only moves energy between them and is not measured. It needs snapshots: a time series cached without these terms
+gives no budget.
 """
 import json
 import sys
@@ -42,6 +50,9 @@ LX, LY, LZ = float(8 * np.pi), 2.0, float(3 * np.pi)
 FINE = (512, 192)                              # LES cells in x and z of the finer grid; the coarse grid halves both
 NYC = 32                                       # LES cells across the channel
 CS = 0.18                                      # Smagorinsky constant of the solver
+CI = 0.09                                      # isotropic part of its subgrid stress
+SAMPLE_CELL = 2                                # the wall law reads the third cell from the wall
+BUDGET = ("kinetic", "forcing", "pressure", "molecular", "subgrid", "wall")
 KAPPA, APLUS = 0.41, 17.0                      # equilibrium wall law of the solver
 SPECTRA_CELLS = (2, 4, 8, 16)                  # LES cells counted from a wall whose height the spectra are taken at
 SPECTRA_MODES = {"x": 256, "z": 192}           # highest mode kept: the Nyquist mode of the fine grid
@@ -349,6 +360,100 @@ def run(args):
     report(d, *window, args.docs, figure=tag)
 
 
+# ------------------------------------------------------------------------------------------------ resolved energy budget
+AXIS = (2, 1, 0)   # numpy axis of x, y, z in a (z, y, x) field
+
+
+def walled(f, sign):
+    """f with one ghost row below and above in y: sign times the first and last rows (no-slip: -1 for momentum, +1 for density)."""
+    return np.concatenate((sign * f[:, :1], f, sign * f[:, -1:]), axis=1)
+
+
+def viscous_momentum(vel, rho, shear, h):
+    """The solver's discrete viscous momentum residual of the walled channel, split into (molecular, subgrid, wall).
+
+    vel (z, y, x, 3), rho and shear (z, y, x; the wall-law shear stress in the wall cells), h = (dx, dy, dz). The face fluxes are those
+    of the 3-D viscous residual: compact normal differences, face means of the central cell gradients for the cross terms, the
+    Smagorinsky stress on the faces; on the walls the molecular normal stress and the wall law's shear along the velocity of the third
+    cell. Each result has the shape of vel."""
+    u = [vel[..., a] for a in range(3)]
+    momentum = [rho * ua for ua in u]
+    padded = [walled(m, -1) for m in momentum]
+    rho_y = walled(rho, 1)
+
+    def gradient(f, f_y, d):
+        if d == 1:
+            return (f_y[:, 2:] - f_y[:, :-2]) / (2 * h[1])
+        return (np.roll(f, -1, AXIS[d]) - np.roll(f, 1, AXIS[d])) / (2 * h[d])
+
+    drho = [gradient(rho, rho_y, d) for d in range(3)]
+    G = [[(gradient(momentum[a], padded[a], b) - u[a] * drho[b]) / rho for b in range(3)] for a in range(3)]
+    mol, sgs, wall = (np.zeros(vel.shape) for _ in range(3))
+    delta2 = float(h[0] * h[1] * h[2]) ** (2 / 3)
+    for d in range(3):
+        if d == 1:
+            left, right = (lambda f: f[:, :-1]), (lambda f: f[:, 1:])
+        else:
+            left, right = (lambda f: f), (lambda f, ax=AXIS[d]: np.roll(f, -1, ax))
+        cross = lambda a, b: 0.5 * (left(G[a][b]) + right(G[a][b]))
+        normal = [(right(u[a]) - left(u[a])) / h[d] for a in range(3)]
+        dev = []
+        for a in range(3):
+            if a == d:
+                dev.append(4 / 3 * normal[d] - 2 / 3 * sum(cross(o, o) for o in range(3) if o != d))
+            else:
+                dev.append(normal[a] + cross(d, a))
+        b, c = (o for o in range(3) if o != d)
+        s2 = 2 * (normal[d] ** 2 + cross(b, b) ** 2 + cross(c, c) ** 2) + dev[b] ** 2 + dev[c] ** 2 + (cross(c, b) + cross(b, c)) ** 2
+        face_rho = 0.5 * (left(rho) + right(rho))
+        mu_t = face_rho * CS * CS * delta2 * np.sqrt(s2)
+        trace = CI * face_rho * delta2 * s2
+        for a in range(3):
+            stresses = [NU * dev[a], mu_t * dev[a] - (trace / 3 if a == d else 0)]
+            for target, stress in zip((mol, sgs), stresses):
+                if d != 1:
+                    target[..., a] += (stress - np.roll(stress, 1, AXIS[d])) / h[d]
+                    continue
+                full = np.zeros((stress.shape[0], stress.shape[1] + 2, stress.shape[2]))
+                full[:, 1:-1] = stress
+                if a == 1 and target is mol:     # the walls keep the molecular normal stress (ghost velocity: minus the cell's)
+                    full[:, 0], full[:, -1] = NU * 4 / 3 * 2 * u[1][:, 0] / h[1], -NU * 4 / 3 * 2 * u[1][:, -1] / h[1]
+                target[..., a] += np.diff(full, axis=1) / h[1]
+    for row, sample in ((0, SAMPLE_CELL), (-1, -1 - SAMPLE_CELL)):
+        speed = np.hypot(u[0][:, sample], u[2][:, sample])
+        drag = np.divide(shear[:, row], speed, out=np.zeros_like(speed), where=speed > 0)
+        for a in (0, 2):
+            wall[:, row, :, a] -= drag * u[a][:, sample] / h[1]
+    return mol, sgs, wall
+
+
+def budget_terms(a):
+    """The instantaneous terms of the resolved kinetic-energy budget of one snapshot (fenice.read_vtr), per unit volume, in BUDGET order."""
+    vel, rho, p, shear = (np.asarray(a[k], float) for k in ("Velocity", "Density", "Pressure", "WallShear"))
+    h = tuple(float(a[c][1] - a[c][0]) for c in ("x", "y", "z"))
+    p_y = walled(p, 1)
+    grad_p = (np.roll(p, -1, 2) - np.roll(p, 1, 2)) / (2 * h[0]), (p_y[:, 2:] - p_y[:, :-2]) / (2 * h[1]), \
+        (np.roll(p, -1, 0) - np.roll(p, 1, 0)) / (2 * h[2])
+    work = [float((vel * r).sum(-1).mean()) for r in viscous_momentum(vel, rho, shear, h)]
+    return [float((0.5 * rho * (vel ** 2).sum(-1)).mean()), float(GX * (rho * vel[..., 0]).mean()),
+            float(-sum(vel[..., d] * grad_p[d] for d in range(3)).mean()), *work]
+
+
+def budget(series, start, end):
+    """The budget of the window, every term over the forcing power (a sink is negative); None without the terms in the series."""
+    if not all(k in series for k in BUDGET):
+        return None
+    t = series["t"]
+    k0, k1 = (float(np.interp(x, t, series["kinetic"])) for x in (start, end))
+    terms = {k: float(window_mean(t, series[k], start, end)) for k in BUDGET[1:]}
+    storage = (k1 - k0) / (end - start)
+    out = {k: v / terms["forcing"] for k, v in terms.items()}
+    out["storage"] = storage / terms["forcing"]
+    out["numerical"] = (storage - sum(terms.values())) / terms["forcing"]
+    out["forcing_power"] = terms["forcing"]
+    return out
+
+
 # -------------------------------------------------------------------------------------------------------------- scoring
 def frames_of(folder):
     """(time, path) of every existing snapshot of a run folder, a case output folder or a folder holding the .pvd."""
@@ -364,7 +469,7 @@ def timeseries(folder):
     cache = Path(folder) / "timeseries.npz"
     if cache.exists():
         return dict(np.load(cache))
-    rows = {k: [] for k in ("t", "density", "bulk", "drag", "mean", "square", "uv", "temperature")}
+    rows = {k: [] for k in ("t", "density", "bulk", "drag", "mean", "square", "uv", "temperature", *BUDGET)}
     for t, path in frames_of(folder):
         a = fenice.read_vtr(path)
         vel, rho = a["Velocity"], a["Density"]
@@ -383,6 +488,8 @@ def timeseries(folder):
         rows["square"].append((vel ** 2).mean((0, 2)))
         rows["uv"].append((vel[..., 0] * vel[..., 1]).mean((0, 2)))
         rows["temperature"].append(a["Temperature_nondim"].mean((0, 2)))
+        for name, value in zip(BUDGET, budget_terms(a)):
+            rows[name].append(value)
     series = {k: np.array(v) for k, v in rows.items()}
     np.savez(cache, **series)
     return series
@@ -423,7 +530,8 @@ def score(folder, start, end):
                 failing_cells=failing, profile_pass=not failing, bulk_velocity=bulk, friction_velocity=utau,
                 mean_drag_over_forcing=drag / (density * GX), Uplus=up.tolist(), Uplus_minus_dns=delta.tolist(),
                 u_rms_plus=rms[:, 0].tolist(), v_rms_plus=rms[:, 1].tolist(), w_rms_plus=rms[:, 2].tolist(), uv_plus=uvp.tolist(),
-                reference_bulk_Uplus=float(ref["U_plus_time_mean"].mean()), reference_doi="10.1080/14685248.2015.1088656")
+                reference_bulk_Uplus=float(ref["U_plus_time_mean"].mean()), reference_doi="10.1080/14685248.2015.1088656",
+                budget=budget(s, start, end))
 
 
 def plot(result, name, docs):
@@ -457,7 +565,11 @@ def report(folder, start, end, docs=False, figure=None):
     result = score(folder, start, end)
     marks = f"bulk {'pass' if result['bulk_pass'] else 'MISS'}, profile {'pass' if result['profile_pass'] else 'MISS in cells ' + str(result['failing_cells'])}"
     Path(folder, "score.json").write_bytes((json.dumps(result, indent=2, allow_nan=False) + "\n").encode())
-    print({k: v for k, v in result.items() if not isinstance(v, list)}, flush=True)
+    print({k: v for k, v in result.items() if not isinstance(v, (list, dict))}, flush=True)
+    b = result["budget"]
+    if b:
+        print("[BUDGET] dK/dt over forcing power {forcing_power:.4e}: forcing {forcing:+.3f}, pressure {pressure:+.3f}, wall {wall:+.3f}, "
+              "molecular {molecular:+.3f}, subgrid {subgrid:+.3f}, numerical {numerical:+.3f}; storage {storage:+.3f}".format(**b), flush=True)
     print(f"[MARKS] t = {start} .. {end}: {marks}", flush=True)
     if figure:
         plot(result, f"channel_dns_{figure}.png", docs)
