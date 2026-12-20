@@ -249,6 +249,39 @@ TEST(time_dependent_source_stage_times) {
     CHECK_NEAR(rho - 1.0, F(t0 + dt) - F(t0), 1e-14);
 }
 
+TEST(time_dependent_boundary_stage_times) {
+    // Every residual of a step must see u_in, v_in, rho_in and p_out at ITS stage time, started from t0 (resume).
+    // On adaptive meshes the stage times themselves are pinned by celladvance_free_stream_and_stage_times.
+    const double t0 = 0.37;
+    const struct {
+        const char* scheme;
+        std::vector<double> offsets;
+    } schemes[] = {{"Explicit Euler", {0.0}}, {"SSP Runge-Kutta 2", {0.0, 1.0}}, {"SSP Runge-Kutta 3", {0.0, 1.0, 0.5}}};
+    for (const auto& s : schemes) {
+        const SimParams sp = params_for("Lid Driven Cavity", {{"nx", "8"}, {"ny", "8"}, {"time_scheme", s.scheme},
+                                                              {"u_in", "1 + 2*t + 3*t*t"}, {"v_in", "t*t*t"},
+                                                              {"rho_in", "1 + 4*t"}, {"p_out", "2 + t*t"}});
+        Simulation sim;
+        sim.setup(sp, false);
+        sim.U = uniform_field(sim.fluid, sim.mesh.num_cells(), 1.0, 0.0, 0.0, 1.0);
+        std::vector<BCParams> seen;
+        const ResidualFn res = [&](const Field& U, Field& R) {
+            const double speed = sim.residual(U, R);
+            seen.push_back(sim.boundaries.params());
+            return speed;
+        };
+        const double dt = sim.scheme->step(sim.U, res, std::min(sim.mesh.dx, sim.mesh.dy), t0, 1e9).dt;
+        CHECK(seen.size() == s.offsets.size());
+        for (size_t k = 0; k < seen.size() && k < s.offsets.size(); ++k) {
+            const double t = t0 + s.offsets[k] * dt;
+            CHECK_NEAR(seen[k].u_in, 1 + 2 * t + 3 * t * t, 1e-14);
+            CHECK_NEAR(seen[k].v_in, t * t * t, 1e-14);
+            CHECK_NEAR(seen[k].rho_in, 1 + 4 * t, 1e-14);
+            CHECK_NEAR(seen[k].p_out, 2 + t * t, 1e-14);
+        }
+    }
+}
+
 TEST(source_time_dependence_is_detected_by_identifier) {
     // `t` as a whole identifier only: sqrt, tan, t_end and the exponent of 1e-3 do not count
     const auto unsteady = [](const char* e) {
