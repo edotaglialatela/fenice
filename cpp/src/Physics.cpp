@@ -1567,7 +1567,7 @@ void ImmersedBoundary::fill_ghost_cells(const CellIndex& local, const CellState&
     const int ng = static_cast<int>(ghost_.size());
     std::vector<State> val(static_cast<size_t>(ng));
     std::vector<int> dst(static_cast<size_t>(ng));
-#pragma omp parallel for schedule(static) if (ng >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (ng >= kOmpMinHeavyWork)
     for (int k = 0; k < ng; ++k) {
         const Ghost& g = ghost_[static_cast<size_t>(k)];
         dst[static_cast<size_t>(k)] = local(g.cell);

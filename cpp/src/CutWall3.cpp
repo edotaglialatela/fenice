@@ -1390,6 +1390,8 @@ void CutWall3::post_stage(const Held& keep) {
         // the neighbourhood averages, from the states before the redistribution
         C.Q.resize(C.srd.size());
         C.qg.resize(C.srd.size());
+        // (each neighbourhood its own average and gradient: in parallel, the same bits)
+#pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
         for (int si = 0; si < ns; ++si) {
             if (!avg_on[static_cast<size_t>(si)]) continue;
             const Srd3& e = C.srd[static_cast<size_t>(si)];
@@ -1407,6 +1409,7 @@ void CutWall3::post_stage(const Held& keep) {
             return sk >= 0 ? C.Q[static_cast<size_t>(sk)] : C.Uz[static_cast<size_t>(sn)];
         };
         // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
+#pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
         for (int si = 0; si < ns; ++si) {
             if (!grad_on[static_cast<size_t>(si)]) continue;
             const Srd3& e = C.srd[static_cast<size_t>(si)];

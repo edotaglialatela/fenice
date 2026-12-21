@@ -2248,6 +2248,46 @@ State test_state3(const EOS& eos, double x, double y, double z) {
 }
 }  // namespace
 
+TEST(cutcell3d_residual_and_redistribution_do_not_depend_on_the_thread_count) {
+    // The 3-D wall's pass and its redistribution on 1, 3 and 7 threads: the same residual and the same redistributed states bit for bit, with
+    // more small cells than kOmpMinHeavyWork (else the redistribution runs its serial loops). A moving sphere, slip and no-slip.
+    for (const bool viscous : {false, true}) {
+        Simulation s;
+        s.setup(moving_cut3_params(viscous, viscous ? "no_slip" : "wall", "64", "32", "32"), false);
+        CutWall3& wall = *s.cut3_;
+        const Mesh& m = s.mesh;
+        CHECK(static_cast<int>(wall.num_small()) >= kOmpMinHeavyWork);
+        const auto state_at = [&](int c) { return test_state3(s.fluid, m.xc(c % m.nx), m.yc((c / m.nx) % m.ny), m.zc(c / (m.nx * m.ny))); };
+        Field U(static_cast<size_t>(m.num_cells())), R1, Z1;
+        for (int c = 0; c < m.num_cells(); ++c) U[static_cast<size_t>(c)] = state_at(c);
+        bool same = true, moved = false;
+        for (const int threads : {1, 3, 7}) {
+#ifdef _OPENMP
+            omp_set_num_threads(threads);
+#endif
+            Field R;
+            s.residual(U, R);
+            for (size_t t = 0; t < wall.zone().size(); ++t) wall.states()[t] = state_at(wall.zone()[t]);
+            const Field before = wall.states();
+            wall.post_stage();
+            if (threads == 1) {
+                R1 = R;
+                Z1 = wall.states();
+                moved = Z1 != before;
+            } else {
+                same = same && R == R1 && wall.states() == Z1;
+            }
+        }
+#ifdef _OPENMP
+        omp_set_num_threads(omp_get_num_procs());
+#endif
+        std::printf("    %s: %zu cut cells, %zu small ones: 3 and 7 threads %s\n", viscous ? "no-slip" : "slip", wall.num_cut(), wall.num_small(),
+                    same ? "same" : "DIFFERENT");
+        CHECK(same);
+        CHECK(moved);
+    }
+}
+
 TEST(cellcut3d_moving_wall_level0_move_equals_the_uniform_move) {
     // A moving sphere's wall on the octree at level 0 (the uniform 3-D mesh): one move after a residual (its transpiration given back, its swept
     // volume exchanged, the remap, the links and the redistribution) gives the uniform solver's fluid fractions, ghost table and states (to the
