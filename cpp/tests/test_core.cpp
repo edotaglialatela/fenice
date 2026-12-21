@@ -2,6 +2,9 @@
 // Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
 #ifdef _OPENMP
 #include <omp.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #endif
 #include <cstring>
 #include <map>
@@ -2501,12 +2504,22 @@ TEST(thread_placement_runs_and_keeps_the_threads_working) {
     const int saved = omp_get_max_threads();
     const int n = std::min(4, saved);
     omp_set_num_threads(n);
+#ifdef __linux__
+    cpu_set_t before;   // the pool's threads keep their pin: give them the mask they had, or every later test would run on n CPUs
+    const bool have_mask = sched_getaffinity(0, sizeof before, &before) == 0;
+#endif
     const fv::Placement p = fv::place_threads(n);   // may pin or not, depending on the machine: either way a region still runs on n threads
     long sum = 0;
 #pragma omp parallel for reduction(+ : sum)
     for (int i = 0; i < 1000; ++i) sum += i;
     CHECK(sum == 499500);
     (void)p;
+#ifdef __linux__
+    if (have_mask) {
+#pragma omp parallel num_threads(n)
+        sched_setaffinity(0, sizeof before, &before);
+    }
+#endif
     omp_set_num_threads(saved);
 #endif
 }
