@@ -1950,8 +1950,12 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
         const int sc = b.slot;
         if (C.srd_of[static_cast<size_t>(sc)] >= 0 && C.link[static_cast<size_t>(sc)] < 0 && held(b.cell)) kbs.push_back(static_cast<int>(kb));
     }
-    // the unit responses: nine colours of cells three apart (in z the period of a periodic axis that three does not divide)
-    const int cz = opt_.zper && nz % 3 != 0 ? nz : 3;
+    // the unit responses: nine colours of cells three apart; along a periodic z that three does not divide, the layers past the last whole
+    // triple take a colour each (the same colour is then at least three layers apart across the seam too)
+    const int nz3 = 3 * (nz / 3);
+    const bool lone = opt_.zper && nz % 3 != 0;
+    const auto zcol = [&](int k) { return !lone || k < nz3 ? k % 3 : 3 + (k - nz3); };
+    const int cz = lone ? 3 + nz % 3 : 3;
     const State rest = fluid_.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0});
     const State zero{};
     const std::array<double, 3> saved_loads = loads_;
@@ -1964,7 +1968,7 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
         for (size_t t = 0; t < C.zone.size(); ++t) {
             C.Uz[t] = rest;
             const int c = C.zone[t];
-            if (ci >= 0 && c % nx % 3 == ci && c / nx % ny % 3 == cj && c / (nx * ny) % cz == ck) C.Uz[t][kVel[a]] = 1.0;
+            if (ci >= 0 && c % nx % 3 == ci && c / nx % ny % 3 == cj && zcol(c / (nx * ny)) == ck) C.Uz[t][kVel[a]] = 1.0;
         }
         fit();
         keep_residuals(held, [&](int) -> const State& { return zero; });
@@ -1980,7 +1984,7 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
                     pass(ci, cj, ck, a, out);
                     for (size_t t = 0; t < kbs.size(); ++t) {
                         const int c = found[t].cell;
-                        if (c % nx % 3 != ci || c / nx % ny % 3 != cj || c / (nx * ny) % cz != ck) continue;
+                        if (c % nx % 3 != ci || c / nx % ny % 3 != cj || zcol(c / (nx * ny)) != ck) continue;
                         const size_t kb = static_cast<size_t>(kbs[t]);
                         found[t].d[a] = out[kb][kVel[a]] - base[kb][kVel[a]];
                     }

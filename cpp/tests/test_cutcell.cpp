@@ -3028,10 +3028,85 @@ TEST(cutcell_implicit_step_conserves_mass_and_energy_and_leaves_the_inviscid_wal
     std::printf("    20 steps: mass change %.2e, energy change %.2e of their totals\n", std::abs(m1 - m0) / m0, std::abs(e1 - e0) / e0);
     CHECK(std::abs(m1 - m0) < 1e-12 * m0);
     CHECK(std::abs(e1 - e0) < 1e-12 * e0);
+    // the hook touches only the momentum of the small cells: the mass and energy rows of a residual are its own, bit for bit
+    {
+        Field Rr;
+        s.residual(U, Rr);
+        Field Rs = Rr;
+        s.scheme->scale_residual(Rs, 1e-3);
+        int changed = 0;
+        bool rows = true, small_only = true;
+        for (size_t c = 0; c < Rr.size(); ++c) {
+            rows = rows && Rs[c][0] == Rr[c][0] && Rs[c][3] == Rr[c][3];
+            if (Rs[c][1] != Rr[c][1] || Rs[c][2] != Rr[c][2]) {
+                ++changed;
+                small_only = small_only && s.cut_alpha(static_cast<int>(c)) < 0.5;
+            }
+        }
+        CHECK(rows);
+        CHECK(small_only);
+        CHECK(changed > 0);
+    }
     // a wall without viscosity has no hook
     Simulation inv;
     SimParams ip = square_in_box_params(0.1, 0.1, 1, file);
     ip.use_viscous = false;
     inv.setup(ip, false);
     CHECK(!static_cast<bool>(inv.scheme->scale_residual));
+}
+
+TEST(cutcell_implicit_moving_wall_energy_change_is_still_the_work_of_the_wall) {
+    // A no-slip cylinder on a prescribed path in a closed box, small cells included: the residual the time scheme scales has the mass and
+    // energy sums of the unscaled one (the energy sum equals the wall's power minus the convected part, as without the hook) and the scaling
+    // leaves those two rows alone bit for bit, so a step's energy change is the work of the wall.
+    SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}});
+    sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = "no_slip";
+    sp.use_viscous = true;
+    sp.mu = 2e-2;
+    sp.reconstruction = "muscl";
+    sp.time_scheme = "SSP Runge-Kutta 2";
+    sp.ibm_vx = 0.3;
+    sp.ibm_vy = -0.2;
+    sp.ibm_omega = 0.7;
+    Simulation s;
+    s.setup(sp, false);
+    CHECK(static_cast<bool>(s.scheme->scale_residual));
+    const Mesh& m = s.mesh;
+    ImmersedBoundary::BodyPose pose;
+    pose.x = 0.3 * m.dx;
+    pose.y = -0.2 * m.dy;
+    pose.u = 0.3;
+    pose.v = -0.2;
+    pose.omega = 0.7;
+    s.cut_move(pose, nullptr);
+    Field U(static_cast<size_t>(m.num_cells())), R;
+    for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+    s.residual(U, R);
+    Field Rs = R;
+    s.scheme->scale_residual(Rs, 1e-3);
+    double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
+    int changed = 0;
+    bool rows = true;
+    for (int c = 0; c < m.num_cells(); ++c) {
+        const double a = s.cut_alpha(c) * m.cell_area();
+        sm += a * Rs[c][0];
+        se += a * Rs[c][3];
+        am += a * std::abs(Rs[c][0]);
+        ae += a * std::abs(Rs[c][3]);
+        rows = rows && Rs[c][0] == R[c][0] && Rs[c][3] == R[c][3];
+        changed += Rs[c][1] != R[c][1] || Rs[c][2] != R[c][2];
+    }
+    double cm = 0.0, ce = 0.0;
+    for (const State& t : s.cut_wall_->wall_convected()) {
+        cm += t[0];
+        ce += t[3];
+    }
+    const double P = s.cut_wall_->wall_power();
+    std::printf("    %d small cells scaled; mass residuals plus the convected part %.2e, energy minus the wall's power %.2e (power %.3e)\n", changed,
+                std::abs(sm + cm) / am, std::abs(se + ce - P) / ae, P);
+    CHECK(rows);
+    CHECK(changed > 0);
+    CHECK(std::abs(sm + cm) < 1e-13 * am);
+    CHECK(std::abs(se + ce - P) < 1e-13 * ae);
+    CHECK(P != 0.0);
 }
