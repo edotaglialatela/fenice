@@ -431,7 +431,7 @@ the resident memory of the largest rank, at the peak and at the end, and the wal
 The measured splits as stacked bars, each bar the whole measured time (`cases/validation/amr/time_split.py`; the "rest" parts are differences of measured totals). Reading them:
 
 * **The step is faces.** In the 3-D sphere step (60 steps on one thread, 4.26 s) the face fluxes take 3.54 s (83 %): the convective faces 1.44 s, the primitive state and
-  the virtual cells (means of the fine leaves under a coarse neighbour, interpolated values; evaluated for every level's call) 0.89 s, and the rest, the viscous cell quantities and faces, about 1.2 s. The stage copies, flux
+  the virtual cells (means of the fine leaves under a coarse neighbour, interpolated values; the pass of a level evaluates those of the sizes it reads) 0.89 s, and the rest, the viscous cell quantities and faces, about 1.2 s. The stage copies, flux
   registers, the gather of the cell fluxes, the immersed-body forcing and the halo exchanges are the other 17 %.
 * **The remesh is the price of adaptivity** and what limits the parallel efficiency: 17-25 % of the 50-step airfoil run on threads (17 % of the 60-step sphere run on 16 threads), but about 40-50 % of it on ranks:
   0.62 s of 1.53 s on 8 ranks for the airfoil above, where the leaves change at every remesh and each rank builds its new share over the old one, and 1.28 s of 1.87 s on 16 ranks
