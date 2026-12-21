@@ -1964,31 +1964,67 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
     const std::vector<State> saved_conv = conv_;
     const Field saved_states = C.Uz;
     std::vector<State> base(C.band.size()), out(C.band.size());
-    const auto pass = [&](int ci, int cj, int ck, int a, std::vector<State>& res) {
-        for (size_t t = 0; t < C.zone.size(); ++t) {
-            C.Uz[t] = rest;
-            const int c = C.zone[t];
-            if (ci >= 0 && c % nx % 3 == ci && c / nx % ny % 3 == cj && zcol(c / (nx * ny)) == ck) C.Uz[t][kVel[a]] = 1.0;
+    // each pass runs for the small cells of one colour only: the wall's share is set to what those cells read (share_of: their own fits, the
+    // partners across a viscous face, a sliver's master), and the traction gather returns zeros for the cut cells it does not hold
+    const std::vector<char> saved_active = active_;
+    const std::vector<int> saved_share_kb = share_kb_;
+    const CutGather saved_gather = gather_;
+    const bool saved_poison = poison_;
+    const size_t ncut = C.g.cut.size();
+    gather_ = [ncut](const std::vector<double>& mine, std::vector<double>& all) {
+        all.assign(5 * ncut, 0.0);
+        for (size_t k = 0; k < ncut; ++k) all[5 * k] = static_cast<double>(k);
+        for (size_t k = 0; k + 4 < mine.size(); k += 5) {
+            const size_t kc = static_cast<size_t>(mine[k]);
+            for (size_t q = 0; q < 5; ++q) all[5 * kc + q] = mine[k + q];
         }
-        fit();
-        keep_residuals(held, [&](int) -> const State& { return zero; });
-        viscous(ns, [&](int) -> const State& { return zero; }, held, [&](int c, const State& r) { res[static_cast<size_t>(C.band_of[static_cast<size_t>(C.s(c))])] = r; });
     };
-    pass(-1, 0, 0, 0, base);
+    poison_ = false;
+    const auto use_share = [&](const Held& hc) {
+        active_ = share_of(hc, [](int) { return false; });
+        share_kb_.clear();
+        for (size_t kb = 0; kb < active_.size(); ++kb)
+            if (active_[kb]) share_kb_.push_back(static_cast<int>(kb));
+    };
+    const int ncol = 9 * cz;
+    const auto colour = [&](int c) { return (zcol(c / (nx * ny)) * 3 + c / nx % ny % 3) * 3 + c % nx % 3; };
+    std::vector<std::vector<int>> colour_slots(static_cast<size_t>(ncol));   // the zone slots of each colour
+    for (size_t t = 0; t < C.zone.size(); ++t) colour_slots[static_cast<size_t>(colour(C.zone[t]))].push_back(static_cast<int>(t));
+    std::vector<std::vector<size_t>> group(static_cast<size_t>(ncol));       // the small cells (index in kbs) of each colour
+    std::vector<char> small(static_cast<size_t>(m_.num_cells()), 0), in_group(static_cast<size_t>(m_.num_cells()), 0);
     std::vector<ImplicitCell> found(kbs.size());
-    for (size_t t = 0; t < kbs.size(); ++t) found[t].cell = C.band[static_cast<size_t>(kbs[t])].cell;
-    for (int a = 0; a < 3; ++a)
-        for (int ck = 0; ck < cz; ++ck)
-            for (int cj = 0; cj < 3; ++cj)
-                for (int ci = 0; ci < 3; ++ci) {
-                    pass(ci, cj, ck, a, out);
-                    for (size_t t = 0; t < kbs.size(); ++t) {
-                        const int c = found[t].cell;
-                        if (c % nx % 3 != ci || c / nx % ny % 3 != cj || zcol(c / (nx * ny)) != ck) continue;
-                        const size_t kb = static_cast<size_t>(kbs[t]);
-                        found[t].d[a] = out[kb][kVel[a]] - base[kb][kVel[a]];
-                    }
-                }
+    for (size_t t = 0; t < kbs.size(); ++t) {
+        found[t].cell = C.band[static_cast<size_t>(kbs[t])].cell;
+        small[static_cast<size_t>(found[t].cell)] = 1;
+        group[static_cast<size_t>(colour(found[t].cell))].push_back(t);
+    }
+    const auto run = [&](const Held& hc, std::vector<State>& res) {
+        use_share(hc);
+        fit();
+        keep_residuals(hc, [&](int) -> const State& { return zero; });
+        viscous(ns, [&](int) -> const State& { return zero; }, hc, [&](int c, const State& r) { res[static_cast<size_t>(C.band_of[static_cast<size_t>(C.s(c))])] = r; });
+    };
+    for (State& u : C.Uz) u = rest;
+    run([&](int c) { return small[static_cast<size_t>(c)] != 0; }, base);   // (a moving wall's velocity is a constant part of the residual)
+    for (int k = 0; k < ncol; ++k) {
+        if (group[static_cast<size_t>(k)].empty()) continue;
+        for (const size_t t : group[static_cast<size_t>(k)]) in_group[static_cast<size_t>(found[t].cell)] = 1;
+        const Held hc = [&](int c) { return in_group[static_cast<size_t>(c)] != 0; };
+        for (int a = 0; a < 3; ++a) {
+            for (const int t : colour_slots[static_cast<size_t>(k)]) C.Uz[static_cast<size_t>(t)][kVel[a]] = 1.0;
+            run(hc, out);
+            for (const int t : colour_slots[static_cast<size_t>(k)]) C.Uz[static_cast<size_t>(t)][kVel[a]] = 0.0;
+            for (const size_t t : group[static_cast<size_t>(k)]) {
+                const size_t kb = static_cast<size_t>(kbs[t]);
+                found[t].d[a] = out[kb][kVel[a]] - base[kb][kVel[a]];
+            }
+        }
+        for (const size_t t : group[static_cast<size_t>(k)]) in_group[static_cast<size_t>(found[t].cell)] = 0;
+    }
+    active_ = saved_active;
+    share_kb_ = saved_share_kb;
+    gather_ = saved_gather;
+    poison_ = saved_poison;
     // the faces the host's sweep keeps (a neighbour that is not a band cell, the periodic seam twin included): its own-cell diagonal
     // -mu k / h^2 per face, per unit fluid volume (the sweep's residual is per volume of the whole cell, divided by the fluid fraction)
     for (size_t t = 0; t < kbs.size(); ++t) {

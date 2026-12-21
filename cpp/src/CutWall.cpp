@@ -1453,29 +1453,56 @@ void CutWall2::implicit_setup(const NavierStokes& ns, const Held& held_in) {
     const State rest = fluid_.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0});
     const State zero{};
     std::vector<State> base(static_cast<size_t>(n)), out(static_cast<size_t>(n));
-    // the viscous residual of the band for the zone at rest (unit density) with the cells of one colour moving at unit speed along a
-    const auto pass = [&](int ci, int cj, int a, std::vector<State>& res) {
-        Ug_.assign(static_cast<size_t>(n), rest);
-        if (ci >= 0)
-            for (int c = 0; c < n; ++c)
-                if (c % nx % 3 == ci && c / nx % 3 == cj) Ug_[static_cast<size_t>(c)][static_cast<size_t>(1 + a)] = 1.0;
-        fit();
-        keep_residuals(held, [&](int) -> const State& { return zero; });
-        viscous(ns, OrdinaryViscous{}, held, [&](int c, const State& r) { res[static_cast<size_t>(c)] = r; });
+    // each pass runs for the small cells of one colour (nine colours of cells three apart) with the share of what those cells read; the
+    // traction gather returns zeros for the cut cells it does not hold
+    const std::vector<char> saved_active = active_;
+    const CutGather saved_gather = gather_;
+    const bool saved_poison = poison_;
+    const size_t ncut = g_->cut.size();
+    gather_ = [ncut](const std::vector<double>& mine, std::vector<double>& all) {
+        all.assign(4 * ncut, 0.0);
+        for (size_t k = 0; k < ncut; ++k) all[4 * k] = static_cast<double>(k);
+        for (size_t k = 0; k + 3 < mine.size(); k += 4) {
+            const size_t kc = static_cast<size_t>(mine[k]);
+            for (size_t q = 0; q < 4; ++q) all[4 * kc + q] = mine[k + q];
+        }
     };
+    poison_ = false;
+    std::vector<std::vector<int>> colour_cells(9), group(9);   // the cells of each colour, and the small cells (index in cells) of each
+    for (int c = 0; c < n; ++c) colour_cells[static_cast<size_t>(c / nx % 3 * 3 + c % nx % 3)].push_back(c);
     std::vector<ImplicitCell> found(cells.size());
-    for (size_t t = 0; t < cells.size(); ++t) found[t].cell = cells[t];
-    pass(-1, 0, 0, base);   // (a moving wall's velocity is a constant part of the residual)
-    for (int a = 0; a < 2; ++a)
-        for (int cj = 0; cj < 3; ++cj)
-            for (int ci = 0; ci < 3; ++ci) {
-                pass(ci, cj, a, out);
-                for (size_t t = 0; t < cells.size(); ++t) {
-                    const int c = cells[t];
-                    if (c % nx % 3 != ci || c / nx % 3 != cj) continue;
-                    found[t].d[a] = std::min(0.0, out[static_cast<size_t>(c)][static_cast<size_t>(1 + a)] - base[static_cast<size_t>(c)][static_cast<size_t>(1 + a)]);
-                }
+    std::vector<char> in_group(static_cast<size_t>(n), 0), small(static_cast<size_t>(n), 0);
+    for (size_t t = 0; t < cells.size(); ++t) {
+        found[t].cell = cells[t];
+        small[static_cast<size_t>(cells[t])] = 1;
+        group[static_cast<size_t>(cells[t] / nx % 3 * 3 + cells[t] % nx % 3)].push_back(static_cast<int>(t));
+    }
+    const auto run = [&](const Held& hc, std::vector<State>& res) {
+        active_ = share_of(hc, [](int) { return false; });
+        fit();
+        keep_residuals(hc, [&](int) -> const State& { return zero; });
+        viscous(ns, OrdinaryViscous{}, hc, [&](int c, const State& r) { res[static_cast<size_t>(c)] = r; });
+    };
+    Ug_.assign(static_cast<size_t>(n), rest);
+    run([&](int c) { return small[static_cast<size_t>(c)] != 0; }, base);   // (a moving wall's velocity is a constant part of the residual)
+    for (int k = 0; k < 9; ++k) {
+        if (group[static_cast<size_t>(k)].empty()) continue;
+        for (const int t : group[static_cast<size_t>(k)]) in_group[static_cast<size_t>(found[static_cast<size_t>(t)].cell)] = 1;
+        const Held hc = [&](int c) { return in_group[static_cast<size_t>(c)] != 0; };
+        for (int a = 0; a < 2; ++a) {
+            for (const int c : colour_cells[static_cast<size_t>(k)]) Ug_[static_cast<size_t>(c)][static_cast<size_t>(1 + a)] = 1.0;
+            run(hc, out);
+            for (const int c : colour_cells[static_cast<size_t>(k)]) Ug_[static_cast<size_t>(c)][static_cast<size_t>(1 + a)] = 0.0;
+            for (const int t : group[static_cast<size_t>(k)]) {
+                const int c = found[static_cast<size_t>(t)].cell;
+                found[static_cast<size_t>(t)].d[a] = std::min(0.0, out[static_cast<size_t>(c)][static_cast<size_t>(1 + a)] - base[static_cast<size_t>(c)][static_cast<size_t>(1 + a)]);
             }
+        }
+        for (const int t : group[static_cast<size_t>(k)]) in_group[static_cast<size_t>(found[static_cast<size_t>(t)].cell)] = 0;
+    }
+    active_ = saved_active;
+    gather_ = saved_gather;
+    poison_ = saved_poison;
     for (const ImplicitCell& e : found)
         if (e.d[0] < 0.0 || e.d[1] < 0.0) imp_.push_back(e);
     loads_ = saved_loads;
