@@ -339,6 +339,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             if (mesh.is3d()) {   // the 3-D wall (SimulationCut3.cpp): its own tables, the same operations
                 cut3_setup(verbose);
                 scheme->post_stage = [this](Field& Us) { cut3_post_stage(Us); };
+                if (p.use_viscous) scheme->scale_residual = [this](Field& R, double dt) { cut_scale_residual(R, dt); };
             } else {
             // the geometry and the wall on a window round the body (the same numbers as on the whole mesh; the cells outside it are fluid)
             const Polygon2D poly = ibm->boundary_polygon();
@@ -354,6 +355,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cut_wall_ = std::make_unique<CutWall2>(win, cut_, *ibm, fluid, riemann, cut_options());
             // every stage's new state: the small cells' states redistributed over their neighbourhoods, a sliver's state its master's
             scheme->post_stage = [this](Field& Us) { cut_post_stage(Us); };
+            if (p.use_viscous) scheme->scale_residual = [this](Field& R, double dt) { cut_scale_residual(R, dt); };
             if (verbose)
                 std::printf("[IBM] Cut-cell wall: %zu cut cells, %zu small ones redistributed, %zu slivers linked, %zu cells reconstructed "
                             "from their centroids with the wall in the fit (%d from the ghost values)\n", cut_wall_->num_cut(),
@@ -1007,6 +1009,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         ib->force_in_place(const_cast<Field&>(U_in), fluid, Usaved_);
         guard.set(ib, const_cast<Field*>(&U_in), &Usaved_);
     }
+    if (cut_ && ns && !cut_wall_->implicit_ready()) cut_wall_->implicit_setup(*ns, [this](int c) { return cut_wlcell(c) >= 0; });
     if (cut_) cut_load_zone(*Uc);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nxf = m.num_xfaces();
     // the cut-cell wall: the fused pass takes its face states and keeps the fluxes it reads (cut_face_override); the fourth-order flux and
@@ -1235,6 +1238,7 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
             ProfileScope pc(Section::CutResidual);
             S = std::max(S, cut_wall_->viscous(*ns, nullptr, [this](int c) { return cut_wlcell(c) >= 0; },
                                                [this, &R](int c, const State& r) { R[static_cast<size_t>(cut_wlcell(c))] = r; }));
+            cut_store_implicit(*Uc);
         }
     }
 
@@ -1465,6 +1469,26 @@ void Simulation::cut_zone_values(const Field& U, Field& Ug) {
         if (r >= cut_remote_.size() || cut_strip_->zone_remote[r] != cut_mcell(c))   // (the fetch returns mesh cells, ascending like the zone)
             throw std::logic_error("cut-cell wall: the zone fetch does not match the zone");
         Ug[static_cast<size_t>(c)] = cut_remote_[r++];
+    }
+}
+
+void Simulation::cut_store_implicit(const Field& U) {
+    cut_imp_l_.clear();
+    cut_imp_D_.clear();
+    const std::vector<CutWall2::ImplicitCell>& cells = cut3_ ? cut3_->implicit_cells() : cut_wall_->implicit_cells();
+    for (const CutWall2::ImplicitCell& e : cells) {
+        const int l = cut3_ ? cut_lcell(e.cell) : cut_wlcell(e.cell);
+        if (l < 0) continue;
+        const double inv_rho = 1.0 / U[static_cast<size_t>(l)][0];
+        cut_imp_l_.push_back(l);
+        cut_imp_D_.push_back({e.d[0] * inv_rho, e.d[1] * inv_rho, e.d[2] * inv_rho});
+    }
+}
+
+void Simulation::cut_scale_residual(Field& R, double dt) const {
+    for (size_t i = 0; i < cut_imp_l_.size(); ++i) {
+        State& r = R[static_cast<size_t>(cut_imp_l_[i])];
+        for (int a = 0; a < 3; ++a) r[static_cast<size_t>(kMom[a])] /= (1.0 - dt * cut_imp_D_[i][static_cast<size_t>(a)]);
     }
 }
 
@@ -1703,6 +1727,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         guard.set(ib, const_cast<Field*>(&U_in), &Usaved_);
     }
     const Field& Uv = *Uc;
+    if (cut3_ && ns && !cut3_->implicit_ready()) cut3_->implicit_setup(*ns, [this](int c) { return cut_lcell(c) >= 0; });
     if (cut3_) cut3_load_zone(Uv);   // the cut-cell wall reads the zone's states (the ghost cells filled)
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const int D = halos ? halos->depth : kHaloDepth;   // slices of the strip halos (3 with WENO5-Z)
@@ -1946,7 +1971,10 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         }
         const double s_visc = viscous_into(R);
         S = std::max(S, s_visc);
-        if (cut3_) S = std::max(S, cut3_viscous(cut3_sweep_field(), R));
+        if (cut3_) {
+            S = std::max(S, cut3_viscous(cut3_sweep_field(), R));
+            cut_store_implicit(Uv);
+        }
     }
 
     if (!rhs_sources.empty()) rhs_sources.apply_uniform(m, Uv, R, scheme ? scheme->stage_time : 0.0);

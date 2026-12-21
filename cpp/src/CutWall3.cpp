@@ -1934,6 +1934,91 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     return S;
 }
 
+void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
+    Cut3& C = *c_;
+    imp_.clear();
+    imp_ready_ = true;
+    if (!opt_.viscous || opt_.equilibrium || C.srd.empty()) return;
+    const Held held = held_in ? held_in : Held([](int) { return true; });
+    const int nx = m_.nx, ny = m_.ny, nz = m_.nz;
+    const double mu = ns.mu(), h[3] = {m_.dx, m_.dy, m_.dz}, V = m_.cell_volume();
+    (void)V;
+    // the cells: a small cell under redistribution with no sliver of its own (its own fit, its own residual)
+    std::vector<int> kbs;
+    for (size_t kb = 0; kb < C.band.size(); ++kb) {
+        const Band3& b = C.band[kb];
+        const int sc = b.slot;
+        if (C.srd_of[static_cast<size_t>(sc)] >= 0 && C.link[static_cast<size_t>(sc)] < 0 && held(b.cell)) kbs.push_back(static_cast<int>(kb));
+    }
+    // the unit responses: nine colours of cells three apart (in z the period of a periodic axis that three does not divide)
+    const int cz = opt_.zper && nz % 3 != 0 ? nz : 3;
+    const State rest = fluid_.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0});
+    const State zero{};
+    const std::array<double, 3> saved_loads = loads_;
+    const std::array<double, 6> saved_loads6 = loads6_;
+    const double saved_power = power_;
+    const std::vector<State> saved_conv = conv_;
+    const Field saved_states = C.Uz;
+    std::vector<State> base(C.band.size()), out(C.band.size());
+    const auto pass = [&](int ci, int cj, int ck, int a, std::vector<State>& res) {
+        for (size_t t = 0; t < C.zone.size(); ++t) {
+            C.Uz[t] = rest;
+            const int c = C.zone[t];
+            if (ci >= 0 && c % nx % 3 == ci && c / nx % ny % 3 == cj && c / (nx * ny) % cz == ck) C.Uz[t][kVel[a]] = 1.0;
+        }
+        fit();
+        keep_residuals(held, [&](int) -> const State& { return zero; });
+        viscous(ns, [&](int) -> const State& { return zero; }, held, [&](int c, const State& r) { res[static_cast<size_t>(C.band_of[static_cast<size_t>(C.s(c))])] = r; });
+    };
+    pass(-1, 0, 0, 0, base);
+    std::vector<ImplicitCell> found(kbs.size());
+    for (size_t t = 0; t < kbs.size(); ++t) found[t].cell = C.band[static_cast<size_t>(kbs[t])].cell;
+    for (int a = 0; a < 3; ++a)
+        for (int ck = 0; ck < cz; ++ck)
+            for (int cj = 0; cj < 3; ++cj)
+                for (int ci = 0; ci < 3; ++ci) {
+                    pass(ci, cj, ck, a, out);
+                    for (size_t t = 0; t < kbs.size(); ++t) {
+                        const int c = found[t].cell;
+                        if (c % nx % 3 != ci || c / nx % ny % 3 != cj || c / (nx * ny) % cz != ck) continue;
+                        const size_t kb = static_cast<size_t>(kbs[t]);
+                        found[t].d[a] = out[kb][kVel[a]] - base[kb][kVel[a]];
+                    }
+                }
+    // the faces the host's sweep keeps (a neighbour that is not a band cell, the periodic seam twin included): its own-cell diagonal
+    // -mu k / h^2 per face, per unit fluid volume (the sweep's residual is per volume of the whole cell, divided by the fluid fraction)
+    for (size_t t = 0; t < kbs.size(); ++t) {
+        const Band3& b = C.band[static_cast<size_t>(kbs[t])];
+        const double a = C.alpha[static_cast<size_t>(b.slot)];
+        const int i = b.cell % nx, j = (b.cell / nx) % ny;
+        for (int sd = 0; sd < 6; ++sd) {
+            const int d = sd / 2;
+            if (!(b.fb[sd] > 0.0)) continue;
+            bool kept = false;
+            if (b.fn[sd] >= 0) kept = b.fk[sd] < 0;
+            else if (sd >= 4 && opt_.zper) {
+                const int st = C.slot[static_cast<size_t>(m_.cell(i, j, sd == 4 ? nz - 1 : 0))];
+                kept = st < 0 || C.band_of[static_cast<size_t>(st)] < 0;
+            }
+            if (!kept) continue;
+            for (int q = 0; q < 3; ++q) found[t].d[q] -= mu * (q == d ? kMuDiag : 1.0) / (h[d] * h[d]) / a;
+        }
+    }
+    for (ImplicitCell& e : found) {
+        bool any = false;
+        for (double& x : e.d) {
+            x = std::min(0.0, x);
+            any = any || x < 0.0;
+        }
+        if (any) imp_.push_back(e);
+    }
+    loads_ = saved_loads;
+    loads6_ = saved_loads6;
+    power_ = saved_power;
+    conv_ = saved_conv;
+    C.Uz = saved_states;
+}
+
 Mesh cut_window3(const Mesh& m, const double* lo, const double* hi, bool extruded, std::array<int, 6>& win) {
     if (!m.is3d()) throw std::invalid_argument("cut_window3: 3-D meshes only");
     const int n[3] = {m.nx, m.ny, m.nz};

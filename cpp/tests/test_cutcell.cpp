@@ -2811,3 +2811,227 @@ TEST(cutcell_circle_on_a_grid_node_is_mirror_symmetric) {
         }
     CHECK(bad == 0);
 }
+
+namespace {
+// A square body in a no-slip box of 20 x 20 cells (h = 2.5 / 64, cells 7 .. 12), its four edges leaving the fluid fraction f in the edge cells.
+SimParams square_in_box_params(double f, double mu, int nz, const fs::path& file) {
+    const double h = 2.5 / 64.0, x0 = (7 + f) * h, side = (13 - f - (7 + f)) * h;
+    char sx[64], scx[64], sc[64], sh[64], smu[64], sn[16], snz[16], sLz[64];
+    std::snprintf(sx, sizeof sx, "%.17g", x0);
+    std::snprintf(sc, sizeof sc, "%.17g", side);
+    std::snprintf(scx, sizeof scx, "%.17g", x0 + 0.25 * side);   // (the file's origin sits at the quarter chord)
+    std::snprintf(sh, sizeof sh, "%.17g", 20 * h);
+    std::snprintf(smu, sizeof smu, "%.17g", mu);
+    std::snprintf(sn, sizeof sn, "%d", 20);
+    std::snprintf(snz, sizeof snz, "%d", nz);
+    std::snprintf(sLz, sizeof sLz, "%.17g", nz * h);
+    const std::string fp = file.string();
+    return params_for("IBM Flow over Cylinder",
+                      {{"ibm_wall", "cut"}, {"ibm_shape", "Airfoil"}, {"ibm_file", fp.c_str()}, {"ibm_chord", sc}, {"ibm_aoa", "0"},
+                       {"ibm_cx", scx}, {"ibm_cy", sx}, {"nx", sn}, {"ny", sn}, {"Lx", sh}, {"Ly", sh}, {"nz", snz}, {"Lz", sLz},
+                       {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"use_mpi", "false"}, {"use_viscous", "true"}, {"mu", smu},
+                       {"bc_xmin", "no_slip"}, {"bc_xmax", "no_slip"}, {"bc_ymin", "no_slip"}, {"bc_ymax", "no_slip"},
+                       {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}});
+}
+}   // namespace
+
+TEST(cutcell_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) {
+    // The point-implicit treatment of the small cells divides their momentum update by 1 - dt d / rho; d is the own-cell diagonal of the
+    // viscous momentum residual (the wall shear and every viscous face), found by unit responses through the wall's own fit. It must equal the
+    // central difference of the viscous residual with respect to the cell's own momentum: the difference of the residuals at viscosities 2 mu
+    // and mu is the viscous part, the convective one cancels. At the gas at rest and at another density (d / rho).
+    const fs::path file = tmp_dir() / "cut_square_unit.dat";
+    std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
+    const double eps = 1e-6;
+    double worst = 0.0;
+    int compared = 0;
+    for (const double f : {0.05, 0.12, 0.2, 0.3}) {
+        for (const double rho : {1.0, 1.7}) {
+            Simulation s1, s2;
+            s1.setup(square_in_box_params(f, 0.1, 1, file), false);
+            s2.setup(square_in_box_params(f, 0.2, 1, file), false);
+            CutWall2& wall = *s1.cut_wall_;
+            wall.implicit_setup(*s1.ns);
+            const Mesh& m = s1.mesh;
+            const Field U0(static_cast<size_t>(m.num_cells()), s1.fluid.prim_to_cons({rho, 0.0, 0.0, 1.0, 0.0}));
+            const auto viscous_part = [&](const Field& U) {
+                Field Ra, Rb;
+                s1.residual(U, Ra);
+                s2.residual(U, Rb);
+                for (size_t c = 0; c < Ra.size(); ++c)
+                    for (int q = 0; q < kNVar; ++q) Rb[c][q] -= Ra[c][q];
+                return Rb;
+            };
+            for (const CutWall2::ImplicitCell& e : wall.implicit_cells()) {
+                const int c = s1.cut_mcell(e.cell);
+                for (int a = 0; a < 2; ++a) {
+                    Field Up = U0, Um = U0;
+                    Up[c][1 + a] += eps;
+                    Um[c][1 + a] -= eps;
+                    const double fd = (viscous_part(Up)[c][1 + a] - viscous_part(Um)[c][1 + a]) / (2.0 * eps);
+                    const double mine = e.d[a] / rho;
+                    worst = std::max(worst, std::abs(fd - mine) / (std::abs(mine) + 1.0));
+                    ++compared;
+                }
+            }
+            std::printf("    f = %.2f, rho = %.1f: %zu cells, worst difference so far %.2e\n", f, rho, wall.implicit_cells().size(), worst);
+        }
+    }
+    CHECK(compared > 0);
+    CHECK(worst < 1e-5);
+}
+
+TEST(cutcell3d_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) {
+    // As the 2-D test, on the 3-D wall: a square extruded over 8 layers with a periodic z (three does not divide eight: the colours of z
+    // follow the period), and a sphere; the three momentum components, at the gas at rest and at another density.
+    const fs::path file = tmp_dir() / "cut_square_unit3.dat";
+    std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
+    const double eps = 1e-6;
+    double worst = 0.0;
+    int compared = 0;
+    struct Row {
+        const char* name;
+        double f;
+    };
+    for (const Row row : {Row{"extruded", 0.05}, Row{"extruded", 0.2}, Row{"sphere", 0.0}}) {
+        const bool sphere = row.f == 0.0;
+        const auto make = [&](double mu) {
+            if (!sphere) return square_in_box_params(row.f, mu, 8, file);
+            char smu[64];
+            std::snprintf(smu, sizeof smu, "%.17g", mu);
+            return params_for("IBM Flow over Cylinder",
+                              {{"ibm_wall", "cut"}, {"ibm_shape", "Sphere"}, {"ibm_cx", "0.5"}, {"ibm_cy", "0.5"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.2237"},
+                               {"nx", "16"}, {"ny", "16"}, {"nz", "16"}, {"Lx", "1.0"}, {"Ly", "1.0"}, {"Lz", "1.0"}, {"use_mpi", "false"},
+                               {"use_viscous", "true"}, {"mu", smu}, {"bc_xmin", "no_slip"}, {"bc_xmax", "no_slip"}, {"bc_ymin", "no_slip"},
+                               {"bc_ymax", "no_slip"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "no_slip"}, {"reconstruction", "muscl"},
+                               {"time_scheme", "SSP Runge-Kutta 2"}});
+        };
+        for (const double rho : {1.0, 1.7}) {
+            Simulation s1, s2;
+            s1.setup(make(0.1), false);
+            s2.setup(make(0.2), false);
+            s1.cut3_->implicit_setup(*s1.ns);
+            const Mesh& m = s1.mesh;
+            const Field U0(static_cast<size_t>(m.num_cells()), s1.fluid.prim_to_cons({rho, 0.0, 0.0, 1.0, 0.0}));
+            const auto viscous_part = [&](const Field& U) {
+                Field Ra, Rb;
+                s1.residual(U, Ra);
+                s2.residual(U, Rb);
+                for (size_t c = 0; c < Ra.size(); ++c)
+                    for (int q = 0; q < kNVar; ++q) Rb[c][q] -= Ra[c][q];
+                return Rb;
+            };
+            int cells = 0;
+            for (const CutWall3::ImplicitCell& e : s1.cut3_->implicit_cells()) {
+                if (cells++ >= 12) break;   // (a dozen cells of each wall, each two residual pairs)
+                for (int a = 0; a < 3; ++a) {
+                    Field Up = U0, Um = U0;
+                    Up[e.cell][kMom[a]] += eps;
+                    Um[e.cell][kMom[a]] -= eps;
+                    const double fd = (viscous_part(Up)[e.cell][kMom[a]] - viscous_part(Um)[e.cell][kMom[a]]) / (2.0 * eps);
+                    const double mine = e.d[a] / rho;
+                    worst = std::max(worst, std::abs(fd - mine) / (std::abs(mine) + 1.0));
+                    ++compared;
+                }
+            }
+            std::printf("    %s f = %.2f, rho = %.1f: %zu small cells, worst difference so far %.2e\n", row.name, row.f, rho,
+                        s1.cut3_->implicit_cells().size(), worst);
+        }
+    }
+    CHECK(compared > 0);
+    CHECK(worst < 1e-5);
+}
+
+namespace {
+// The amplitude of the gas at rest in a no-slip box with a square body, after `steps` of the solver's own step (the full CFL step: the
+// viscous budget), from a random 1e-8 perturbation of the cut and band cells; infinity when it is lost.
+double implicit_amplitude(Simulation& s, int steps, double* mean_dt = nullptr) {
+    const Mesh& m = s.mesh;
+    const State rest = s.fluid.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0});
+    Field U(static_cast<size_t>(m.num_cells()), rest);
+    unsigned long long st = 88172645463325252ULL;
+    const auto rnd = [&] {
+        st ^= st << 13;
+        st ^= st >> 7;
+        st ^= st << 17;
+        return static_cast<double>(st >> 11) / 9007199254740992.0 - 0.5;
+    };
+    std::vector<int> idx;
+    for (int c = 0; c < m.num_cells(); ++c)
+        if (s.cut_alpha(c) > 0.0 && s.cut_alpha(c) < 1.0) idx.push_back(c);
+    for (const int c : idx)
+        for (int q = 1; q < 3; ++q) U[c][q] += 1e-8 * rnd();
+    const ResidualFn res = [&](const Field& V, Field& R) { return s.residual(V, R); };
+    double t = 0.0;
+    for (int k = 0; k < steps; ++k) {
+        const StepResult r = s.scheme->step(U, res, s.dt_length, t, 1e9);
+        t += r.dt;
+        double a = 0.0;
+        for (const int c : idx)
+            for (int q = 1; q < 3; ++q) a = std::max(a, std::abs(U[c][q]));
+        if (!std::isfinite(a) || a > 1e-2) return std::numeric_limits<double>::infinity();
+    }
+    if (mean_dt) *mean_dt = t / steps;
+    double a = 0.0;
+    for (const int c : idx)
+        for (int q = 1; q < 3; ++q) a = std::max(a, std::abs(U[c][q]));
+    return a;
+}
+}  // namespace
+
+TEST(cutcell_implicit_small_cells_are_stable_at_the_full_viscous_step_and_the_explicit_control_is_not) {
+    // A square in a closed no-slip box (the narrow-gap reproducers' geometry: the faces' fluid fraction f in the edge cells, 0.05 .. 0.2,
+    // all under redistribution): from a 1e-8 perturbation the gas at rest must stay at rest for 3000 steps of the solver's own step with
+    // the small cells' viscous own-cell diagonal implicit; with the term explicit (the scheme's hook removed) it grows without bound.
+    const fs::path file = tmp_dir() / "cut_square_unit_stab.dat";
+    std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
+    for (const double f : {0.05, 0.12, 0.2}) {
+        double dt_imp = 0.0;
+        Simulation s, c;
+        s.setup(square_in_box_params(f, 0.1, 1, file), false);
+        c.setup(square_in_box_params(f, 0.1, 1, file), false);
+        c.scheme->scale_residual = nullptr;
+        const double a_imp = implicit_amplitude(s, 3000, &dt_imp);
+        const double a_exp = implicit_amplitude(c, 3000);
+        std::printf("    f = %.2f: step %.3e, amplitude after 3000 steps %.2e (implicit), %.2e (explicit control)\n", f, dt_imp, a_imp, a_exp);
+        CHECK(s.cut_wall_->implicit_cells().size() > 0);
+        CHECK(a_imp < 1e-6);
+        CHECK(!(a_exp < 1e-4));
+    }
+}
+
+TEST(cutcell_implicit_step_conserves_mass_and_energy_and_leaves_the_inviscid_wall_alone) {
+    // The scaling touches only the momentum of the small cells: a step of the viscous wall in a closed box keeps the fluid-fraction weighted
+    // mass and energy to roundoff (with the hook and with it removed, the same sums), and an inviscid wall has no hook at all.
+    const fs::path file = tmp_dir() / "cut_square_unit_cons.dat";
+    std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
+    Simulation s;
+    s.setup(square_in_box_params(0.1, 0.1, 1, file), false);
+    CHECK(static_cast<bool>(s.scheme->scale_residual));
+    const Mesh& m = s.mesh;
+    Field U(static_cast<size_t>(m.num_cells())), R;
+    for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+    const auto totals = [&](const Field& V, double& mass, double& energy) {
+        mass = energy = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            mass += s.cut_alpha(c) * V[c][0];
+            energy += s.cut_alpha(c) * V[c][3];
+        }
+    };
+    double m0, e0, m1, e1;
+    totals(U, m0, e0);
+    Field V = U;
+    const ResidualFn res = [&](const Field& W, Field& Rr) { return s.residual(W, Rr); };
+    double t = 0.0;
+    for (int k = 0; k < 20; ++k) t += s.scheme->step(V, res, s.dt_length, t, 1e9).dt;
+    totals(V, m1, e1);
+    std::printf("    20 steps: mass change %.2e, energy change %.2e of their totals\n", std::abs(m1 - m0) / m0, std::abs(e1 - e0) / e0);
+    CHECK(std::abs(m1 - m0) < 1e-12 * m0);
+    CHECK(std::abs(e1 - e0) < 1e-12 * e0);
+    // a wall without viscosity has no hook
+    Simulation inv;
+    SimParams ip = square_in_box_params(0.1, 0.1, 1, file);
+    ip.use_viscous = false;
+    inv.setup(ip, false);
+    CHECK(!static_cast<bool>(inv.scheme->scale_residual));
+}

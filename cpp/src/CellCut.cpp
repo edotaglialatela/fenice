@@ -60,6 +60,7 @@ void CellFluxEngine::cut_setup(const CellMesh& m) {
     const Mesh win = cut_moving() ? cut_move_window(m, poly, i0, j0) : cut_window(fine, poly, i0, j0);
     cut_geo_ = std::make_shared<const CutGeometry>(build_cut_geometry(win, poly, i0, j0));
     cut_wall_ = std::make_shared<CutWall2>(win, cut_geo_, *cut_body_, eos_, riemann_, cut_wall_options());
+    cut_implicit();
 }
 
 CutWall2::Options CellFluxEngine::cut_wall_options() const {
@@ -390,6 +391,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     cut_remap(win, a, *g, Uw, &extra, &orphans);
     cut_geo_ = g;
     cut_wall_ = wall;
+    cut_implicit();   // (the wall of the new pose: its small cells' diagonals; the zone's states are given back)
     // the remapped states: a sliver's control volume one state, the small cells redistributed; back to the leaves
     cut_wall_->link_states(Uw);
     cut_wall_->redistribute(Uw);
@@ -848,6 +850,25 @@ void CellFluxEngine::cut_links_of(const Wall& wall, Field& R, int cb, int ce) co
                                   return R[static_cast<size_t>(l - cb)];
                               },
                               [&](int c, const State& r) { R[static_cast<size_t>(leaf_of(c) - cb)] = r; });
+}
+
+void CellFluxEngine::cut_implicit() {
+    if (!phys_.ns) return;
+    if (cut_wall3_) cut_wall3_->implicit_setup(*phys_.ns);
+    else if (cut_wall_) cut_wall_->implicit_setup(*phys_.ns);
+}
+
+void CellFluxEngine::cut_scale_residual(const CellMesh& m, Field& Rl, double dt, int b) const {
+    if (!cut_ready_ || !phys_.ns) return;
+    const int e = b + static_cast<int>(Rl.size());
+    const std::vector<CutWall2::ImplicitCell>& cells = cut_wall3_ ? cut_wall3_->implicit_cells() : cut_wall_->implicit_cells();
+    for (const CutWall2::ImplicitCell& ic : cells) {
+        const int l = cut_leaf_[static_cast<size_t>(ic.cell)];
+        if (l < b || l >= e || !cut_owns(ic.cell)) continue;
+        const double inv_rho = 1.0 / m.U[static_cast<size_t>(l)][0];
+        State& r = Rl[static_cast<size_t>(l - b)];
+        for (int a = 0; a < 3; ++a) r[static_cast<size_t>(kMom[a])] /= (1.0 - dt * ic.d[a] * inv_rho);
+    }
 }
 
 void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {

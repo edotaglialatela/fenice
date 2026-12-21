@@ -217,6 +217,11 @@ public:
     // After every stage of the finest level (TimeScheme::post_stage on the leaves it advances, Ul[k] = leaf b + k): the small cells'
     // states redistributed, a sliver's its master's.
     void cut_post_stage(const CellMesh& mesh, Field& Ul, int b);
+    // The point-implicit treatment of the viscous cut wall's small cells (TimeScheme::scale_residual): the finest level's stage residual Rl
+    // (leaves b ..) of the small cells this rank owns divided by 1 - dt d / rho; d from CutWall2 / CutWall3::implicit_setup, which runs once
+    // per wall (cut_implicit: at its creation, and at each pose of a moving body).
+    void cut_scale_residual(const CellMesh& mesh, Field& Rl, double dt, int b) const;
+    void cut_implicit();
     // A fresh start: every sliver's control volume one state (the volume average), in U (one entry per leaf).
     void cut_link_states(const CellMesh& mesh, Field& U);
     // The wall's force (x, y) and moment on the body from the last finest-level pass.

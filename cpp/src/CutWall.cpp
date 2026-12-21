@@ -1438,6 +1438,51 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     loads_[2] += mz;
     return S;
 }
+void CutWall2::implicit_setup(const NavierStokes& ns, const Held& held_in) {
+    imp_.clear();
+    imp_ready_ = true;
+    if (!opt_.viscous || srd_.empty()) return;   // (srd_ is the same on every rank: all of them leave together)
+    const Held held = held_in ? held_in : Held([](int) { return true; });
+    const int nx = m_.nx, n = m_.num_cells();
+    std::vector<int> cells;
+    for (const Srd& e : srd_)
+        if (link_alpha_[e.cell] == g_->alpha[e.cell] && band_of_[e.cell] >= 0 && held(e.cell)) cells.push_back(e.cell);
+    const std::array<double, 3> saved_loads = loads_;
+    const double saved_power = power_;
+    const Field saved_states = Ug_;
+    const State rest = fluid_.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0});
+    const State zero{};
+    std::vector<State> base(static_cast<size_t>(n)), out(static_cast<size_t>(n));
+    // the viscous residual of the band for the zone at rest (unit density) with the cells of one colour moving at unit speed along a
+    const auto pass = [&](int ci, int cj, int a, std::vector<State>& res) {
+        Ug_.assign(static_cast<size_t>(n), rest);
+        if (ci >= 0)
+            for (int c = 0; c < n; ++c)
+                if (c % nx % 3 == ci && c / nx % 3 == cj) Ug_[static_cast<size_t>(c)][static_cast<size_t>(1 + a)] = 1.0;
+        fit();
+        keep_residuals(held, [&](int) -> const State& { return zero; });
+        viscous(ns, OrdinaryViscous{}, held, [&](int c, const State& r) { res[static_cast<size_t>(c)] = r; });
+    };
+    std::vector<ImplicitCell> found(cells.size());
+    for (size_t t = 0; t < cells.size(); ++t) found[t].cell = cells[t];
+    pass(-1, 0, 0, base);   // (a moving wall's velocity is a constant part of the residual)
+    for (int a = 0; a < 2; ++a)
+        for (int cj = 0; cj < 3; ++cj)
+            for (int ci = 0; ci < 3; ++ci) {
+                pass(ci, cj, a, out);
+                for (size_t t = 0; t < cells.size(); ++t) {
+                    const int c = cells[t];
+                    if (c % nx % 3 != ci || c / nx % 3 != cj) continue;
+                    found[t].d[a] = std::min(0.0, out[static_cast<size_t>(c)][static_cast<size_t>(1 + a)] - base[static_cast<size_t>(c)][static_cast<size_t>(1 + a)]);
+                }
+            }
+    for (const ImplicitCell& e : found)
+        if (e.d[0] < 0.0 || e.d[1] < 0.0) imp_.push_back(e);
+    loads_ = saved_loads;
+    power_ = saved_power;
+    Ug_ = saved_states;
+}
+
 CutRemapCount cut_remap(const Mesh& m, const CutGeometry& a, const CutGeometry& b, Field& U, const std::vector<std::pair<int, State>>* extra,
                         const std::vector<CutOrphanVolume>* orphans) {
     const int nx = m.nx, ny = m.ny, n = m.num_cells();

@@ -53,6 +53,7 @@ void CellFluxEngine::cut3_setup(const CellMesh& m) {
         }
     }
     cut_wall3_ = std::make_shared<CutWall3>(w, std::move(g), *cut_body_, eos_, riemann_, o);
+    cut_implicit();
 }
 
 CutWall3::Options CellFluxEngine::cut3_wall_options(const CellMesh& m) const {
@@ -414,6 +415,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     }
     cut_remap3(wm, a, g, Uw, &extra, &orphans);
     cut_wall3_ = wall;
+    cut_implicit();   // (the wall of the new pose: its small cells' diagonals; the zone's states are given back)
     if (!sphere) cut3_layer_ = g2;
     {   // the remapped states: a sliver's control volume one state, the small cells redistributed
         const std::vector<int>& zone = wall->zone();

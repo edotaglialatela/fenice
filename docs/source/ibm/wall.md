@@ -82,7 +82,7 @@ $$\mathbf L_c = -\sum_{f\in\partial c}\beta_f\,A_f\,\mathbf n_f ,$$
 the length of the wall times its normal out of the fluid, so every cut cell closes to one rounding and a gas at rest has a zero residual. The wall
 midpoint $\mathbf x_w$ is the length-weighted midpoint of the clipped body edges. A polygon edge that lies on a grid line belongs to the fluid side.
 
-* **Small cells** ($\alpha < 1/2$) take the full time step through a weighted state redistribution (below).
+* **Small cells** ($\alpha < 1/2$) take the full time step through a weighted state redistribution (below); with viscosity their own-cell momentum terms are implicit.
 * **Slivers** ($\alpha < 0.05$: a thin film of fluid under a wall that runs nearly along a grid line) are linked to the neighbour across their most wetted face
   that is not small. The pair is one control volume: one state, one residual (the volume-weighted mean of the two, in which the shared face cancels) and one
   fit, while the sliver keeps its own faces and its true wall segment.
@@ -144,6 +144,16 @@ set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times 
 uniform and linear states, and lets the small cells take the time step of a whole cell. On a no-slip wall the slope's limit (no value at a member's position leaves the range of
 the neighbouring states) also counts the wall's own momentum in that range, the density of the neighbourhood times the rigid velocity at the wall point (zero for a
 fixed body): a profile that falls to zero at a no-slip wall keeps its slope there instead of being cut to first order.
+
+**Viscous terms of a small cell.** On a no-slip wall the shear acts on the momentum of a cell of fluid fraction $f$ with a rate that grows as $1/f^2$ (the volume
+and the distance to the wall both shrink with $f$), and the redistribution holds that stiffness only in part: with the viscous terms explicit, a small cell grows
+perturbations at the full time step when $f$ is below about a quarter. So the own-cell part of the small cells' momentum is taken implicitly. For each small cell
+with its own fit, $d$ is the derivative of its momentum residual with respect to its own momentum, per unit density: the wall shear and every viscous face, the
+faces between band cells from the fits and those to ordinary cells from the regular viscous flux. It depends on the geometry and the viscosity only, so the wall finds it once
+by unit responses of its own fit and viscous pass (a moving body again at each pose), and it is clamped to $d \le 0$. Each stage divides the cell's complete momentum residual
+(sources and links included) by $1 - \Delta t\,d/\rho$ before the forward-Euler update that the redistribution then takes. Density and energy stay explicit, so mass and
+energy stay conserved to roundoff and a moving wall's energy change is still its work; a zero residual stays zero, so a steady state does not depend on the step. An
+equilibrium wall model keeps its small cells explicit, and inviscid runs have no such term.
 
 **Time step.** It is that of the regular cells, except that a cut cell between half and a whole cell (not redistributed) counts its convective and viscous speeds
 with $1/\alpha$.
@@ -309,8 +319,8 @@ the only wall), any other value stops the run with a message.
 | Mach 2 wedge, exact oblique shock (`verification/ibm_wedge.py`), pressure error 2.5-5 cells above the face at 50, 100, 200, 400 cells per unit | 6.2e-4, 1.3e-4, 5.2e-5, 2.7e-5 (orders 1.3, 0.95: the nose's entropy spike, below); at a fixed distance 0.05-0.10 from the face second order (5.6e-6 at 400) |
 | Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 |
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ |
-| square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.1e-2, 6.5e-3, 4.5e-3; 2.4e-3, 1.3e-3, 8.9e-4; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 2.1, 1.8; at 0.2 the error moves by 10 % with the time step); turned 30 degrees 2.9e-3, 8.5e-4, 1.3e-3 (fitted order 1.9, not monotone) |
-| square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.5e-2, 9.4e-3, 6.2e-3; 3.3e-3, 2.0e-3, 1.2e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 2.2, 2.2); turned 30 degrees 5.7e-3, 1.7e-3, 2.6e-3 (fitted order 1.8, not monotone) |
+| square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 9.7e-3, 5.9e-3, 4.1e-3; 2.3e-3, 1.3e-3, 8.7e-4; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 2.1, 1.8; at 0.2 the error moves by 14 % with the time step); turned 30 degrees 3.0e-3, 7.4e-4, 1.3e-3 (fitted order 1.9, not monotone) |
+| square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.4e-2, 8.6e-3, 5.7e-3; 3.3e-3, 2.0e-3, 1.2e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 2.1, 2.2); turned 30 degrees 5.8e-3, 1.6e-3, 2.6e-3 (fitted order 1.8, not monotone) |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.891, 1.895 (0.2 % apart, so no order is read); the control-volume balance of the field 1.88 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
 | sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter (mean over $t = 25$-30, settled to 0.04 %) | 3.514, 3.553 (a control-volume balance of the field 3.52-3.57); two meshes, so no observed order; the wall's load of a shortened last step is off the steady value, so read a mean, not the last step |

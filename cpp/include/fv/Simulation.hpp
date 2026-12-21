@@ -286,6 +286,12 @@ public:
     bool cut_fused_ = true;   // (a test turns it off to compare with the two passes)
     FaceOverride cut_face_override(const Mesh& m, bool reconstructed);   // the wall's face states into UL_ / UR_ (with a reconstruction) and the bits
     void cut_post_stage(Field& U);        // after every stage: the small cells' states redistributed, a sliver's its master's
+    // The point-implicit own-cell treatment of the small cells' viscous momentum terms (CutWall2::implicit_setup): after every residual the
+    // cells (index in this strip or mesh) and d / rho of their two momentum components; the scheme's scale_residual divides their update.
+    std::vector<int> cut_imp_l_;
+    std::vector<std::array<double, 3>> cut_imp_D_;
+    void cut_store_implicit(const Field& U);
+    void cut_scale_residual(Field& R, double dt) const;
     // A moving body (2-D, uniform mesh): the wall at `pose`. The mask, ghost table and cut geometry are built there together; with U the
     // states are remapped conservatively from the previous geometry (cut_remap, with the step's transpiration given back and its swept volume
     // exchanged across the faces), then a sliver's control volume takes one state and the small cells are redistributed. A body that did not

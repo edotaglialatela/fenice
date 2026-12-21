@@ -296,9 +296,12 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
     // the cut-cell wall: after every stage of the finest level, its small cells redistributed (the level's own stage states)
     const bool cut = engine_.cut_ready() && l == mesh_.max_level;
     std::function<void(Field&)> outer;
+    std::function<void(Field&, double)> outer_scale;
     if (cut) {
         outer = scheme_.post_stage;
         scheme_.post_stage = [this, b](Field& Us) { engine_.cut_post_stage(mesh_, Us, b); };
+        outer_scale = scheme_.scale_residual;
+        scheme_.scale_residual = [this, b](Field& Rs, double sdt) { engine_.cut_scale_residual(mesh_, Rs, sdt, b); };
     }
     // a moving cut-cell wall: the stages of this substep keep the wall's power and transpiration (for finest_moved)
     const bool move = cut && engine_.cut_moving() && static_cast<bool>(finest_moved);
@@ -308,10 +311,12 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
         S = scheme_.advance_fixed_dt(Ul, res, dt);
     } catch (...) {
         if (cut) scheme_.post_stage = outer;
+        if (cut) scheme_.scale_residual = outer_scale;
         if (move) engine_.cut_record(false);
         throw;
     }
     if (cut) scheme_.post_stage = outer;
+    if (cut) scheme_.scale_residual = outer_scale;
     if (move) engine_.cut_record(false);
     scheme_.swap_work(work_[static_cast<size_t>(l)]);
     if (stage != weights.size()) throw std::logic_error("CellAdvance: the scheme made fewer stages than it declares");

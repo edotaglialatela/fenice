@@ -76,6 +76,12 @@ public:
     // cut-cell wall. Empty: nothing, and the schemes run the code they always had.
     std::function<void(Field&)> post_stage;
 
+    // The point-implicit own-cell treatment of a cut-cell wall's small cells: called on every stage's residual R right before its forward-Euler
+    // update U_stage + dt R (and before post_stage), with the step's dt; it multiplies R's entries of those cells by 1 / (1 - dt D), D <= 0 the
+    // own-cell diagonal of their viscous momentum terms. R = 0 stays 0, so a steady state does not depend on dt. Empty: nothing, and the
+    // schemes run the code they always had.
+    std::function<void(Field& R, double dt)> scale_residual;
+
     // The residual of the state the next step() starts from, evaluated by the caller (the monitor row) at the stage time now set, with the
     // wave speed `s` it returned. The first stage of that step takes it (swapped in, `R` is left with stale content) instead of evaluating
     // it again: the same bits, one residual less. It serves one step() and is dropped by it; a scheme with a stage guard evaluates its
@@ -94,6 +100,8 @@ public:
 
 
 protected:
+    // out = v + dt * R, the stage's forward-Euler update, with R first scaled by scale_residual when it is set
+    void stage_axpy(Field& out, const Field& v, double dt, Field& R);
     // Repeat a guarded stage while its result has new non-positive cells (at most kMaxRepairs times); `again` recomputes the
     // candidate `cand` of the stage with the marked cells in force. The set is emptied at the end.
     void repair(const Field& cand, const std::function<void()>& again);

@@ -124,6 +124,21 @@ public:
     void redistribute(Field& U, const Held& keep = nullptr);
     // The master a cell is linked to as a sliver, or -1.
     int link_of(int c) const { return link_[static_cast<size_t>(c)]; }
+    // The point-implicit treatment of the small cells' viscous momentum terms (use_viscous). A small cell (under redistribution, with an own fit
+    // and no sliver attached) has an own-cell stiffness that grows as 1 / f^2 with its fluid fraction f (the wall shear) and that the redistribution
+    // only partly holds: d = d(momentum residual a) / d(momentum a) of the same cell per unit density (a = x, y), the net of the wall shear and every
+    // viscous face (band faces from the fits, faces with ordinary cells), clamped to <= 0. The time scheme divides the cell's momentum update by
+    // 1 - dt d / rho (TimeScheme::scale_residual); mass and energy stay explicit, so they stay conserved to roundoff.
+    // implicit_setup computes d by unit responses through fit() and viscous() (nine colours of cells three apart, one component at a time, the
+    // sweep's own flux at the faces with ordinary cells, no states of the flow involved: geometry and viscosity only), for the cells `held`
+    // holds (null: all). It overwrites the fits and the states of the zone, so it runs before a residual (collective with a share).
+    struct ImplicitCell {
+        int cell = 0;
+        double d[3] = {0.0, 0.0, 0.0};   // per momentum component (x, y, z); z is 0 in 2-D
+    };
+    void implicit_setup(const NavierStokes& ns, const Held& held = nullptr);
+    bool implicit_ready() const { return imp_ready_; }
+    const std::vector<ImplicitCell>& implicit_cells() const { return imp_; }
     // Several ranks: the band cells a rank needs (per band cell, band_cells() order): those `held` holds, those with a wetted face that
     // `needed` asks for (reconstruct writes its states), the partners across a viscous face between two band cells of a held one, and the
     // masters of the slivers among them.
@@ -217,6 +232,8 @@ private:
     std::vector<int> srd_of_, srd_count_;   // cell -> its small neighbourhood (-1: none); neighbourhoods a cell is in
     std::vector<double> srd_alpha_;         // a cell's weight in its own neighbourhood (1 unless others hold it)
     std::vector<int> srd_touched_, srd_slot_;   // the cells the redistribution changes, and cell -> its slot there (-1: none)
+    std::vector<ImplicitCell> imp_;             // implicit_setup's cells
+    bool imp_ready_ = false;
     std::vector<State> srd_Q_, srd_gx_, srd_gy_, srd_acc_;
     // Slivers (fluid fraction below kCutLinkFraction) linked to their partner as one control volume: per cell its master (-1: none),
     // the groups (master first), the master's fluid fraction with its slivers'.
@@ -373,6 +390,13 @@ public:
     void reconstruct(const FaceState& set_face_state, const Ghost& ghost, const std::vector<char>* first_order = nullptr);
     void fluxes(bool reconstructed, const Held& held, const FaceFlux& face_flux, const CellWrite& set_R, double& S);
     void keep_residuals(const Held& held, const CellRead& R_of);
+    // The point-implicit treatment of the small cells (as CutWall2::implicit_setup, ImplicitCell is the same type): per small cell with an own fit,
+    // the own-cell diagonal of its three momentum residuals per unit density (fits' faces and wall by unit responses of the wall's own fit and
+    // viscous pass, the faces the host's sweep keeps analytically), clamped to <= 0. An equilibrium wall model keeps the small cells explicit.
+    using ImplicitCell = CutWall2::ImplicitCell;
+    void implicit_setup(const NavierStokes& ns, const Held& held = nullptr);
+    bool implicit_ready() const { return imp_ready_; }
+    const std::vector<ImplicitCell>& implicit_cells() const { return imp_; }
     // The window faces the host's viscous pass leaves out (the wall computes them): the faces between two band cells and the closed faces,
     // with periodic z the two faces of the seam where the cell across it is a band cell too (with repetitions).
     std::vector<int> skipped_faces() const;
@@ -424,6 +448,8 @@ private:
     std::vector<State> conv_;
     std::vector<char> fo_;   // positivity_fallback (as CutWall2)
     long long first_order_ = 0;
+    std::vector<ImplicitCell> imp_;   // implicit_setup's cells
+    bool imp_ready_ = false;
     std::vector<char> active_;   // a rank's share: the band cells it fits (empty: all)
     CutGather gather_;
     bool poison_ = false;        // FENICE_CHECK_HALO: the inactive band cells' fits NaN
