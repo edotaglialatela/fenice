@@ -855,7 +855,8 @@ TEST(run_record_reproduces_the_run) {
 
 // A saved case keeps what is not a parameter of the table: the [[patch]] boundaries of a file mesh.
 TEST(saved_file_mesh_case_keeps_its_patches) {
-    const TestCase& src = get_test_case("Unstructured wedge Mach 2");
+    const std::string key = "Unstructured wedge Mach 2";   // (a name, not a temporary: GCC takes the reference for dangling)
+    const TestCase& src = get_test_case(key);
     Params p = baseline_defaults();
     p.merge(src.defaults);
     p.set("test_case", src.key);
