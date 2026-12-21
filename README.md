@@ -51,7 +51,7 @@ validation scripts and full documentation.
   canvas. One Geometry can feed several Solvers. The workbench provides live monitors, result viewing, general-purpose field,
   signal, modal and sensitivity analysis, and saveable session state; new cases appear automatically from the solver.
 - **I/O:** VTK output for ParaView, `.npz` checkpoints with restart, and hot start that maps a solution onto a different resolution.
-- **Verification:** unit tests, 71 stored reference states, manufactured-solution and exact-solution studies, grid-convergence indices
+- **Verification:** unit tests, 76 stored reference states, manufactured-solution and exact-solution studies, grid-convergence indices
   and benchmark comparisons (see Testing).
 
 ## Build
@@ -219,7 +219,7 @@ build/release/fenice_tests                   # unit tests (fenice_tests.exe on W
 python cpp/tests/regression.py --mpi 4   # compare against the stored reference states
 ```
 
-`cpp/tests/reference/` holds the final states of 71 reference configurations; every change to the code must reproduce them (serial and on MPI
+`cpp/tests/reference/` holds the final states of 76 reference configurations; every change to the code must reproduce them (serial and on MPI
 ranks). The Python tools run the solver of the checkout they are started from (`FENICE_EXE` overrides it); `regression.py` prints which one.
 
 > **Tested platforms:** Windows 11 (MSVC 19.50, MS-MPI 10.1), Ubuntu 26.04 (GCC 15.2,

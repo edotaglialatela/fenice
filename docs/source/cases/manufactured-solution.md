@@ -40,8 +40,8 @@ source_my  = "..."
 source_E   = "..."
 ```
 
-Each expression is evaluated at the cell centres of the mesh the residual is assembled on (so MPI strips work) and
-added to the residual of every stage. It may use the time `t`: then it is evaluated at the time of every stage (see
+Each expression is evaluated at the cell centres and added to the residual of every stage. An MPI strip evaluates its part of the
+whole mesh: `Lx`, `ny` and the other mesh parameters are those of the domain, and the values are the bits of the serial run. It may use the time `t`: then it is evaluated at the time of every stage (see
 [An unsteady solution](#an-unsteady-solution-time-accuracy)); without `t` it is evaluated once. Sources also work with AMR and
 the immersed boundary.
 

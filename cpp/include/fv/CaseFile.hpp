@@ -118,6 +118,7 @@ Field evaluate_initial(const InitialSpec& spec, const Mesh& mesh, const EOS& eos
 // [S_rho, S_mx, S_my, S_E, S_mz]. The equations solved are dU/dt + div(F - F_viscous) = S, so a steady manufactured
 // solution U_m needs S = div(F(U_m) - F_viscous(U_m)). The expressions may also use the time `t` (an unsteady
 // manufactured solution, S = dU_m/dt + div(...)); `t` is the time the source is evaluated at (0 by default).
+// Covers the window of `mesh`: an MPI strip is a window of the whole mesh, so that Lx, ny, ... are those of the domain.
 Field evaluate_source(const Mesh& mesh, const Params& run, double t = 0.0);
 // The same at arbitrary points (xs[k], ys[k][, zs[k]]), k < n, of a domain whose base mesh is `mesh` (the expression
 // variables Lx, nx, ... come from it): the cell centres of an adaptive mesh. Writes n states into `out`. zs = nullptr: z = 0

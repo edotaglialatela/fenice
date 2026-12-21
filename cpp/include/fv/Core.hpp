@@ -158,7 +158,7 @@ struct Mesh {
     // Global z of the centre of layer k.
     double zc(int k) const { return (k + 0.5) * dz + z0; }
 
-    // Window of columns and rows that an initial-condition evaluation covers (2-D; default: the whole mesh). A field made for a
+    // Window of columns and rows that the evaluation of an initial condition or a source covers (every layer; default: the whole mesh). A field made for a
     // window holds only its cells, row-major from (win_i0, win_j0); nx, ny, dx and xc / yc are those of the whole mesh, so the
     // values are the bits of the whole-mesh evaluation.
     int win_i0 = 0, win_i1 = -1, win_j0 = 0, win_j1 = -1;   // [i0, i1) x [j0, j1); a negative end means the mesh edge

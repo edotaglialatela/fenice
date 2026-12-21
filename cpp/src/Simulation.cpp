@@ -1986,8 +1986,14 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     return S;
 }
 const Field& Simulation::source_for(const Mesh& m, double stage_time) {
-    const std::array<double, 9> key = {static_cast<double>(m.nx), static_cast<double>(m.ny),
-                                       static_cast<double>(m.nz), m.dx, m.dy, m.dz, m.x0, m.y0, m.z0};
+    // `m` is the whole mesh, an MPI strip or a strip with its halo layers: evaluated as a window of the whole mesh, so that Lx, ny, ... in an
+    // expression are those of the domain and the cell centres have the bits of the serial run
+    Mesh whole = mesh;
+    whole.win_i0 = static_cast<int>(std::lround((m.x0 - mesh.x0) / mesh.dx));
+    whole.win_j0 = static_cast<int>(std::lround((m.y0 - mesh.y0) / mesh.dy));
+    whole.win_i1 = whole.win_i0 + m.nx;
+    whole.win_j1 = whole.win_j0 + m.ny;
+    const std::array<int, 4> key = {whole.win_i0, whole.win_i1, whole.win_j0, whole.win_j1};
     if (p.source_unsteady) {
         auto ut = unsteady_source_cache_.find(key);
         if (ut == unsteady_source_cache_.end()) {
@@ -2002,13 +2008,13 @@ const Field& Simulation::source_for(const Mesh& m, double stage_time) {
             return slot[0].second;
         }
         // a miss (also the NaN of a new entry): the older field is replaced
-        slot[1].second = evaluate_source(m, p.source, stage_time);
+        slot[1].second = evaluate_source(whole, p.source, stage_time);
         slot[1].first = stage_time;
         std::swap(slot[0], slot[1]);
         return slot[0].second;
     }
     auto it = source_cache_.find(key);
-    if (it == source_cache_.end()) it = source_cache_.emplace(key, evaluate_source(m, p.source)).first;
+    if (it == source_cache_.end()) it = source_cache_.emplace(key, evaluate_source(whole, p.source)).first;
     return it->second;
 }
 
