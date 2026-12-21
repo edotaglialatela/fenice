@@ -3,7 +3,7 @@
 [![CI](https://github.com/edotaglialatela/fenice/actions/workflows/ci.yml/badge.svg)](https://github.com/edotaglialatela/fenice/actions/workflows/ci.yml)
 
 **Fenice** (Italian for *phoenix*) is a compressible finite-volume solver for the Euler
-and Navier-Stokes equations on structured Cartesian grids, in 2-D and 3-D. It is written
+and Navier-Stokes equations on Cartesian grids and on unstructured mesh files, in 2-D and 3-D. It is written
 in C++17 with OpenMP threading and MPI domain decomposition, and comes with a PyQt6 workbench,
 validation scripts and full documentation.
 
@@ -45,6 +45,9 @@ validation scripts and full documentation.
   subcycling, conservative flux replacement, 2:1 balance, immersed bodies (also moving ones), bitwise restart and distributed MPI runs. On a 3-D sphere
   the octree takes 0.1-0.2 of the uniform solver's time at the same finest resolution, with the drag within 1 %.
 - **Uniform meshes:** 2-D (`nz = 1`) or 3-D (`nz > 1`) Cartesian grids.
+- **Unstructured meshes:** a `.msh` file (MSH 4.1, linear elements: triangles and quadrangles; tetrahedra, hexahedra, prisms and
+  pyramids) with a boundary condition per named group, for Euler and laminar Navier-Stokes, first order or MUSCL, on any number
+  of threads and MPI ranks.
 - **Parallelism:** OpenMP everywhere, plus MPI (strips of rows or columns; for AMR, the leaves distributed over the ranks along a
   Morton curve). Results match the serial run bit for bit for any number of threads or ranks.
 - **Graphical interface:** a PyQt6 workbench where Geometry, Solver, Monitor, Postprocessing and Analysis Tools modules connect on a
@@ -105,8 +108,7 @@ The Python tools (GUI, validation, docs, regression) share a small package in `p
 The repository root is a CMake project with two presets (`CMakePresets.json`), the same on
 every OS: `release` (into `build/release/`) and `debug` (into `build/debug/`). `build.ps1`
 uses `release`. On Windows run the presets from a Visual Studio developer prompt, or pick the
-Visual Studio toolchain in the IDE. In CLion the presets appear as CMake profiles, and `.run/`
-provides ready-made run configurations: Sod, 3-D Taylor-Green, unit tests, regression and the GUI.
+Visual Studio toolchain in the IDE. In CLion the presets appear as CMake profiles.
 
 ## Run
 
@@ -120,8 +122,9 @@ build/release/fenice --case "IBM Airfoil Pitch" --threads 8   # the pitching air
 mpiexec -n 8 build/release/fenice --case "IBM Supersonic Flow over Cylinder"
 ```
 
-Output goes to `results/<case>/`: `.vtr` snapshots plus a `.pvd` time series (open it in ParaView) and a restart checkpoint; Ctrl+C
-stops a run cleanly and saves it. The options, MPI launching and the output files are on the *Getting started* page of the documentation.
+Output goes to `results/<case>/`: `.vtr` snapshots plus a `.pvd` time series (open it in ParaView), a restart checkpoint and a
+run record (the resolved run as a case, with the solver's commit). Ctrl+C stops a run cleanly and saves it; a run that diverges, or
+ends with a density or pressure that is not positive, exits with an error. The options, MPI launching and the output files are on the *Getting started* page of the documentation.
 
 ## GUI
 
@@ -175,6 +178,10 @@ conditions, so adding a case needs no C++ and no recompilation. The shipped case
 | Taylor-Green Vortex 3D | 3-D transition to turbulence at Re = 1600 |
 | LES Taylor-Green Vortex 3D | Smagorinsky LES through transition and decay |
 | LES Compressible HIT | LES of decaying compressible turbulence against filtered DNS |
+| LES Turbulent Channel | LES with a wall model of a turbulent channel against DNS |
+| Unstructured wedge Mach 2 | Oblique shock angle on a mesh file |
+| Unstructured cylinder Mach 3 | Bow shock ahead of a cylinder on a mesh file |
+| cd_nozzle | Converging-diverging nozzle against the quasi-1-D solution and the method of characteristics |
 | Manufactured Solution (and its Euler, 3D, Walls, Outflow, Unsteady, Unsteady Euler and Box variants) | Code verification by manufactured solutions: source terms, observed orders |
 
 <p align="center">

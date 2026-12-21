@@ -17,8 +17,8 @@ python cpp\tests\regression.py --mpi 4          # regression against the referen
 Run both after any change to the solver, or all the checks of CI in one command:
 
 ```powershell
-python cases\validation\check_all.py            # unit tests, regression (serial, 4 ranks), AMR on 1-7 ranks, ghost-cell IBM, MMS, switch table
-python cases\validation\check_all.py --full     # + the unit tests without SIMD, the replicated-storage variant of the AMR check
+python cases\validation\check_all.py            # unit tests (with and without SIMD), regression (serial, 4 ranks), AMR on 1-7 ranks, IBM walls, MMS, the Python and GUI checks
+python cases\validation\check_all.py --full     # + the replicated-storage variant of the AMR check
 python cases\validation\check_all.py --golden OLD   # + golden dumps of this build compared bit for bit with the dump OLD
 ```
 
@@ -28,6 +28,9 @@ through 5-7 ranks) run weekly in `benchmarks.yml` and in `check_all.py`.
 Each step is judged by its exit code and logs to `results/validation/check_all/`; the run stops at the first failure
 (`--keep-going` runs the rest). OLD is made before the change with `cases/validation/amr/golden.py dump OLD --exe <old fenice>`;
 `--full` also dumps with `FENICE_NO_SIMD=1` and `FENICE_FULL_REBUILD=1`, which must give the same states.
+
+On Linux x64, CI also runs the unit tests without the vector kernels, the checks of the study machinery and of the analysis
+layer (`check_budget.py`, `check_analysis.py`) and, headless, the workbench (`check_workbench.py`).
 
 CI compiles with warnings as errors (`-DFV_WERROR=ON`, or `.\cpp\build.ps1 -Werror`) and runs the unit tests once more in a build
 with the address and undefined-behaviour checks of the compiler (GCC or Clang):

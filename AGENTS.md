@@ -1,6 +1,6 @@
 # AGENTS.md — Fenice
 
-Structured-Cartesian compressible finite-volume solver for the Euler and Navier-Stokes equations in 2-D and 3-D
+Compressible finite-volume solver, Cartesian and unstructured (mesh files), for the Euler and Navier-Stokes equations in 2-D and 3-D
 (`nz = 1` is 2-D, `nz > 1` is 3-D), C++17 (OpenMP + MPI). MUSCL / WENO reconstruction, HLLC solvers, Navier-Stokes,
 body forces, Immersed Boundary Method, Euler / SSP-RK2 / SSP-RK3, cell-based AMR with subcycling (quadtree and octree),
 VTK output, `.npz` checkpoints with hot start, a PyQt6 GUI. Entry points: `build/release/fenice.exe` (CLI),
@@ -9,7 +9,7 @@ VTK output, `.npz` checkpoints with hot start, a PyQt6 GUI. Entry points: `build
 ## Working rules
 
 - Work on `main`; no leftover branches. Commit only when asked. A change that touches no numerics and lies outside `docs/**` and `*.md` ends its message with `[skip ci]`; a docs-only change does not (CI already ignores those paths, and `[skip ci]` would also stop the Docs build). After a `[skip ci]` commit that changed what the docs show (`cases/`, `python/`, `cpp/include/`), run `gh workflow run Docs --ref main`.
-- Keep each file's line endings. Most files are CRLF; Python text-mode writes and `sed` silently flip LF <-> CRLF (use binary mode).
+- Keep each file's line endings. The repository holds both (LF and CRLF, `git ls-files --eol`; `.gitattributes` stops git converting them); Python text-mode writes and `sed` silently flip LF <-> CRLF (use binary mode).
 - Do not name other software (other solvers, codes, tools) in docs, comments or tests. Exception: Gmsh, the meshing tool (not a
   solver) that the workbench's Mesh file node opens; name it where that node is described.
 - The user chooses numerical methods: diagnose and propose options, do not implement a new method unasked.
@@ -21,8 +21,8 @@ VTK output, `.npz` checkpoints with hot start, a PyQt6 GUI. Entry points: `build
 ## Layout
 
 ```
-cpp/include/fv/   headers, one per module (Core, Boundaries, Schemes, Physics, TimeScheme, Cell* = AMR, SolutionMapping,
-                  IO, Params, TestCases, MPIDecomposition, Simulation)
+cpp/include/fv/   headers, one per module (Core, Boundaries, Schemes, Physics, TimeScheme, Cell* = AMR, Unstructured* =
+                  mesh files, SolutionMapping, IO, Params, TestCases, MPIDecomposition, Simulation)
 cpp/src/          implementations; cpp/apps/main.cpp = CLI; Switches.cpp = the FENICE_* environment switches
 cpp/tests/        unit tests (harness test_common.hpp, main in test_main.cpp), regression.py + reference/*.npz
 cpp/third_party/  toml++ and TinyExpr, vendored unmodified
@@ -74,6 +74,9 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
 - **Periodic seams are exact** (wrap-around halos, `CrossGhosts::periodic_*`); `periodic_translation_invariance` guards it.
 - **3-D tests** (extrusion equals 2-D per layer; rotated-plane, axis permutation, translation invariance) must keep passing when touching 3-D stencils.
   With an immersed body the extruded run is not the 2-D run (the 3-D wall fits over the 3 x 3 x 3 block): there every layer must equal the first bit for bit, with w = 0.
+- **Failed runs** end with an error: `run_loop` scans the state (`scan_states`) every 50 steps, before outputs and at the end, the
+  same for every engine; a new engine gives `LoopEngine::scan` and ends with `LoopResult::failure`. A value that is not finite
+  stops the run before the next snapshot or checkpoint; rho or p <= 0 at t_end writes both, then fails without the final dump.
 - **Time step**: `Simulation::dt_length` is `min(dx,dy)` in 2-D and `2/(1/dx+1/dy+1/dz)` in 3-D. The convective and viscous eigenvalues share one budget
   (the viscous speed counts twice); a max over cells is partition independent, a sum of per-partition maxima is not. The copies of the viscous expression must stay identical.
 - **Shock-face dissipation** (`shock_blend`, default 0.2) lives in `RiemannSolver::hllc`; the vector twin `hllc4` must stay bit-identical; `shock_blend = 0` is the older solver.
@@ -115,7 +118,7 @@ Numerics for the analysis tools (spectra, modal decomposition, sensitivity, load
 - Unit tests: `TEST(name)` / `CHECK` / `CHECK_NEAR`; temporary files under `tmp_dir()`. Add a case to `CASES` in `regression.py` only together with a validated reference
   (`--create-missing` adds references without touching existing ones).
 - For a change that must not move the bits, dump final states (`dump_state`) before and after and compare hashes (also with `FENICE_NO_SIMD=1` and `FENICE_FULL_REBUILD=1`).
-- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check --ranks 4`, `ibm_wall.py --check --per-push`, MMS quick study; the 5-7 rank runs of both are in `benchmarks.yml` (weekly). Keep every job under its 45-minute limit.
+- CI (`.github/workflows/ci.yml`, every push; Linux x64 / ARM64, macOS, Windows): unit tests, regression serial + 4 MPI ranks, `amr_mpi.py --check --ranks 4`, `ibm_wall.py --check --per-push`, MMS quick study; on Linux x64 also the unit tests without SIMD and `check_budget.py`, `check_analysis.py`, `check_workbench.py`; the 5-7 rank runs of both are in `benchmarks.yml` (weekly, with the studies in three jobs; a job with studies left fails). Keep every job under its 45-minute limit.
   Warnings are errors there (`-DFV_WERROR=ON`, `build.ps1 -Werror`); a Linux job runs the unit tests under the address and undefined-behaviour checks (`cmake --preset sanitize`).
 - Documentation: public C++ declarations carry a `//` comment directly above them (that is the API reference). Images live in `docs/img/`, prefixed by case.
   Validation figures come from `cases/validation/<group>/<study>.py --docs`. Never commit generated HTML.

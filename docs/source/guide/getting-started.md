@@ -72,7 +72,8 @@ build\release\fenice.exe --config run.cfg --threads 8
 | `--case NAME` | Test case: a name from `--list-cases`, or a path to a case folder ([Writing a test case]({{root}}guide/writing-cases.html)) |
 | `--config FILE` | `key = value` parameter file (`#` starts a comment) |
 | `--set KEY=VALUE` | Override one parameter (repeatable) |
-| `--threads N` | OpenMP threads (default: all cores; 1 per rank under MPI) |
+| `--threads N` | OpenMP threads (default, or 0: all cores; 1 per rank under MPI) |
+| `--version` | Print the commit and the build of the solver and exit |
 | `--list-cases` | List the built-in test cases |
 | `--list-gui-cases` | List the ones the GUI offers |
 | `--print-config` | Print the fully resolved parameters and exit |
@@ -99,6 +100,15 @@ named `STOP` in the output folder asks for the same clean stop (the solver remov
 the start); under MPI, where `mpiexec` aborts the job on Ctrl+C, it is the way to stop with a
 checkpoint.
 
+**A run that fails** ends with an error and a non-zero exit code.
+
+* The solution diverges: a value that is not finite, or a time step too small for `t` to advance. The solver looks for such values
+  every 50 steps, before every snapshot and checkpoint and at the end, and writes neither from a state that holds one: the last
+  ones are those of an earlier step. Monitor, force and sampling rows, written every few steps, can hold them until then.
+* A cell has a density or a pressure that is not positive at `t_end` (for a stiffened gas, $p + p_\infty \le 0$). The snapshot and
+  the checkpoint are written, then the run fails, without the `dump_state` file. A run that `max_steps` or a stop request ends
+  before `t_end` only warns, since a transient can recover.
+
 ## Output
 
 Each run writes to `<output_root>/<case>/`, where `<case>` is the case name in lower case with underscores
@@ -111,6 +121,7 @@ Use `--set output_root=<folder>` to write somewhere else.
 | `<case>_<step>.vtu` (`.pvtu` + one `.vtu` per rank under MPI) | AMR snapshot: one quad (3-D: hexahedron) per leaf, plus an `AMR_Level` field |
 | `<case>.pvd` | Time-series index (open this in ParaView) |
 | `<case>_restart.npz` | Checkpoint for `resume` and `use_hot_start` |
+| `run_record/case.toml` | What made this folder, as a case that runs again (`fenice --case <folder>/run_record`): the resolved parameters, the initial state and the outputs, headed by the solver's commit, the ranks and threads and the `FENICE_*` switches. A resumed run adds `run_record_from<step>/` |
 
 Snapshots and checkpoints are written every `save_interval` steps, and at the
 end. Every file is written atomically (temporary file + rename), so ParaView
