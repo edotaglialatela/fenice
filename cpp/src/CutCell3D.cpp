@@ -826,7 +826,9 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
                         if (uc > lo && uc < hi) cuts[nc++] = uc;
                     }
                 cuts[nc++] = hi;
-                std::sort(cuts, cuts + nc);
+                // at most four values: an insertion sort (the order std::sort gives; the compiler cannot bound std::sort's range here)
+                for (int a1 = 1; a1 < nc; ++a1)
+                    for (int b1 = a1; b1 > 0 && cuts[b1] < cuts[b1 - 1]; --b1) std::swap(cuts[b1], cuts[b1 - 1]);
                 double in = 0.0;
                 for (int q = 0; q + 1 < nc; ++q) in += 0.5 * (cuts[q + 1] - cuts[q]) * (f(cuts[q]) + f(cuts[q + 1]));
                 return c[0] > a[0] ? -in : in;
