@@ -1304,12 +1304,17 @@ FaceOverride Simulation::cut_face_override(const Mesh& m, bool reconstructed) {
     // with a reconstruction, the band's face states (as the two passes write them after the reconstruction)
     if (reconstructed) {
         const long long f0 = cut_wall_->num_first_order();
+        // (the wall writes its face states from several threads; every one of these faces is in cut_ovr_set_ already: a face of a band cell
+        // the strip holds is a face of a zone cell it holds, marked above, so a bit is all that is left to add)
+        unsigned char* bits = cut_ovr_.data();
         cut_wall_->reconstruct(
-            [this, &mark](int f, bool right, const State& st) {
+            [this, bits](int f, bool right, const State& st) {
                 const int lf = cut_wlface(f);
                 if (lf < 0) return;
                 (right ? UR_ : UL_)[static_cast<size_t>(lf)] = st;
-                mark(lf, right ? 2 : 1);
+                const unsigned char bit = right ? 2 : 1;
+#pragma omp atomic
+                bits[lf] |= bit;
             },
             nullptr);
         cut_first_order_ += cut_wall_->num_first_order() - f0;

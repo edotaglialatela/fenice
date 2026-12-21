@@ -70,7 +70,8 @@ per face are few.
 WENO5-Z with the fourth-order flux 158 / 13 / 11. These are the numbers of the estimator below.
 
 **Loop parallelism.** Loops shorter than `kOmpMinWork` (4096 items) run on one thread,
-because OpenMP fork/join would cost more than the work. All reductions, such as the
+because OpenMP fork/join would cost more than the work; the loops over the cells of an immersed wall, whose items cost far more, use
+threads from `kOmpMinHeavyWork` (128) items. All reductions, such as the
 maximum wave speed, are order-independent maxima. Results are
 therefore **bit-identical for any thread count**.
 

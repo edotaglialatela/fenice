@@ -522,7 +522,7 @@ private:
     std::unordered_set<int> cut_skip_;            // 3-D: the faces the viscous sum of a band leaf leaves out
     Field cut_sweep_;                             // 3-D: per window cell, a band leaf's viscous sum over the faces kept   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
     std::vector<int> cut_leaf_, leaf_cut_, cut_bface_all_, cut_bface_;   // (the band's faces between two leaves; those this rank computes)
-    std::unordered_map<int, int> cut_wface_;
+    std::vector<int> cut_wface_;   // window face -> engine face, -1: not a face of a band cell this mesh holds
     Field cut_R_;
     std::array<double, 3> cut_loads_{};
     std::array<double, 6> cut_loads6_{};
@@ -544,6 +544,8 @@ private:
     // after every build (and localize): the zone's leaves, the band faces, cut_ready_ (known: the ranks' verdict, -1: look it up)
     void map_cut_cells(const CellMesh& m, const CellMesh* whole, int known);
     void cut_filter_faces(const CellMesh& m);                 // the band faces this rank computes (after every change of the lists)
+    template <class Wall>
+    void cut_check_faces(const Wall& w) const;                // every face of a band cell this rank owns is mapped, else an error
     bool cut_owns(int c) const;                               // window cell c is a leaf this rank owns
     // the zone's states into the wall from src[k] = leaf b + k (owners: gathered, or with a zone plan exchanged); `into`: into that field
     // instead (window cells)
@@ -565,6 +567,8 @@ private:
     void cut_zone_exchange(const Field& src, int b, int e, Field& dst, bool by_cell);
     CutGather cut_gather_hook();   // the walls' gather: cut_allgather as it is at the call
     std::vector<int> cut_zone_fine_cells(const CellMesh& m);   // the zone as cells of the finest level (the readiness count)
+    // the Riemann problems of the band's faces between the states PL_ / PR_ into F_; s takes the wave speeds
+    void cut_solve_faces(const CellMesh& m, double& s);
     // after the finest level's fluxes
     void cut_pass(const CellMesh& m, const double* u_target, double& s);
     // positivity_fallback (before the finest level's fluxes, collective): the flags of the zone's leaves gathered into cut_fo_ (2-D per window

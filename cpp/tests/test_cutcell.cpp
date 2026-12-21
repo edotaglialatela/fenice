@@ -707,6 +707,61 @@ void amr_cut_move(Simulation& a, const ImmersedBoundary::BodyPose& pose, double 
 }
 }  // namespace
 
+TEST(cutcell_wall_does_not_depend_on_the_thread_count) {
+    // The 2-D wall's loops over its band cells, cut cells and faces run on several threads from kOmpMinHeavyWork items: with more items than
+    // that, 1, 3 and 7 threads give the same residual, wave speed and loads bit for bit. A fixed slip and a moving no-slip cylinder, on the
+    // uniform mesh (the fused pass, whose face marks the threads share) and on an adaptive one.
+    for (const bool moving : {false, true})
+        for (const bool amr : {false, true}) {
+            SimParams sp = moving_cut_params(false, moving, moving ? "no_slip" : "wall", amr ? "200" : "800", amr ? "100" : "400");
+            if (!moving) sp.ibm_vx = sp.ibm_vy = sp.ibm_omega = 0.0;
+            if (amr) {
+                sp.use_amr = true;
+                sp.amr_max_level = 2;
+            }
+            Simulation s;
+            s.setup(sp, false);
+            if (amr) s.initialize_field();
+            const CutWall2& w = amr ? *s.cell_engine->cut_wall2() : *s.cut_wall_;
+            CHECK(static_cast<int>(w.num_cut()) >= kOmpMinHeavyWork);   // (else this test runs the serial loops)
+            Field U;
+            if (amr) {
+                CellMesh& cm = *s.cells;
+                for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = test_state(s.fluid, 3.0 * cm.xc(l), 3.0 * cm.yc(l));
+                U = cm.U;
+            } else {
+                U.resize(static_cast<size_t>(s.mesh.num_cells()));
+                for (int c = 0; c < s.mesh.num_cells(); ++c) U[static_cast<size_t>(c)] = test_state(s.fluid, 3.0 * s.mesh.xc(c % s.mesh.nx), 3.0 * s.mesh.yc(c / s.mesh.nx));
+            }
+            Field R1;
+            double S1 = 0.0;
+            std::array<double, 3> l1{};
+            bool same = true;
+            for (const int threads : {1, 3, 7}) {
+#ifdef _OPENMP
+                omp_set_num_threads(threads);
+#endif
+                Field R;
+                const double S = amr ? s.cell_engine->residual(*s.cells, U, R) : s.residual(U, R);
+                const std::array<double, 3> l = w.loads();
+                if (threads == 1) {
+                    R1 = R;
+                    S1 = S;
+                    l1 = l;
+                } else {
+                    same = same && R == R1 && S == S1 && l == l1;
+                }
+            }
+#ifdef _OPENMP
+            omp_set_num_threads(omp_get_num_procs());
+#endif
+            std::printf("    %s, %s mesh: %zu cut cells, %zu band cells: 3 and 7 threads %s\n", moving ? "moving no-slip" : "fixed slip",
+                        amr ? "adaptive" : "uniform", w.num_cut(), w.num_band(), same ? "same" : "DIFFERENT");
+            CHECK(same);
+            CHECK(std::abs(l1[0]) > 0.0);
+        }
+}
+
 TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
     // A moving body's wall on the adaptive mesh at level 0 (the uniform mesh): one move after a residual (its transpiration given back, its
     // swept volume exchanged, the remap, the links and the redistribution) gives the uniform solver's fluid fractions, ghost table and states

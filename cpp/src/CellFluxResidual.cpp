@@ -125,7 +125,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         return code >= 0 && code < nleaf_ && m.level[static_cast<size_t>(code)] == level &&
                (solid_.empty() || !solid_[static_cast<size_t>(code)]);
     };
-#pragma omp parallel if (nlist >= kOmpMinWork)
+#pragma omp parallel if (nlist >= (collect ? kOmpMinHeavyWork : kOmpMinWork))
     {
         double local = 0.0;
         // The Riemann problems of the faces go to the solver in chunks (four at a time with AVX2); the results are the same as

@@ -64,6 +64,9 @@ constexpr int kMom[3] = {1, 2, 4};
 // Loops shorter than this run single-threaded (OpenMP fork/join would cost
 // more than the work, e.g. on a small adaptive-mesh level).
 constexpr int kOmpMinWork = 4096;
+// The same for the loops whose items cost some hundred nanoseconds each (the fit, the limiter, the wall's Riemann problem and the viscous
+// faces of a band cell of the 2-D cut-cell wall, an interpolated cell of the adaptive mesh): their fork/join pays much earlier.
+constexpr int kOmpMinHeavyWork = 128;
 
 // Cardinal faces of a (sub)domain; Front / Back are the z-min / z-max sides (3-D only). One byte, so that the AMR face record
 // (CellFace) stays 32 bytes.

@@ -10,7 +10,6 @@
 #include "fv/Switches.hpp"
 
 #include <algorithm>
-#include <exception>
 #include <limits>
 #include <stdexcept>
 
@@ -466,6 +465,7 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
         cut_leaf_[static_cast<size_t>(c)] = m.find(M, g.i0 + i, g.j0 + j, g.k0 + k);
     }
     leaf_cut_.assign(static_cast<size_t>(nleaf_), -1);
+    cut_wface_.assign(static_cast<size_t>(wm.num_faces()), -1);
     for (const int c : wl.band_cells()) {
         const int leaf = cut_leaf_[static_cast<size_t>(c)];
         if (leaf < 0) continue;
@@ -479,7 +479,7 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
             const int f = m.side_face[static_cast<size_t>(k0)];
             const CellFace& face = m.faces[static_cast<size_t>(f)];
             if (face.kind == CellFaceKind::CoarseFine) throw std::logic_error("cut-cell wall: a face of its band is a coarse-fine face");
-            cut_wface_[wf[s]] = f;
+            cut_wface_[static_cast<size_t>(wf[s])] = f;
             // recomputed from the fits: the faces between two leaves, and those on a z side (the uniform wall's rule)
             if (face.kind == CellFaceKind::Interior || (face.kind == CellFaceKind::Boundary && s >= 4)) cut_bface_all_.push_back(f);
         }
@@ -489,8 +489,8 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
     // the faces the viscous sum of a band leaf leaves out (the wall computes them)
     cut_skip_.clear();
     for (const int wf : wl.skipped_faces()) {
-        const auto it = cut_wface_.find(wf);
-        if (it != cut_wface_.end()) cut_skip_.insert(it->second);
+        const int f = cut_wface_[static_cast<size_t>(wf)];
+        if (f >= 0) cut_skip_.insert(f);
     }
     cut_R_.assign(static_cast<size_t>(wm.num_cells()), State{});
     cut_sweep_.assign(static_cast<size_t>(wm.num_cells()), State{});
@@ -542,11 +542,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     cut_inputs_ = false;
     if (!gathered) cut3_gather_zone(*us_, 0, nleaf_);
     const auto held = [&](int c) { return cut_owns(c); };
-    const auto face_of = [&](int wf) {
-        const auto it = cut_wface_.find(wf);
-        if (it == cut_wface_.end()) throw std::logic_error("cut-cell wall: a face of the band is not mapped");
-        return it->second;
-    };
+    const auto face_of = [&](int wf) { return cut_wface_[static_cast<size_t>(wf)]; };   // (mapped for every cell held: cut_check_faces)
     if (muscl_) {
         collect_ = true;   // the reconstruction's states of the band's faces (as in 2-D, cut_pass)
         collect_level_ = m.max_level;
@@ -555,26 +551,13 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         const long long f0 = wl.num_first_order();
         wl.reconstruct(
             [&](int wf, bool right, const State& st) {
-                const auto it = cut_wface_.find(wf);
-                if (it != cut_wface_.end()) (right ? PR_ : PL_)[static_cast<size_t>(it->second)] = st;
+                const int f = face_of(wf);
+                if (f >= 0) (right ? PR_ : PL_)[static_cast<size_t>(f)] = st;
             },
             [&](int side, const State& inner) { return bc_.ghost_state(static_cast<Face>(side), inner, 0.0); },
             fallback_on ? &cut_fo_ : nullptr);
         cut_first_order_ += wl.num_first_order() - f0;
-        const int nbf = static_cast<int>(cut_bface_.size());
-#pragma omp parallel if (nbf >= kOmpMinWork)
-        {
-            double local = 0.0;
-#pragma omp for schedule(static)
-            for (int t = 0; t < nbf; ++t) {
-                const int f = cut_bface_[static_cast<size_t>(t)];
-                double sm = 0.0;
-                F_[static_cast<size_t>(f)] = riemann_.face_flux(PL_[static_cast<size_t>(f)], PR_[static_cast<size_t>(f)], m.faces[static_cast<size_t>(f)].axis, sm);
-                local = std::max(local, sm);
-            }
-#pragma omp critical(fv_cutwall_max)
-            if (local > s) s = local;
-        }
+        cut_solve_faces(m, s);
     }
     wl.fluxes(muscl_ != nullptr, held, [&](int wf) { return &F_[static_cast<size_t>(face_of(wf))]; },
               [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }, s);
@@ -587,22 +570,12 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     // (each band cell its own residual: the cells in parallel)
     const std::vector<int> bcells = wl.share_band_cells();   // (every cell `held` holds: share_of)
     const int nbc = static_cast<int>(bcells.size());
-    std::vector<std::exception_ptr> error(bcells.size());
-    const auto rethrow = [&error] {
-        for (std::exception_ptr& e : error)
-            if (e) std::rethrow_exception(e);
-    };
 #pragma omp parallel for schedule(static) if (nbc >= kOmpMinWork / 4)
     for (int t = 0; t < nbc; ++t) {
         const int c = bcells[static_cast<size_t>(t)];
         if (wl.is_cut(c) || !held(c)) continue;
         int f[6];
-        try {
-            faces_of(c, f);
-        } catch (...) {
-            error[static_cast<size_t>(t)] = std::current_exception();
-            continue;
-        }
+        faces_of(c, f);
         State G[6];
         for (int q = 0; q < 6; ++q) {
             const double len = m.faces[static_cast<size_t>(f[q])].length;
@@ -612,7 +585,6 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         State& r = cut_R_[static_cast<size_t>(c)];
         for (int v = 0; v < kNVar; ++v) r[v] = (((0.0 - (G[1][v] - G[0][v])) - (G[3][v] - G[2][v])) - (G[5][v] - G[4][v])) * inv_vol;
     }
-    rethrow();
     if (phys_.ns) {
         // the band's viscous part: the engine's viscous fluxes over the faces the wall leaves to it (per unit volume of the whole cell, the
         // expression of gather), the fits' faces and the wall shear from the wall
@@ -622,19 +594,13 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
             const int c = bcells[static_cast<size_t>(t)];
             if (!held(c)) continue;
             int f[6];
-            try {
-                faces_of(c, f);
-            } catch (...) {
-                error[static_cast<size_t>(t)] = std::current_exception();
-                continue;
-            }
+            faces_of(c, f);
             State H[6];
             for (int q = 0; q < 6; ++q) H[q] = cut_skip_.count(f[q]) ? State{} : Fv_[static_cast<size_t>(f[q])];
             const double inv_vol = 1.0 / m.volume(cut_leaf_[static_cast<size_t>(c)]);
             State& r = cut_sweep_[static_cast<size_t>(c)];
             for (int v = 0; v < kNVar; ++v) r[v] = (((0.0 + (H[1][v] - H[0][v])) + (H[3][v] - H[2][v])) + (H[5][v] - H[4][v])) * inv_vol;
         }
-        rethrow();
         s = std::max(s, wl.viscous(*phys_.ns, [&](int c) -> const State& { return cut_sweep_[static_cast<size_t>(c)]; }, held,
                                    [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
     }

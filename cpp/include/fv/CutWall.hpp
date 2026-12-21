@@ -245,6 +245,8 @@ private:
     // per band cell: the primitive state, its limited gradient (the convective face states) and its unlimited one (the viscous fluxes)
     std::vector<State> W_, gx_, gy_, ugx_, ugy_;
     std::vector<State> Rpre_, Rv_;   // the viscous pass: the band's residual before the viscous term, and its viscous fluxes
+    std::vector<State> vface_;       // the viscous pass: per band cell and side (left, right, bottom, top) the flux of a face computed there,
+    std::vector<char> vface_on_;     // and whether it is (work arrays, kept between the calls)
     std::vector<char> fo_;   // positivity_fallback: per band cell, its states are its cell value (empty: none)
     std::vector<char> active_;   // a rank's share: the band cells it fits (empty: all)
     CutGather gather_;
