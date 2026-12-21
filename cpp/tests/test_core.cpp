@@ -2690,3 +2690,35 @@ TEST(prescribed_rotation_stops_at_ibm_omega_until_and_holds_the_angle) {
     CHECK(d2.angle == -1.5 && d2.omega == 0.0);
     CHECK(e.angle == -1.0 && e.omega == -0.5);   // no stop: from alone delays the start
 }
+
+TEST(state_scan_counts_non_finite_and_non_positive_cells) {
+    EOS eos;
+    const auto prim = [&](double rho, double p) { return eos.prim_to_cons({rho, 0.5, 0.0, p, 0.0}); };
+    std::vector<State> U = {prim(1.0, 1.0), prim(1.0, 1.0), prim(1.0, 1.0), prim(1.0, 1.0), prim(1.0, 1.0)};
+    U[1][0] = -5.6;                                                     // negative density (cons_to_prim would floor it)
+    U[2][3] = 0.0;                                                      // no internal energy left: negative pressure
+    U[3][2] = std::numeric_limits<double>::quiet_NaN();
+    U[4][4] = std::numeric_limits<double>::infinity();
+    StateScan s;
+    scan_states(eos, U.data(), 0, 5, true, nullptr, s);
+    CHECK(s.nonfinite == 2);
+    CHECK(s.inadmissible == 2);
+    const std::vector<char> solid = {0, 1, 1, 1, 0};                    // a solid cell holds no gas, but no NaN either
+    StateScan m;
+    scan_states(eos, U.data(), 0, 5, true, solid.data(), m);
+    CHECK(m.nonfinite == 2);
+    CHECK(m.inadmissible == 0);
+    StateScan q;
+    scan_states(eos, U.data(), 0, 5, false, nullptr, q);
+    CHECK(q.nonfinite == 2);
+    CHECK(q.inadmissible == 0);
+    EOS water;
+    water.type = EOS::Type::StiffenedGas;
+    water.gamma = 4.4;
+    water.p_inf = 6.0e8;
+    const std::vector<State> W = {water.prim_to_cons({1000.0, 0.0, 0.0, -1.0e5, 0.0}),    // tension: p < 0 with p + p_inf > 0 is a state
+                                  water.prim_to_cons({1000.0, 0.0, 0.0, -7.0e8, 0.0})};
+    StateScan w;
+    scan_states(water, W.data(), 0, 2, true, nullptr, w);
+    CHECK(w.inadmissible == 1);
+}

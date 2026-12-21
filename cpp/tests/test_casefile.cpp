@@ -785,3 +785,89 @@ TEST(save_case_copies_boundary_tables) {
     fs::current_path(previous);
     (void)saved;
 }
+
+// A run that does not end in a solution says so, and writes no final state that a later study could take for a good one.
+TEST(run_that_ends_without_a_solution_is_an_error) {
+    const auto run = [](const std::string& tag, std::initializer_list<std::pair<const char*, const char*>> sets) {
+        Params p = baseline_defaults();
+        p.merge(get_test_case("Sod Shock Tube").defaults);
+        p.set("test_case", "Sod Shock Tube");
+        p.set("output_root", (tmp_dir() / "state_check" / tag).string());
+        p.set("use_mpi", "false");
+        p.set("nx", "64");
+        p.set("ny", "4");
+        p.set("dump_state", (tmp_dir() / "state_check" / (tag + ".npz")).string());
+        for (const auto& kv : sets) p.set(kv.first, kv.second);
+        Simulation sim;
+        sim.setup(SimParams::from(p), false);
+        sim.initialize_field();
+        try {
+            sim.solve();
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+    // one step far past the stability limit: finite, with negative density and pressure, at t_end
+    CHECK(run("uniform", {{"cfl", "50"}}));
+    CHECK(!fs::exists(tmp_dir() / "state_check" / "uniform.npz"));
+    // the checkpoint is written (a long run keeps its restart); resumed at t_end, with no step to take, it says the same
+    CHECK(run("uniform", {{"cfl", "50"}, {"resume", "true"}}));
+    CHECK(!fs::exists(tmp_dir() / "state_check" / "uniform.npz"));
+    CHECK(run("amr", {{"cfl", "50"}, {"use_amr", "true"}, {"amr_max_level", "1"}}));
+    CHECK(!fs::exists(tmp_dir() / "state_check" / "amr.npz"));
+    // the same state where max_steps stops the run before t_end: a warning (the run may be in a transient it recovers from)
+    CHECK(!run("limited", {{"cfl", "50"}, {"t_end", "100"}, {"max_steps", "1"}}));
+    CHECK(!run("good", {}));
+}
+
+// The record of a run is a case that runs again to the same bits.
+TEST(run_record_reproduces_the_run) {
+    const fs::path root = tmp_dir() / "run_record";
+    fs::remove_all(root);
+    const auto run = [&](const std::string& test_case, const std::string& tag, Params p) {   // (a name or a path)
+        p.set("test_case", test_case);
+        p.set("output_root", (root / tag).string());
+        p.set("dump_state", (root / (tag + ".npz")).string());
+        p.set("use_mpi", "false");
+        Simulation sim;
+        sim.setup(SimParams::from(p), false);
+        sim.initialize_field();
+        sim.solve();
+        return sim.U;
+    };
+    Params p = baseline_defaults();
+    p.merge(get_test_case("Sod Shock Tube").defaults);
+    p.set("nx", "64");
+    p.set("ny", "4");
+    p.set("cfl", "0.4");
+    const Field first = run("Sod Shock Tube", "first", p);
+    fs::path record;
+    for (const auto& e : fs::recursive_directory_iterator(root / "first"))
+        if (e.path().filename() == "case.toml") record = e.path();
+    CHECK(!record.empty() && record.parent_path().filename() == "run_record");
+    if (record.empty()) return;
+    Params q = baseline_defaults();
+    q.merge(get_test_case(record.string()).defaults);
+    const Field second = run(record.string(), "second", q);
+    CHECK(first.size() == second.size() && std::memcmp(first.data(), second.data(), first.size() * sizeof(State)) == 0);
+}
+
+// A saved case keeps what is not a parameter of the table: the [[patch]] boundaries of a file mesh.
+TEST(saved_file_mesh_case_keeps_its_patches) {
+    const TestCase& src = get_test_case("Unstructured wedge Mach 2");
+    Params p = baseline_defaults();
+    p.merge(src.defaults);
+    p.set("test_case", src.key);
+    const fs::path dir = tmp_dir() / "casefiles" / "saved_patches";
+    fs::remove_all(dir);
+    const std::string file = save_case(src, p, dir.string(), "Saved patches");
+    const Params saved = load_case_file(file).params;
+    int patches = 0;
+    for (const auto& kv : src.defaults.values())
+        if (kv.first.rfind("patch.", 0) == 0) {
+            ++patches;
+            CHECK(saved.has(kv.first) && saved.str(kv.first) == kv.second);
+        }
+    CHECK(patches > 0);
+}

@@ -1,0 +1,2 @@
+# Line endings stay as committed (the files mix LF and CRLF): git converts none.
+* -text

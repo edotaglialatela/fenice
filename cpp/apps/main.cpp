@@ -38,6 +38,7 @@
 #endif
 
 #include "fv/CaseCheck.hpp"
+#include "fv/IO.hpp"
 #include "fv/Simulation.hpp"
 #include "fv/Switches.hpp"
 #include "fv/ThreadPlacement.hpp"
@@ -55,7 +56,8 @@ void usage() {
                 "  --case NAME|PATH   test case: a name from --list-cases, or a case folder / case.toml\n"
                 "  --config FILE      'key = value' parameter file\n"
                 "  --set KEY=VALUE    override one parameter (repeatable)\n"
-                "  --threads N        OpenMP threads (default: all cores; 1 per rank under MPI, at most cores / ranks)\n"
+                "  --threads N        OpenMP threads (default, or 0: all cores; 1 per rank under MPI, at most cores / ranks)\n"
+                "  --version          print the commit and the build of the solver and exit\n"
                 "  --list-cases       list the built-in test cases\n"
                 "  --list-gui-cases   list the cases the GUI offers (the others are run from the command line)\n"
                 "  --print-switches   list the FENICE_* environment switches and exit (--all: also the developer ones)\n"
@@ -157,14 +159,24 @@ int main(int argc, char** argv) {
             }
             return raw[++k];
         };
+        if (a == "--version") {
+            std::printf("%s\n", fv::solver_version().c_str());
+            return 0;
+        }
         if (a == "--case")
             case_name = next();
         else if (a == "--config")
             config_file = next();
         else if (a == "--set")
             sets.push_back(next());
-        else if (a == "--threads")
-            threads = std::atoi(next().c_str());
+        else if (a == "--threads") {
+            const std::string v = next();
+            if (v.empty() || v.size() > 6 || v.find_first_not_of("0123456789") != std::string::npos) {
+                std::fprintf(stderr, "--threads needs a number of threads (0: the default), got '%s'\n", v.c_str());
+                return 2;
+            }
+            threads = std::atoi(v.c_str());
+        }
         else if (a == "--list-cases")
             list_cases = true;
         else if (a == "--list-gui-cases")

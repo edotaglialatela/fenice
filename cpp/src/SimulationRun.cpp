@@ -159,6 +159,30 @@ std::array<double, 3> Simulation::ibm_loads() const {
 // Time loop shared by the engines
 // ---------------------------------------------------------------------------
 
+namespace {
+// Steps between two looks at the state. A value that is not finite does not go away, so looking here, before every output
+// and at the end finds it; a look reads the whole state, so it is not made every step.
+constexpr int kStateScanSteps = 50;
+}   // namespace
+
+std::string Simulation::check_state(const LoopEngine& e, int step, bool at_end) const {
+    const StateScan s = e.scan(true);
+    if (s.nonfinite == 0 && s.inadmissible == 0) return {};
+    char msg[320];
+    if (s.nonfinite > 0)
+        std::snprintf(msg, sizeof msg,
+                      "the solution diverged: at step %d (t = %.6g) %lld cell(s) hold a value that is not finite with %s: lower the "
+                      "CFL number, or use a more robust scheme (reconstruction, time integrator) for this problem",
+                      step, t, s.nonfinite, p.time_scheme.c_str());
+    else
+        std::snprintf(msg, sizeof msg, "at step %d (t = %.6g) %lld cell(s) have a density or pressure that is not positive with %s", step,
+                      t, s.inadmissible, p.time_scheme.c_str());
+    if (s.nonfinite > 0) throw std::runtime_error(msg);
+    if (at_end) return msg;
+    std::printf("[WARNING] %s; the run stopped before t_end\n", msg);
+    return {};
+}
+
 Simulation::LoopResult Simulation::run_loop(const LoopEngine& e) {
     LoopResult out;
     int step = start_step;
@@ -172,6 +196,10 @@ Simulation::LoopResult Simulation::run_loop(const LoopEngine& e) {
         ++step;
         const bool time_output = reached_time_output(t, next_write_time, p.write_interval_time);
         if (time_output) next_write_time += p.write_interval_time;
+        // a value that is not finite ends the run before anything more is written from this state
+        if (!(t < p.t_end) || time_output || step % p.save_interval == 0 || step % kStateScanSteps == 0) {
+            if (e.scan(false).nonfinite > 0) check_state(e, step, false);
+        }
         e.after_step(step);
 
         if (step % p.save_interval == 0 || time_output) {
@@ -185,6 +213,8 @@ Simulation::LoopResult Simulation::run_loop(const LoopEngine& e) {
         }
         if (p.max_steps > 0 && step - start_step >= p.max_steps) break;
     }
+    // the run is over, also one resumed at t_end with no step to take: is its state a solution?
+    out.failure = check_state(e, step, !(t < p.t_end));
     out.wall = seconds_since(t0);
     out.step = step;
     out.snapshot_due = out.interrupted || last_snapshot_step != step;
@@ -379,10 +409,9 @@ void Simulation::solve_unstructured() {
 #ifdef FV_TRACE_CELL
         trace_step = step;
         stage = 0;
-#else
-        (void)step;
 #endif
         auto result = scheme->step(U, residual, 1., t, std::min(p.t_end, stop), p.dt_max);
+        check_progress(t, result.dt, result.s_max, step, p.time_scheme.c_str());
         t += result.dt;
         return result;
     };
@@ -408,10 +437,23 @@ void Simulation::solve_unstructured() {
         engine.save(checkpoint_path(), all, t, step);
         std::printf("Step %05d | t = %.10g\n", step, t);
     };
+    loop.scan = [&](bool admissibility) {   // the cells this rank owns
+        StateScan s;
+        scan_states(fluid, U.data(), 0, n, admissibility, nullptr, s);
+        if (distributed) {   // the counts of the whole mesh: every rank sees the same
+            s.nonfinite = static_cast<long long>(engine.ranks().allreduce_sum(static_cast<double>(s.nonfinite)));
+            s.inadmissible = static_cast<long long>(engine.ranks().allreduce_sum(static_cast<double>(s.inadmissible)));
+        }
+        return s;
+    };
     if (!start_step) snapshot(0);
     profile_reset();
     const auto result = run_loop(loop);
     if (result.snapshot_due || result.step == 0) loop.save(result.step, StepResult{}, result.wall);
+    if (!result.failure.empty()) {
+        if (distributed) engine.ranks().allreduce_sum(0.0);   // rank 0 has written: every rank now ends with the error
+        throw std::runtime_error(result.failure);
+    }
     if (distributed) {   // the dump holds the whole field, written by rank 0
         engine.gather(U, all);
         if (root) {
@@ -426,7 +468,11 @@ void Simulation::solve_unstructured() {
 }
 
 void Simulation::solve() {
-    if (unstructured) return solve_unstructured();
+    if (unstructured) {
+        if (unstructured->ranks().rank == 0) write_run_record(unstructured->ranks().size, start_step);
+        return solve_unstructured();
+    }
+    if (cell_comm.rank == 0) write_run_record(cell_comm.size, start_step);
     std::printf("=== TIME-MARCHING  (t_end = %g s) ===\n", p.t_end);
     std::fflush(stdout);
     if (cells) {
@@ -585,6 +631,11 @@ void Simulation::solve() {
                     st, t, r.dt, r.s_max, format_elapsed(wall).c_str());
         std::fflush(stdout);
     };
+    engine.scan = [&](bool admissibility) {
+        StateScan s;
+        scan_states(fluid, U.data(), 0, mesh.num_cells(), admissibility, p.use_ibm ? ibm->mask().data() : nullptr, s);
+        return s;
+    };
     profile_reset();   // the profile counts the time loop only
     const LoopResult loop = run_loop(engine);
     step = loop.step;
@@ -610,6 +661,7 @@ void Simulation::solve() {
     if (loop.snapshot_due) exporter.export_vtr(file_prefix, fluid, U, mesh, t, step, les_scalars(U));
     save_checkpoint(step);
     exporter.write_pvd(file_prefix);
+    if (!loop.failure.empty()) throw std::runtime_error(loop.failure);
     dump_final_state(step);
     if (cut_on() && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
     std::printf("=== DONE  - open '%s.pvd' in ParaView ===  (time loop %.6f s, %d steps)\n", file_prefix.c_str(),
@@ -958,6 +1010,17 @@ void Simulation::solve_amr() {
         const double stop = g_stop_requested.load() ? 1.0 : 0.0;
         return (cell_par ? cell_par->reduce_max(stop) : stop) > 0.0;
     };
+    engine.scan = [&](bool admissibility) {   // the leaves this rank owns, level by level
+        StateScan s;
+        const char* solid = eng.solid().empty() ? nullptr : eng.solid().data();
+        for (int l = 0; l <= cm.max_level; ++l)
+            scan_states(fluid, cm.U.data(), eng.owned_begin(l), eng.owned_end(l), admissibility, solid, s);
+        if (cell_par) {   // the counts of the whole mesh: every rank sees the same
+            s.nonfinite = static_cast<long long>(cell_par->reduce_sum(static_cast<double>(s.nonfinite)));
+            s.inadmissible = static_cast<long long>(cell_par->reduce_sum(static_cast<double>(s.inadmissible)));
+        }
+        return s;
+    };
     restore_time_history(adv);   // a resume: the history the checkpoint holds
     profile_reset();   // the profile counts the time loop only
     const LoopResult loop = run_loop(engine);
@@ -1016,6 +1079,11 @@ void Simulation::solve_amr() {
     }
     if (cell_par) save_checkpoint_streamed(step);
     else save_checkpoint(step);
+    if (!loop.failure.empty()) {
+        if (root) exporter.write_pvd(file_prefix);
+        if (cell_par) cell_par->reduce_sum(0.0);   // rank 0 has written: every rank now ends with the error
+        throw std::runtime_error(loop.failure);
+    }
     // on several ranks the whole mesh is gathered (on rank 0) only for the final dump, a test output
     const bool whole = !cell_par || !p.dump_state.empty();
     LeafArrays lf;
@@ -1521,6 +1589,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         }
         return s;
     };
+    if (root) write_run_record(decomp.n_ranks, start);
     LoopEngine engine;
     engine.advance = [&](int st, double t_stop) {
         // the first step of a run was placed above; the wall moves at the end of each step (below)
@@ -1585,6 +1654,16 @@ void Simulation::run_mpi(MPI_Comm comm) {
     };
     // Agree on Ctrl+C across ranks so nobody blocks in a collective
     engine.stop_requested = [&] { return decomp.allreduce_max(g_stop_requested ? 1.0 : 0.0) > 0.0; };
+    engine.scan = [&](bool admissibility) {   // the strip's cells
+        StateScan s;
+        scan_states(fluid, U_local.data(), 0, static_cast<int>(U_local.size()), admissibility,
+                    p.use_ibm ? local_ibm->mask().data() : nullptr, s);
+        long long counts[2] = {s.nonfinite, s.inadmissible};   // of the whole mesh: every rank sees the same
+        MPI_Allreduce(MPI_IN_PLACE, counts, 2, MPI_LONG_LONG, MPI_SUM, comm);
+        s.nonfinite = counts[0];
+        s.inadmissible = counts[1];
+        return s;
+    };
     const LoopResult loop = run_loop(engine);
     step = loop.step;
     const double loop_wall = loop.wall;
@@ -1604,10 +1683,16 @@ void Simulation::run_mpi(MPI_Comm comm) {
         U = std::move(g);
         save_checkpoint(step);
         exporter.write_pvd(file_prefix);
-        dump_final_state(step);
-        if (cut_on() && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
-        std::printf("=== DONE  - open '%s.pvd' in ParaView ===  (time loop %.6f s, %d steps)\n", file_prefix.c_str(),
-                    loop_wall, step - start);
+        if (loop.failure.empty()) {
+            dump_final_state(step);
+            if (cut_on() && moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", cut_work_);
+            std::printf("=== DONE  - open '%s.pvd' in ParaView ===  (time loop %.6f s, %d steps)\n", file_prefix.c_str(),
+                        loop_wall, step - start);
+        }
+    }
+    if (!loop.failure.empty()) {
+        MPI_Barrier(comm);   // rank 0 has written: every rank now ends with the error
+        throw std::runtime_error(loop.failure);
     }
 }
 #endif   // FV_USE_MPI

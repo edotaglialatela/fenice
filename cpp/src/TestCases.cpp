@@ -330,7 +330,8 @@ std::string save_case(const TestCase& source, const Params& run, const std::stri
         return !a.empty() && !b.empty() && *ea == '\0' && *eb == '\0' && da == db;
     };
     for (const auto& [k, v] : run.values()) {
-        if (param_section(k).empty() || k == "output_root" || k == "dump_state" || k == "max_steps" || k == "resume")
+        const bool patch = k.rfind("patch.", 0) == 0;   // the boundaries of a file mesh ([[patch]]), named by the mesh
+        if (!patch && (param_section(k).empty() || k == "output_root" || k == "dump_state" || k == "max_steps" || k == "resume"))
             continue;
         if (source.defaults.has(k) || !base.has(k) || !same(v, base.str(k))) cf.params.set(k, v);
     }

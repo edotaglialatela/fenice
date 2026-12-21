@@ -359,6 +359,8 @@ private:
         // Whether a stop was asked for (Ctrl+C or the STOP file). Collective on several ranks, so that all of them leave the loop
         // at the same step; empty = the flag of this process.
         std::function<bool()> stop_requested;
+        // The state of this process's own cells, scanned (scan_states): run_loop's check that the solution is still a solution.
+        std::function<StateScan(bool admissibility)> scan;
         // Section::Step of the profile covers the whole iteration (false: the engine times its own step).
         bool profile_iteration = true;
     };
@@ -368,9 +370,20 @@ private:
         double wall = 0.0;           // seconds spent in the loop
         bool interrupted = false;    // left on a stop request
         bool snapshot_due = false;   // the last step has no snapshot yet (or the run was interrupted): write one
+        // Why the state at t_end is no solution (empty: it is one): the engine writes its snapshot and checkpoint, then throws this
+        // instead of writing the final dump.
+        std::string failure;
     };
     // The time loop from start_step (whose snapshot the engine wrote if it is step 0) to t_end, a stop request or max_steps.
     LoopResult run_loop(const LoopEngine& e);
+    // Looks at the state after step `step`. A value that is not finite throws. A density or pressure that is not positive is a
+    // warning while the run is not at t_end; at t_end it is returned as a message, for the engine to end with after its last
+    // writes (empty: nothing to report).
+    std::string check_state(const LoopEngine& e, int step, bool at_end) const;
+    // The run record, <output folder>/run_record/case.toml (run_record_from<step> for a resumed run): the resolved run as a
+    // case that runs again, headed by the solver's version, the ranks and threads and the FENICE_* switches. Rank 0, before the
+    // time loop; a failure is a warning, never the end of a run.
+    void write_run_record(int ranks, int first_step) const;
     // Initial state of the leaves of `m` at their centres: the initial condition of the case evaluated on the uniform mesh of
     // each leaf's level, or the hot-start field interpolated.
     void fill_cells(CellMesh& m) const;

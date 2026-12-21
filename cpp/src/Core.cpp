@@ -40,6 +40,30 @@ Mesh generate_cartesian_mesh_3d(double Lx, double Ly, double Lz, int nx, int ny,
     return m;
 }
 
+void scan_states(const EOS& eos, const State* U, int begin, int end, bool admissibility, const char* solid, StateScan& out) {
+    const double p_inf = eos.type == EOS::Type::IdealGas ? 0.0 : eos.p_inf;
+    const EOS::PressureLaw law = eos.pressure_law();
+    // 0: fine, 1: not finite, 2: rho <= 0 or p + p_inf <= 0
+    const auto fault = [&](int c) {
+        const State& s = U[c];
+        for (const double x : s)
+            if (!std::isfinite(x)) return 1;
+        if (!admissibility || (solid && solid[c])) return 0;
+        if (!(s[0] > 0.0)) return 2;
+        const double e_kin = 0.5 * (s[1] * s[1] + s[2] * s[2] + s[4] * s[4]) / s[0];
+        return law.from_internal_energy_density(s[3] - e_kin) + p_inf > 0.0 ? 0 : 2;
+    };
+    long long nonfinite = 0, inadmissible = 0;
+#pragma omp parallel for schedule(static) reduction(+ : nonfinite, inadmissible) if (end - begin >= kOmpMinWork)
+    for (int c = begin; c < end; ++c) {
+        const int f = fault(c);
+        nonfinite += f == 1;
+        inadmissible += f == 2;
+    }
+    out.nonfinite += nonfinite;
+    out.inadmissible += inadmissible;
+}
+
 void cons_to_prim(const EOS& eos, const Field& U, Field& W) {
     const int n = static_cast<int>(U.size());
     W.resize(U.size());

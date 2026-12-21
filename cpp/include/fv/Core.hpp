@@ -298,6 +298,16 @@ struct EOS {
     }
 };
 
+// What a scan of conserved states found: the cells with a value that is not finite and, when asked for, the finite cells with
+// rho <= 0 or p + p_inf <= 0.
+struct StateScan {
+    long long nonfinite = 0, inadmissible = 0;
+};
+// Add to `out` the cells [begin, end) of the conserved states `U`. With `admissibility`, density and pressure are judged on the
+// raw state (cons_to_prim floors both); the cells marked in `solid` (may be null) hold no gas and are not judged. A non-finite
+// value counts in every cell.
+void scan_states(const EOS& eos, const State* U, int begin, int end, bool admissibility, const char* solid, StateScan& out);
+
 // Field-wide conversions (OpenMP-parallel).
 void cons_to_prim(const EOS& eos, const Field& U, Field& W);
 // Field-wide primitive -> conservative conversion (OpenMP-parallel).

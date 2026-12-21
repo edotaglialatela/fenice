@@ -160,4 +160,7 @@ NpyArray field_to_npy(const Field& U, int ncomp = 4);
 // (n, 4) or (n, 5) array back to a state field (missing rho*w = 0); throws on other shapes.
 Field npy_to_field(const NpyArray& a);
 
+// The solver and the sources it was built from: commit, compiler, OpenMP, MPI (--version and the run record).
+std::string solver_version();
+
 }   // namespace fv

@@ -53,7 +53,18 @@ add_library(fenice_core STATIC
   src/Simulation.cpp
   src/SimulationRestart.cpp
   src/SimulationRun.cpp
+  src/Version.cpp
 )
+# The commit of the sources, for --version and the run record (see cmake/version.cmake)
+find_package(Git QUIET)
+set(FV_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/fv_version.hpp")
+add_custom_target(fenice_version
+  BYPRODUCTS "${FV_VERSION_HEADER}"
+  COMMAND ${CMAKE_COMMAND} "-DGIT=${GIT_EXECUTABLE}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.." "-DOUT=${FV_VERSION_HEADER}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake"
+  VERBATIM)
+add_dependencies(fenice_core fenice_version)
+target_include_directories(fenice_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(fenice_core PUBLIC include)
 target_include_directories(fenice_core PRIVATE src)
 # Vector kernels (AVX2 on x86-64, NEON on ARM64, which needs no flag; the file is empty elsewhere): on x86-64 the file is compiled for AVX2, the CPU check that guards it lives in

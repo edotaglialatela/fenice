@@ -1,6 +1,7 @@
 #include "fv/Profile.hpp"
 #include "fv/Switches.hpp"
 #include "fv/Simulation.hpp"
+#include "fv/TestCases.hpp"
 #include "fv/ViscousBound.hpp"
 
 #include <algorithm>
@@ -546,6 +547,60 @@ Field Simulation::load_hot_start(const std::string& path) {
     for (int k = 0; k < mesh.nz; ++k)
         std::copy(U2.begin(), U2.end(), U3.begin() + static_cast<std::ptrdiff_t>(k) * U2.size());
     return U3;
+}
+
+void Simulation::write_run_record(int ranks, int first_step) const {
+    const fs::path dir = fs::path(exporter.output_dir()) / (first_step > 0 ? "run_record_from" + std::to_string(first_step) : std::string("run_record"));
+    const fs::path tmp = fs::path(dir).concat(".tmp");
+    try {
+        fs::remove_all(tmp);
+        Params run = p.source;
+        // files the case names beside itself (or from the current folder): the record lies elsewhere, so it holds where they are
+        const auto pin = [&run](const char* key, const fs::path& file) { run.set(key, fs::absolute(file).generic_string()); };
+        if (!run.str("mesh_file").empty()) pin("mesh_file", fs::path(test_case->source).parent_path() / run.str("mesh_file"));
+        std::error_code ec;
+        if (p.use_ibm && !p.ibm_file.empty() && fs::exists(fs::path(test_case->source).parent_path() / p.ibm_file, ec))
+            pin("ibm_file", fs::path(test_case->source).parent_path() / p.ibm_file);
+        else if (p.use_ibm && !p.ibm_file.empty() && fs::exists(p.ibm_file, ec))
+            pin("ibm_file", p.ibm_file);
+        if (p.use_hot_start && !p.hot_start_file.empty()) pin("hot_start_file", p.hot_start_file);
+
+        const std::string suffix = " record";   // its own name: running it again does not write over this folder
+        std::string name = test_case->key;
+        if (name.size() < suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) name += suffix;
+        const std::string file = save_case(*test_case, run, tmp.generic_string(), name);
+
+        std::ostringstream head;
+        head << "# Run record: what made the files of the folder above. Run it again with: fenice --case <this folder>\n";
+        head << "# solver: " << solver_version() << "\n";
+        int threads = 1;
+#ifdef _OPENMP
+        threads = omp_get_max_threads();
+#endif
+        head << "# ranks x threads: " << ranks << " x " << threads << "\n";
+        if (first_step > 0) head << "# resumed from the checkpoint of step " << first_step << "\n";
+        if (p.max_steps > 0) head << "# limited to max_steps = " << p.max_steps << " (not part of a case: give it again)\n";
+        for (const EnvSwitch& s : env_switches()) {
+            const char* v = std::getenv(s.name);
+            if (v && *v) head << "# switch: " << s.name << "=" << v << "\n";
+        }
+        std::stringstream body;
+        {
+            std::ifstream in(file, std::ios::binary);
+            body << in.rdbuf();
+        }
+        {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << head.str() << body.str();
+            if (!out) throw std::runtime_error("cannot write " + file);
+        }
+        fs::remove_all(dir);
+        fs::rename(tmp, dir);
+    } catch (const std::exception& e) {
+        std::error_code ec;
+        fs::remove_all(tmp, ec);
+        std::fprintf(stderr, "[WARNING] the run record was not written: %s\n", e.what());
+    }
 }
 
 void Simulation::dump_final_state(int step, const LeafArrays* leaves) const {
