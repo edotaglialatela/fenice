@@ -4,8 +4,9 @@
 #
 # When it runs: once a week (Sunday), but only if the sources changed since the last complete run (a marker in the cache holds the hash
 # of cpp/, cases/, python/ and the CMake files; an unchanged week costs a checkout), and on request (workflow_dispatch, with the
-# tier and the minutes of study time). A study that reaches the budget stops at its next checkpoint; the results folder is
-# cached, so the next run resumes it instead of starting over.
+# tier and the minutes of study time). The studies are shared over three jobs (study_queue.py --shard). A study that reaches the
+# budget stops at its next checkpoint; the results folder is cached, so the next run of the same sources resumes it instead of
+# starting over. A job with studies left to run fails: a green run means every study ran and passed.
 name: Benchmarks
 
 on:
@@ -19,8 +20,8 @@ on:
         options: [medium, quick]
         default: medium
       budget:
-        description: "Minutes of study time in total (the queue stops at the next checkpoint; a later run resumes)"
-        default: "100"
+        description: "Minutes of study time per job (the queue stops at the next checkpoint; a later run resumes)"
+        default: "300"
 
 concurrency:
   group: benchmarks
@@ -28,7 +29,7 @@ concurrency:
 
 env:
   TIER: ${{ inputs.tier || 'medium' }}
-  BUDGET: ${{ inputs.budget || '100' }}
+  BUDGET: ${{ inputs.budget || '300' }}
   OMPI_MCA_rmaps_base_oversubscribe: "yes"                   # Open MPI 4
   PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"    # Open MPI 5
 
@@ -77,9 +78,13 @@ jobs:
         run: python cases/validation/features/ibm_wall.py --check
 
   studies:
-    name: Studies up to the medium tier (Linux x64)
+    name: Studies up to the medium tier, part ${{ matrix.shard }} of 3 (Linux x64)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - name: Hash of the sources
@@ -91,7 +96,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: tested.marker
-          key: benchmarks-tested-${{ env.TIER }}-${{ steps.src.outputs.hash }}
+          key: benchmarks-tested-${{ env.TIER }}-s${{ matrix.shard }}-${{ steps.src.outputs.hash }}
       - name: Nothing to do
         if: steps.tested.outputs.cache-hit == 'true'
         run: echo "The ${TIER} tier already passed with these sources; nothing to run." >> "$GITHUB_STEP_SUMMARY"
@@ -115,11 +120,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: results/validation
-          key: benchmarks-results-${{ env.TIER }}-${{ steps.src.outputs.hash }}-${{ github.run_id }}
-          restore-keys: benchmarks-results-${{ env.TIER }}-${{ steps.src.outputs.hash }}-
+          key: benchmarks-results-${{ env.TIER }}-s${{ matrix.shard }}-${{ steps.src.outputs.hash }}-${{ github.run_id }}
+          restore-keys: benchmarks-results-${{ env.TIER }}-s${{ matrix.shard }}-${{ steps.src.outputs.hash }}-
       - name: Studies
         if: steps.tested.outputs.cache-hit != 'true'
-        run: python cases/validation/study_queue.py --tier "$TIER" --budget "$BUDGET" --threads 4
+        run: python cases/validation/study_queue.py --tier "$TIER" --budget "$BUDGET" --threads 4 --shard ${{ matrix.shard }}/3
       - name: State of the queue
         if: always() && steps.tested.outputs.cache-hit != 'true'
         run: |
@@ -128,7 +133,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.tested.outputs.cache-hit != 'true'
         with:
-          name: validation-summaries
+          name: validation-summaries-${{ matrix.shard }}
           path: |
             results/validation/queue.json
             results/validation/*/summary.json
@@ -139,18 +144,13 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: results/validation
-          key: benchmarks-results-${{ env.TIER }}-${{ steps.src.outputs.hash }}-${{ github.run_id }}
-      - name: Mark these sources as tested (only when no study is pending)
+          key: benchmarks-results-${{ env.TIER }}-s${{ matrix.shard }}-${{ steps.src.outputs.hash }}-${{ github.run_id }}
+      - name: Mark these sources as tested (the Studies step succeeds only when none is left)
         if: success() && steps.tested.outputs.cache-hit != 'true'
-        run: |
-          if python cases/validation/study_queue.py --tier "$TIER" --dry-run | grep -q "next:"; then
-            echo "Studies are still pending (the budget was spent): not marking." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "$TIER" > tested.marker
-          fi
+        run: echo "$TIER" > tested.marker
       - name: Save the marker
         if: success() && steps.tested.outputs.cache-hit != 'true' && hashFiles('tested.marker') != ''
         uses: actions/cache/save@v4
         with:
           path: tested.marker
-          key: benchmarks-tested-${{ env.TIER }}-${{ steps.src.outputs.hash }}
+          key: benchmarks-tested-${{ env.TIER }}-s${{ matrix.shard }}-${{ steps.src.outputs.hash }}

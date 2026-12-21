@@ -127,6 +127,12 @@ def test_queue():
     todo = study_queue.pending(state, "quick", fp=lambda script: "changed")
     check("sod" in todo, "queue: a changed fingerprint makes the study pending again")
     check("mms_full" not in study_queue.pending({}, "quick"), "queue: quick selection leaves long studies out")
+    whole = study_queue.pending({}, "medium")
+    parts = [study_queue.pending({}, "medium", shard=(k, 3)) for k in (1, 2, 3)]
+    check(sorted(sum(parts, [])) == sorted(whole), "queue: the parts of a sharded queue are the queue, each study once")
+    done = {parts[0][0]: {"state": "done", "fingerprint": "same"}}
+    check(study_queue.pending(done, "medium", fp=lambda s: "same", shard=(2, 3)) == parts[1],
+          "queue: a study that finishes in one part does not move another into a different part")
 
 
 def test_study_parser_flags():

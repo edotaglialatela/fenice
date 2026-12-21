@@ -1,8 +1,7 @@
 """Every check a change to the solver must pass, in one command, judged by exit codes.
 
     python cases/validation/check_all.py                  # --quick: the steps of CI, in the order of ci.yml
-    python cases/validation/check_all.py --full           # + the unit tests without SIMD, the other remesh / storage variants of the
-                                                          #   AMR and ghost-cell checks
+    python cases/validation/check_all.py --full           # + the remesh / storage variant of the AMR check
     python cases/validation/check_all.py --golden OLD     # + golden dumps of the current build compared with the dump in OLD
                                                           #   (--full: also with FENICE_NO_SIMD=1 and FENICE_FULL_REBUILD=1)
     options: --keep-going (do not stop at the first failure), --only NAME .. (substring of a step name), --list
@@ -49,10 +48,10 @@ def steps(args):
         ("mms quick", [PY, "cases/validation/verification/mms.py"], {}, "quick"),
         ("switch table", [PY, "cases/validation/check_switches.py"], {}, "quick"),
         ("geometry preview", [PY, "cases/validation/check_geometry.py"], {}, "quick"),
-        ("unit tests no simd", [t], {"FENICE_NO_SIMD": "1"}, "full"),
-        ("workbench canvas", [PY, "cases/validation/check_workbench.py"], {}, "full"),
-        ("study machinery", [PY, "cases/validation/check_budget.py"], {}, "full"),
-        ("analysis layer", [PY, "cases/validation/check_analysis.py"], {}, "full"),
+        ("unit tests no simd", [t], {"FENICE_NO_SIMD": "1"}, "quick"),
+        ("workbench canvas", [PY, "cases/validation/check_workbench.py"], {}, "quick"),
+        ("study machinery", [PY, "cases/validation/check_budget.py"], {}, "quick"),
+        ("analysis layer", [PY, "cases/validation/check_analysis.py"], {}, "quick"),
         ("amr_mpi replicated storage", [PY, "cases/validation/amr/amr_mpi.py", "--check"], {"FENICE_REPLICATED_REMESH": "1"}, "full"),
     ]
     if args.golden:

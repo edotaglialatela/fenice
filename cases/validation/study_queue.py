@@ -4,11 +4,14 @@
     python cases/validation/study_queue.py --tier medium --budget 120   # up to medium, 120 minutes in total
     python cases/validation/study_queue.py --status              # print results/validation/queue.json and exit
     python cases/validation/study_queue.py --dry-run             # what would run, in which order
+    python cases/validation/study_queue.py --tier medium --shard 2/3   # the second of three parts of the queue
 
 A study is "current" when it finished (exit code 0) with the same fingerprint: the hash of its script, of every case file
 under cases/ and of the solver executable. Current studies are skipped. A study that reaches the budget stops at its next
 checkpoint (exit code 75, see fenice.study) and is recorded "partial": the next call resumes it from the checkpoint. A
 failing study is recorded "failed" and the queue goes on. The solver runs at below-normal priority on --threads threads.
+Exit code: 0 when every study of the selection is current, 1 when one failed, 75 when some are still to run (the budget was
+spent). --shard K/N takes every N-th study of the cost order, so that N machines share the queue.
 results/validation/queue.json holds, per study: state (done / partial / failed / pending), minutes used, fingerprint.
 """
 import argparse
@@ -60,14 +63,14 @@ def order(names):
     return sorted(names, key=key)
 
 
-def pending(state, tier, fp=fingerprint):
-    """The studies up to `tier` that are not current, in cost order."""
+def pending(state, tier, fp=fingerprint, shard=(1, 1)):
+    """The studies up to `tier` (part K of N with shard = (K, N)) that are not current, in cost order."""
     top = TIERS.index(tier)
+    part, parts = shard
     out = []
-    for n in order(STUDIES):
+    # the parts are cut from the whole selection, not from what is pending: a study stays in its part from run to run
+    for n in [n for n in order(STUDIES) if TIERS.index(STUDIES[n][2]) <= top][part - 1::parts]:
         script = STUDIES[n][1][0]
-        if TIERS.index(STUDIES[n][2]) > top:
-            continue
         rec = state.get(n, {})
         if rec.get("state") == "done" and rec.get("fingerprint") == fp(script):
             continue
@@ -75,11 +78,20 @@ def pending(state, tier, fp=fingerprint):
     return out
 
 
+def parse_shard(text):
+    """'K/N' as (K, N), 1 <= K <= N."""
+    part, sep, parts = text.partition("/")
+    if not (sep and part.isdigit() and parts.isdigit() and 1 <= int(part) <= int(parts)):
+        raise argparse.ArgumentTypeError(f"K/N with 1 <= K <= N, got {text!r}")
+    return int(part), int(parts)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--tier", choices=TIERS, default="quick", help="studies up to this tier (default: quick)")
     ap.add_argument("--budget", type=float, default=None, metavar="MIN", help="total wall minutes; none: no limit")
     ap.add_argument("--threads", type=int, default=2, help="OpenMP threads of the solver (default 2)")
+    ap.add_argument("--shard", type=parse_shard, default=(1, 1), metavar="K/N", help="only part K of N of the queue")
     ap.add_argument("--status", action="store_true", help="print the queue file and exit")
     ap.add_argument("--dry-run", action="store_true", help="print the studies that would run and exit")
     args = ap.parse_args()
@@ -87,7 +99,7 @@ def main():
     if args.status:
         print(json.dumps(state, indent=2, sort_keys=True))
         return 0
-    todo = pending(state, args.tier)
+    todo = pending(state, args.tier, shard=args.shard)
     for n in todo:
         print(f"  {'next' if args.dry_run else 'queued'}: {n:26s} {STUDIES[n][2]}")
     if args.dry_run or not todo:
@@ -115,7 +127,13 @@ def main():
         state[n] = rec
         save(state)
         failed |= rec["state"] == "failed"
-    return 1 if failed else 0
+    if failed:
+        return 1
+    left_over = pending(state, args.tier, shard=args.shard)
+    if left_over:
+        print(f"{len(left_over)} studies not finished: {' '.join(left_over)}")
+        return PARTIAL
+    return 0
 
 
 if __name__ == "__main__":
