@@ -20,11 +20,10 @@ representations:
 * **Convective ghosts.** `apply_boundary_conditions` fills the face arrays
   $\mathbf{U}_L$, $\mathbf{U}_R$ fed to the Riemann solver. On a boundary face one
   side is the interior cell and the other side is the ghost.
-* **Diffusive ghosts.** `get_padded_U` returns the state padded to
-  $(n_y+2)\times(n_x+2)$, or $(n_z+2)\times(n_y+2)\times(n_x+2)$ in 3-D. The gradient
-  calculator and the viscous flux use it, so they see the same wall values as the
-  convective solver. The 2-D solver does not build the padded array: `get_padded_frame` returns
-  only its ghost ring (the entries of `get_padded_U` outside the interior, the same bits) and the
+* **Diffusive ghosts.** The gradients and the viscous flux use the state padded to
+  $(n_y+2)\times(n_x+2)$, or $(n_z+2)\times(n_y+2)\times(n_x+2)$ in 3-D, so they see the same
+  wall values as the convective solver. The padded array is not built: `get_padded_frame` returns
+  only its ghost entries (the ring in 2-D, the six outer layers in 3-D) and the
   viscous sweep reads the interior from the cell field.
 
 <details markdown="1">
@@ -33,8 +32,8 @@ representations:
 With `boundary_order = 2` (the default with a reconstruction) the physical sides also get **ghost layers**: `fill_ghost_slab` builds, in the halo layout of
 `Schemes`, the ghost state of the interior cell $l$ cells from the boundary (layer $l$), two layers deep for MUSCL and
 three for WENO5-Z, and the boundary faces are reconstructed through them. Periodic, MPI-interface and
-non-reflecting sides keep their treatment. For the viscous terms, `fix_frame_corners` (2-D, on the ghost ring) and
-`fix_padded_corners` (3-D) rebuild the corner (2-D) and edge (3-D) entries of the padded state as the boundary ghost of the neighbouring ghost entry, so the tangential differences on a
+non-reflecting sides keep their treatment. For the viscous terms, `fix_frame_corners`
+rebuilds the corner (2-D) and edge (3-D) entries of the padded state as the boundary ghost of the neighbouring ghost entry, so the tangential differences on a
 boundary face see the wrapped, neighbour-rank or mirrored value; and the moving-wall ghost keeps the interior internal
 energy. The adaptive mesh does the same (MUSCL and WENO5-Z, viscous terms included): a leaf on a side takes its first ghost layer from its own state and the second from the leaf or virtual cell behind it. Measured in [manufactured solutions]({{root}}cases/manufactured-solution.html).
 

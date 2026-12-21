@@ -409,10 +409,11 @@ private:
 
     // Scratch buffers reused across residual evaluations
     FaceField UL_, UR_;   // the face states of the residual (the fused paths read the boundary faces only)
-    Field F_, Upad_;
+    Field F_;
     std::vector<State> Usaved_;   // states of the body cells while the ghost-wall forcing is applied in place
     struct InPlaceForcing;
-    PaddedFrame frame_;   // 2-D viscous sweep: ghost ring of the padded state (Upad_ is the 3-D padded state)
+    PaddedFrame frame_;     // 2-D viscous sweep: ghost ring of the padded state
+    PaddedFrame3 frame3_;   // 3-D viscous sweep: ghost entries of the padded state
     Field perL_, perR_, perB_, perT_, perF_, perK_;   // wrap-around MUSCL halos of periodic axes
     Field ghL_, ghR_, ghB_, ghT_, ghF_, ghK_;         // ghost layers of the physical sides (boundary_order = 2)
     // positivity_fallback: the flagged cells of the stage being repaired (the residual then takes the two-pass path), the guard that

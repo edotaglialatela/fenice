@@ -577,7 +577,8 @@ TEST(les_smagorinsky_stress_heat_and_knight_work) {
     const double g[3][3] = {{1, 2, -1}, {3, -2, 2}, {4, -1, 4}};
     const double dev[3][3] = {{0, 5, 3}, {5, -6, 1}, {3, 1, 6}};
     const double dT[3] = {2, -1, 3};
-    Field U(m.num_cells()), P, R, without;
+    Field U(m.num_cells()), R, without;
+    PaddedFrame3 P;
     for (int k = 0; k < 5; ++k)
         for (int j = 0; j < 5; ++j)
             for (int i = 0; i < 5; ++i) {
@@ -585,7 +586,7 @@ TEST(les_smagorinsky_stress_heat_and_knight_work) {
                 U[m.cell(i, j, k)] = eos.prim_to_cons({2, 1 + x + 2*y - z, 2 + 3*x - 2*y + 2*z,
                                                        2 * (50 + 2*x - y + 3*z), 3 + 4*x - y + 4*z});
             }
-    BoundaryManager(m, eos).get_padded_U(U, P);
+    BoundaryManager(m, eos).get_padded_frame(U, P);
     NavierStokes les(eos, 0.0, 0.72, true);
     const double speed = les.viscous_residual_3d(U, m, P, R);
     CHECK(speed > NavierStokes(eos, 0.0, 0.72).viscous_residual_3d(U, m, P, without));
@@ -674,7 +675,8 @@ TEST(les_dmm1_similarity_flux_and_degenerate_fit) {
     // amplitude 3/4, so the velocity variance and heat covariance are 7/16.
     const EOS eos = EOS::ideal(1.4);
     const Mesh m = generate_cartesian_mesh_3d(6, 4, 4, 6, 4, 4);
-    Field U(m.num_cells()), padded, R;
+    Field U(m.num_cells()), R;
+    PaddedFrame3 ghosts;
     CrossGhosts cg;
     cg.periodic_x = cg.periodic_y = cg.periodic_z = true;
     NavierStokes les(eos, 0.0, 0.71, true, true);
@@ -683,12 +685,15 @@ TEST(les_dmm1_similarity_flux_and_degenerate_fit) {
             const double a = (c % 2 ? -1 : 1) * amplitude;
             U[c] = eos.prim_to_cons({1, 2+a, 0, 10+a, 0});
         }
-        padded.resize(8*6*6);
-        for (int c = 0; c < 8*6*6; ++c) padded[c] = U[1-c%2];
+        ghosts.resize(6, 4, 4);
+        for (int kk = 0; kk < 6; ++kk)
+            for (int jj = 0; jj < 6; ++jj)
+                for (int ii = 0; ii < 8; ++ii)
+                    if (ii % 7 == 0 || jj % 5 == 0 || kk % 5 == 0) ghosts.at(ii, jj, kk) = U[1 - ii % 2];
         std::array<std::vector<std::vector<int>>, 3> skip;
         skip[0].resize(6);
         skip[0][5].push_back(3);
-        les.viscous_residual_3d(U, m, padded, R, &cg, 0.0, false, &skip);
+        les.viscous_residual_3d(U, m, ghosts, R, &cg, 0.0, false, &skip);
         const auto& r = R[m.cell(2, 1, 1)];
         CHECK_NEAR(r[1], amplitude * 7.0/16, 1e-12);
         CHECK_NEAR(r[3], amplitude * (3.5+2)*7.0/16, 1e-12);

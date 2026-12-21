@@ -1030,7 +1030,7 @@ void CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>
             if (bo2) {
                 // second-order boundary face: d u_a / d x_b is the tangential difference of the face values (ghost and cell average)
                 // of the two neighbours along b. Across a physical edge along b the neighbour is the b-ghost of the leaf and its
-                // d-ghost is the edge entry of the padded state (BoundaryManager::fix_padded_corners: the rule of the lower axis
+                // d-ghost is the edge entry of the padded state (BoundaryManager::fix_frame_corners: the rule of the lower axis
                 // applied to the face ghost of the other one).
                 double fval[6][3] = {};
                 for (int b = 0; b < 3; ++b) {

@@ -59,6 +59,10 @@ built, only its ghost ring (`get_padded_frame`, a few entries per row and column
 large meshes, where the arrays do not fit in cache, this matters: viscous MUSCL RK2 on 2048^2 takes 109 / 22 / 20 ns per
 cell-stage on 1 / 8 / 16 threads, about 1.2x less than with a padded and a primitive copy on 8-16 threads (1.03x on one); a 512^2
 mesh, which stays in cache, takes the same time either way.
+* The 3-D viscous residual is one sweep over tiles: a thread takes a block of planes and goes through it a few rows at a time, plane
+by plane, and keeps the velocity, temperature and derivatives of two planes of the tile only. The ghosts are again a frame
+(`get_padded_frame`), so no array of the whole mesh is stored for the viscous terms and nothing but the state and the residual goes
+through memory. The dynamic subgrid model is the exception: it filters the cell quantities of the whole mesh, which are stored for it.
 * Passes that only copy or convert a whole array run at the same
 rate on one thread and on sixteen, so they limit the thread scaling of a large mesh; that is why removing them pays most on many
 threads.

@@ -1859,7 +1859,7 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         ProfileScope ps(Section::Viscous);
         {
             ProfileScope profile(Section::PadCopy);
-            bm.get_padded_U(Uv, Upad_);
+            bm.get_padded_frame(Uv, frame3_);
         }
         CrossGhosts cg;
         cg.periodic_x = per[0];
@@ -1868,21 +1868,17 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         cg.decomposition = halos ? halos->decomposition : nullptr;
         std::vector<double> gh[2][6];   // four tangential derivatives per side, six with LES
         if (halos) {
-            const int PX = nx + 2, PY = ny + 2;
-            auto P = [&](int ii, int jj, int kk) -> State& {
-                return Upad_[(static_cast<size_t>(kk) * PY + jj) * PX + ii];
-            };
             if (halos->dir == 'y') {
                 for (int k = 0; k < nz; ++k)
                     for (int i = 0; i < nx; ++i) {
-                        if (halos->lo) P(i + 1, 0, k + 1) = (*halos->lo)[((D - 1) * nz + k) * nx + i];
-                        if (halos->hi) P(i + 1, ny + 1, k + 1) = (*halos->hi)[k * nx + i];
+                        if (halos->lo) frame3_.at(i + 1, 0, k + 1) = (*halos->lo)[((D - 1) * nz + k) * nx + i];
+                        if (halos->hi) frame3_.at(i + 1, ny + 1, k + 1) = (*halos->hi)[k * nx + i];
                     }
             } else {
                 for (int k = 0; k < nz; ++k)
                     for (int j = 0; j < ny; ++j) {
-                        if (halos->lo) P(0, j + 1, k + 1) = (*halos->lo)[(k * ny + j) * D + D - 1];
-                        if (halos->hi) P(nx + 1, j + 1, k + 1) = (*halos->hi)[(k * ny + j) * D];
+                        if (halos->lo) frame3_.at(0, j + 1, k + 1) = (*halos->lo)[(k * ny + j) * D + D - 1];
+                        if (halos->hi) frame3_.at(nx + 1, j + 1, k + 1) = (*halos->hi)[(k * ny + j) * D];
                     }
             }
             cg.dir = halos->dir;
@@ -1898,18 +1894,18 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
         }
         {
             ProfileScope profile(Section::PadCornerFix);
-            bm.fix_padded_corners(Upad_, halos ? (halos->dir == 'x' ? 0 : 1) : -1, halos && halos->lo, halos && halos->hi);
+            bm.fix_frame_corners(frame3_, halos ? (halos->dir == 'x' ? 0 : 1) : -1, halos && halos->lo, halos && halos->hi);
         }
         if (cut3_) {   // the cut-cell wall: the sweep without the band's own faces, into its own field, added here (the same bits as accumulating)
             Field& Rs = cut3_sweep_field();
-            const double sv = ns->viscous_residual_3d(Uv, m, Upad_, Rs, &cg, dt_length, false, cut3_viscous_skip(m));
+            const double sv = ns->viscous_residual_3d(Uv, m, frame3_, Rs, &cg, dt_length, false, cut3_viscous_skip(m));
             const int nc = nx * ny * nz;
 #pragma omp parallel for schedule(static) if (nc >= kOmpMinWork)
             for (int c = 0; c < nc; ++c)
                 for (int q = 0; q < kNVar; ++q) Rt[static_cast<size_t>(c)][q] += Rs[static_cast<size_t>(c)][q];
             return sv;
         }
-        return ns->viscous_residual_3d(Uv, m, Upad_, Rt, &cg, dt_length, true);
+        return ns->viscous_residual_3d(Uv, m, frame3_, Rt, &cg, dt_length, true);
     };
     double S;
     const bool fourth = mu && p.fourth_flux();

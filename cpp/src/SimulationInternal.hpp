@@ -213,10 +213,13 @@ inline void slab_tangential_derivs(const EOS& eos, const BoundaryManager& bm, co
     b1.set_type(Face::Front, bm.type(Face::Front));
     b1.set_type(Face::Back, bm.type(Face::Back));
     b1.set_params(bm.params());
-    Field P;
-    b1.get_padded_U(slab, P);
-    const int PX = m1.nx + 2, PY = m1.ny + 2;
-    auto at = [&](int ii, int jj, int kk) -> const State& { return P[(static_cast<size_t>(kk) * PY + jj) * PX + ii]; };
+    PaddedFrame3 ghosts;
+    b1.get_padded_frame(slab, ghosts);
+    // the state at padded (ii, jj, kk) of the slab
+    auto at = [&](int ii, int jj, int kk) -> const State& {
+        const bool inside = ii > 0 && ii <= m1.nx && jj > 0 && jj <= m1.ny && kk > 0 && kk <= m1.nz;
+        return inside ? slab[static_cast<size_t>(m1.cell(ii - 1, jj - 1, kk - 1))] : ghosts.at(ii, jj, kk);
+    };
     const int ns = static_cast<int>(slab.size());
     for (int q = 0; q < (les ? 6 : 4); ++q) out[q].resize(ns);
     for (int k = 0; k < m.nz; ++k) {

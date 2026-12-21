@@ -1238,18 +1238,61 @@ TEST(viscous_rows_equal_the_gradient_version_bit_for_bit) {
     std::printf("    %lld cell residuals compared\n", compared);
 }
 
-// The 3-D viscous sweep by planes (face fluxes of a plane at a time, balance and speed bound in the same loop) must give the bits of the
-// sweep by passes (one face array per axis): random state, meshes with a width that is not a multiple of four, the thread blocks with
-// seams (1 / 3 / 7 threads), walls on all six sides also with second-order boundary faces and fixed edges, periodic seams on every axis,
+// The ghost entries of a 3-D padded state: every one is stored once, a side takes its rule (the opposite cell on a periodic axis), an edge
+// copies the nearest cell; with boundary_order = 2 the edge takes the rule of the lower axis applied to the ghost entry inside along it.
+TEST(padded_frame_3d_entries) {
+    const EOS eos = EOS::ideal(1.4);
+    const Mesh m = generate_cartesian_mesh_3d(1.0, 0.8, 0.6, 5, 4, 3);
+    PaddedFrame3 F;
+    F.resize(m.nx, m.ny, m.nz);
+    const auto each = [&](const auto& visit) {
+        for (int kk = 0; kk <= m.nz + 1; ++kk)
+            for (int jj = 0; jj <= m.ny + 1; ++jj)
+                for (int ii = 0; ii <= m.nx + 1; ++ii)
+                    if (ii == 0 || ii == m.nx + 1 || jj == 0 || jj == m.ny + 1 || kk == 0 || kk == m.nz + 1) visit(ii, jj, kk);
+    };
+    int id = 0, seen = 0;
+    each([&](int ii, int jj, int kk) { F.at(ii, jj, kk)[0] = ++id; });
+    each([&](int ii, int jj, int kk) { CHECK(F.at(ii, jj, kk)[0] == ++seen); });
+    CHECK(static_cast<size_t>(id) == F.front.size() + F.back.size() + F.bottom.size() + F.top.size() + F.left.size() + F.right.size());
+
+    Field U(m.num_cells());
+    for (int c = 0; c < m.num_cells(); ++c) U[c] = {1.0 + c, 0.1 * c + 1.0, 0.2 * c - 1.0, 5.0 * c + 9.0, 0.3 * c + 2.0};
+    BoundaryManager bm(m, eos);
+    bm.set_boundary_types(BCType::NoSlip, BCType::Transmissive, BCType::Wall, BCType::NoSlip);
+    bm.set_type(Face::Front, BCType::Periodic);
+    bm.set_type(Face::Back, BCType::Periodic);
+    BCParams bp;
+    bp.boundary_order = 2;
+    bm.set_params(bp);
+    bm.get_padded_frame(U, F);
+    const State a = U[m.cell(0, 2, 1)], b = U[m.cell(3, 0, 1)];
+    CHECK((F.at(0, 3, 2) == State{a[0], -a[1], -a[2], a[3], -a[4]}));   // no-slip
+    CHECK((F.at(4, 0, 2) == State{b[0], b[1], -b[2], b[3], b[4]}));     // slip wall
+    CHECK(F.at(m.nx + 1, 3, 2) == U[m.cell(m.nx - 1, 2, 1)]);           // copy
+    CHECK(F.at(4, 3, 0) == U[m.cell(3, 2, m.nz - 1)]);                  // periodic
+    CHECK(F.at(4, 3, m.nz + 1) == U[m.cell(3, 2, 0)]);
+    CHECK(F.at(0, 0, 2) == U[m.cell(0, 0, 1)]);                         // edge: the nearest cell
+    const State below = F.at(1, 0, 2), wrapped = F.at(1, 3, 0);
+    bm.fix_frame_corners(F);
+    CHECK((F.at(0, 0, 2) == State{below[0], -below[1], -below[2], below[3], -below[4]}));            // no-slip of the slip-wall ghost
+    CHECK((F.at(0, 3, 0) == State{wrapped[0], -wrapped[1], -wrapped[2], wrapped[3], -wrapped[4]}));   // ... of the periodic ghost
+    CHECK(F.at(0, 0, 0) == U[m.cell(0, 0, 0)]);                         // the corners keep the nearest cell
+}
+
+// The 3-D viscous sweep by tiles (cell quantities and face fluxes of a few rows at a time, balance and speed bound in the same loop) must
+// give the bits of the sweep by passes (whole-mesh arrays): random state, meshes with a width that is not a multiple of four, the thread
+// blocks and tiles with seams (1 / 3 / 7 threads), walls on all six sides also with second-order boundary faces and fixed edges, periodic seams on every axis,
 // neighbour-rank layers of an x strip and of a y strip with their cross-derivative slabs, replacing and accumulating, the speed bound.
-TEST(viscous_3d_plane_sweep_equals_the_passes_bit_for_bit) {
+TEST(viscous_3d_tile_sweep_equals_the_passes_bit_for_bit) {
     const EOS eos = EOS::ideal(1.4);
     long long compared = 0;
     struct Dims {
         int nx, ny, nz;
     };
-    // above kOmpMinWork cells so that the thread blocks run; 90 x 12 x 5: fewer planes than 7 threads (the passes take over), 13 / 37: leftover columns
-    for (const Dims dm : {Dims{17, 14, 20}, Dims{13, 16, 24}, Dims{37, 5, 25}, Dims{90, 12, 5}}) {
+    // above kOmpMinWork cells so that the thread blocks run; 90 x 12 x 5: fewer planes than 7 threads (tiles over all planes), 9 x 35 x 17:
+    // three tiles in every block, 13 / 37: leftover columns, 2 x 40 x 60: no cell with both neighbours in its row
+    for (const Dims dm : {Dims{17, 14, 20}, Dims{13, 16, 24}, Dims{37, 5, 25}, Dims{90, 12, 5}, Dims{9, 35, 17}, Dims{2, 40, 60}}) {
         const Mesh m = generate_cartesian_mesh_3d(1.0, 0.8, 0.6, dm.nx, dm.ny, dm.nz);
         unsigned seed = 777u + static_cast<unsigned>(dm.nx);
         const auto rnd = [&]() {
@@ -1277,24 +1320,23 @@ TEST(viscous_3d_plane_sweep_equals_the_passes_bit_for_bit) {
             bp.v_in = 0.3;
             bp.boundary_order = variant >= 2 ? 2 : 1;
             bm.set_params(bp);
-            Field P;
-            bm.get_padded_U(U, P);
-            const int PX = m.nx + 2, PY = m.ny + 2;
+            PaddedFrame3 P;
+            bm.get_padded_frame(U, P);
             const int mpi_axis = variant == 4 ? 0 : (variant == 5 ? 1 : -1);
             if (mpi_axis == 0) {   // the layers of the neighbour strips: columns 0 and nx + 1 of the interior rows and planes
                 for (int k = 0; k < m.nz; ++k)
                     for (int j = 0; j < m.ny; ++j) {
-                        P[(static_cast<size_t>(k + 1) * PY + j + 1) * PX + 0] = random_state();
-                        P[(static_cast<size_t>(k + 1) * PY + j + 1) * PX + m.nx + 1] = random_state();
+                        P.at(0, j + 1, k + 1) = random_state();
+                        P.at(m.nx + 1, j + 1, k + 1) = random_state();
                     }
             } else if (mpi_axis == 1) {
                 for (int k = 0; k < m.nz; ++k)
                     for (int i = 0; i < m.nx; ++i) {
-                        P[(static_cast<size_t>(k + 1) * PY + 0) * PX + i + 1] = random_state();
-                        P[(static_cast<size_t>(k + 1) * PY + m.ny + 1) * PX + i + 1] = random_state();
+                        P.at(i + 1, 0, k + 1) = random_state();
+                        P.at(i + 1, m.ny + 1, k + 1) = random_state();
                     }
             }
-            bm.fix_padded_corners(P, mpi_axis, mpi_axis >= 0, mpi_axis >= 0);
+            bm.fix_frame_corners(P, mpi_axis, mpi_axis >= 0, mpi_axis >= 0);
             // the cross-derivative slabs of the neighbour strips (x strip: slab index k * ny + j, y strip: k * nx + i)
             std::vector<double> slab[12];
             CrossGhosts cg;

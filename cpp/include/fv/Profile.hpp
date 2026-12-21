@@ -47,9 +47,9 @@ enum class Section {
     Flux,               // uniform mesh: the Riemann solver on every face
     Divergence,         // uniform mesh: the flux balance of the cells
     Viscous,            // uniform mesh: the Navier-Stokes terms (gradients and viscous fluxes)
-    PadCopy,            // uniform mesh: ghost ring of the padded state for viscous terms (3-D: the padded copy)
+    PadCopy,            // uniform mesh: ghost entries of the padded state for the viscous terms
     PadCornerFix,       // uniform mesh: padded corner and MPI halo fixes
-    ViscousConversion,  // uniform mesh: padded conservative to primitive conversion
+    ViscousConversion,  // uniform mesh, dynamic subgrid model: the padded primitive state
     ViscousSweep,       // uniform mesh: viscous residual calculation after conversion
     UpdateAxpy,         // time scheme: out = a + s * b
     UpdateSspCombine,   // time scheme: SSP-RK2 update

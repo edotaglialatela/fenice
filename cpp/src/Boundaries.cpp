@@ -258,7 +258,7 @@ State BoundaryManager::viscous_ghost(Face side, const State& in) const {
 }
 
 State BoundaryManager::viscous_ghost_3d(Face side, const State& c) const {
-    State gh = c;   // zero-gradient copy, then the momentum rules of padded_3d (the same expressions)
+    State gh = c;   // zero-gradient copy, then the momentum rules
     const double uw[3] = {params_.u_in, params_.v_in, 0.0};   // moving-wall velocity
     const int d = face_axis(side);
     switch (type(side)) {
@@ -378,10 +378,7 @@ void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, F
 // ---------------------------------------------------------------------------
 
 void BoundaryManager::get_padded_U(const Field& U, Field& P) const {
-    if (mesh_.is3d()) {
-        padded_3d(U, P);
-        return;
-    }
+    if (mesh_.is3d()) throw std::logic_error("BoundaryManager::get_padded_U is for 2-D meshes");
     const int nx = mesh_.nx, ny = mesh_.ny;
     const int W = nx + 2;
     PaddedFrame F;
@@ -531,42 +528,33 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
     }
 }
 
-void BoundaryManager::fix_padded_corners(Field& P, int mpi_axis, bool mpi_lo, bool mpi_hi) const {
+void BoundaryManager::fix_frame_corners(PaddedFrame3& F, int mpi_axis, bool mpi_lo, bool mpi_hi) const {
     if (params_.boundary_order != 2) return;
-    if (mesh_.is3d()) {
-        // edges: entries that are ghost along two axes take the ghost of the lower axis applied to the entry
-        // shifted inside along it (a face-ghost entry of the other axis)
-        const Mesh& m = mesh_;
-        const int n3[3] = {m.nx, m.ny, m.nz};
-        const int PX = m.nx + 2, PY = m.ny + 2;
-        auto at3 = [&](const int p[3]) -> State& { return P[(static_cast<size_t>(p[2]) * PY + p[1]) * PX + p[0]]; };
-        for (int kk = 0; kk <= m.nz + 1; ++kk)
-            for (int jj = 0; jj <= m.ny + 1; ++jj)
-                for (int ii = 0; ii <= m.nx + 1; ++ii) {
-                    int p[3] = {ii, jj, kk};
-                    int ng = 0, ga[2] = {-1, -1};
-                    for (int a = 0; a < 3; ++a)
-                        if (p[a] == 0 || p[a] == n3[a] + 1) {
-                            if (ng < 2) ga[ng] = a;
-                            ++ng;
-                        }
-                    if (ng != 2) continue;
-                    auto halo = [&](int a) { return a == mpi_axis && (p[a] == 0 ? mpi_lo : mpi_hi); };
-                    const int d = halo(ga[0]) ? ga[1] : ga[0];   // the axis whose boundary condition fills the entry
-                    const bool hi = p[d] != 0;
-                    int q[3] = {p[0], p[1], p[2]};
+    // The twelve edges: an entry that is ghost along the two axes a < b takes the ghost of the lower axis applied to the entry shifted
+    // inside along it (a face-ghost entry of the other axis, which this does not write)
+    const int n3[3] = {F.nx, F.ny, F.nz};
+    const auto at = [&](const int p[3]) -> State& { return F.at(p[0], p[1], p[2]); };
+    for (int t = 0; t < 3; ++t) {
+        const int a = t == 0 ? 1 : 0, b = t == 2 ? 1 : 2;
+        for (int e = 0; e < 4; ++e) {
+            int p[3];
+            p[a] = (e & 1) ? n3[a] + 1 : 0;
+            p[b] = (e & 2) ? n3[b] + 1 : 0;
+            const bool halo = a == mpi_axis && (p[a] == 0 ? mpi_lo : mpi_hi);
+            const int d = halo ? b : a;   // the axis whose boundary condition fills the entry
+            const bool hi = p[d] != 0;
+            const Face side = static_cast<Face>(2 * d + (hi ? 1 : 0));
+            for (p[t] = 1; p[t] <= n3[t]; ++p[t]) {
+                int q[3] = {p[0], p[1], p[2]};
+                if (type(side) == BCType::Periodic) {
+                    q[d] = hi ? 1 : n3[d];
+                    at(p) = at(q);
+                } else {
                     q[d] = hi ? n3[d] : 1;   // adjacent interior layer
-                    const State c = at3(q);
-                    const Face side = static_cast<Face>(2 * d + (hi ? 1 : 0));
-                    State g;
-                    if (type(side) == BCType::Periodic) {
-                        q[d] = hi ? 1 : n3[d];
-                        g = at3(q);
-                    } else {
-                        g = viscous_ghost_3d(side, c);   // the wall rules, one copy (boundary_order = 2 here: the moving wall matches the energy)
-                    }
-                    at3(p) = g;
+                    at(p) = viscous_ghost_3d(side, at(q));   // the wall rules (boundary_order = 2 here: the moving wall matches the energy)
                 }
+            }
+        }
     }
 }
 
@@ -624,79 +612,45 @@ void BoundaryManager::fix_frame_corners(PaddedFrame& F, int mpi_axis, bool mpi_l
     }
 }
 
-// 3-D padded state, (nz+2) x (ny+2) x (nx+2): edge replication, then the same
-// momentum rules as in 2-D on each side's ghost layer (sides in the order
-// bottom, top, left, right, front, back).
-void BoundaryManager::padded_3d(const Field& U, Field& P) const {
+// The ghost entries of the 3-D padded state. An entry outside along one axis takes the rule of its side (the opposite cell on a periodic
+// one), an entry on an edge or a corner copies the nearest cell.
+void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame3& F) const {
     const Mesh& m = mesh_;
-    const int nx = m.nx, ny = m.ny, nz = m.nz;
-    const int PX = nx + 2, PY = ny + 2;
-    P.resize(static_cast<size_t>(nz + 2) * PY * PX);
-    auto at = [&](int ii, int jj, int kk) -> State& { return P[(static_cast<size_t>(kk) * PY + jj) * PX + ii]; };
-
-#pragma omp parallel for schedule(static) if (nx * ny * nz >= kOmpMinWork)
-    for (int kk = 0; kk < nz + 2; ++kk) {
-        const int k = std::min(std::max(kk - 1, 0), nz - 1);
-        for (int jj = 0; jj < PY; ++jj) {
-            const int j = std::min(std::max(jj - 1, 0), ny - 1);
-            for (int ii = 0; ii < PX; ++ii) at(ii, jj, kk) = U[m.cell(std::min(std::max(ii - 1, 0), nx - 1), j, k)];
+    const int n3[3] = {m.nx, m.ny, m.nz};
+    F.resize(m.nx, m.ny, m.nz);
+    const auto fill = [&](int ii, int jj, int kk) {
+        int c[3] = {ii - 1, jj - 1, kk - 1}, axis = -1, outside = 0;
+        bool hi = false;
+        for (int d = 0; d < 3; ++d) {
+            if (c[d] >= 0 && c[d] < n3[d]) continue;
+            axis = d;
+            hi = c[d] >= 0;
+            ++outside;
+            c[d] = hi ? n3[d] - 1 : 0;
         }
-    }
-
-    for (Face side : {Face::Bottom, Face::Top, Face::Left, Face::Right, Face::Front, Face::Back}) {
-        const BCType bc = type(side);
-        if (bc != BCType::NoSlip && bc != BCType::Wall && bc != BCType::MovingWall && bc != BCType::Periodic) continue;
-        const int d = face_axis(side);
-        const bool hi = (side == Face::Right || side == Face::Top || side == Face::Back);
-        const int n_d = d == 0 ? nx : (d == 1 ? ny : nz);
-        const int g = hi ? n_d + 1 : 0;                           // ghost layer (padded index along d)
-        const int in = hi ? n_d - 1 : 0;                          // adjacent interior layer (cell index)
-        const int op = hi ? 0 : n_d - 1;                          // opposite interior layer (periodic)
-        const int na = d == 0 ? ny : nx, nb = d == 2 ? ny : nz;   // transverse extents
-        for (int b = 0; b < nb; ++b)
-            for (int a = 0; a < na; ++a) {
-                int i, j, k;   // interior cell, padded ghost (ii, jj, kk)
-                int ii, jj, kk, io, jo, ko;
-                if (d == 0) {
-                    i = in;
-                    j = a;
-                    k = b;
-                    ii = g;
-                    jj = j + 1;
-                    kk = k + 1;
-                    io = op;
-                    jo = j;
-                    ko = k;
-                } else if (d == 1) {
-                    i = a;
-                    j = in;
-                    k = b;
-                    ii = i + 1;
-                    jj = g;
-                    kk = k + 1;
-                    io = i;
-                    jo = op;
-                    ko = k;
-                } else {
-                    i = a;
-                    j = b;
-                    k = in;
-                    ii = i + 1;
-                    jj = j + 1;
-                    kk = g;
-                    io = i;
-                    jo = j;
-                    ko = op;
-                }
-                State& gh = at(ii, jj, kk);
-                const State& c = U[m.cell(i, j, k)];
-                // the wall rules live in viscous_ghost_3d (one copy: the adaptive engine's level-0 bits depend on it); the entry
-                // before is the zero-gradient copy of c, which is where viscous_ghost_3d starts too
-                if (bc == BCType::Periodic)
-                    gh = U[m.cell(io, jo, ko)];
-                else
-                    gh = viscous_ghost_3d(side, c);
-            }
+        const Face side = static_cast<Face>(2 * axis + (hi ? 1 : 0));
+        State& g = F.at(ii, jj, kk);
+        if (outside == 1 && type(side) == BCType::Periodic) {
+            c[axis] = hi ? 0 : n3[axis] - 1;
+            g = U[m.cell(c[0], c[1], c[2])];
+        } else {
+            const State& in = U[m.cell(c[0], c[1], c[2])];
+            g = outside == 1 ? viscous_ghost_3d(side, in) : in;   // a copy of `in` on a side that is not a wall
+        }
+    };
+    const bool threaded = m.nx * m.ny * m.nz >= kOmpMinWork;
+#pragma omp parallel for schedule(static) if (threaded)
+    for (int jj = 0; jj < m.ny + 2; ++jj)
+        for (int kk : {0, m.nz + 1})
+            for (int ii = 0; ii < m.nx + 2; ++ii) fill(ii, jj, kk);
+#pragma omp parallel for schedule(static) if (threaded)
+    for (int kk = 1; kk <= m.nz; ++kk) {
+        for (int jj : {0, m.ny + 1})
+            for (int ii = 0; ii < m.nx + 2; ++ii) fill(ii, jj, kk);
+        for (int jj = 1; jj <= m.ny; ++jj) {
+            fill(0, jj, kk);
+            fill(m.nx + 1, jj, kk);
+        }
     }
 }
 

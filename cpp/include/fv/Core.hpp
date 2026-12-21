@@ -58,6 +58,32 @@ struct PaddedFrame {
     Field bottom, top;   // nx + 2 entries each
     Field left, right;   // ny entries each (entry j is padded row j + 1)
 };
+// The same for a 3-D (nz+2) x (ny+2) x (nx+2) padded state: its ghost entries, each stored once. The padded planes 0 (front) and nz+1
+// (back) are whole, the rows 0 (bottom) and ny+1 (top) are those of the planes 1 .. nz, the columns 0 (left) and nx+1 (right) those of the cell rows.
+struct PaddedFrame3 {
+    int nx = 0, ny = 0, nz = 0;
+    Field front, back;   // (ny + 2) (nx + 2) entries each
+    Field bottom, top;   // nz (nx + 2)
+    Field left, right;   // nz ny
+    void resize(int nx_, int ny_, int nz_) {
+        nx = nx_;
+        ny = ny_;
+        nz = nz_;
+        front.resize(static_cast<size_t>(ny + 2) * (nx + 2));
+        back.resize(front.size());
+        bottom.resize(static_cast<size_t>(nz) * (nx + 2));
+        top.resize(bottom.size());
+        left.resize(static_cast<size_t>(nz) * ny);
+        right.resize(left.size());
+    }
+    // the ghost entry at padded (ii, jj, kk): one of the indices is 0 or its last value
+    State& at(int ii, int jj, int kk) { return const_cast<State&>(static_cast<const PaddedFrame3*>(this)->at(ii, jj, kk)); }
+    const State& at(int ii, int jj, int kk) const {
+        if (kk == 0 || kk == nz + 1) return (kk == 0 ? front : back)[static_cast<size_t>(jj) * (nx + 2) + ii];
+        if (jj == 0 || jj == ny + 1) return (jj == 0 ? bottom : top)[static_cast<size_t>(kk - 1) * (nx + 2) + ii];
+        return (ii == 0 ? left : right)[static_cast<size_t>(kk - 1) * ny + jj - 1];
+    }
+};
 // Component of the momentum (conservative) / velocity (primitive) along axis 0, 1, 2.
 constexpr int kMom[3] = {1, 2, 4};
 

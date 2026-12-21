@@ -95,24 +95,24 @@ public:
     // instead of an edge copy. 3-D: the same for the edge entries (ghost along two axes). `mpi_axis` (0 = x, 1 = y,
     // -1 none) and `mpi_lo` / `mpi_hi` say that the ghost layer of that side was filled from a neighbour rank: the
     // entry then takes the boundary condition of the other axis, applied to the halo cell. Call after the MPI layers
-    // are written; no effect with boundary_order = 1. `fix_frame_corners` is the 2-D version on the ghost ring of
-    // get_padded_frame; `fix_padded_corners` is for the 3-D padded state.
-    void fix_padded_corners(Field& P, int mpi_axis = -1, bool mpi_lo = false, bool mpi_hi = false) const;
+    // are written; no effect with boundary_order = 1. Both work on the ghost entries of get_padded_frame.
     void fix_frame_corners(PaddedFrame& F, int mpi_axis = -1, bool mpi_lo = false, bool mpi_hi = false) const;
+    void fix_frame_corners(PaddedFrame3& F, int mpi_axis = -1, bool mpi_lo = false, bool mpi_hi = false) const;
     bool fill_ghost_slab(const Field& U, Face side, int depth, Field& slab) const;
 
     // Ghost cell of the diffusive (viscous) stencil next to a physical side `side` for the interior state `in`:
     // the zero-gradient copy with the momentum rules of get_padded_U (2-D). Periodic sides use the opposite cell.
     State viscous_ghost(Face side, const State& in) const;
     // The same for a 3-D mesh: the face-ghost entry of the 3-D padded state (no-slip negates the three momenta, a slip wall the
-    // normal one, a moving wall moves along x and y with u_in, v_in; the expressions of padded_3d, bit for bit).
+    // normal one, a moving wall moves along x and y with u_in, v_in).
     State viscous_ghost_3d(Face side, const State& in) const;
 
-    // U padded with BC-consistent ghost cells: (ny+2)*(nx+2) in 2-D, (nz+2)*(ny+2)*(nx+2) in 3-D (row-major).
+    // 2-D: U padded with BC-consistent ghost cells, (ny+2)*(nx+2) (row-major).
     void get_padded_U(const Field& U, Field& U_pad) const;
-    // 2-D: only the ghost ring of get_padded_U (its entries are the same bits; the interior is U). What the solver's viscous
-    // sweep uses, so that the padded array is never built.
+    // Only the ghost entries of the padded state (2-D: the ring of get_padded_U, the same bits; the interior is U). What the solver's
+    // viscous sweeps use, so that the padded array is never built.
     void get_padded_frame(const Field& U, PaddedFrame& F) const;
+    void get_padded_frame(const Field& U, PaddedFrame3& F) const;
 
     // MPI: combine the mass-flow inlet's (sum, count) of interior density across
     // the ranks sharing side `f`, so the inlet average matches the serial run.
@@ -122,7 +122,6 @@ public:
 
 private:
     void apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side, const TangentialHalos* th) const;
-    void padded_3d(const Field& U, Field& P) const;
 
     Mesh mesh_;
     EOS eos_;

@@ -105,11 +105,12 @@ public:
     double viscous_residual_rows(const Field& U, const PaddedFrame& frame, const Mesh& mesh, Field& R_visc,
                                  const CrossGhosts* cross = nullptr, bool accumulate = false) const;
     // 3-D version: full stress tensor tau_ij = mu (du_i/dx_j + du_j/dx_i) - 2/3 mu delta_ij div u. `length`
-    // is the time-step length L of the solver (0: 2 / sum(1/h)). `U_pad` is the (nz+2)*(ny+2)*(nx+2) padded state; the
-    // cell-centre gradients are the central differences of it, computed in the sweep. `skip`: faces left out (zero flux), per axis and row of
+    // is the time-step length L of the solver (0: 2 / sum(1/h)). `ghosts` are the ghost entries of the padded state
+    // (BoundaryManager::get_padded_frame), its interior is U; the cell-centre gradients are the central differences of it, computed in the
+    // sweep. `skip`: faces left out (zero flux), per axis and row of
     // faces (row k ny + j of the x and z faces, k (ny + 1) + j of the y faces), the face's index along x in the row (the cut-cell wall
     // computes those faces itself).
-    double viscous_residual_3d(const Field& U, const Mesh& mesh, const Field& U_pad, Field& R_visc,
+    double viscous_residual_3d(const Field& U, const Mesh& mesh, const PaddedFrame3& ghosts, Field& R_visc,
                                const CrossGhosts* cross = nullptr, double length = 0.0, bool accumulate = false,
                                const std::array<std::vector<std::vector<int>>, 3>* skip = nullptr) const;
 
@@ -118,8 +119,9 @@ public:
     // first-cell value, which is O(h) away from the wall.
     void set_second_order_boundary(bool on) { bface2_ = on; }
 
-    // The 3-D sweep by planes (default on): the fluxes of the faces of a plane at a time, balanced at once, instead of one pass over
-    // the whole mesh per axis. The same bits; off gives the passes (the reference of the tests, FENICE_NO_FUSED = 1).
+    // The 3-D sweep by tiles (default on): the cell quantities and the face fluxes of a few rows of one plane at a time, balanced at once,
+    // instead of arrays of the whole mesh and one pass per axis (the dynamic model keeps the cell quantities of the whole mesh, which it
+    // filters). The same bits; off gives the passes (the reference of the tests, FENICE_NO_FUSED = 1).
     void set_fused_sweep(bool on) { fused3d_ = on; }
 
     // Smagorinsky coefficient Cs of the eddy viscosity mu_t = rho (Cs Delta)^2 |S|.
