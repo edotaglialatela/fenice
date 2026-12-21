@@ -64,7 +64,7 @@ public:
     void swap_work(std::array<Field, 5>& w) {
         R1_.swap(w[0]);
         R2_.swap(w[1]);
-        R3_.swap(w[2]);
+        // (w[2] is spare: SSP-RK3's third residual lives in R2_)
         tmp_.swap(w[3]);
         g_.swap(w[4]);
     }
@@ -114,7 +114,7 @@ protected:
     // R1_ = residual of U at stage_time, and its wave speed: the offered one (offer_first_residual) when there is one for this stage
     double first_stage(const Field& U, const ResidualFn& res);
 
-    Field R1_, R2_, R3_, tmp_;
+    Field R1_, R2_, tmp_;   // (SSP-RK3 evaluates its third stage into R2_: the second one is spent by then)
     Field offer_R_;
     double offer_s_ = 0.0, offer_time_ = 0.0;
     bool offered_ = false;

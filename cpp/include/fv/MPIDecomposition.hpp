@@ -34,6 +34,10 @@ public:
     void exchange_rows(const Field& send_lo, const Field& send_hi, bool periodic, Field& halo_lo, Field& halo_hi, bool& has_lo,
                        bool& has_hi) const;
 
+    // The same for the one-double-per-cell flags of a strip (positivity_fallback): `flags` has the strip's cells; the halos come back as States
+    // whose slot 0 is the flag (the other slots 0), the layout exchange_halos gives, with a fifth of its message.
+    void exchange_flags(const std::vector<char>& flags, bool periodic, Field& halo_lo, Field& halo_hi, bool& has_lo, bool& has_hi) const;
+
     // Global maximum of v over all ranks.
     double allreduce_max(double v) const;
 
@@ -64,6 +68,16 @@ public:
     int i_start = 0, j_start = 0;                // global index of the strip's first column / row
     bool is_lo_rank = true, is_hi_rank = true;   // bottom/top (y) or left/right (x)
     std::vector<int> counts, offsets;            // rows (y) or columns (x) per rank
+
+private:
+    // The point-to-point exchange of `cnt` doubles each way (the part of exchange_rows that does not depend on the element type).
+    void exchange_raw(const double* send_lo, const double* send_hi, int cnt, double* lo, double* hi, bool periodic, bool& has_lo,
+                      bool& has_hi) const;
+    // The block of rank r in the global field as a committed datatype, and the global index of its first cell.
+    MPI_Datatype block_type(int r, long long& first) const;
+    // Buffers kept between calls (the exchange runs every stage)
+    mutable Field send_lo_, send_hi_;
+    mutable std::vector<double> fsend_lo_, fsend_hi_, frecv_lo_, frecv_hi_;
 };
 
 }   // namespace fv

@@ -108,71 +108,165 @@ void data_array(std::string& s, const char* attrs, const std::vector<double>& d,
     s += "        </DataArray>\n";
 }
 
-// One RectilinearGrid piece; `level` < 0 means no AMR_Level field.
-std::string build_vtr(const EOS& eos, const Field& U, int nx, int ny, double x0, double x1, double y0, double y1,
-                      int level, bool binary, int nz, double z0, double z1, const SnapshotScalars& extra) {
+// A file under construction: the text built so far (`s`) is handed to the file whenever it has grown past a few megabytes, so the
+// memory of a snapshot does not grow with the mesh.
+struct Spill {
+    std::ofstream* file;
+    void check(std::string& s) const {
+        if (s.size() >= (std::size_t(4) << 20)) flush(s);
+    }
+    void flush(std::string& s) const {
+        file->write(s.data(), static_cast<std::streamsize>(s.size()));
+        s.clear();
+    }
+};
+
+// One Float32 <DataArray> of `n` tuples of `ncomp` values (the text of data_array, byte for byte), produced block by block:
+// gen(c0, cnt, out) writes the ncomp doubles of the tuples c0 .. c0 + cnt - 1 to out. No array of the whole mesh is held.
+template <class Gen>
+void data_array_stream(std::string& s, const Spill& spill, const char* attrs, std::size_t n, int ncomp, int prec, bool binary,
+                       Gen&& gen) {
+    s += "        <DataArray type=\"Float32\" ";
+    s += attrs;
+    s += binary ? " format=\"binary\">\n" : " format=\"ascii\">\n";
+    constexpr std::size_t kBlock = 16384;   // tuples per block
+    std::vector<double> vals(kBlock * static_cast<std::size_t>(ncomp));
+    if (binary) {
+        // the base64 stream is cut in pieces of a multiple of three bytes (and of four, the size of a float): the same text as one piece
+        constexpr std::size_t kChunk = 3 * 4 * 4096;
+        std::vector<uint8_t> raw(kChunk);
+        std::size_t fill = 0;
+        const auto put = [&](const uint8_t* d) {
+            std::memcpy(raw.data() + fill, d, 4);
+            fill += 4;
+            if (fill == kChunk) {
+                append_base64(s, raw.data(), kChunk);
+                fill = 0;
+                spill.check(s);
+            }
+        };
+        s += "          ";
+        const uint32_t bytes = static_cast<uint32_t>(n * static_cast<std::size_t>(ncomp) * 4);
+        put(reinterpret_cast<const uint8_t*>(&bytes));
+        for (std::size_t c0 = 0; c0 < n; c0 += kBlock) {
+            const std::size_t cnt = std::min(kBlock, n - c0);
+            gen(c0, cnt, vals.data());
+            for (std::size_t k = 0; k < cnt * static_cast<std::size_t>(ncomp); ++k) {
+                const float f = static_cast<float>(vals[k]);
+                put(reinterpret_cast<const uint8_t*>(&f));
+            }
+        }
+        if (fill > 0) append_base64(s, raw.data(), fill);
+        s += '\n';
+    } else {
+        for (std::size_t c0 = 0; c0 < n; c0 += kBlock) {
+            const std::size_t cnt = std::min(kBlock, n - c0);
+            gen(c0, cnt, vals.data());
+            for (std::size_t k = 0; k < cnt * static_cast<std::size_t>(ncomp); ++k) {
+                append_sci(s, vals[k], prec);
+                s += (k + 1) % static_cast<std::size_t>(ncomp) == 0 ? '\n' : ' ';
+            }
+            spill.check(s);
+        }
+    }
+    s += "        </DataArray>\n";
+    spill.check(s);
+}
+
+// One RectilinearGrid piece written to `path` (through a temporary file renamed over it); `level` < 0 means no AMR_Level field. The
+// file is written as it is made: the primitive fields are evaluated block by block for each array in turn, so the memory used does not
+// grow with the mesh (a snapshot used to hold seven arrays of doubles and the whole text).
+void write_vtr(const fs::path& path, const EOS& eos, const Field& U, int nx, int ny, double x0, double x1, double y0, double y1,
+               int level, bool binary, int nz, double z0, double z1, const SnapshotScalars& extra) {
     const int n = nx * ny * nz;
     const bool three_d = nz > 1;
-    std::vector<double> rho(n), u(n), v(n), w(n), p(n), T(n), mach(n);
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-    for (int c = 0; c < n; ++c) {
-        const State W = eos.cons_to_prim(U[c]);
-        rho[c] = sanitize(W[0]);
-        u[c] = sanitize(W[1]);
-        v[c] = sanitize(W[2]);
-        p[c] = sanitize(W[3]);
-        w[c] = sanitize(W[4]);
-        T[c] = sanitize(p[c] / (rho[c] + 1e-12));
-        const double cs = eos.sound_speed(p[c], rho[c]);
-        mach[c] = sanitize(std::sqrt(u[c] * u[c] + v[c] * v[c] + (three_d ? w[c] * w[c] : 0.0)) / (cs + 1e-12));
-    }
-
-    std::string s;
-    s.reserve(static_cast<size_t>(n) * 110 + 4096);
-    char head[256];
-    s += "<?xml version=\"1.0\"?>\n";
-    s += "<VTKFile type=\"RectilinearGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
-    std::snprintf(head, sizeof(head), "  <RectilinearGrid WholeExtent=\"0 %d 0 %d 0 %d\">\n", nx, ny, three_d ? nz : 0);
-    s += head;
-    std::snprintf(head, sizeof(head), "    <Piece Extent=\"0 %d 0 %d 0 %d\">\n", nx, ny, three_d ? nz : 0);
-    s += head;
-
-    s += "      <Coordinates>\n";
-    const std::vector<double> xs = linspace(x0, x1, nx + 1), ys = linspace(y0, y1, ny + 1);
-    const std::vector<double> zs = three_d ? linspace(z0, z1, nz + 1) : std::vector<double>{0.0};
-    const std::pair<const char*, const std::vector<double>*> coords[] = {{"x", &xs}, {"y", &ys}, {"z", &zs}};
-    for (const auto& c : coords) {
-        std::snprintf(head, sizeof(head), "Name=\"%s\"", c.first);
-        data_array(s, head, *c.second, 1, 6, binary);
-    }
-    s += "      </Coordinates>\n";
-
-    s += "      <CellData Scalars=\"Density\" Vectors=\"Velocity\">\n";
-    auto scalar = [&](const char* name, const std::vector<double>& d) {
-        std::snprintf(head, sizeof(head), "Name=\"%s\" NumberOfComponents=\"1\"", name);
-        data_array(s, head, d, 1, 5, binary);
-    };
-    scalar("Density", rho);
-    scalar("Pressure", p);
-    scalar("Temperature_nondim", T);
-    scalar("Mach", mach);
-    for (const auto& entry : extra) {
+    for (const auto& entry : extra)
         if (entry.second.size() != U.size()) throw std::invalid_argument("VTK scalar size mismatch");
-        scalar(entry.first.c_str(), entry.second);
+    // the sanitized primitive fields of a cell (the arithmetic is the same for every array)
+    struct Prim {
+        double rho, u, v, w, p, T, mach;
+    };
+    const auto prim = [&](std::size_t c) {
+        const State W = eos.cons_to_prim(U[c]);
+        Prim r;
+        r.rho = sanitize(W[0]);
+        r.u = sanitize(W[1]);
+        r.v = sanitize(W[2]);
+        r.p = sanitize(W[3]);
+        r.w = sanitize(W[4]);
+        r.T = sanitize(r.p / (r.rho + 1e-12));
+        const double cs = eos.sound_speed(r.p, r.rho);
+        r.mach = sanitize(std::sqrt(r.u * r.u + r.v * r.v + (three_d ? r.w * r.w : 0.0)) / (cs + 1e-12));
+        return r;
+    };
+    // an array of one primitive field: what `pick` takes from the cell (a lambda, so that each array computes only what it writes)
+    const auto field_gen = [&](auto pick) {
+        return [&, pick](std::size_t c0, std::size_t cnt, double* out) {
+            const long long m = static_cast<long long>(cnt);
+#pragma omp parallel for schedule(static) if (m >= kOmpMinWork)
+            for (long long i = 0; i < m; ++i) out[i] = pick(prim(c0 + static_cast<std::size_t>(i)));
+        };
+    };
+    const auto velocity_gen = [&](std::size_t c0, std::size_t cnt, double* out) {
+        const long long m = static_cast<long long>(cnt);
+#pragma omp parallel for schedule(static) if (m >= kOmpMinWork)
+        for (long long i = 0; i < m; ++i) {
+            const Prim r = prim(c0 + static_cast<std::size_t>(i));
+            out[3 * i] = r.u;
+            out[3 * i + 1] = r.v;
+            out[3 * i + 2] = three_d ? r.w : 0.0;
+        }
+    };
+    const auto vector_gen = [](const std::vector<double>& d) {
+        return [&d](std::size_t c0, std::size_t cnt, double* out) { std::copy(d.begin() + static_cast<std::ptrdiff_t>(c0), d.begin() + static_cast<std::ptrdiff_t>(c0 + cnt), out); };
+    };
+
+    fs::path tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) throw std::runtime_error("Cannot write " + tmp.string());
+        const Spill spill{&out};
+        std::string s;
+        s.reserve((std::size_t(4) << 20) + (std::size_t(1) << 20));
+        char head[256];
+        s += "<?xml version=\"1.0\"?>\n";
+        s += "<VTKFile type=\"RectilinearGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
+        std::snprintf(head, sizeof(head), "  <RectilinearGrid WholeExtent=\"0 %d 0 %d 0 %d\">\n", nx, ny, three_d ? nz : 0);
+        s += head;
+        std::snprintf(head, sizeof(head), "    <Piece Extent=\"0 %d 0 %d 0 %d\">\n", nx, ny, three_d ? nz : 0);
+        s += head;
+
+        s += "      <Coordinates>\n";
+        const std::vector<double> xs = linspace(x0, x1, nx + 1), ys = linspace(y0, y1, ny + 1);
+        const std::vector<double> zs = three_d ? linspace(z0, z1, nz + 1) : std::vector<double>{0.0};
+        const std::pair<const char*, const std::vector<double>*> coords[] = {{"x", &xs}, {"y", &ys}, {"z", &zs}};
+        for (const auto& c : coords) {
+            std::snprintf(head, sizeof(head), "Name=\"%s\"", c.first);
+            data_array_stream(s, spill, head, c.second->size(), 1, 6, binary, vector_gen(*c.second));
+        }
+        s += "      </Coordinates>\n";
+
+        s += "      <CellData Scalars=\"Density\" Vectors=\"Velocity\">\n";
+        const auto scalar = [&](const char* name, auto&& gen) {
+            std::snprintf(head, sizeof(head), "Name=\"%s\" NumberOfComponents=\"1\"", name);
+            data_array_stream(s, spill, head, static_cast<std::size_t>(n), 1, 5, binary, gen);
+        };
+        scalar("Density", field_gen([](const Prim& r) { return r.rho; }));
+        scalar("Pressure", field_gen([](const Prim& r) { return r.p; }));
+        scalar("Temperature_nondim", field_gen([](const Prim& r) { return r.T; }));
+        scalar("Mach", field_gen([](const Prim& r) { return r.mach; }));
+        for (const auto& entry : extra) scalar(entry.first.c_str(), vector_gen(entry.second));
+        data_array_stream(s, spill, "Name=\"Velocity\" NumberOfComponents=\"3\"", static_cast<std::size_t>(n), 3, 5, binary, velocity_gen);
+        if (level >= 0)
+            scalar("AMR_Level", [level](std::size_t, std::size_t cnt, double* out) { std::fill(out, out + cnt, static_cast<double>(level)); });
+        s += "      </CellData>\n";
+        s += "    </Piece>\n";
+        s += "  </RectilinearGrid>\n";
+        s += "</VTKFile>\n";
+        spill.flush(s);
     }
-    std::vector<double> vel(static_cast<size_t>(n) * 3);
-    for (int c = 0; c < n; ++c) {
-        vel[3 * c] = u[c];
-        vel[3 * c + 1] = v[c];
-        vel[3 * c + 2] = three_d ? w[c] : 0.0;
-    }
-    data_array(s, "Name=\"Velocity\" NumberOfComponents=\"3\"", vel, 3, 5, binary);
-    if (level >= 0) scalar("AMR_Level", std::vector<double>(n, static_cast<double>(level)));
-    s += "      </CellData>\n";
-    s += "    </Piece>\n";
-    s += "  </RectilinearGrid>\n";
-    s += "</VTKFile>\n";
-    return s;
+    rename_replace(tmp.string(), path.string());   // atomic replace: readers never see partial files
 }
 
 // An Int32 / UInt8 <DataArray> written as ASCII text (connectivity, offsets, cell types).
@@ -328,8 +422,7 @@ VTKExporter::VTKExporter(std::string output_dir, bool verbose, bool binary)
 void VTKExporter::export_vtr(const std::string& prefix, const EOS& eos, const Field& U, const Mesh& mesh, double time,
                              int step, const SnapshotScalars& extra) {
     const std::string name = step_name(prefix, step, ".vtr");
-    write_file_atomic(fs::path(dir_) / name, build_vtr(eos, U, mesh.nx, mesh.ny, 0.0, mesh.Lx, 0.0, mesh.Ly, -1,
-                                                       binary_, mesh.nz, 0.0, mesh.Lz, extra));
+    write_vtr(fs::path(dir_) / name, eos, U, mesh.nx, mesh.ny, 0.0, mesh.Lx, 0.0, mesh.Ly, -1, binary_, mesh.nz, 0.0, mesh.Lz, extra);
     collection.push_back({time, name});
 }
 

@@ -107,7 +107,7 @@ TEST(bc_ghost_states) {
     Field U = uniform_field(eos, m.num_cells(), 1.0, 0.3, 0.2, 1.0);
     BoundaryManager bm(m, eos);
     bm.set_boundary_types(BCType::Wall, BCType::NoSlip, BCType::Periodic, BCType::Periodic);
-    Field UL, UR;
+    FaceField UL, UR;
     bm.apply_boundary_conditions(U, UL, UR);
     // Slip wall on the left: u reversed, v kept
     const State Wg = eos.cons_to_prim(UL[m.boundary_face(Face::Left, 1)]);
@@ -144,7 +144,7 @@ TEST(nonreflecting_outlet) {
     bm.set_params(bp);
     const double rho = 1.2, u = 0.3, p = 1.25;
     Field U = uniform_field(eos, m.num_cells(), rho, u, 0.1, p);
-    Field UL, UR;
+    FaceField UL, UR;
     bm.apply_boundary_conditions(U, UL, UR);
     const double c = eos.sound_speed(p, rho);
     // Each side: only the incoming acoustic characteristic jumps, by -alpha (p - p_out),
@@ -516,7 +516,7 @@ TEST(weno5_faces_near_a_body_take_the_four_cell_stencil) {
         for (int i = 10; i <= 13; ++i) solid[static_cast<size_t>(m.cell(i, j))] = 1;
     BoundaryManager bm(m, eos);
     bm.set_boundary_types(BCType::Transmissive, BCType::Transmissive, BCType::Transmissive, BCType::Transmissive);
-    Field L5, R5, Ln, Rn;
+    FaceField L5, R5, Ln, Rn;
     bm.apply_boundary_conditions(U, L5, R5);
     Ln = L5;
     Rn = R5;
@@ -561,7 +561,7 @@ TEST(muscl_linear_field_exact) {
     BoundaryManager bm(m, eos);
     bm.set_boundary_types(BCType::Transmissive, BCType::Transmissive, BCType::Transmissive, BCType::Transmissive);
     for (Limiter l : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee}) {
-        Field UL, UR;
+        FaceField UL, UR;
         bm.apply_boundary_conditions(U, UL, UR);
         MusclReconstruction(eos, l).reconstruct(UL, UR, U, m.nx, m.ny);
         const int f = 2 * (m.nx + 1) + 3;   // x-face between cells i=2 and i=3 on row j=2
@@ -601,7 +601,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
                     h.b = &perB;
                     h.t = &perT;
                 }
-                Field UL, UR, F2, R2;
+                FaceField UL, UR; Field F2, R2;
                 bm.apply_boundary_conditions(U, UL, UR);
                 // two passes
                 if (nz == 1)
@@ -610,7 +610,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
                     mu.reconstruct_3d(UL, UR, U, m, h);
                 const double s2 = rs.compute_flux(UL, UR, m, F2);
                 // fused flux pass, from the first-order states of the sides only
-                Field ULs, URs, F1;
+                FaceField ULs, URs; Field F1;
                 bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
                 const double s1 = mu.muscl_fluxes(rs, ULs, URs, U, m, h, F1);
                 CHECK(s1 == s2);
@@ -659,7 +659,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
             }
             if (nz == 1) {
                 // first order: states between cells are the cells themselves
-                Field UL, UR, F2, ULs, URs, R1;
+                FaceField UL, UR, ULs, URs; Field F2, R1;
                 bm.apply_boundary_conditions(U, UL, UR);
                 const double s2 = rs.compute_flux(UL, UR, m, F2);
                 bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
@@ -722,7 +722,7 @@ TEST(fused_weno_fluxes_equal_the_two_pass_fluxes_bit_for_bit) {
                             h.bk = &perT;
                         }
                     }
-                    Field UL, UR, F2, ULs, URs, F1;
+                    FaceField UL, UR, ULs, URs; Field F2, F1;
                     bm.apply_boundary_conditions(U, UL, UR);
                     if (nz == 1)
                         mu.reconstruct(UL, UR, U, m.nx, m.ny, h);
@@ -833,7 +833,7 @@ TEST(fourth_order_flux_properties) {
     const auto fluxes = [&](const Mesh& m, const Field& U, Field& F2, Field& F4) {
         PerHalos ph;
         make_halos(m, U, ph);
-        Field UL, UR;
+        FaceField UL, UR;
         UL.resize(m.num_faces());
         UR.resize(m.num_faces());
         mu.reconstruct_conserved(UL, UR, U, m, ph.h);
@@ -970,7 +970,7 @@ TEST(fused_fourth_order_residual_equals_the_two_pass_residual_bit_for_bit) {
                 }
                 const bool per3[3] = {per_x, !per_x, false}, per2[2] = {per_x, !per_x};
                 // two passes
-                Field UL, UR, F, F0, R2;
+                FaceField UL, UR; Field F, F0, R2;
                 bm.apply_boundary_conditions(U, UL, UR);
                 mu.reconstruct_conserved(UL, UR, U, m, h);
                 rs.compute_flux(UL, UR, m, F0);
@@ -986,7 +986,7 @@ TEST(fused_fourth_order_residual_equals_the_two_pass_residual_bit_for_bit) {
                 for (size_t f = 0; f < F.size(); ++f)
                     for (int q = 0; q < kNVar; ++q) corrected += F[f][q] != F0[f][q];
                 // the fused pass, from the first-order states of the sides only
-                Field ULs, URs;
+                FaceField ULs, URs;
                 bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
                 for (const int threads : {1, 2, 3, 7}) {
 #ifdef _OPENMP
@@ -1082,7 +1082,7 @@ TEST(fused_fourth_order_residual_3d_equals_the_two_pass_residual_bit_for_bit) {
                 h.bk = &hk;
             }
             // two passes
-            Field UL, UR, F, F0, R2;
+            FaceField UL, UR; Field F, F0, R2;
             bm.apply_boundary_conditions(U, UL, UR);
             mu.reconstruct_conserved(UL, UR, U, m, h);
             rs.compute_flux(UL, UR, m, F0);
@@ -1101,7 +1101,7 @@ TEST(fused_fourth_order_residual_3d_equals_the_two_pass_residual_bit_for_bit) {
             for (size_t f = 0; f < F.size(); ++f)
                 for (int q = 0; q < kNVar; ++q) corrected += F[f][q] != F0[f][q];
             // the fused pass, from the first-order states of the sides only
-            Field ULs, URs;
+            FaceField ULs, URs;
             bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
             for (const int threads : {1, 3, 7}) {
 #ifdef _OPENMP
@@ -1835,7 +1835,7 @@ TEST(bc_inlets_outlets_moving_wall) {
     const Field U = uniform_field(eos, m.num_cells(), 1.2, 0.3, 0.1, 2.0);
     BoundaryManager bm(m, eos);
     bm.set_params({0.8, 0.05, 1.5, 0.7});
-    Field UL, UR;
+    FaceField UL, UR;
     auto faceavg = [&](Face f, int k, int comp) {
         const int fi = m.boundary_face(f, k);
         return 0.5 * (eos.cons_to_prim(UL[fi])[comp] + eos.cons_to_prim(UR[fi])[comp]);

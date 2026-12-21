@@ -64,7 +64,7 @@ public:
     // First-order face states for every face of the mesh (UL/UR resized to num_faces).
     // `th`: MPI strip halos (non-reflecting sides crossing rank interfaces). `interior = false` leaves the faces between
     // two cells unset (resized only) for a caller that overwrites every one of them, such as a MUSCL / WENO reconstruction.
-    void apply_boundary_conditions(const Field& U, Field& UL, Field& UR, const TangentialHalos* th = nullptr,
+    void apply_boundary_conditions(const Field& U, FaceField& UL, FaceField& UR, const TangentialHalos* th = nullptr,
                                    bool interior = true) const;
 
     // Ghost state across a physical boundary `side` for the interior state Ui (every type but periodic and
@@ -121,7 +121,7 @@ public:
     }
 
 private:
-    void apply_side(const Field& U, Field& UL, Field& UR, Face side, const TangentialHalos* th) const;
+    void apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side, const TangentialHalos* th) const;
     void padded_3d(const Field& U, Field& P) const;
 
     Mesh mesh_;

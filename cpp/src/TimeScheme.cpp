@@ -297,19 +297,19 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
         ssp3_combine(tmp_, U, 0.75, tmp_, 0.25, dt, R2_);
     }
     stage_time = t + 0.5 * dt;
-    const double s3 = res(tmp_, R3_);
+    const double s3 = res(tmp_, R2_);
     if (guard_) {
-        guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_, [&] { res(tmp_, R3_); });
+        guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
         return {dt, std::max(s1, std::max(s2, s3))};
     }
     if (post_stage) {
-        stage_axpy(g_, tmp_, dt, R3_);
+        stage_axpy(g_, tmp_, dt, R2_);
         post_stage(g_);
         euler_combine(U, U, 1.0 / 3.0, g_, 2.0 / 3.0);
         return {dt, std::max(s1, std::max(s2, s3))};
     }
-    ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
+    ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_);
     return {dt, std::max(s1, std::max(s2, s3))};
 }
 
@@ -332,19 +332,19 @@ double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
     } else {
         ssp3_combine(tmp_, U, 0.75, tmp_, 0.25, dt, R2_);
     }
-    res(tmp_, R3_);
+    res(tmp_, R2_);
     if (guard_) {
-        guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_, [&] { res(tmp_, R3_); });
+        guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
         return s;
     }
     if (post_stage) {
-        stage_axpy(g_, tmp_, dt, R3_);
+        stage_axpy(g_, tmp_, dt, R2_);
         post_stage(g_);
         euler_combine(U, U, 1.0 / 3.0, g_, 2.0 / 3.0);
         return s;
     }
-    ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R3_);
+    ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_);
     return s;
 }
 

@@ -56,58 +56,104 @@ MPIDecomposition::MPIDecomposition(int nx_, int ny_, MPI_Comm c, int nz_, int ha
     is_hi_rank = (rank == n_ranks - 1);
 }
 
+namespace {
+constexpr int kTagBlock = 30;   // scatter / gather blocks
+}   // namespace
+
+// The block of rank r inside the global field, as a datatype (in units of the doubles of a State): row strips are nz runs of
+// counts[r] * nx cells, column strips nz * ny runs of counts[r] cells; `first` is the global index of the block's first cell.
+MPI_Datatype MPIDecomposition::block_type(int r, long long& first) const {
+    MPI_Datatype t;
+    if (dir == 'y') {
+        MPI_Type_vector(nz, counts[r] * nx * kDoublesPerCell, ny * nx * kDoublesPerCell, MPI_DOUBLE, &t);
+        first = static_cast<long long>(offsets[r]) * nx;
+    } else {
+        MPI_Type_vector(nz * ny, counts[r] * kDoublesPerCell, nx * kDoublesPerCell, MPI_DOUBLE, &t);
+        first = offsets[r];
+    }
+    MPI_Type_commit(&t);
+    return t;
+}
+
 Field MPIDecomposition::scatter(const Field& U_global) const {
     Field local(static_cast<size_t>(nx_local) * ny_local * nz);
-    std::vector<int> sc(n_ranks), so(n_ranks);
-    Field packed;
-    if (rank == 0) {
-        // Pack each rank's block contiguously in its local order (k, j, i)
-        packed.reserve(U_global.size());
+    const int mine = static_cast<int>(local.size()) * kDoublesPerCell;
+    if (dir == 'y' && nz == 1) {
+        // the strips of a 2-D row decomposition are contiguous in the global field: no packed copy
+        std::vector<int> sc(n_ranks), so(n_ranks);
         for (int r = 0; r < n_ranks; ++r) {
-            so[r] = static_cast<int>(packed.size()) * kDoublesPerCell;
-            for (int k = 0; k < nz; ++k) {
-                if (dir == 'y') {
-                    for (int j = offsets[r]; j < offsets[r] + counts[r]; ++j)
-                        for (int i = 0; i < nx; ++i) packed.push_back(U_global[(k * ny + j) * nx + i]);
-                } else {
-                    for (int j = 0; j < ny; ++j)
-                        for (int i = offsets[r]; i < offsets[r] + counts[r]; ++i)
-                            packed.push_back(U_global[(k * ny + j) * nx + i]);
-                }
-            }
-            sc[r] = static_cast<int>(packed.size()) * kDoublesPerCell - so[r];
+            sc[r] = counts[r] * nx * kDoublesPerCell;
+            so[r] = offsets[r] * nx * kDoublesPerCell;
         }
+        MPI_Scatterv(rank == 0 ? U_global.data()->data() : nullptr, sc.data(), so.data(), MPI_DOUBLE, local.data()->data(), mine,
+                     MPI_DOUBLE, 0, comm);
+        return local;
     }
-    MPI_Scatterv(rank == 0 ? packed.data()->data() : nullptr, sc.data(), so.data(), MPI_DOUBLE, local.data()->data(),
-                 static_cast<int>(local.size()) * kDoublesPerCell, MPI_DOUBLE, 0, comm);
+    // every other layout: the root sends each block straight from the global field (no packed copy of it)
+    if (rank == 0) {
+        std::vector<MPI_Request> reqs;
+        std::vector<MPI_Datatype> types;
+        reqs.reserve(static_cast<size_t>(n_ranks));
+        for (int r = 1; r < n_ranks; ++r) {
+            long long first = 0;
+            types.push_back(block_type(r, first));
+            reqs.emplace_back();
+            MPI_Isend(const_cast<State*>(U_global.data() + first)->data(), 1, types.back(), r, kTagBlock, comm, &reqs.back());
+        }
+        for (int k = 0; k < nz; ++k)   // its own block
+            if (dir == 'y') {
+                for (int j = 0; j < counts[0]; ++j)
+                    for (int i = 0; i < nx; ++i) local[(static_cast<size_t>(k) * counts[0] + j) * nx + i] = U_global[(static_cast<size_t>(k) * ny + j) * nx + i];
+            } else {
+                for (int j = 0; j < ny; ++j)
+                    for (int i = 0; i < counts[0]; ++i) local[(static_cast<size_t>(k) * ny + j) * counts[0] + i] = U_global[(static_cast<size_t>(k) * ny + j) * nx + i];
+            }
+        MPI_Waitall(static_cast<int>(reqs.size()), reqs.data(), MPI_STATUSES_IGNORE);
+        for (MPI_Datatype& t : types) MPI_Type_free(&t);
+    } else {
+        MPI_Recv(local.data()->data(), mine, MPI_DOUBLE, 0, kTagBlock, comm, MPI_STATUS_IGNORE);
+    }
     return local;
 }
 
 Field MPIDecomposition::gather(const Field& U_local) const {
-    std::vector<int> rc(n_ranks), ro(n_ranks);
-    for (int r = 0, off = 0; r < n_ranks; ++r) {
-        const int cells = ((dir == 'y') ? counts[r] * nx : counts[r] * ny) * nz;
-        rc[r] = cells * kDoublesPerCell;
-        ro[r] = off;
-        off += rc[r];
-    }
-    Field packed(rank == 0 ? static_cast<size_t>(nx) * ny * nz : 0);
-    MPI_Gatherv(U_local.data()->data(), static_cast<int>(U_local.size()) * kDoublesPerCell, MPI_DOUBLE,
-                rank == 0 ? packed.data()->data() : nullptr, rc.data(), ro.data(), MPI_DOUBLE, 0, comm);
-    if (rank != 0) return {};
-    if (dir == 'y' && nz == 1) return packed;   // 2-D row strips are already in global order
-    Field U(static_cast<size_t>(nx) * ny * nz);
-    size_t c = 0;
-    for (int r = 0; r < n_ranks; ++r)
-        for (int k = 0; k < nz; ++k) {
-            if (dir == 'y') {
-                for (int j = offsets[r]; j < offsets[r] + counts[r]; ++j)
-                    for (int i = 0; i < nx; ++i) U[(k * ny + j) * nx + i] = packed[c++];
-            } else {
-                for (int j = 0; j < ny; ++j)
-                    for (int i = offsets[r]; i < offsets[r] + counts[r]; ++i) U[(k * ny + j) * nx + i] = packed[c++];
-            }
+    if (dir == 'y' && nz == 1) {
+        // 2-D row strips are already in global order: the Gatherv lands in the global field
+        std::vector<int> rc(n_ranks), ro(n_ranks);
+        for (int r = 0; r < n_ranks; ++r) {
+            rc[r] = counts[r] * nx * kDoublesPerCell;
+            ro[r] = offsets[r] * nx * kDoublesPerCell;
         }
+        Field U(rank == 0 ? static_cast<size_t>(nx) * ny * nz : 0);
+        MPI_Gatherv(U_local.data()->data(), static_cast<int>(U_local.size()) * kDoublesPerCell, MPI_DOUBLE,
+                    rank == 0 ? U.data()->data() : nullptr, rc.data(), ro.data(), MPI_DOUBLE, 0, comm);
+        return U;
+    }
+    // every other layout: each block is received straight into its place in the global field (no packed copy of it)
+    if (rank != 0) {
+        MPI_Send(const_cast<State*>(U_local.data())->data(), static_cast<int>(U_local.size()) * kDoublesPerCell, MPI_DOUBLE, 0, kTagBlock, comm);
+        return {};
+    }
+    Field U(static_cast<size_t>(nx) * ny * nz);
+    std::vector<MPI_Request> reqs;
+    std::vector<MPI_Datatype> types;
+    reqs.reserve(static_cast<size_t>(n_ranks));
+    for (int r = 1; r < n_ranks; ++r) {
+        long long first = 0;
+        types.push_back(block_type(r, first));
+        reqs.emplace_back();
+        MPI_Irecv(U.data()[first].data(), 1, types.back(), r, kTagBlock, comm, &reqs.back());
+    }
+    for (int k = 0; k < nz; ++k)   // its own block
+        if (dir == 'y') {
+            for (int j = 0; j < counts[0]; ++j)
+                for (int i = 0; i < nx; ++i) U[(static_cast<size_t>(k) * ny + j) * nx + i] = U_local[(static_cast<size_t>(k) * counts[0] + j) * nx + i];
+        } else {
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < counts[0]; ++i) U[(static_cast<size_t>(k) * ny + j) * nx + i] = U_local[(static_cast<size_t>(k) * ny + j) * counts[0] + i];
+        }
+    MPI_Waitall(static_cast<int>(reqs.size()), reqs.data(), MPI_STATUSES_IGNORE);
+    for (MPI_Datatype& t : types) MPI_Type_free(&t);
     return U;
 }
 
@@ -117,9 +163,10 @@ void MPIDecomposition::exchange_halos(const Field& U, bool periodic, Field& lo, 
     if (n_ranks == 1) return;
     const int D = halo_depth;
 
-    // Contiguous send buffers: the D slices nearest each interface.
+    // Contiguous send buffers: the D slices nearest each interface (kept between calls).
     // Layouts (see Halos): y-strips [(d*nz + k)*nx + i], x-strips [(k*ny + j)*D + d]
-    Field send_lo, send_hi;
+    Field& send_lo = send_lo_;
+    Field& send_hi = send_hi_;
     if (dir == 'y') {
         const int nl = ny_local;
         send_lo.resize(static_cast<size_t>(D) * nz * nx);
@@ -144,34 +191,81 @@ void MPIDecomposition::exchange_halos(const Field& U, bool periodic, Field& lo, 
     exchange_rows(send_lo, send_hi, periodic, lo, hi, has_lo, has_hi);
 }
 
+void MPIDecomposition::exchange_flags(const std::vector<char>& flags, bool periodic, Field& lo, Field& hi, bool& has_lo,
+                                      bool& has_hi) const {
+    has_lo = has_hi = false;
+    if (n_ranks == 1) return;
+    const int D = halo_depth;
+    // The same slices and layouts as exchange_halos, one double per cell (the flag); the halos come back as States whose slot 0 is the flag.
+    std::vector<double>& s_lo = fsend_lo_;
+    std::vector<double>& s_hi = fsend_hi_;
+    size_t m;
+    if (dir == 'y') {
+        const int nl = ny_local;
+        m = static_cast<size_t>(D) * nz * nx;
+        s_lo.resize(m);
+        s_hi.resize(m);
+        for (int d = 0; d < D; ++d)
+            for (int k = 0; k < nz; ++k)
+                for (int i = 0; i < nx; ++i) {
+                    s_lo[(d * nz + k) * nx + i] = flags[(k * nl + d) * nx + i] ? 1.0 : 0.0;
+                    s_hi[(d * nz + k) * nx + i] = flags[(k * nl + nl - D + d) * nx + i] ? 1.0 : 0.0;
+                }
+    } else {
+        const int nl = nx_local;
+        m = static_cast<size_t>(ny) * nz * D;
+        s_lo.resize(m);
+        s_hi.resize(m);
+        for (int k = 0; k < nz; ++k)
+            for (int j = 0; j < ny; ++j)
+                for (int d = 0; d < D; ++d) {
+                    s_lo[(k * ny + j) * D + d] = flags[(k * ny + j) * nl + d] ? 1.0 : 0.0;
+                    s_hi[(k * ny + j) * D + d] = flags[(k * ny + j) * nl + nl - D + d] ? 1.0 : 0.0;
+                }
+    }
+    frecv_lo_.resize(m);
+    frecv_hi_.resize(m);
+    exchange_raw(s_lo.data(), s_hi.data(), static_cast<int>(m), frecv_lo_.data(), frecv_hi_.data(), periodic, has_lo, has_hi);
+    lo.assign(m, State{});
+    hi.assign(m, State{});
+    for (size_t c = 0; c < m; ++c) {
+        lo[c][0] = frecv_lo_[c];
+        hi[c][0] = frecv_hi_[c];
+    }
+}
+
 void MPIDecomposition::exchange_rows(const Field& send_lo, const Field& send_hi, bool periodic, Field& lo, Field& hi, bool& has_lo,
                                      bool& has_hi) const {
     has_lo = has_hi = false;
     if (n_ranks == 1) return;
     lo.resize(send_lo.size());
     hi.resize(send_lo.size());
-    const int cnt = static_cast<int>(send_lo.size()) * kDoublesPerCell;
+    exchange_raw(send_lo.data()->data(), send_hi.data()->data(), static_cast<int>(send_lo.size()) * kDoublesPerCell, lo.data()->data(),
+                 hi.data()->data(), periodic, has_lo, has_hi);
+}
 
+void MPIDecomposition::exchange_raw(const double* send_lo, const double* send_hi, int cnt, double* lo, double* hi, bool periodic,
+                                    bool& has_lo, bool& has_hi) const {
     MPI_Request reqs[4];
     int nreq = 0;
     // Upward / rightward (tag 10)
     if (!is_hi_rank)
-        MPI_Isend(const_cast<State*>(send_hi.data())->data(), cnt, MPI_DOUBLE, rank + 1, kTagUp, comm, &reqs[nreq++]);
+        MPI_Isend(const_cast<double*>(send_hi), cnt, MPI_DOUBLE, rank + 1, kTagUp, comm, &reqs[nreq++]);
     else if (periodic)
-        MPI_Isend(const_cast<State*>(send_hi.data())->data(), cnt, MPI_DOUBLE, 0, kTagUp, comm, &reqs[nreq++]);
+        MPI_Isend(const_cast<double*>(send_hi), cnt, MPI_DOUBLE, 0, kTagUp, comm, &reqs[nreq++]);
     if (!is_lo_rank)
-        MPI_Irecv(lo.data()->data(), cnt, MPI_DOUBLE, rank - 1, kTagUp, comm, &reqs[nreq++]);
+        MPI_Irecv(lo, cnt, MPI_DOUBLE, rank - 1, kTagUp, comm, &reqs[nreq++]);
     else if (periodic)
-        MPI_Irecv(lo.data()->data(), cnt, MPI_DOUBLE, n_ranks - 1, kTagUp, comm, &reqs[nreq++]);
+        MPI_Irecv(lo, cnt, MPI_DOUBLE, n_ranks - 1, kTagUp, comm, &reqs[nreq++]);
     // Downward / leftward (tag 20)
     if (!is_lo_rank)
-        MPI_Isend(const_cast<State*>(send_lo.data())->data(), cnt, MPI_DOUBLE, rank - 1, kTagDown, comm, &reqs[nreq++]);
+        MPI_Isend(const_cast<double*>(send_lo), cnt, MPI_DOUBLE, rank - 1, kTagDown, comm, &reqs[nreq++]);
     else if (periodic)
-        MPI_Isend(const_cast<State*>(send_lo.data())->data(), cnt, MPI_DOUBLE, n_ranks - 1, kTagDown, comm, &reqs[nreq++]);
+        MPI_Isend(const_cast<double*>(send_lo), cnt, MPI_DOUBLE, n_ranks - 1, kTagDown, comm, &reqs[nreq++]);
     if (!is_hi_rank)
-        MPI_Irecv(hi.data()->data(), cnt, MPI_DOUBLE, rank + 1, kTagDown, comm, &reqs[nreq++]);
+        MPI_Irecv(hi, cnt, MPI_DOUBLE, rank + 1, kTagDown, comm, &reqs[nreq++]);
     else if (periodic)
-        MPI_Irecv(hi.data()->data(), cnt, MPI_DOUBLE, 0, kTagDown, comm, &reqs[nreq++]);
+        MPI_Irecv(hi, cnt, MPI_DOUBLE, 0, kTagDown, comm, &reqs[nreq++]);
     MPI_Waitall(nreq, reqs, MPI_STATUSES_IGNORE);
 
     has_lo = !is_lo_rank || periodic;

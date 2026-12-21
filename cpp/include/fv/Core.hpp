@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
+#include <memory>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -22,6 +25,31 @@ constexpr int kNVar = 5;
 using State = std::array<double, kNVar>;
 // A state per cell (row-major, cell = (k*ny + j)*nx + i) or per face.
 using Field = std::vector<State>;
+
+// An allocator whose default construction leaves the element uninitialised: a vector of it that is resized does not touch the new
+// memory, so the pages nobody reads or writes are never resident. Used for the face-state arrays, whose interior faces the fused
+// residual paths do not use (FV_POISON_FACES, a verification build, fills new elements with NaN so that a read of one shows).
+template <class T>
+struct DefaultInitAllocator : std::allocator<T> {
+    template <class U>
+    struct rebind {
+        using other = DefaultInitAllocator<U>;
+    };
+    using std::allocator<T>::allocator;
+    template <class U>
+    void construct(U* p) const noexcept {
+        ::new (static_cast<void*>(p)) U;
+#ifdef FV_POISON_FACES
+        for (double& v : *p) v = std::numeric_limits<double>::quiet_NaN();
+#endif
+    }
+    template <class U, class... Args>
+    void construct(U* p, Args&&... args) const {
+        ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+    }
+};
+// The left / right states of every face (UL / UR of the residual): see DefaultInitAllocator.
+using FaceField = std::vector<State, DefaultInitAllocator<State>>;
 
 // The ghost ring of a 2-D (ny+2) x (nx+2) padded state, without its interior (which is the cell field itself): padded rows 0
 // (bottom) and ny+1 (top), columns 0 .. nx+1 each, and padded columns 0 (left) and nx+1 (right) for the cell rows 0 .. ny-1.

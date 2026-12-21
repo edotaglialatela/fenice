@@ -298,7 +298,7 @@ void RiemannSolver::muscl_line_flux_batch(Limiter lim, const double* W, size_t p
     }
 }
 
-double RiemannSolver::compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F, const SpeedBox* box) const {
+double RiemannSolver::compute_flux(const FaceField& UL, const FaceField& UR, const Mesh& mesh, Field& F, const SpeedBox* box) const {
     const int nf = mesh.num_faces();
     const int nxf = mesh.num_xfaces(), nxyf = nxf + mesh.num_yfaces();
     F.resize(nf);
@@ -422,7 +422,7 @@ void MusclReconstruction::weno_face_states(bool five, const State* W, const int*
     }
 }
 
-void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h) const {
+void MusclReconstruction::reconstruct_weno(FaceField& UL, FaceField& UR, const Field& U, int nx, int ny, int nz, const Halos& h) const {
     const int pad = 3;   // cells read on each side of the two of a face (the stencil is 2 pad cells wide)
     const int padz = nz > 1 ? pad : 0;
     const int PX = nx + 2 * pad, PY = ny + 2 * pad, PZ = nz + 2 * padz;
@@ -612,7 +612,7 @@ void MusclReconstruction::reconstruct_weno(Field& UL, Field& UR, const Field& U,
     }
 }
 
-void MusclReconstruction::reconstruct(Field& UL, Field& UR, const Field& U, int nx, int ny, const Halos& h) const {
+void MusclReconstruction::reconstruct(FaceField& UL, FaceField& UR, const Field& U, int nx, int ny, const Halos& h) const {
     if (scheme_ != Reconstruction::Muscl) return reconstruct_weno(UL, UR, U, nx, ny, 1, h);
     constexpr int pad = kHaloDepth;
     const int PW = nx + 2 * pad;   // padded row width
@@ -701,7 +701,7 @@ void MusclReconstruction::reconstruct(Field& UL, Field& UR, const Field& U, int 
 // 3-D MUSCL: the same limited reconstruction along x, y and z on a primitive
 // state padded by 2 cells in every direction.  Halos (MPI or periodic) replace
 // the padding on their side; layouts as documented in Halos.
-void MusclReconstruction::reconstruct_3d(Field& UL, Field& UR, const Field& U, const Mesh& m, const Halos& h) const {
+void MusclReconstruction::reconstruct_3d(FaceField& UL, FaceField& UR, const Field& U, const Mesh& m, const Halos& h) const {
     if (scheme_ != Reconstruction::Muscl) return reconstruct_weno(UL, UR, U, m.nx, m.ny, m.nz, h);
     constexpr int pad = kHaloDepth;
     const int nx = m.nx, ny = m.ny, nz = m.nz;
@@ -797,8 +797,8 @@ struct FusedGrid {
     const double* Wp;      // padded primitive state, one plane per variable (MUSCL); null for the first-order scheme
     size_t plane;          // size of a plane of Wp
     const Field* U;        // cell states (first order)
-    const Field* UL;
-    const Field* UR;
+    const FaceField* UL;
+    const FaceField* UR;
     const Mesh* m;
     int nx, ny, nz, PX, PY, pad, zp;
     bool halo_lo[3], halo_hi[3];   // a halo on the low / high side of the axis
@@ -1019,7 +1019,7 @@ void pad_primitives(const EOS& eos, const Field& U, const Mesh& m, const Halos& 
 // an immersed body the solid cells go on the padded layout (a cell outside the domain is solid if the cell it replicates or the cell a
 // periodic wrap puts there is), as reconstruct_weno does.
 FusedGrid make_grid(const RiemannSolver& riemann, const EOS& eos, Limiter lim, Reconstruction scheme, double weno_eps,
-                    const std::vector<double>& Wp, std::vector<char>& S_pad, const Field& UL, const Field& UR, const Mesh& m,
+                    const std::vector<double>& Wp, std::vector<char>& S_pad, const FaceField& UL, const FaceField& UR, const Mesh& m,
                     const Halos& h, int PX, int PY, int zp, int pad) {
     if ((h.l || h.r || h.b || h.t || h.f || h.bk) && h.depth < pad)
         throw std::logic_error(pad == 3 ? "WENO5-Z needs halos three cells deep" : "the reconstruction needs halos two cells deep");
@@ -1075,7 +1075,7 @@ FusedGrid make_grid(const RiemannSolver& riemann, const EOS& eos, Limiter lim, R
 
 }   // namespace
 
-double MusclReconstruction::muscl_fluxes(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U,
+double MusclReconstruction::muscl_fluxes(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U,
                                          const Mesh& m, const Halos& h, Field& F) const {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     thread_local std::vector<double> W_pad;
@@ -1165,7 +1165,7 @@ double fused_residual_2d(const FusedGrid& g, const Mesh& m, Field& R) {
 
 }   // namespace
 
-double MusclReconstruction::muscl_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U,
+double MusclReconstruction::muscl_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U,
                                               const Mesh& m, const Halos& h, Field& R, const FaceOverride* ov) const {
     thread_local std::vector<double> W_pad;
     thread_local std::vector<char> S_pad;
@@ -1233,7 +1233,7 @@ double fused_residual_3d(const FusedGrid& g, const Mesh& m, Field& R) {
 
 }   // namespace
 
-double MusclReconstruction::muscl_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U,
+double MusclReconstruction::muscl_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U,
                                               const Mesh& m, const Halos& h, Field& R, const FaceOverride* ov) const {
     thread_local std::vector<double> W_pad;
     thread_local std::vector<char> S_pad;
@@ -1246,7 +1246,7 @@ double MusclReconstruction::muscl_residual_3d(const RiemannSolver& riemann, cons
     return fused_residual_3d(g, m, R);
 }
 
-double RiemannSolver::first_order_residual_2d(const Field& UL, const Field& UR, const Field& U, const Mesh& m, Field& R,
+double RiemannSolver::first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
                                               const FaceOverride* ov) const {
     R.resize(U.size());
     FusedGrid g{};
@@ -1357,7 +1357,7 @@ struct ConservedLines {
 };
 }   // namespace
 
-void MusclReconstruction::reconstruct_conserved(Field& UL, Field& UR, const Field& U, const Mesh& m, const Halos& h) const {
+void MusclReconstruction::reconstruct_conserved(FaceField& UL, FaceField& UR, const Field& U, const Mesh& m, const Halos& h) const {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
     UL.resize(m.num_faces());
@@ -1389,7 +1389,7 @@ struct FourthScratch {
 };
 }   // namespace
 
-double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
+double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
                                                      const Halos& h, const bool periodic[2], Field& R, const SpeedBox* box) const {
     const int nx = m.nx, ny = m.ny;
     const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
@@ -1623,7 +1623,7 @@ struct Fourth3Shared {
     const RiemannSolver& riemann;
     const ConservedLines& lines;
     const Mesh& m;
-    const Field &UL, &UR;   // the faces of the sides, from the boundary condition
+    const FaceField &UL, &UR;   // the faces of the sides, from the boundary condition
     int n[3];
     bool lo[3], hi[3], per[3];
     double sb, g1, gpi;
@@ -1882,7 +1882,7 @@ struct Fourth3Tile {
 };
 }   // namespace
 
-double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
+double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
                                                      const Halos& h, const bool periodic[3], Field& R, const SpeedBox* box) const {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
@@ -1983,7 +1983,7 @@ double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& rieman
     return smax_all;
 }
 
-double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const Field& UL, const Field& UR, const Mesh& m, const Halos& h,
+double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const FaceField& UL, const FaceField& UR, const Mesh& m, const Halos& h,
                            const bool periodic[3], Field& F, const SpeedBox* box) {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const int dims[3] = {nx, ny, nz};
@@ -1993,9 +1993,11 @@ double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const F
     const double sb = riemann.shock_blend();
     // p = g1 * rho e - gp
     const FourthEos eos4{eos.gamma - 1.0, eos.type == EOS::Type::IdealGas ? 0.0 : eos.gamma * eos.p_inf};
-    thread_local Field a_l, a_r, f_p;
+    thread_local FaceField a_l, a_r;
+    thread_local Field f_p;
     thread_local std::vector<unsigned char> st_good, st_pt, st_full;
-    Field &AL = a_l, &AR = a_r, &Fp = f_p;
+    FaceField &AL = a_l, &AR = a_r;
+    Field &Fp = f_p;
     std::vector<unsigned char> &good = st_good, &pt = st_pt, &full = st_full;
     // The work arrays keep their size between calls and every face of every family is written below, inside the parallel loops (copy of the
     // averaged states, flags cleared): a serial assign here was a fifth of the time of a 16-thread run and placed the pages on one thread.

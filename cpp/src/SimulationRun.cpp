@@ -1378,7 +1378,7 @@ void Simulation::run_mpi(MPI_Comm comm) {
         }
     };
 
-    Field halo_lo, halo_hi, flag_field, flag_lo, flag_hi;
+    Field halo_lo, halo_hi, flag_lo, flag_hi;
     const ResidualFn res = [&](const Field& Uin, Field& R) {
         StripOn on(cut_strip_, cut_on() ? &cut_strip : nullptr);
         const Field* Uc = &Uin;
@@ -1401,10 +1401,8 @@ void Simulation::run_mpi(MPI_Comm comm) {
         if (fb_active_) {
             if (cut_on()) cut_zone_flags();   // (the cut wall's link groups first: their members' flags cross the interface too)
             // positivity_fallback: the flags of the strip's border cells go to the neighbours the way the states do (slot 0 of a State)
-            flag_field.assign(Uc->size(), State{});
-            for (size_t c = 0; c < flag_field.size(); ++c) flag_field[c][0] = fb_cells_[c] ? 1.0 : 0.0;
             bool flag_has_lo, flag_has_hi;
-            decomp.exchange_halos(flag_field, periodic, flag_lo, flag_hi, flag_has_lo, flag_has_hi);
+            decomp.exchange_flags(fb_cells_, periodic, flag_lo, flag_hi, flag_has_lo, flag_has_hi);
             h.flag_lo = flag_has_lo ? &flag_lo : nullptr;
             h.flag_hi = flag_has_hi ? &flag_hi : nullptr;
         }

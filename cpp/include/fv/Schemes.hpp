@@ -45,7 +45,7 @@ public:
 
     // Numerical flux at every face of `mesh`; returns the maximum wave speed.
     // `box` (optional): only the faces of the box count in the returned speed.
-    double compute_flux(const Field& UL, const Field& UR, const Mesh& mesh, Field& F, const SpeedBox* box = nullptr) const;
+    double compute_flux(const FaceField& UL, const FaceField& UR, const Mesh& mesh, Field& F, const SpeedBox* box = nullptr) const;
 
     // Flux through one face normal to xis (0 = x, 1 = y, 2 = z); smax receives max(|S_L|, |S_R|).
     State face_flux(const State& UL, const State& UR, int axis, double& smax) const;
@@ -59,7 +59,7 @@ public:
     // (BoundaryManager::apply_boundary_conditions; the faces between two cells need not be set) and the face fluxes are never
     // stored. Same values as compute_flux followed by the divergence. Returns the maximum wave speed. `ov`: the faces whose states are given and
     // whose fluxes are kept (the cut-cell wall).
-    double first_order_residual_2d(const Field& UL, const Field& UR, const Field& U, const Mesh& m, Field& R,
+    double first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
                                    const FaceOverride* ov = nullptr) const;
 
     // Like face_flux_batch for faces whose left / right states are the MUSCL reconstruction from the primitive states
@@ -284,9 +284,9 @@ public:
     // Upgrade first-order face states (in place) to 2nd-order MUSCL states.
     // Physical-boundary faces keep their 1st-order ghost states; MPI-interface
     // faces are upgraded when the matching halo is supplied.
-    void reconstruct(Field& UL, Field& UR, const Field& U, int nx, int ny, const Halos& h = {}) const;
+    void reconstruct(FaceField& UL, FaceField& UR, const Field& U, int nx, int ny, const Halos& h = {}) const;
     // 3-D version (z-sweep added); m gives nx, ny, nz.
-    void reconstruct_3d(Field& UL, Field& UR, const Field& U, const Mesh& m, const Halos& h = {}) const;
+    void reconstruct_3d(FaceField& UL, FaceField& UR, const Field& U, const Mesh& m, const Halos& h = {}) const;
 
     // The fluxes of every face of `m` in one pass, for any reconstruction: faces with a full stencil are reconstructed and
     // sent to the Riemann solver together (the vector kernels), without storing their left / right states.
@@ -294,35 +294,35 @@ public:
     // faces of the sides (BoundaryManager::apply_boundary_conditions), through the conservative-primitive round trip.
     // F gets what reconstruct (or reconstruct_3d) followed by RiemannSolver::compute_flux gives, bit for bit; returns the
     // maximum wave speed. With WENO5-Z the halos are three cells deep and `h.narrow` marks the solid cells (four-cell stencil).
-    double muscl_fluxes(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
+    double muscl_fluxes(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
                         const Halos& h, Field& F) const;
 
     // The same for a 2-D mesh (nz = 1), with the flux balance of the cells taken in the same pass: R gets what muscl_fluxes
     // followed by the divergence of the face fluxes, ((0 - (Fr dy - Fl dy)) - (Ft dx - Fb dx)) / area, gives, but the face
     // fluxes never go to memory (a row of them at a time). Returns the maximum wave speed. `ov`: the faces whose states are given (they
     // replace the reconstructed ones) and whose fluxes are kept (the cut-cell wall); the same bits as the two passes with those states.
-    double muscl_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
+    double muscl_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
                              const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
 
     // The same for a 3-D mesh (nz > 1): the balance ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume) in the
     // same pass, a plane of cells at a time (the face fluxes of a plane are kept, not the whole face array). `ov`: as in 2-D.
-    double muscl_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m,
+    double muscl_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
                              const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
 
     // WENO3-Z / WENO5-Z of the CONSERVED cell averages (not the primitives) on the faces with a full stencil of a uniform mesh (2-D when nz = 1): the
     // face-averaged states of the fourth-order flux (flux_quadrature = fourth). The other faces keep what UL / UR hold. Halos as for the other
     // reconstructions (three cells deep with WENO5-Z). Scalar.
-    void reconstruct_conserved(Field& UL, Field& UR, const Field& U, const Mesh& m, const Halos& h) const;
+    void reconstruct_conserved(FaceField& UL, FaceField& UR, const Field& U, const Mesh& m, const Halos& h) const;
 
     // The flux balance of a 2-D mesh with flux_quadrature = fourth in one pass over rows (a block of rows per thread): the conserved reconstruction, the
     // point values, the Riemann solves and the transverse correction of fourth_order_fluxes, then the divergence, with the face states and fluxes kept
     // for a few rows only. R gets what reconstruct_conserved, fourth_order_fluxes and the divergence of the face fluxes give, bit for bit; returns the
     // maximum wave speed. UL / UR must hold the faces of the sides (BoundaryManager::apply_boundary_conditions); `periodic` flags the x and y axes.
-    double fourth_order_residual_2d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
+    double fourth_order_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, const Halos& h,
                                     const bool periodic[2], Field& R, const SpeedBox* box = nullptr) const;
     // The same for a 3-D mesh (nz > 1), in tiles (a strip of rows times a block of planes, streamed plane by plane, with a ring of planes for the
     // transverse correction along z); the balance is ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume). `periodic` flags x, y, z.
-    double fourth_order_residual_3d(const RiemannSolver& riemann, const Field& UL, const Field& UR, const Field& U, const Mesh& m, const Halos& h,
+    double fourth_order_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, const Halos& h,
                                     const bool periodic[3], Field& R, const SpeedBox* box = nullptr) const;
 
     // The WENO3-Z value (the four-cell fallback stencil of WENO5-Z) at the face on the right of c1 from the cells (c0, c1, c2) (the
@@ -348,7 +348,7 @@ private:
     // uniform mesh: a side with a halo (periodic wrap, physical ghost layers or an MPI neighbour) reads it and its boundary faces
     // are reconstructed, a side without one replicates the edge cell (first-order boundary face). With MPI the halo is
     // three cells deep for WENO5-Z. Faces of the 2-D layout when nz = 1. Vector kernels (SchemesSimd.cpp) where the CPU has them.
-    void reconstruct_weno(Field& UL, Field& UR, const Field& U, int nx, int ny, int nz, const Halos& h) const;
+    void reconstruct_weno(FaceField& UL, FaceField& UR, const Field& U, int nx, int ny, int nz, const Halos& h) const;
 
     EOS eos_;
     Limiter lim_;
@@ -362,7 +362,7 @@ private:
 // full correction cannot be made: a face that is not reconstructed (no full stencil), a transverse neighbour or neighbour of it that does not exist,
 // the shock sensor of the Riemann solver firing on it or on them, or a non-positive density or pressure of a point value. Returns the maximum wave
 // speed. `h` tells which sides have a halo (their boundary faces are reconstructed).
-double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const Field& UL, const Field& UR, const Mesh& m, const Halos& h,
+double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const FaceField& UL, const FaceField& UR, const Mesh& m, const Halos& h,
                            const bool periodic[3], Field& F, const SpeedBox* box = nullptr);
 
 }   // namespace fv

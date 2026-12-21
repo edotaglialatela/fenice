@@ -52,7 +52,7 @@ void BoundaryManager::set_boundary_types(BCType left, BCType right, BCType botto
 // Convective ghost cells
 // ---------------------------------------------------------------------------
 
-void BoundaryManager::apply_boundary_conditions(const Field& U, Field& UL, Field& UR, const TangentialHalos* th,
+void BoundaryManager::apply_boundary_conditions(const Field& U, FaceField& UL, FaceField& UR, const TangentialHalos* th,
                                                 bool interior) const {
     const int nx = mesh_.nx, ny = mesh_.ny, nz = mesh_.nz;
     const Mesh& m = mesh_;
@@ -275,7 +275,7 @@ State BoundaryManager::viscous_ghost_3d(Face side, const State& c) const {
     return gh;
 }
 
-void BoundaryManager::apply_side(const Field& U, Field& UL, Field& UR, Face side, const TangentialHalos* th) const {
+void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side, const TangentialHalos* th) const {
     const int n = mesh_.boundary_count(side);
     if (n == 0) return;
     const BCType bc = type(side);
