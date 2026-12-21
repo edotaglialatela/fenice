@@ -208,6 +208,46 @@ TEST(celladvance_fully_refined_mesh_equals_the_finer_uniform_mesh) {
     CHECK(amr.U == uni.U);
 }
 
+TEST(cellflux_level_pieces_equal_the_whole_residual) {
+    // compute_level_fluxes + gather_level of every level == the residual's slices bit for bit on random meshes of four levels, for MUSCL,
+    // WENO5-Z and the fourth-order flux with viscous terms. The pass of a level evaluates only the virtual cells of the sizes it reads
+    // (the whole residual every one); FENICE_CHECK_HALO, on in the tests, makes the others NaN.
+    struct Scheme {
+        Reconstruction rec;
+        bool fourth;
+    };
+    int n = 0;
+    for (const Scheme sc : {Scheme{Reconstruction::Muscl, false}, Scheme{Reconstruction::Weno5, false}, Scheme{Reconstruction::Weno5, true}})
+        for (const bool periodic : {true, false})
+            for (const unsigned seed : {3u, 4u}) {
+                CellSetup su(periodic, Limiter::VanLeer, sc.rec);
+                NavierStokes ns(su.eos, 0.05, 0.72);
+                CellMesh m = random_adapted_mesh(periodic, periodic, seed, 6);
+                CHECK(m.max_level >= 2 && m.level_begin[m.max_level] < m.num_leaves());
+                m.U.resize(static_cast<size_t>(m.num_leaves()));
+                for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+                CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+                CellPhysics ph;
+                ph.ns = &ns;
+                eng.set_physics(ph);
+                eng.fourth_flux = sc.fourth;
+                eng.build(m);
+                Field R;
+                const double S = eng.residual(m, m.U, R);
+                bool same = eng.wave_speed(m, m.U) == S;
+                for (int l = 0; l <= m.max_level; ++l) {
+                    eng.compute_level_fluxes(m, m.U, l);
+                    Field Rl;
+                    eng.gather_level(m, l, false, Rl);
+                    same = same && bits_equal(Rl, Field(R.begin() + m.level_begin[l], R.begin() + m.level_begin[l + 1]));
+                }
+                CHECK(same);
+                CHECK(std::isfinite(S) && S > 0.0);
+                ++n;
+            }
+    CHECK(n == 12);
+}
+
 TEST(cellflux_viscous_jump_faces_are_exact_for_a_linear_field) {
     // Linear u, v (and w), p at constant density: T = p / rho is linear, every gradient is constant, so the viscous flux of every
     // face is the same exact value. A coarse-fine face differences the fine leaf against its interpolated virtual cell (on the

@@ -446,7 +446,8 @@ private:
         return code >= nleaf_ + static_cast<int>(vroot_.size()) ? code : -1;
     }
     void face_stencil(const CellMesh& m, int f);   // stencil_ of face f
-    void eval_interp(const CellMesh& m, const double* u_target);   // u_target: the mass-flow inlet velocity of each side (boundary_order = 2)
+    // the interpolated virtual cells first .. last - 1; u_target: the mass-flow inlet velocity of each side (boundary_order = 2)
+    void eval_interp(const CellMesh& m, const double* u_target, int first, int last);
     // The quadratic level jump (with a reconstruction): the quadratic of a coarse leaf in conserved variables, in coarse widths about its
     // centre, from its own average, its neighbours along every axis (leaves of its level or means of finer leaves) and its diagonal
     // neighbours (reached through a neighbour leaf of its level); false where one of them is missing. lo / hi: the range of the cells

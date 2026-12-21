@@ -1362,12 +1362,32 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level) {
         us_ = &U;
     }
     Vc_.resize(vroot_.size() + interp_.size());
-    const int nroot = static_cast<int>(vroot_.size());
-#pragma omp parallel for schedule(static) if (nroot >= kOmpMinWork)
-    for (int v = 0; v < nroot; ++v) Vc_[static_cast<size_t>(v)] = eval(*us_, vroot_[static_cast<size_t>(v)]);
+    Wint_.resize(interp_.size());
+    // The virtual cells the pass reads. Those of a level's own size (its stencils and gradients) and of the size below it (round the coarse
+    // leaves across its coarse-fine faces); an interpolated one reads the means round its coarse leaf, one size larger still. The keys
+    // are sorted by level, so these are ranges of the two kinds; the full residual (level < 0) takes every one.
+    int v0 = 0, v1 = static_cast<int>(vroot_.size()), i0 = 0, i1 = static_cast<int>(interp_.size());
+    if (level >= 0) {
+        const auto from = [](const auto& keys, int l) {
+            return static_cast<int>(std::lower_bound(keys.begin(), keys.end(), l, [](const auto& key, int v) { return key[0] < v; }) - keys.begin());
+        };
+        v0 = from(vkey_, level - 2);
+        v1 = from(vkey_, level + 1);
+        i0 = from(ikey_, level - 1);
+        i1 = from(ikey_, level + 1);
+        static const bool poison = switch_on("FENICE_CHECK_HALO");
+        if (poison) {   // a read of any other one shows
+            const State nan = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
+            std::fill(Vc_.begin(), Vc_.end(), nan);
+            std::fill(Wint_.begin(), Wint_.end(), nan);
+        }
+    }
+#pragma omp parallel for schedule(static) if (v1 - v0 >= kOmpMinWork)
+    for (int v = v0; v < v1; ++v) Vc_[static_cast<size_t>(v)] = eval(*us_, vroot_[static_cast<size_t>(v)]);
     double u_target[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // mass-flow inlets: the ghost of a coarse leaf on such a side
-    if (!interp_.empty() && muscl_ && bc_.params().boundary_order == 2) mass_flow_targets(m, u_target);
-    eval_interp(m, u_target);
+    if (i1 > i0 && muscl_ && bc_.params().boundary_order == 2) mass_flow_targets(m, u_target);
+    eval_interp(m, u_target, i0, i1);
     if (muscl_) {
         if (level < 0)
             refresh_all(nleaf_);
@@ -1479,17 +1499,15 @@ bool CellFluxEngine::quad_inside(const JumpQuad& q, const State& v) const {
     return true;
 }
 
-void CellFluxEngine::eval_interp(const CellMesh& m, const double* u_target) {
-    if (interp_.empty()) return;
+void CellFluxEngine::eval_interp(const CellMesh& m, const double* u_target, int first, int last) {
+    if (first >= last) return;
     const EOS& eos = eos_;
     const bool bo2 = bc_.params().boundary_order == 2;
     const Limiter lim = muscl_->limiter();
     const size_t nm = vroot_.size();
-    Wint_.resize(interp_.size());
-    const int nint = static_cast<int>(interp_.size());
     // (each virtual cell reads the state and writes its own two entries: the loop is independent, the bits do not depend on the threads)
-#pragma omp parallel for schedule(static) if (nint >= kOmpMinWork)
-    for (int kk = 0; kk < nint; ++kk) {
+#pragma omp parallel for schedule(static) if (last - first >= kOmpMinHeavyWork)
+    for (int kk = first; kk < last; ++kk) {
         const size_t k = static_cast<size_t>(kk);
         const InterpVirtual& iv = interp_[k];
         const int C = iv.coarse;
