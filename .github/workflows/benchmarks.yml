@@ -87,6 +87,8 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # the solver carries the last commit of its sources, and study_queue.py hashes the solver: with one commit it would change on every push
       - name: Hash of the sources
         id: src
         run: echo "hash=${{ hashFiles('cpp/**', 'cases/**', 'python/**', 'CMakeLists.txt', 'CMakePresets.json') }}" >> "$GITHUB_OUTPUT"
