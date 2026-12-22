@@ -79,7 +79,7 @@ class Solution:
       side itself, and rho, u, v, p all with a slope across it. "exitgrad": NoSlip on the left, a supersonic flow through a
       Transmissive right side, every variable with a slope. "inletgrad_v", "inletgrad_p", "inletgrad_rho": the outlet of "inflow" on
       the right; on the left a velocity inlet, u = u_in and v = v_in on the side itself, with a slope of the velocity (the reflected
-      ghost, odd, is exact for it), of the pressure as well, or of the density as well.
+      ghost, odd, is exact for it), of the pressure as well, or of the density as well. The density is rho_in on that side.
 
     The symmetry is checked numerically at construction (check_symmetry).
 
@@ -208,8 +208,8 @@ class Solution:
             q = 1 - (1 - x) ** 2                         # slope 2 at x = 0, even about x = 1
             wu, wv = waves(c)
             self.u, self.v = u_in + odd * wu, v_in + odd * wv
-            er, ep = q if self.kind == "inletgrad_rho" else c, q if self.kind == "inletgrad_p" else c
-            self.rho = 1 + _r("0.2") * sp.sin(k * y + _r("0.4") + _r("0.5") * er) * (_r("0.7") + _r("0.3") * er)
+            er, ep = q if self.kind == "inletgrad_rho" else q ** 2 * (3 - 2 * q), q if self.kind == "inletgrad_p" else c
+            self.rho = _r(IN_OUT["rho_in"]) + _r("0.2") * er * sp.sin(k * y + _r("0.4") + _r("0.5") * er)   # rho_in at x = 0
             self.p = p_out + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * ep) * (
                 (1 - q) ** 2 if self.kind == "inletgrad_p" else flat_out)
 
@@ -227,6 +227,7 @@ class Solution:
             assert np.min(val[1] / np.sqrt(self.gamma * val[3] / val[0])) > 1.2, "exitgrad: the exit is not supersonic"
         else:
             assert np.allclose(val[1], float(IN_OUT["u_in"]), atol=1e-12) and np.allclose(val[2], float(IN_OUT["v_in"]), atol=1e-12)
+            assert np.allclose(val[0], float(IN_OUT["rho_in"]), atol=1e-12)
 
     def check_symmetry(self, tol=1e-12):
         """The parities the boundary conditions of `kind` need, checked at random points (raises AssertionError)."""
