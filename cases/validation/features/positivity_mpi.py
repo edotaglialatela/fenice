@@ -110,8 +110,9 @@ state = { rho = 1.0, u = 72.0, v = 0.0, p = 0.45 }
 """
 SPHERE = ["ibm_shape=Sphere", "ibm_radius=0.15", "ibm_cz=0.25", "nx=40", "ny=40", "nz=20", "Lz=0.5"]
 MOVE = ["ibm_vx=2.0", "ibm_vy=0.7"]
+FAST = ["ibm_vx=10.0", "ibm_vy=3.5", "ibm_vz=1.5", "t_end=0.004"]
 CUT_RUNS = {"cut": [], "cut_moving": MOVE, "cut3_sphere": SPHERE + ["cfl=0.9"],   # (these two: at the case's CFL the wall needs no repair)
-            "cut3_moving_sphere": SPHERE + MOVE + ["ibm_vz=0.3"],
+            "cut3_moving_sphere": SPHERE + FAST,   # ends without a solution where the moving wall takes out more than the cell's own state
             "cut_amr": ["use_amr=true", "amr_max_level=2", "nx=30", "ny=30", "cfl=0.8"],
             "cut3_amr": ["use_amr=true", "amr_max_level=2"] + SPHERE[:3] + ["nx=20", "ny=20", "nz=10", "Lz=0.5"]}
 # a run with the key on and no repair has the bits of the key off (the cut wall's checks and redistribution in the guarded stages)

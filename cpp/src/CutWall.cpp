@@ -209,17 +209,15 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             pw = Ww[3] + phi * (pstar - Ww[3]);
         }
         // a moving wall, frozen for the step: through the wall's place the gas moves with the wall's normal velocity, so the wall also carries
-        // the flux of its own state at that velocity (transpiration): a uniform state moving with the body has a zero residual. The convected
-        // part, its state times the volume rate qw, is given back to the cell when the wall moves on (the remap): mass is not lost, and the
-        // energy changes by the pressure's work alone
+        // the cell's own state at that velocity (transpiration): a uniform state moving with the body has a zero residual. The convected
+        // part, that state times the volume rate qw, is given back to the cell when the wall moves on (the remap): mass is not lost, and the
+        // energy changes by the pressure's work alone. The cell's OWN state, never a wall state: taking out a fraction of a cell's state
+        // leaves its velocity and its pressure over density, while taking out gas of another velocity can use up all its internal energy
         State tr{};
         double qw = 0.0;
         if (opt_.moving && L > 0.0) {
-            const double nxw = wx / L, nyw = wy / L;
             qw = wx * uw + wy * vw;
-            const double vn = Ww[1] * nxw + Ww[2] * nyw, wn = uw * nxw + vw * nyw;
-            const State Uw = fluid_.prim_to_cons({Ww[0], Ww[1] + (wn - vn) * nxw, Ww[2] + (wn - vn) * nyw, pw, 0.0});
-            for (int qq = 0; qq < kNVar; ++qq) tr[qq] = Uw[qq] * qw;
+            for (int qq = 0; qq < kNVar; ++qq) tr[qq] = U[c][qq] * qw;
             conv_[k] = tr;
         }
         // the cell's balance: its wetted faces and the wall (MPI: the strip that owns it, which holds its faces' fluxes)

@@ -167,7 +167,7 @@ public:
     const std::array<double, 3>& loads() const { return loads_; }
     // A moving wall: the rate of work of the wall's pressure and shear on the fluid from the last fluxes (+ viscous) pass (zero at rest).
     double wall_power() const { return power_; }
-    // A moving wall: per cut cell (order of geometry().cut) the convected part of its transpiration from the last fluxes pass, its wall state times
+    // A moving wall: per cut cell (order of geometry().cut) the convected part of its transpiration from the last fluxes pass, the cell's state times
     // the volume the wall sweeps per unit time; the host gives it back to the cell, weighted over the stages, when the wall moves on.
     const std::vector<State>& wall_convected() const { return conv_; }
     // Counts for the run's report.

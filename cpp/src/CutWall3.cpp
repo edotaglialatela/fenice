@@ -1171,16 +1171,14 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             }
             pw = Ww[3] + phi * (pstar - Ww[3]);
         }
-        // a moving sphere, its wall frozen for the step: the transpiration (the flux of the wall state at the wall's normal velocity; its
-        // convected part given back at the remap) and the work of the pressure, as in 2-D
+        // a moving sphere, its wall frozen for the step: the transpiration (the cell's own state at the wall's normal velocity, given back
+        // at the remap) and the work of the pressure, as in 2-D
         State tr{};
         double qw = 0.0;
         if (opt_.moving && L > 0.0) {
-            const double nf[3] = {wv[0] / L, wv[1] / L, wv[2] / L};
             qw = wv[0] * ub[0] + wv[1] * ub[1] + wv[2] * ub[2];
-            const double vn = Ww[1] * nf[0] + Ww[2] * nf[1] + Ww[4] * nf[2], wn = ub[0] * nf[0] + ub[1] * nf[1] + ub[2] * nf[2];
-            const State Uw = fluid_.prim_to_cons({Ww[0], Ww[1] + (wn - vn) * nf[0], Ww[2] + (wn - vn) * nf[1], pw, Ww[4] + (wn - vn) * nf[2]});
-            for (int q = 0; q < kNVar; ++q) tr[q] = Uw[q] * qw;
+            const State& own = C.Uz[static_cast<size_t>(sc)];
+            for (int q = 0; q < kNVar; ++q) tr[q] = own[q] * qw;
             conv_[kc] = tr;
         }
         if (held(c)) {

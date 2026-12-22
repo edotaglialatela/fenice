@@ -223,16 +223,18 @@ centre keeps its geometry: its spin moves the wall along itself and only changes
 **During the step** the wall has the rigid velocity $\mathbf u_w$ of the body. The fits next to it work on the velocity relative to the rigid motion,
 which is zero at a no-slip wall and has a zero normal part at a slip wall (for a circle or sphere the spin's normal part is taken out), and the
 rigid motion's gradient is added back; the wall pressure's Riemann problem takes the normal velocity relative to the wall. As the wall is frozen
-while the gas moves with it, it also carries the flux of its own state at its normal velocity (transpiration),
+while the gas moves with it, it also carries the cut cell's own state $\mathbf U_c$ at its normal velocity (transpiration),
 
-$$\alpha_c V\,\mathbf R_c \mathrel{-}= \mathbf U_w\,(\mathbf u_w\cdot\mathbf L_c) + \bigl[0,\ p_w\mathbf L_c,\ p_w\,\mathbf u_w\cdot\mathbf L_c\bigr]^\top,$$
+$$\alpha_c V\,\mathbf R_c \mathrel{-}= \mathbf U_c\,(\mathbf u_w\cdot\mathbf L_c) + \bigl[0,\ p_w\mathbf L_c,\ p_w\,\mathbf u_w\cdot\mathbf L_c\bigr]^\top,$$
 
-so that a uniform state moving with the body has a zero residual in every cell. The pressure and the shear do the work $p_w\,\mathbf u_w\cdot\mathbf L_c$
+so that a uniform state moving with the body has a zero residual in every cell. The convected state is the cell's own and not a state rebuilt at the wall:
+taking a fraction of a cell's state out leaves its velocity and $p/\rho$ as they are, while taking out gas of another velocity can use up all the internal
+energy of a fast, cold gas. The pressure and the shear do the work $p_w\,\mathbf u_w\cdot\mathbf L_c$
 and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 
 **At the end of the step** the states are carried from the old geometry to the new one, conservatively:
 
-* the convected part of the transpiration, $\Delta t\sum_s w_s\,\mathbf U_w(\mathbf u_w\cdot\mathbf L_c)$ with the time scheme's stage weights, is given
+* the convected part of the transpiration, $\Delta t\sum_s w_s\,\mathbf U_c^{(s)}(\mathbf u_w\cdot\mathbf L_c)$ with the time scheme's stage weights, is given
   back to the cell it left;
 * the apertures of the faces of the cut cells averaged over the step, $\bar\beta_f = \int_0^1\beta_f(s)\,ds$ along the body's motion, enter as a
   volume per face, $\phi_f = -\Delta t\,(\bar\beta_f-\beta_f^{n})A_f\,\mathbf u_w\cdot\mathbf n_f$, passed between the face's two cells with the state
@@ -367,9 +369,8 @@ and 80 per diameter). With a slip sphere moving with the gas the error of the st
 error of the eight-interval average of the apertures (a face's open fraction has a kink in time each time a vertex of the triangulated surface crosses the face's plane;
 16 intervals would give about $8\times10^{-7}$, 32 give $2\times10^{-7}$ at 57 % more run time). A body polygon with vertices exactly on grid nodes (a cylinder centred on a grid
 node whose radius is a whole number of cells) is not mirror symmetric at those vertices: on a symmetric channel the lift is $1.4\times10^{-3}$ of the drag after
-200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback`, a moving body in jets like those above can still end steps with
-cells without pressure, on uniform and adaptive meshes, at the start and later in the run, also at a small CFL number; a run whose final state has such cells ends with an
-error. The same jets flowing past a body at rest leave none. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
+200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback`, a body moving at 30 in jets like those above (about 80) can still diverge in
+its first two steps at a large CFL number: a cylinder on the adaptive mesh (0.8), a sphere on the uniform one (0.9). A moving sphere on the adaptive mesh rebuilds its triangulated geometry
 and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
 a fixed sphere's.
 
