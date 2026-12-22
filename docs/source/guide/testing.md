@@ -22,8 +22,9 @@ python cases\validation\check_all.py --full     # + the replicated-storage varia
 python cases\validation\check_all.py --golden OLD   # + golden dumps of this build compared bit for bit with the dump OLD
 ```
 
-CI runs the AMR rank comparison on 1-4 ranks at every push (`amr_mpi.py --check --ranks 4`); the full 1-7 ranks (and the restarts
-through 5-7 ranks) run weekly in `benchmarks.yml` and in `check_all.py`.
+CI runs the rank comparisons in a short form at every push (`amr_mpi.py --check --per-push`, `ibm_wall.py --check --per-push`): one rank count
+per case, and runs that stop once the event they are there for has happened. The states are compared bit for bit, so a defect shows as soon as
+its code has run. The full lengths on every rank count up to 7 run weekly in `benchmarks.yml` and in `check_all.py`.
 
 Each step is judged by its exit code and logs to `results/validation/check_all/`; the run stops at the first failure
 (`--keep-going` runs the rest). OLD is made before the change with `cases/validation/amr/golden.py dump OLD --exe <old fenice>`;
@@ -159,8 +160,20 @@ and Windows (MSVC through `build.ps1`, MS-MPI), it builds the solver with OpenMP
 runs `fenice_tests` and the regression suite serially and on 4 MPI ranks. Every platform
 must reproduce the same reference states. The hosted runners have 3 or 4 cores, so the
 MPI runs oversubscribe them (Open MPI environment variables in the workflow).
-Each platform then runs the quick mode of the [manufactured-solution study]({{root}}cases/manufactured-solution.html)
-(`verification/mms.py`, needs sympy and matplotlib), which fails the job if an observed order drops below its band: the
+
+The other checks are shared so that the slowest job stays short:
+
+| Check | At every push | Weekly and on request |
+|---|---|---|
+| unit tests, regression, file meshes, adaptive mesh on ranks (`--per-push`), output files on ranks | every platform | every platform, on more rank counts |
+| immersed wall on ranks (`ibm_wall.py --check --per-push`) | all cases on Linux x64, a third of them on each other platform | all cases on every platform |
+| orders of accuracy (`verification/mms.py`), body preview | Linux x64 | every platform |
+| `positivity_fallback` on ranks | Linux x64 | Linux and macOS |
+| unit tests without vector kernels, study machinery, workbench | Linux x64 | Linux x64 |
+| unit tests under the address and undefined-behaviour checks | Linux x64, in two parts (`fenice_tests --shard K/N`) | the same |
+
+`gh workflow run CI --ref main` starts the weekly form by hand, for example before a release. The quick mode of the
+[manufactured-solution study]({{root}}cases/manufactured-solution.html) fails if an observed order drops below its band: the
 bitwise references cannot see a loss of accuracy that is reproduced exactly.
 
 The physical validation studies (exact solutions, grid convergence, benchmarks against data, fault injection and the mutation study)

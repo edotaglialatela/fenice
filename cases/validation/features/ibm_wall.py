@@ -1,6 +1,7 @@
 """The immersed (cut-cell) wall: MPI against serial, bit for bit.
 
-    python cases/validation/features/ibm_wall.py --check [--ranks N]   # serial against 2 to N MPI ranks (default 7; CI on every push: 4)
+    python cases/validation/features/ibm_wall.py --check [--ranks N]   # serial against 2 to N MPI ranks (default 7)
+    python cases/validation/features/ibm_wall.py --check --per-push [--part K/3]   # the short form CI runs on every push
     python cases/validation/features/ibm_wall.py --negative-control   # a resume from a changed body pose must differ (the resume check can fail)
     python cases/validation/features/ibm_wall.py --loads     # cylinder Re = 40: monitor loads against a control volume (hours)
 
@@ -74,7 +75,7 @@ CHECK_CASES = {   # name: (case, overrides)
     # a sphere that also spins about all three axes (the wall carries omega x r; the spin stops at ibm_omega_until, the translation goes on)
     "spin_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                  "bc_zmax=wall", "max_steps=30", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.2", "ibm_omega=2.0", "ibm_omega_x=1.5",
-                                                 "ibm_omega_y=-1.0", "ibm_omega_until=0.25"]),
+                                                 "ibm_omega_y=-1.0", "ibm_omega_until=0.02"]),
     "dynamic_sphere3d": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                     "bc_zmax=wall", "max_steps=60", "ibm_mass=0.1", "ibm_stiff_x=5", "ibm_stiff_z=3", "ibm_vx=0.5", "ibm_vz=0.2"]),
     # a sphere whose spin is driven by the flow too (isotropic inertia about its centre, the three moments in the ordered sum; the torque of a sphere in a gas at rest spins it down)
@@ -232,7 +233,7 @@ CHECK_CASES = {   # name: (case, overrides)
     "amr3d_spin_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "nx=24", "ny=12", "nz=6", "Lz=1.0",
                                                      "bc_zmin=wall", "bc_zmax=wall", "use_amr=true", "amr_max_level=2", "amr_refine_every=4",
                                                      "max_steps=24", "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.2", "ibm_omega=2.0", "ibm_omega_x=1.5",
-                                                     "ibm_omega_y=-1.0", "ibm_omega_until=0.25"]),
+                                                     "ibm_omega_y=-1.0", "ibm_omega_until=0.015"]),
 }
 
 
@@ -372,12 +373,31 @@ def amr3d_motion_check():
 RESUME_CASES = ("cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
 
-# --per-push (CI on every push; the weekly benchmarks run the whole --check): every row against ONE rank count, the counts 2, 3, 4 in turn
-# down the table (a row named in PER_PUSH_RANKS takes the count its comment asks for), the resume of one case per family with a
-# checkpoint written serially and read by 3 ranks and one written by 2 ranks and read by 4; the two comparisons of the adaptive and the
-# uniform mesh (bands, not bits) are weekly only
+# --per-push (CI on every push; the whole --check runs weekly): every row against ONE rank count, the counts 2, 3, 4 in turn down the table
+# (a row named in PER_PUSH_RANKS takes the count its comment asks for); one row per family is also stopped halfway and resumed, from a
+# checkpoint written serially and read by 3 ranks and from one written by 2 ranks and read by 4. The states are compared bit for bit, so a
+# defect shows as soon as the code it sits in has run: the rows whose time is their steps (PER_PUSH_SETS) stop after the events they are
+# there for (a remesh that changes leaves on both sides of the stop, cells covered and uncovered by the body, the end of a rotation).
+# --part K/3 runs a third of the rows (all three rank counts in each); CI runs the whole table on Linux x64 and one part on each of the
+# other platforms. The comparisons of the adaptive and the uniform mesh (bands, not bits) are weekly only.
 PER_PUSH_RANKS = {"amr_dynamic_pitch_airfoil": 4, "cylinder_weno5_x": 4}   # np 2, 4 and 6 cut its body band
 PER_PUSH_RESUME_PAIRS = ((None, 3), (2, 4))
+PER_PUSH_SETS = {
+    "amr_dynamic_plunge_airfoil": ["max_steps=16"],
+    "amr3d_moving_sphere": ["max_steps=10"],
+    "amr3d_spin_sphere": ["max_steps=10"],
+    "amr3d_dynamic_sphere": ["max_steps=10"],
+    "amr3d_dynamic_spin_sphere": ["max_steps=12"],
+    "cut3_amr_moving_sphere": ["max_steps=6", "amr_refine_every=4"],
+    "cut3_amr_moving_sphere_weno5": ["max_steps=6", "amr_refine_every=4"],
+    "cut3_amr_moving_airfoil": ["max_steps=6"],
+    "cut3_amr_dynamic_cylinder": ["max_steps=12", "amr_refine_every=4", "ibm_vx=2.0"],
+    "cut_amr_dynamic_cylinder_weno5": ["max_steps=24", "amr_refine_every=4"],
+    "cut3_moving_sphere": ["max_steps=10", "ibm_vx=4.0"],
+    "cut3_moving_sphere_slip": ["max_steps=10", "ibm_vx=4.0"],
+    "cut3_dynamic_sphere": ["max_steps=16", "ibm_vx=4.0"],
+    "cut3_moving_airfoil": ["max_steps=8"],
+}
 PER_PUSH_RESUME_CASES = (
     "cut_moving_cylinder",              # 2-D uniform, prescribed translation
     "moving_airfoil_hold",              # 2-D uniform, a rotation that stops inside the run
@@ -398,11 +418,35 @@ PER_PUSH_RESUME_CASES = (
 )
 
 
-def resume_check(per_push=False):
+def key_of(override):
+    return override.split("=", 1)[0]
+
+
+def steps_of(sets):
+    return next(int(s.split("=")[1]) for s in sets if key_of(s) == "max_steps")
+
+
+def per_push_case(name):
+    """The case of a row and its overrides with those of PER_PUSH_SETS on top."""
+    case, sets = CHECK_CASES[name]
+    over = PER_PUSH_SETS.get(name, [])
+    return case, [s for s in sets if key_of(s) not in {key_of(o) for o in over}] + over
+
+
+def resume_pair(case, sets, half, a, b, out, ref):
+    """Half the run on a ranks (None: serial), the other half on b: True if the final state is ref bit for bit."""
+    d = out / f"{a}_{b}"
+    fenice.run(case, *sets, f"max_steps={half}", f"save_interval={half}", "monitor_interval=10", out_root=d, mpi=a)
+    fenice.run(case, *sets, f"max_steps={half}", "save_interval=1000000000", "monitor_interval=10", "resume=true", out_root=d, mpi=b,
+               dump=out / f"{a}_{b}.npz")
+    return np.array_equal(fenice.read_dump(out / f"{a}_{b}.npz")["U"], ref["U"])
+
+
+def resume_check():
     """A moving body (prescribed, or driven by the flow; uniform and adaptive mesh) stopped halfway and resumed, also on another number of ranks,
     ends in the state of the uninterrupted serial run: the checkpoint holds the pose the geometry was built at and the state of the body."""
     ok = True
-    for name in PER_PUSH_RESUME_CASES if per_push else RESUME_CASES:
+    for name in RESUME_CASES:
         case, sets = CHECK_CASES[name]
         sets = [s for s in sets if not s.startswith("max_steps")]
         half = 24 if name.startswith("amr") else 40
@@ -411,12 +455,8 @@ def resume_check(per_push=False):
         fenice.run(case, *sets, f"max_steps={2 * half}", "save_interval=1000000000", "monitor_interval=10", out_root=out / "whole", dump=out / "whole.npz")
         ref = fenice.read_dump(out / "whole.npz")
         line = f"resume {name:22s}"
-        for a, b in PER_PUSH_RESUME_PAIRS if per_push else RESUME_PAIRS:
-            d = out / f"{a}_{b}"
-            fenice.run(case, *sets, f"max_steps={half}", f"save_interval={half}", "monitor_interval=10", out_root=d, mpi=a)
-            fenice.run(case, *sets, f"max_steps={half}", "save_interval=1000000000", "monitor_interval=10", "resume=true", out_root=d, mpi=b,
-                       dump=out / f"{a}_{b}.npz")
-            same = np.array_equal(fenice.read_dump(out / f"{a}_{b}.npz")["U"], ref["U"])
+        for a, b in RESUME_PAIRS:
+            same = resume_pair(case, sets, half, a, b, out, ref)
             ok = ok and same
             line += f" | {a or 'serial'}->{b or 'serial'} {'==' if same else 'DIFFERS'}"
         print(line, flush=True)
@@ -443,19 +483,24 @@ def perturb_body_pose(folder, index, delta):
 
 
 # case: (entry of body_pose, change). A resume that reads a wrong pose must not end where the whole run does.
-NEGATIVE_CONTROL_CASES = {"amr_moving_slow_cylinder": (0, 0.002), "cut_dynamic_cylinder": (5, 1e-4), "amr_dynamic_cylinder": (5, 1e-4),
+NEGATIVE_CONTROL_CASES = {"cut3_dynamic_sphere": (17, 1e-3), "cut3_amr_dynamic_cylinder": (5, 1e-4), "cut_amr_dynamic_cylinder_weno5": (5, 1e-4),
+                          "dynamic_spin_cylinder": (5, 1e-4), "amr_dynamic_spin_cylinder": (5, 1e-4),
+                          "amr_moving_slow_cylinder": (0, 0.002), "cut_dynamic_cylinder": (5, 1e-4), "amr_dynamic_cylinder": (5, 1e-4),
                           "cut_dynamic_pitch_airfoil": (11, 1e-3), "cut_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_pitch_airfoil": (11, 1e-3),
                           "dynamic_spin_sphere3d": (17, 1e-3), "amr3d_dynamic_spin_sphere": (17, 1e-3)}
 
 
-def resume_negative_control():
+def resume_negative_control(per_push=False):
     """The resume check must be able to fail: the same serial resume with one entry of the checkpoint's `body_pose` changed (the geometry pose of a
-    slow prescribed motion, the velocity of a body driven by the flow) must end in another state than the uninterrupted run."""
+    slow prescribed motion, the velocity of a body driven by the flow) must end in another state than the uninterrupted run.
+    per_push: the resumes of --per-push, at their lengths."""
     ok = True
     for name, (index, delta) in NEGATIVE_CONTROL_CASES.items():
-        case, sets = CHECK_CASES[name]
-        sets = [s for s in sets if not s.startswith("max_steps")]
-        half = 24 if name.startswith("amr") else 40
+        if per_push and name not in PER_PUSH_RESUME_CASES:
+            continue
+        case, sets = per_push_case(name) if per_push else CHECK_CASES[name]
+        half = steps_of(sets) // 2 if per_push else 24 if name.startswith("amr") else 40
+        sets = [s for s in sets if key_of(s) != "max_steps"]
         out = study.study_dir(STUDY) / "check" / f"resume_{name}"
         out.mkdir(parents=True, exist_ok=True)
         fenice.run(case, *sets, f"max_steps={2 * half}", "save_interval=1000000000", "monitor_interval=10", out_root=out / "whole", dump=out / "whole.npz")
@@ -469,13 +514,18 @@ def resume_negative_control():
     return ok
 
 
-def check(ranks, only=None, per_push=False):
+def check(ranks, only=None, per_push=False, part=None):
     """Serial against 2..N ranks: identical final states, loads equal to roundoff (only: the cases whose name starts with it;
-    per_push: one rank count per row, see PER_PUSH_RANKS)."""
+    per_push: one rank count per row and the shorter runs of PER_PUSH_SETS; part (k, n): rows k, k + n, ... in groups of three)."""
     ok = True
     for row, (name, (case, sets)) in enumerate(CHECK_CASES.items()):
         if only and not name.startswith(only) or only == "resume":
             continue
+        if part and (row // 3) % part[1] != part[0] - 1:
+            continue
+        if per_push:
+            case, sets = per_push_case(name)
+        own = sets
         sets = [*sets, "save_interval=1000000000", "monitor_interval=10"]
         out = study.study_dir(STUDY) / "check" / name
         out.mkdir(parents=True, exist_ok=True)
@@ -489,13 +539,20 @@ def check(ranks, only=None, per_push=False):
             close = np.allclose(loads(out / f"np{n}"), ref_loads, rtol=1e-10, atol=1e-12)
             ok = ok and same and close
             line += f" | np{n} {'==' if same else 'DIFFERS'}{'' if close else ' (loads differ)'}"
+        if per_push and name in PER_PUSH_RESUME_CASES:
+            steps = steps_of(own)
+            assert steps % 2 == 0, f"{name}: a resumed row needs an even number of steps"
+            for a, b in PER_PUSH_RESUME_PAIRS:
+                same = resume_pair(case, [s for s in own if key_of(s) != "max_steps"], steps // 2, a, b, out, ref)
+                ok = ok and same
+                line += f" | {a or 'serial'}->{b} {'==' if same else 'DIFFERS'}"
         print(line, flush=True)
     if not per_push and (not only or only.startswith("amr_moving")):
         ok = amr_motion_check() and ok
     if not per_push and (not only or only.startswith("amr3d_moving")):
         ok = amr3d_motion_check() and ok
-    if not only or only == "resume":
-        ok = resume_check(per_push) and ok
+    if not per_push and (not only or only == "resume"):
+        ok = resume_check() and ok
     print("ALL MATCH (bitwise)" if ok else "MISMATCH")
     return 0 if ok else 1
 
@@ -597,15 +654,19 @@ def main():
     ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7; strips cut along x need 5)")
     ap.add_argument("--only", help="with --check: only the cases whose name starts with this")
     ap.add_argument("--per-push", action="store_true", help="with --check: the shorter check CI runs on every push (one rank count per row, "
-                    "one resume per family, no adaptive-vs-uniform bands); --ranks is ignored")
+                    "one resume per family, shorter runs, no adaptive-vs-uniform bands); --ranks is ignored")
+    ap.add_argument("--part", metavar="K/N", help="with --check: part K of N of the rows")
     ap.add_argument("--negative-control", action="store_true", help="a resume without the body pose in the checkpoint must differ from the whole run")
     ap.add_argument("--loads", action="store_true", help="cylinder Re = 40: monitor loads against a control volume")
     args = ap.parse_args()
     if args.negative_control:
-        raise SystemExit(0 if resume_negative_control() else 1)
+        raise SystemExit(0 if resume_negative_control(args.per_push) else 1)
     if not (args.check or args.loads):
         ap.error("choose --check, --loads or --negative-control")
-    raise SystemExit(check(args.ranks, args.only, args.per_push) if args.check else loads_study(args))
+    part = tuple(map(int, args.part.split("/"))) if args.part else None
+    if part and not 1 <= part[0] <= part[1]:
+        ap.error("--part K/N needs 1 <= K <= N")
+    raise SystemExit(check(args.ranks, args.only, args.per_push, part) if args.check else loads_study(args))
 
 
 if __name__ == "__main__":

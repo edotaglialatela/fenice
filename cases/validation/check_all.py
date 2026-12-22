@@ -1,6 +1,6 @@
 """Every check a change to the solver must pass, in one command, judged by exit codes.
 
-    python cases/validation/check_all.py                  # --quick: the steps of CI, in the order of ci.yml
+    python cases/validation/check_all.py                  # --quick: the checks of CI (ci.yml), the rank comparisons at full length
     python cases/validation/check_all.py --full           # + the remesh / storage variant of the AMR check
     python cases/validation/check_all.py --golden OLD     # + golden dumps of the current build compared with the dump in OLD
                                                           #   (--full: also with FENICE_NO_SIMD=1 and FENICE_FULL_REBUILD=1)

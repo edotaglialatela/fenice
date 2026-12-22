@@ -16,7 +16,8 @@ non-reflecting outlet, a periodic viscous manufactured solution, and one with a 
 serially and on 1 to 7 MPI ranks and compares the final states bit for bit, then a run stopped halfway and resumed on another
 number of ranks (1->3, 3->5, 4->2, 2->7) against the uninterrupted serial run, the same for the 3-D manufactured solution
 (an octree checkpoint: leaf_k and rho w), the same on a static mesh with MUSCL in 2-D and 3-D (the checkpoint's time history at
-the level jumps), and a hot start from an octree checkpoint on 1 to 4 ranks; CI runs it on every platform.
+the level jumps), and a hot start from an octree checkpoint on 1 to 4 ranks. CI runs the shorter --per-push on every platform at every push
+and the whole check weekly.
 """
 import json
 import os
@@ -81,38 +82,35 @@ CHECK_CASES = {   # name: (case, overrides)
 }
 
 
-def check(ranks):
-    """Serial against 1..N ranks on the check cases (2-D and 3-D): the dumped states must be identical bit for bit."""
+def check(ranks, per_push=False):
+    """Serial against 1..N ranks on the check cases (2-D and 3-D): the dumped states must be identical bit for bit.
+    per_push: the first row on 1..4 ranks, every other one on ONE count (2, 3, 4 in turn), one resume (1->3, 4->2 in turn) per restart row."""
     ok = True
-    for name, (case, sets) in CHECK_CASES.items():
+    for row, (name, (case, sets)) in enumerate(CHECK_CASES.items()):
         sets = ["use_amr=true", *sets]
         out = study.study_dir(STUDY) / "check" / name
         out.mkdir(parents=True, exist_ok=True)
         fenice.run(case, *sets, "save_interval=1000000000", out_root=out / "serial", dump=out / "serial.npz")
         ref = fenice.read_dump(out / "serial.npz")
         line = f"{name:13s} serial ({len(ref['U'])} leaves)"
-        for n in range(1, ranks + 1):
+        for n in [2 + row % 3] if per_push and row else range(1, ranks + 1):
             fenice.run(case, *sets, "save_interval=1000000000", out_root=out / f"np{n}", mpi=n, dump=out / f"np{n}.npz")
             got = fenice.read_dump(out / f"np{n}.npz")
             same = np.array_equal(got["U"], ref["U"]) and np.array_equal(got["leaf_meta"], ref["leaf_meta"])
             ok = ok and same
             line += f" | np{n} {'==' if same else 'DIFFERS'}"
-        print(line)
-    ok = check_restart(RESTART_2D, ranks) and ok
-    ok = check_restart(RESTART_3D, ranks) and ok
-    ok = check_restart(RESTART_3D_GHOST, ranks) and ok
-    ok = check_restart(RESTART_HISTORY, ranks) and ok
-    ok = check_restart(RESTART_HISTORY_3D, ranks) and ok
-    ok = check_restart(RESTART_REMESH, ranks) and ok
-    ok = check_restart(RESTART_FOURTH, ranks) and ok
-    ok = check_hot_start_3d() and ok
-    ok = check_forces_3d(ranks) and ok
+        print(line, flush=True)
+    for row, spec in enumerate((RESTART_2D, RESTART_3D, RESTART_3D_GHOST, RESTART_HISTORY, RESTART_HISTORY_3D, RESTART_REMESH, RESTART_FOURTH)):
+        pairs = [((1, 3), (4, 2))[row % 2]] if per_push else [p for p in RESTARTS if max(p) <= ranks]
+        ok = check_restart(spec, pairs) and ok
+    ok = check_hot_start_3d([3] if per_push else range(1, 5)) and ok
+    ok = check_forces_3d([4] if per_push else range(1, ranks + 1)) and ok
     print("ALL MATCH (bitwise)" if ok else "MISMATCH")
     return 0 if ok else 1
 
 
-def check_forces_3d(ranks):
-    """The [[force]] rows of a 3-D adaptive sphere (immersed wall): the file of 1..N ranks is the serial one, byte for byte, and
+def check_forces_3d(counts):
+    """The [[force]] rows of a 3-D adaptive sphere (immersed wall): the file of every rank count is the serial one, byte for byte, and
     Fx equals the monitor's (the same momentum balance of the solid leaves)."""
     out = study.study_dir(STUDY) / "check" / "forces3d"
     case = out / "case"
@@ -123,7 +121,7 @@ def check_forces_3d(ranks):
     sets = ["use_amr=true", *SPHERE_GHOST, "amr_max_level=2", "amr_refine_every=3", "max_steps=30", "monitor_interval=30",
             "save_interval=1000000000"]
     rows = {}
-    for n in range(0, ranks + 1):   # 0 = serial
+    for n in (0, *counts):   # 0 = serial
         d = out / f"np{n}"
         fenice.run(str(case), *sets, out_root=d, **({"mpi": n} if n else {}))
         rows[n] = next(d.rglob("*_force.csv")).read_text()
@@ -133,7 +131,7 @@ def check_forces_3d(ranks):
     fx_force = float(last[2])
     same = all(rows[n] == rows[0] for n in rows)
     close = abs(fx_force - fx_monitor) <= 1e-8 * max(1.0, abs(fx_monitor)) and abs(fx_force) > 1e-3
-    print(f"forces3d      serial {len(rows[0].splitlines()) - 1} rows | ranks 1..{ranks} {'==' if same else 'DIFFER'} | "
+    print(f"forces3d      serial {len(rows[0].splitlines()) - 1} rows | np {', '.join(map(str, counts))} {'==' if same else 'DIFFER'} | "
           f"Fx {fx_force:.6e} vs monitor {fx_monitor:.6e} {'ok' if close else 'DIFFERS'}")
     return same and close
 
@@ -165,7 +163,7 @@ RESTART_FOURTH = ("restart_fourth", "Manufactured Solution", ["use_amr=true", *F
                                                               "amr_criterion=1e9", "amr_force_box=0.25 0.75 0.25 0.75", "t_end=1"])
 
 
-def check_restart(spec=RESTART_2D, ranks=7):
+def check_restart(spec, pairs):
     """A run stopped halfway and resumed on another number of ranks must end in the state of the uninterrupted serial run."""
     name, case, sets = spec
     out = study.study_dir(STUDY) / "check" / name
@@ -173,9 +171,7 @@ def check_restart(spec=RESTART_2D, ranks=7):
     fenice.run(case, *sets, "max_steps=24", "save_interval=1000000000", out_root=out / "serial", dump=out / "serial.npz")
     ref = fenice.read_dump(out / "serial.npz")
     ok, line = True, f"{name:13s} serial ({len(ref['U'])} leaves)"
-    for a, b in RESTARTS:
-        if max(a, b) > ranks:   # CI checks fewer ranks on every push; the weekly workflow runs all of them
-            continue
+    for a, b in pairs:
         d = out / f"np{a}_{b}"
         fenice.run(case, *sets, "max_steps=12", "save_interval=12", out_root=d, mpi=a)
         fenice.run(case, *sets, "max_steps=12", "save_interval=1000000000", "resume=true", out_root=d, mpi=b, dump=out / f"np{a}_{b}.npz")
@@ -183,12 +179,12 @@ def check_restart(spec=RESTART_2D, ranks=7):
         same = np.array_equal(got["U"], ref["U"]) and np.array_equal(got["leaf_meta"], ref["leaf_meta"])
         ok = ok and same
         line += f" | {a}->{b} {'==' if same else 'DIFFERS'}"
-    print(line)
+    print(line, flush=True)
     return ok
 
 
-def check_hot_start_3d():
-    """A hot start from the checkpoint of a 3-D adaptive run (sampled at the leaf centres) is the same on 1..4 ranks, bit for bit."""
+def check_hot_start_3d(counts):
+    """A hot start from the checkpoint of a 3-D adaptive run (sampled at the leaf centres) is the same on every rank count, bit for bit."""
     name, case, sets = RESTART_3D
     out = study.study_dir(STUDY) / "check" / "hot3d"
     out.mkdir(parents=True, exist_ok=True)
@@ -199,25 +195,27 @@ def check_hot_start_3d():
     fenice.run(case, *target, *tail, out_root=out / "serial", dump=out / "serial.npz")
     ref = fenice.read_dump(out / "serial.npz")
     ok, line = True, f"hot3d         serial ({len(ref['U'])} leaves)"
-    for n in range(1, 5):
+    for n in counts:
         fenice.run(case, *target, *tail, out_root=out / f"np{n}", mpi=n, dump=out / f"np{n}.npz")
         got = fenice.read_dump(out / f"np{n}.npz")
         same = np.array_equal(got["U"], ref["U"]) and np.array_equal(got["leaf_meta"], ref["leaf_meta"])
         ok = ok and same
         line += f" | np{n} {'==' if same else 'DIFFERS'}"
-    print(line)
+    print(line, flush=True)
     return ok
 
 
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="bitwise equality with serial on 1..7 ranks")
-    ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7; CI pushes use 4)")
+    ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7)")
+    ap.add_argument("--per-push", action="store_true", help="with --check: the shorter check CI runs on every push (one rank count per row, "
+                    "one resume per restart row, up to 4 ranks); --ranks is ignored")
     ap.add_argument("--phys", type=int, default=0, help="physical cores of the machine that ran the timings (default: this one)")
     args = ap.parse_args()
     if args.check:
         os.environ["FENICE_CHECK_HALO"] = "1"   # every rank checks that its share holds what its faces read
-        raise SystemExit(check(args.ranks))
+        raise SystemExit(check(4 if args.per_push else args.ranks, args.per_push))
     plt = study.use_style()
     d0, serial = measure(args, "serial", threads=1)
     ref = fenice.read_dump(d0 / "final.npz")

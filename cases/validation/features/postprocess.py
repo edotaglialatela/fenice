@@ -282,10 +282,11 @@ def check_mpi_state(name, case, sets, ranks, base):
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="MPI (2..7 ranks) against serial, resume, no side effect on the state")
+    ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7; CI pushes use 4)")
     args = ap.parse_args()
     if not args.check:
         ap.error("choose --check")
-    raise SystemExit(check(7))
+    raise SystemExit(check(args.ranks))
 
 
 if __name__ == "__main__":

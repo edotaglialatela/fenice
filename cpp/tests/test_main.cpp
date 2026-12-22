@@ -13,6 +13,7 @@ std::vector<TestCaseReg>& registry() {
 
 // fenice_tests                 all tests (what CI runs)
 // fenice_tests --list          the names, one per line
+// fenice_tests --shard K/N     part K of N of the tests (every N-th from the K-th); the parts together are all of them
 // fenice_tests NAME [NAME ..]  the tests whose name contains any of the arguments; a filter that matches nothing is an error
 int main(int argc, char** argv) {
     // the tests run with the halo check of a rank's share on (CellFluxEngine::localize), whatever the environment says
@@ -22,10 +23,21 @@ int main(int argc, char** argv) {
     setenv("FENICE_CHECK_HALO", "1", 1);
 #endif
     std::vector<std::string> filters;
+    size_t shard = 0, shards = 1;
     for (int a = 1; a < argc; ++a) {
         if (std::string(argv[a]) == "--list") {
             for (const auto& t : registry()) std::printf("%s\n", t.name);
             return 0;
+        }
+        if (std::string(argv[a]) == "--shard") {
+            int k = 0, n = 0;
+            if (a + 1 >= argc || std::sscanf(argv[++a], "%d/%d", &k, &n) != 2 || k < 1 || k > n) {
+                std::printf("--shard needs K/N with 1 <= K <= N\n");
+                return 2;
+            }
+            shard = static_cast<size_t>(k - 1);
+            shards = static_cast<size_t>(n);
+            continue;
         }
         filters.emplace_back(argv[a]);
     }
@@ -36,9 +48,9 @@ int main(int argc, char** argv) {
         return false;
     };
     int failed_tests = 0;
-    size_t ran = 0;
+    size_t ran = 0, index = 0;
     for (const auto& t : registry()) {
-        if (!selected(t.name)) continue;
+        if (index++ % shards != shard || !selected(t.name)) continue;
         ++ran;
         const int before = g_fail;
         std::printf("[ RUN  ] %s\n", t.name);

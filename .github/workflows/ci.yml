@@ -1,6 +1,9 @@
-# Build, unit tests, regression (serial and 4 MPI ranks), the AMR MPI check (1-4 ranks on every push, 5-7 weekly in benchmarks.yml) and the immersed-wall MPI check (one of
-# 2-4 ranks per case on every push, 2-7 weekly; both bitwise against serial) on Linux x64 / ARM64, macOS and Windows.
-# Every platform must reproduce the reference states in cpp/tests/reference/ (tolerance 1e-8).
+# Every push: build, unit tests and regression (serial and 4 MPI ranks) on Linux x64 / ARM64, macOS and Windows; every platform must reproduce the
+# reference states in cpp/tests/reference/ (tolerance 1e-8). The comparisons of ranks and serial (bit for bit) run in their short form
+# (--per-push: one rank count per row, runs that stop after the events they are there for), the immersed wall's whole table on Linux x64
+# and a third of it on each other platform. What does not depend on the platform runs once, in the job "Linux x64, second part".
+# Every week and on request (workflow_dispatch): every platform runs all of it, with the AMR check on 1-4 ranks and the outputs on 2-7 (FULL
+# below); benchmarks.yml runs the full lengths and all rank counts of the two checks on Linux x64.
 name: CI
 
 # A change that cannot move the numerics (documentation, figures, README, licence) does not start CI: the paths below are
@@ -18,13 +21,16 @@ on:
       - "**.md"
       - "LICENSE"
       - ".gitignore"
-  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * 6"   # Saturdays, 04:23 UTC: everything on every platform
+  workflow_dispatch:       # everything on every platform too
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || github.event_name }}
   cancel-in-progress: true
 
 env:
+  FULL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
   # Hosted runners have 3-4 cores; the X-decomposition cases need 4 ranks
   OMPI_MCA_rmaps_base_oversubscribe: "yes"                   # Open MPI 4
   PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"    # Open MPI 5
@@ -37,10 +43,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: "Linux x64 (GCC, Open MPI)", os: ubuntu-latest }
-          - { name: "Linux ARM64 (GCC, Open MPI)", os: ubuntu-24.04-arm }
-          - { name: "macOS arm64 (Apple clang, libomp, Open MPI)", os: macos-latest }
+        include:   # wall: the rows of the immersed-wall check on every push (empty: all of them)
+          - { name: "Linux x64 (GCC, Open MPI)", os: ubuntu-latest, wall: "" }
+          - { name: "Linux ARM64 (GCC, Open MPI)", os: ubuntu-24.04-arm, wall: "--part 1/3" }
+          - { name: "macOS arm64 (Apple clang, libomp, Open MPI)", os: macos-latest, wall: "--part 2/3" }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -71,51 +77,74 @@ jobs:
           ./build/release/bench_riemann 1000000 | tee scalar.txt
           BENCH_BATCH=1 ./build/release/bench_riemann 1000000 | tee vector.txt
           diff <(grep -o "hash [0-9a-f]*" scalar.txt) <(grep -o "hash [0-9a-f]*" vector.txt)
-      - name: Regression (serial)
-        run: python cpp/tests/regression.py
-      - name: Regression (4 MPI ranks)
+      - name: Regression (serial and 4 MPI ranks)
         run: python cpp/tests/regression.py --mpi 4
-      - name: AMR on 1-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
-        run: python cases/validation/amr/amr_mpi.py --check --ranks 4
-      - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (one rank count per case, one resume per family; all of it weekly in benchmarks.yml)
-        run: python cases/validation/features/ibm_wall.py --check --per-push
-      - name: positivity_fallback on 2-4 MPI ranks bitwise equal to serial
-        run: python cases/validation/features/positivity_mpi.py --check
+      - name: AMR on MPI ranks bitwise equal to serial (one rank count per case; weekly 1-4)
+        shell: bash
+        run: python cases/validation/amr/amr_mpi.py --check $([ -n "$FULL" ] && echo "--ranks 4" || echo "--per-push")
+      - name: Immersed bodies on MPI ranks bitwise equal to serial (one rank count per case; weekly the whole table)
+        shell: bash
+        run: python cases/validation/features/ibm_wall.py --check --per-push $([ -n "$FULL" ] || echo "${{ matrix.wall }}")
       - name: File meshes (planar and volume; 2-4 MPI ranks bitwise equal to serial)
         run: python cpp/tests/unstructured.py
-      - name: Post-processing outputs on 2-7 MPI ranks bitwise equal to serial
-        run: python cases/validation/features/postprocess.py --check
+      - name: Post-processing outputs on MPI ranks bitwise equal to serial (2-4 ranks; weekly 2-7)
+        shell: bash
+        run: python cases/validation/features/postprocess.py --check $([ -n "$FULL" ] || echo "--ranks 4")
       - name: Environment switches (table, code and documentation agree)
         run: python cases/validation/check_switches.py
-      - name: Immersed-body preview (solid cells equal the solver's)
-        run: python cases/validation/check_geometry.py
-      - name: Manufactured solutions (quick order study)
+      - name: Weekly, on every platform - immersed-body preview, manufactured solutions
+        if: env.FULL != ''
         run: |
+          python cases/validation/check_geometry.py
           python -m pip install sympy matplotlib
           python cases/validation/verification/mms.py
-      # The checks of what does not depend on the platform run once, on Linux x64
-      - name: Unit tests without the vector kernels
-        if: matrix.os == 'ubuntu-latest'
-        run: FENICE_NO_SIMD=1 ./build/release/fenice_tests
-      - name: Study machinery and analysis layer (known answers)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Weekly, on every platform - positivity_fallback on 2-4 MPI ranks
+        if: env.FULL != ''
+        run: python cases/validation/features/positivity_mpi.py --check
+
+  # The checks of what does not depend on the platform, once
+  once:
+    name: Linux x64, second part (orders, positivity, no vector kernels, Python layer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Dependencies
         run: |
-          python -m pip install numpy scipy matplotlib
+          sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build libopenmpi-dev openmpi-bin libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+          python -m pip install -e python numpy scipy matplotlib sympy PyQt6
+      - name: Build
+        run: |
+          cmake --preset release
+          cmake --build --preset release -j 4
+      - name: Manufactured solutions (quick order study)
+        run: python cases/validation/verification/mms.py
+      - name: positivity_fallback on 2-4 MPI ranks bitwise equal to serial
+        run: python cases/validation/features/positivity_mpi.py --check
+      - name: Unit tests without the vector kernels
+        run: FENICE_NO_SIMD=1 ./build/release/fenice_tests
+      - name: Immersed-body preview (solid cells equal the solver's)
+        run: python cases/validation/check_geometry.py
+      - name: Study machinery and analysis layer (known answers)
+        run: |
           python cases/validation/check_budget.py
           python cases/validation/check_analysis.py
       - name: Workbench canvas (headless)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
-          python -m pip install PyQt6
-          QT_QPA_PLATFORM=offscreen python cases/validation/check_workbench.py
+        run: QT_QPA_PLATFORM=offscreen python cases/validation/check_workbench.py
 
   # The unit tests under the address and undefined-behaviour checks: a read past a halo that happens to hold the right value,
   # a use after free or a wrapped index passes every bit comparison above and stops this job.
   sanitize:
-    name: Linux x64 sanitizers (address, undefined behaviour)
+    name: Linux x64 sanitizers (address, undefined behaviour), part ${{ matrix.shard }} of 2
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v5
       - name: Dependencies
@@ -125,7 +154,7 @@ jobs:
           cmake --preset sanitize -DFV_WERROR=ON
           cmake --build --preset sanitize -j 4 --target fenice_tests
       - name: Unit tests
-        run: ./build/sanitize/fenice_tests
+        run: ./build/sanitize/fenice_tests --shard ${{ matrix.shard }}/2
 
   windows:
     name: Windows x64 (MSVC, MS-MPI)
@@ -145,23 +174,24 @@ jobs:
         run: |
           .\cpp\build.ps1 -Werror -Test
           if (-not (Select-String -Path build\release\build.ninja -Pattern "FV_USE_MPI" -Quiet)) { throw "MPI not compiled in" }
-      - name: Regression (serial)
-        run: python cpp/tests/regression.py
-      - name: Regression (4 MPI ranks)
+      - name: Regression (serial and 4 MPI ranks)
         run: python cpp/tests/regression.py --mpi 4
-      - name: AMR on 1-4 MPI ranks bitwise equal to serial (5-7 ranks in benchmarks.yml, weekly)
-        run: python cases/validation/amr/amr_mpi.py --check --ranks 4
-      - name: Immersed bodies on 2-4 MPI ranks bitwise equal to serial (one rank count per case, one resume per family; all of it weekly in benchmarks.yml)
-        run: python cases/validation/features/ibm_wall.py --check --per-push
+      - name: AMR on MPI ranks bitwise equal to serial (one rank count per case; weekly 1-4)
+        shell: bash
+        run: python cases/validation/amr/amr_mpi.py --check $([ -n "$FULL" ] && echo "--ranks 4" || echo "--per-push")
+      - name: Immersed bodies on MPI ranks bitwise equal to serial (one rank count per case; weekly the whole table)
+        shell: bash
+        run: python cases/validation/features/ibm_wall.py --check --per-push $([ -n "$FULL" ] || echo "--part 3/3")
       - name: File meshes (planar and volume; 2-4 MPI ranks bitwise equal to serial)
         run: python cpp/tests/unstructured.py
-      - name: Post-processing outputs on 2-7 MPI ranks bitwise equal to serial
-        run: python cases/validation/features/postprocess.py --check
+      - name: Post-processing outputs on MPI ranks bitwise equal to serial (2-4 ranks; weekly 2-7)
+        shell: bash
+        run: python cases/validation/features/postprocess.py --check $([ -n "$FULL" ] || echo "--ranks 4")
       - name: Environment switches (table, code and documentation agree)
         run: python cases/validation/check_switches.py
-      - name: Immersed-body preview (solid cells equal the solver's)
-        run: python cases/validation/check_geometry.py
-      - name: Manufactured solutions (quick order study)
+      - name: Weekly, on every platform - immersed-body preview, manufactured solutions
+        if: env.FULL != ''
         run: |
+          python cases/validation/check_geometry.py
           python -m pip install sympy matplotlib
           python cases/validation/verification/mms.py

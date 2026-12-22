@@ -234,8 +234,8 @@ ranks). The Python tools run the solver of the checkout they are started from (`
 > 5.0.9). On all three, every unit test passes and the regression suite reproduces the
 > reference states bit for bit, serial and on 4 MPI ranks. GitHub Actions repeats this on
 > every push on Linux x64 and ARM64, macOS and Windows (`.github/workflows/ci.yml`), together with
-> the MPI-equals-serial checks of AMR and the immersed wall on 2-4 ranks (each wall case on one rank count, one resume
-> per family); the same checks on every rank count up to 7 run weekly (`.github/workflows/benchmarks.yml`).
+> the MPI-equals-serial checks of AMR and the immersed wall on 2-4 ranks (short runs, each case on one
+> rank count); the full runs on every rank count up to 7 run weekly (`.github/workflows/benchmarks.yml`).
 
 The physical validation is one script per study in `cases/validation/`, grouped by what it
 establishes: `verification/` (exact solutions, orders of accuracy), `benchmarks/` (literature
