@@ -349,6 +349,7 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
         const int k = g.cut_index(c);
         const double x = k >= 0 ? g.centroid[k][0] : m.xc(c % m.nx), y = k >= 0 ? g.centroid[k][1] : m.yc(c / m.nx);
         for (int q = 0; q < kNVar; ++q) L[c][q] = 1.0 + 0.3 * x - 0.2 * y + q;
+        L[c][3] += 20.0;   // the total energy, above the kinetic: a state with a pressure
     }
     const Field L0 = L;
     wall.redistribute(L);
@@ -382,6 +383,71 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
     CHECK(linked > 0);
     CHECK(worst_l < 1e-14);
     CHECK(worst_s == 0.0);
+}
+
+TEST(cutcell_state_redistribution_keeps_density_and_pressure) {
+    // Density, momentum and energy slopes are limited one by one, and in a fast gas the pressure is a small difference of large
+    // energies: without one factor on all of them a member of a neighbourhood ends with a negative pressure. Every input cell has
+    // density and pressure, so every neighbourhood average has them, and so must every cell after the redistribution.
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> r(0.0, 1.0);
+    const auto fast_state = [&](const EOS& eos, double w) {
+        return eos.prim_to_cons({0.1 + 10.0 * r(rng), 50.0 + 10.0 * r(rng), -20.0 + 10.0 * r(rng), 0.01 + 0.01 * r(rng), w * r(rng)});
+    };
+    const auto without = [](const EOS& eos, const Field& U) {
+        StateScan found;
+        scan_states(eos, U.data(), 0, static_cast<int>(U.size()), true, nullptr, found);
+        return found.inadmissible + found.nonfinite;
+    };
+    {   // 2-D: a cylinder's small cells
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
+                                                       {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+                false);
+        const Mesh& m = s.mesh;
+        const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon()));
+        CutWall2 wall(m, g, *s.ibm, s.fluid, s.riemann, s.cut_options());
+        CHECK(wall.num_small() > 0);
+        long long bad = 0;
+        for (int sample = 0; sample < 5; ++sample) {
+            Field U(static_cast<size_t>(m.num_cells()));
+            for (State& u : U) u = fast_state(s.fluid, 0.0);
+            CHECK(without(s.fluid, U) == 0);
+            wall.redistribute(U);
+            bad += without(s.fluid, U);
+        }
+        std::printf("    2-D: %lld cells without density or pressure after the redistribution\n", bad);
+        CHECK(bad == 0);
+    }
+    {   // 3-D: a flat wall cutting its row of cells to a fluid fraction of 0.15
+        const EOS eos = EOS::ideal(1.4);
+        const RiemannSolver rs(eos, RiemannType::HLLC, 0.2);
+        const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 0.2, 24, 24, 4);
+        const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
+        const double xw = 12.15 * m.dx;
+        Polygon2D slab;
+        slab.pts = {{xw, 0.1501}, {0.8501, 0.1501}, {0.8501, 0.8501}, {xw, 0.8501}};
+        const CutGeometry3 g = extrude_cut_geometry(m, build_cut_geometry(layer, slab));
+        const ImmersedBoundary body(m, "Cylinder", 0.1, 0.5, 0.5, 1.0, 1.0, 0.1);
+        CutWall3::Options o;
+        o.radius = 0.1;
+        o.cx = 0.5;
+        o.cy = 0.5;
+        o.domain[0] = m.nx;
+        o.domain[1] = m.ny;
+        o.domain[2] = m.nz;
+        o.zper = true;
+        CutWall3 wall(m, g, body, eos, rs, o);
+        CHECK(wall.num_small() > 0);
+        long long bad = 0;
+        for (int sample = 0; sample < 5; ++sample) {
+            for (State& u : wall.states()) u = fast_state(eos, 10.0);
+            wall.post_stage();
+            bad += without(eos, wall.states());
+        }
+        std::printf("    3-D: %lld cells without density or pressure after the redistribution\n", bad);
+        CHECK(bad == 0);
+    }
 }
 
 TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {

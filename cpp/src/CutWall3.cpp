@@ -1456,6 +1456,18 @@ void CutWall3::post_stage(const Held& keep) {
                     }
                     for (int a = 0; a < 3; ++a) gr[static_cast<size_t>(a)][q] = y[a] * phi;
                 }
+                State change[27];
+                for (int t = 0; t <= e.nm; ++t) {
+                    const double* od = t == 0 ? e.d0 : e.dm[t - 1];
+                    for (int q = 0; q < kNVar; ++q) {
+                        double dq = 0.0;
+                        for (int a = 0; a < 3; ++a) dq += gr[static_cast<size_t>(a)][q] * od[a];
+                        change[t][q] = dq;
+                    }
+                }
+                const double scale = cut_positive_scale(fluid_, Qs, change, e.nm + 1);
+                for (int a = 0; a < 3; ++a)
+                    for (int q = 0; q < kNVar; ++q) gr[static_cast<size_t>(a)][q] *= scale;
             }
             C.qg[static_cast<size_t>(si)] = gr;
         }

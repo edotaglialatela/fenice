@@ -140,8 +140,12 @@ Every Runge-Kutta stage's forward-Euler part $\hat{\mathbf U} = \mathbf U + \Del
 nearer direction first, then the other and the diagonal, a $2\times2$ block; the $3\times3$ block where those do not reach half a cell). The cell keeps a weight
 $\alpha_i$ in its own neighbourhood, the others enter with $\beta_i = \min\bigl(1,\ (V_t - V_i)/\sum_r V_r/N_r\bigr)$, $V_t$ half a cell and $N_r$ the number of
 neighbourhoods cell $r$ belongs to. Each neighbourhood gets its weighted average and a limited least-squares slope about its weighted centroid, and every cell is
-set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times each other one's, at its own centroid. The update is conservative to roundoff, keeps
-uniform and linear states, and lets the small cells take the time step of a whole cell. On a no-slip wall the slope's limit (no value at a member's position leaves the range of
+set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times each other one's, at its own centroid. The components are limited one by one, and in
+a fast gas the pressure is a small difference of large energies, so the slopes of a neighbourhood are then scaled, all components by one factor, until density and
+pressure ($p + p_\infty$ for a stiffened gas) at every member's position stay above half of the neighbourhood average's: where the averages have density and
+pressure, so does every cell that takes them. The factor is one unless one of the two changes by more than half across a neighbourhood (strong shocks and
+expansions at the wall). The update is conservative to roundoff, keeps uniform states (and linear ones where the factor is one), and lets the small cells take the
+time step of a whole cell. On a no-slip wall the slope's limit (no value at a member's position leaves the range of
 the neighbouring states) also counts the wall's own momentum in that range, the density of the neighbourhood times the rigid velocity at the wall point (zero for a
 fixed body): a profile that falls to zero at a no-slip wall keeps its slope there instead of being cut to first order.
 
@@ -363,8 +367,8 @@ and 80 per diameter). With a slip sphere moving with the gas the error of the st
 error of the eight-interval average of the apertures (a face's open fraction has a kink in time each time a vertex of the triangulated surface crosses the face's plane;
 16 intervals would give about $8\times10^{-7}$, 32 give $2\times10^{-7}$ at 57 % more run time). A body polygon with vertices exactly on grid nodes (a cylinder centred on a grid
 node whose radius is a whole number of cells) is not mirror symmetric at those vertices: on a symmetric channel the lift is $1.4\times10^{-3}$ of the drag after
-200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback` the jets case above can still end a step with a few whole fluid cells
-next to the cut cells without pressure (they recover within the run). A moving sphere on the adaptive mesh rebuilds its triangulated geometry
+200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback`, a body set moving at once in jets like those above can end its first one or two steps on a
+uniform mesh with cells without pressure (they recover; none with a body at rest, or on the adaptive mesh). A moving sphere on the adaptive mesh rebuilds its triangulated geometry
 and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
 a fixed sphere's.
 

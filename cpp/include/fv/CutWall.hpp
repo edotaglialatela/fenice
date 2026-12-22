@@ -34,6 +34,12 @@ constexpr int kCutMoveSlack = 4;
 // other values beats these by more than the run-to-run noise.
 constexpr int kCutBandWeight2 = 2;
 constexpr int kCutBandWeight3 = 4;
+// The redistribution of the small cells keeps density and pressure: a neighbourhood's limited slopes are scaled, all components by one
+// factor, until at every member's position both stay above this fraction of the neighbourhood average's (fixed constant).
+constexpr double kCutPositiveMargin = 0.5;
+// That factor, in [0, 1]: change[t] is what the slopes add to the neighbourhood average Q at the t-th of n positions. 0 when Q itself has
+// no density or pressure. "Pressure" is p + p_inf for a stiffened gas.
+double cut_positive_scale(const EOS& fluid, const State& Q, const State* change, int n);
 
 // The window of the uniform mesh `m` round the polygon `body`: `m` with the window's cell counts (origin, spacing and extent kept), and its
 // first column and row in `m` (build_cut_geometry takes them); the whole mesh when the window covers it.

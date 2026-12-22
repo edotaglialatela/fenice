@@ -110,13 +110,10 @@ state = { rho = 1.0, u = 72.0, v = 0.0, p = 0.45 }
 """
 SPHERE = ["ibm_shape=Sphere", "ibm_radius=0.15", "ibm_cz=0.25", "nx=40", "ny=40", "nz=20", "Lz=0.5"]
 MOVE = ["ibm_vx=2.0", "ibm_vy=0.7"]
-CUT_RUNS = {"cut": [], "cut_moving": MOVE, "cut3_sphere": SPHERE, "cut3_moving_sphere": SPHERE + MOVE + ["ibm_vz=0.3"],
-            "cut_amr": ["use_amr=true", "amr_max_level=2", "nx=30", "ny=30"],
+CUT_RUNS = {"cut": [], "cut_moving": MOVE, "cut3_sphere": SPHERE + ["cfl=0.9"],   # (these two: at the case's CFL the wall needs no repair)
+            "cut3_moving_sphere": SPHERE + MOVE + ["ibm_vz=0.3"],
+            "cut_amr": ["use_amr=true", "amr_max_level=2", "nx=30", "ny=30", "cfl=0.8"],
             "cut3_amr": ["use_amr=true", "amr_max_level=2"] + SPHERE[:3] + ["nx=20", "ny=20", "nz=10", "Lz=0.5"]}
-# A fixed number of steps, not an end time: several of these set-ups still hold cells without density or pressure after them (next
-# to the wall, where the repair does not reach), which the solver accepts from a run stopped before t_end and refuses at t_end.
-# What is compared is serial against ranks; the number of such cells is printed.
-CUT_STEPS = ["t_end=1.0", "max_steps=25"]
 # a run with the key on and no repair has the bits of the key off (the cut wall's checks and redistribution in the guarded stages)
 QUIET = ["use_viscous=false", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "max_steps=20"]
 QUIET_RUNS = {"cylinder": ["nx=200", "ny=100"], "moving_cylinder": ["nx=200", "ny=100", "ibm_vx=2.0", "ibm_vy=0.7"],
@@ -135,18 +132,16 @@ def check_cut(ranks):
     for tag, sets in CUT_RUNS.items():
         out = study.study_dir(STUDY) / "check" / tag
         out.mkdir(parents=True, exist_ok=True)
-        r = fenice.run(str(d), *sets, *CUT_STEPS, out_root=out / "serial", dump=out / "serial.npz")
+        r = fenice.run(str(d), *sets, out_root=out / "serial", dump=out / "serial.npz")
         fired = re.search(r"\[POSITIVITY\] (\d+) repair passes", r.stdout)
-        bad = re.search(r"(\d+) cell\(s\) have a density or pressure that is not positive", r.stdout)
         band = re.search(r"(\d+) first-order band cells at the cut-cell wall", r.stdout)
         if not fired or int(fired.group(1)) == 0 or not band or int(band.group(1)) == 0:   # the repair must reach the wall
             print(f"{tag}: the repair did not reach the cut-cell wall")
             ok = False
         ref = fenice.read_dump(out / "serial.npz")["U"]
-        line = (f"{tag:20s} serial ({band.group(1) if band else 0} first-order band cells, "
-                f"{bad.group(1) if bad else 0} without density or pressure)")
+        line = f"{tag:20s} serial ({band.group(1) if band else 0} first-order band cells)"
         for n in range(2, ranks + 1):
-            fenice.run(str(d), *sets, *CUT_STEPS, out_root=out / f"np{n}", mpi=n, dump=out / f"np{n}.npz")
+            fenice.run(str(d), *sets, out_root=out / f"np{n}", mpi=n, dump=out / f"np{n}.npz")
             same = np.array_equal(fenice.read_dump(out / f"np{n}.npz")["U"], ref)
             ok = ok and same
             line += f" | np{n} {'==' if same else 'DIFFERS'}"

@@ -37,6 +37,26 @@ Mesh cut_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0) {
     return w;
 }
 
+double cut_positive_scale(const EOS& fluid, const State& Q, const State* change, int n) {
+    const double p_inf = fluid.type == EOS::Type::StiffenedGas ? fluid.p_inf : 0.0;
+    // (gamma - 1) times this is p + p_inf; concave in the conserved state, so between two states it lies above the line joining them
+    const auto energy = [p_inf](const State& U) { return U[3] - 0.5 * (U[1] * U[1] + U[2] * U[2] + U[4] * U[4]) / U[0] - p_inf; };
+    if (!(Q[0] > 0.0)) return 0.0;
+    const double e0 = energy(Q);
+    if (!(e0 > 0.0)) return 0.0;
+    double a = 1.0;   // the density
+    for (int t = 0; t < n; ++t)
+        if (Q[0] + change[t][0] < kCutPositiveMargin * Q[0]) a = std::min(a, (1.0 - kCutPositiveMargin) * Q[0] / -change[t][0]);
+    double b = 1.0;   // the pressure, along the changes the density's factor leaves
+    for (int t = 0; t < n; ++t) {
+        State v;
+        for (int q = 0; q < kNVar; ++q) v[q] = Q[q] + a * change[t][q];
+        const double e = energy(v);
+        if (e < kCutPositiveMargin * e0) b = std::min(b, (1.0 - kCutPositiveMargin) * e0 / (e0 - e));
+    }
+    return a * b;
+}
+
 Mesh cut_move_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0) {
     int a0 = 0, b0 = 0;
     Mesh w = cut_window(m, body, a0, b0);
@@ -1188,6 +1208,14 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
                 }
                 gx[q] *= phi;
                 gy[q] *= phi;
+            }
+            State change[9];
+            for (int t = 0; t <= e.nm; ++t)
+                for (int q = 0; q < kNVar; ++q) change[t][q] = gx[q] * (px[t] - e.x) + gy[q] * (py[t] - e.y);
+            const double scale = cut_positive_scale(fluid_, Q, change, e.nm + 1);
+            for (int q = 0; q < kNVar; ++q) {
+                gx[q] *= scale;
+                gy[q] *= scale;
             }
         }
         srd_gx_[s] = gx;
