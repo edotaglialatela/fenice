@@ -37,7 +37,8 @@ import random
 import re
 import shutil
 import sys
-import threading
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -168,11 +169,8 @@ def detect_staged(env, log, every=False):
             code, out, sec = FI.run(cmd, env=env)
             failed = re.findall(r"\[\s*FAIL\w*\s*\]\s*(\S+)", out) if key == "unit" else []
             res[key] = dict(caught=code != 0, code=code, seconds=round(sec, 1), failed=failed[:6], tail=out[-1500:] if code else "")
-        jobs = [threading.Thread(target=one, args=c) for c in stage]
-        for j in jobs:
-            j.start()
-        for j in jobs:
-            j.join()
+        with ThreadPoolExecutor(3) as pool:   # no more at once: a check slowed down to its time limit would count as a catch
+            list(pool.map(lambda c: one(*c), stage))
         print("      " + ", ".join(f"{k} {'CAUGHT' if v['caught'] else 'passes'} ({v['seconds']:.0f} s)" for k, v in res.items()), flush=True)
         log.write(json.dumps(res) + "\n")
         log.flush()
@@ -204,6 +202,9 @@ def run_newer(a):
             n = [sum(c in h for h in hit.values()) for c in ("unit", "reg", "file")]
             rows.append(f"| {g} | {len(sel)} | {sum(bool(h) for h in hit.values())} | {n[0]} / {n[1]} / {n[2]} / "
                         f"{sum(bool(h) and not set(h) & {'unit', 'reg', 'file'} for h in hit.values())} | {', '.join(k for k, h in hit.items() if not h)} |")
+        slow = [k for k, v in done.items() if any(d["caught"] for d in v["detectors"].values()) and
+                all(d["code"] == 124 for d in v["detectors"].values() if d["caught"])]
+        rows.append(f"\ncaught only by a check's time limit: {', '.join(slow) or 'none'}")
         for k, v in done.items():
             if not any(d["caught"] for d in v["detectors"].values()):
                 rows.append(f"\n{k} {v['file']}:{v['line']}\n    - {v['old']}\n    + {v['new']}")
@@ -217,6 +218,10 @@ def run_newer(a):
     results = json.loads(resf.read_text(encoding="utf-8")) if a.resume and resf.exists() else {}
     shard, shards = (int(q) for q in a.shard.split("/"))
     env = dict(os.environ, FENICE_EXE=str(FI.BUILD / ("fenice" + FI.EXT)), PYTHONPATH=str(FI.ROOT / "python"))
+    # the unit tests write to a fixed folder of the temporary directory: one directory per checkout, or two shards spoil each other's files
+    tmp = Path(tempfile.gettempdir()) / f"mutants_{FI.ROOT.name}"
+    tmp.mkdir(exist_ok=True)
+    env.update(TMP=str(tmp), TEMP=str(tmp), TMPDIR=str(tmp))
     log = open(OUT_NEWER / "log.txt", "a", encoding="utf-8")
     ok, out = FI.build()
     if not ok or (not results and any(v["caught"] for v in detect_staged(env, log, every=True).values())):
