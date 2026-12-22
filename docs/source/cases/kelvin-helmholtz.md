@@ -13,7 +13,7 @@ summary: Growth of the most unstable mode of a shear layer against linear theory
 A smooth shear layer $u = U \tanh\bigl((y - 8)/\delta\bigr)$ with $U = 0.2$, $\delta = 1$, density 1 and sound speed 1 (Mach 0.2
 on each side) is periodic in $x$ and closed by slip walls at $y = 0$ and $16$. The box is one wavelength of the most unstable
 mode of the tanh layer, $\alpha\delta = 0.4446$ ($L_x = 14.1319$); a small transverse velocity of that wavelength seeds the
-growth. The incompressible layer grows at $\sigma = 0.1897\,U/\delta$ (Michalke 1964), here $\sigma = 0.03794$.
+growth. The incompressible layer without walls grows at $\sigma = 0.1897\,U/\delta$ (Michalke 1964), here $\sigma = 0.03794$.
 
 ```powershell
 build\release\fenice.exe --case "Kelvin-Helmholtz"
@@ -28,13 +28,25 @@ python cases\validation\verification\kelvin_helmholtz.py      # 96 x 109 and 144
 
 The transverse kinetic energy $\sum \rho v^2$ is fitted as $\exp(2\sigma t)$ on $30 \le t \le 80$. Bands, fixed before the first
 run: $\sigma$ within 20 % of the incompressible value on the finer grid; the two grids within 10 % of each other; mass and
-energy conserved to $10^{-11}$; $\rho, p > 0$.
+energy conserved to $10^{-11}$; $\rho, p > 0$. A fifth band was added when the rates were known: $\sigma$ within 2 % of the linear theory
+of this very set-up.
+
+| Growth rate | $\sigma$ |
+|---|---:|
+| incompressible, no walls, the unstable mode alone | 0.03794 |
+| Mach 0.2, walls at $\pm 8\delta$, the unstable mode alone | 0.03618 |
+| the same from the case's seed, fitted like the runs | 0.03395 |
+| solver, 96 x 109 | 0.03410 |
+| solver, 144 x 163 | 0.03401 |
+
+The solver is within 0.5 % of the linear theory and 10 % below the incompressible value, for two reasons. The Mach number (and, a little, the walls)
+lowers the rate of the unstable mode by 4.6 %. The rest is the seed: it is not the unstable mode, so it also starts
+sound waves, which the fit from $t = 30$ still sees; the rate fitted later in the growth tends to that of the mode.
 
 <figure>
 <img src="{{root}}img/kelvin_helmholtz.svg" style="width:52%">
-<figcaption>Growth of the transverse kinetic energy on two grids, with the analytic slope. The fitted rates are 0.03410 (96 x 109) and 0.03401 (144 x 163), 10 % below the incompressible value on both grids. They agree with each other to 0.5 %,
-so it is not set by the grid resolution at these sizes. The incompressible formula ignores the finite Mach number and the
-walls; whether they account for the 10 % was not tested here (it would take a run at lower Mach number and a taller box).</figcaption>
+<figcaption>Growth of the transverse kinetic energy (a sum over the cells, so the finer grid lies higher). Dashed: the compressible Euler
+equations linearised about the layer, between the walls and from the case's seed, scaled to the first point of the 144-cell run.</figcaption>
 </figure>
 
 ## References
