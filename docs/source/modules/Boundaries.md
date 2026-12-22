@@ -51,7 +51,7 @@ For a face with outward normal $\hat n$:
 | `wall`: inviscid slip wall | normal velocity reflected, tangential kept: $\mathbf{u}_g = \mathbf{u}_i - 2(\mathbf{u}_i\cdot\hat n)\,\hat n$ |
 | `no_slip`: viscous wall | $\mathbf{u}_g = -\mathbf{u}_i$, so the face-average velocity is zero |
 | `moving_wall`: moving viscous wall | $\mathbf{u}_g = 2\mathbf{u}_w - \mathbf{u}_i$ with $\mathbf{u}_w = (u_{\rm in}, v_{\rm in}, 0)$ |
-| `vel_inlet`: velocity inlet | $\mathbf{u}_g = 2\mathbf{u}_{\rm in} - \mathbf{u}_i$ with $\mathbf{u}_{\rm in} = (u_{\rm in}, v_{\rm in}, 0)$; $\rho$ and $p$ extrapolated from the interior |
+| `vel_inlet`: velocity inlet | $\mathbf{u}_g = 2\mathbf{u}_{\rm in} - \mathbf{u}_i$ with $\mathbf{u}_{\rm in} = (u_{\rm in}, v_{\rm in}, 0)$; $\rho_g = 2\rho_{\rm in} - \rho_i$, at least $\rho_{\rm in}/2$; $p$ from the interior |
 | `massflow_inlet`: mass-flow inlet | target velocity $u_t = \rho_{\rm in}u_{\rm in}/\langle\rho\rangle$, with $\langle\rho\rangle$ the inlet-averaged interior density; $u_g = 2u_t - u_i$ |
 | `outlet`: pressure outlet | $p_g = p_{\rm out}$; outflow velocity kept, backflow ($V_n < 0$) clamped to zero |
 | `transmissive`: zero gradient | $\mathbf{U}_g = \mathbf{U}_i$ (far field / outflow) |
@@ -137,15 +137,16 @@ Manufactured solutions that satisfy what an open side prescribes, and whose othe
 |---|---:|---:|
 | supersonic exit (`transmissive`) | 1.51 / 1.50 | -0.31 / -0.15 |
 | `outlet` | 0.94 / 0.60 | 0.06 / 0.04 |
-| `vel_inlet`, slope of the velocity | 1.02 / 1.97 | -0.19 / 0.03 |
-| `vel_inlet`, slope of the density too | 0.05 / -0.01 | -0.03 / -0.02 |
-| `vel_inlet`, slope of the pressure too | 0.00 / 0.02 | -0.04 / -0.01 |
+| `vel_inlet`, slope of the velocity | 2.15 / 1.97 | 1.59 / 1.26 |
+| `vel_inlet`, slope of the density too | 2.15 / 1.97 | 1.88 / 1.71 |
+| `vel_inlet`, slope of the pressure too | 1.25 / 1.46 | 0.27 / 0.23 |
 
-An order near zero is an error that does not shrink with the grid. Its causes:
+An order near zero is an error that does not shrink with the grid. The causes:
 
-* **A velocity inlet prescribes the velocity only.** The density of the gas that enters is that of the cell, so it drifts with the flow; `rho_in` is not used.
-* **The viscous ghosts of an inlet or an outlet copy the cell**, that is zero normal gradients of velocity and temperature. At an outlet this is a
+* **The viscous ghosts of an outlet copy the cell**, that is zero normal gradients of velocity and temperature. This is a
   model of the flow outside, not an approximation that a finer grid improves: keep a viscous outlet where the normal gradients are small.
+* **A velocity inlet** prescribes velocity and density, for the convective and the viscous fluxes, and takes the pressure of the cell: a pressure
+  slope at the inlet costs accuracy, most of all through the temperature gradient of the viscous fluxes.
 * **The pressure outlet** puts `p_out` in the ghost, not on the face.
 
 ---

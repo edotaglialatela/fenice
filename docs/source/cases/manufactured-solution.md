@@ -164,12 +164,12 @@ Observed orders (finest pair), from `results/validation/mms/mms_table.md`:
 | Manufactured Solution Outflow | 1st order | L1 | 0.98 | 0.96 | 0.93 | - | 0.97 | 0.9 to 1.1 | ok |
 | Manufactured Solution Outflow | 1st order | L2 | 0.98 | 0.96 | 0.94 | - | 0.98 | 0.9 to 1.1 | ok |
 | Manufactured Solution Outflow | 1st order | Linf | 0.96 | 0.96 | 0.95 | - | 0.97 | 0.9 to 1.1 | ok |
-| Manufactured Solution Inflow | MUSCL | L1 | 2.08 | 2.02 | 2.23 | - | 2.10 | 1.5 to 2.5 | ok |
-| Manufactured Solution Inflow | MUSCL | L2 | 2.09 | 2.00 | 2.19 | - | 2.13 | 1.5 to 2.5 | ok |
-| Manufactured Solution Inflow | MUSCL | Linf | 2.01 | 1.73 | 2.06 | - | 1.99 | 1.0 to 2.5 | ok |
-| Manufactured Solution Inflow | 1st order | L1 | 1.02 | 0.96 | 0.94 | - | 1.01 | 0.9 to 1.1 | ok |
-| Manufactured Solution Inflow | 1st order | L2 | 1.02 | 0.96 | 0.93 | - | 1.01 | 0.9 to 1.1 | ok |
-| Manufactured Solution Inflow | 1st order | Linf | 1.00 | 0.97 | 0.86 | - | 1.00 | 0.9 to 1.1 | outside (explained) |
+| Manufactured Solution Inflow | MUSCL | L1 | 2.15 | 1.95 | 2.13 | - | 2.13 | 1.5 to 2.5 | ok |
+| Manufactured Solution Inflow | MUSCL | L2 | 2.18 | 1.91 | 2.11 | - | 2.15 | 1.5 to 2.5 | ok |
+| Manufactured Solution Inflow | MUSCL | Linf | 2.01 | 1.69 | 2.01 | - | 2.00 | 1.0 to 2.5 | ok |
+| Manufactured Solution Inflow | 1st order | L1 | 0.95 | 0.94 | 0.93 | - | 0.99 | 0.9 to 1.1 | ok |
+| Manufactured Solution Inflow | 1st order | L2 | 0.95 | 0.95 | 0.93 | - | 1.00 | 0.9 to 1.1 | ok |
+| Manufactured Solution Inflow | 1st order | Linf | 0.98 | 0.98 | 0.87 | - | 0.99 | 0.9 to 1.1 | outside (explained) |
 | Manufactured Solution Mass Flow | MUSCL | L1 | 2.08 | 2.02 | 2.23 | - | 2.10 | 1.5 to 2.5 | ok |
 | Manufactured Solution Mass Flow | MUSCL | L2 | 2.09 | 2.00 | 2.19 | - | 2.12 | 1.5 to 2.5 | ok |
 | Manufactured Solution Mass Flow | MUSCL | Linf | 2.01 | 1.73 | 2.06 | - | 1.99 | 1.0 to 2.5 | ok |
@@ -232,20 +232,20 @@ numerically when it builds the solution (it refuses to write a case that violate
 | Box | bottom, $y = 0$ | `wall` (slip) | $\rho$, $p$, $u$ even, $v$ odd |
 | Box | top, $y = 1$ | `no_slip` | $\rho$, $p$ even, $u$, $v$ odd |
 | Box 3D | $x = 0$, $y = 1$, $z = 0$ / the other three sides | `no_slip` / `wall` (slip) | as the 2-D box, on each axis |
-| Inflow, Mass Flow | left, $x = 0$ | `vel_inlet` / `massflow_inlet` | $\rho$, $p$ even; $u - u_{in}$, $v - v_{in}$ odd (Euler) or $O(x^4)$ (viscous) |
+| Inflow | left, $x = 0$ | `vel_inlet` | $p$ even; $\rho - \rho_{in}$, $u - u_{in}$, $v - v_{in}$ odd (Euler) or $O(x^4)$ (viscous) |
+| Mass Flow | left, $x = 0$ | `massflow_inlet` | $\rho$, $p$ even; $u - u_{in}$, $v - v_{in}$ odd (Euler) or $O(x^4)$ (viscous) |
 | Inflow, Mass Flow | right, $x = 1$ | `outlet` | $\rho$, $u$, $v$ even, $p - p_{out} = O((1-x)^4)$ |
 
-An inlet sets the velocity and copies density and pressure, and an outlet sets the pressure and copies the rest, so
-they cannot mirror an arbitrary solution: the solution is made to fit them. The velocity leaves $u_{in} = 0.4$,
-$v_{in} = 0.1$ as the reflection of the convective ghost cell requires (odd) for Euler; with viscosity it must also
-suit the viscous ghost cell of an inlet, which copies the interior one, so it leaves them as $x^4$. The pressure
-reaches $p_{out} = 1$ as $(1-x)^4$, and the mean density over $y$ is 1 at every $x$, so that the mass-flow inlet's
-velocity is $u_{in}$. A flow with a normal gradient of velocity at the inlet, or of pressure at the outlet, is first
-order there; these two cases verify the implementation of the conditions, not their accuracy on such a flow.
+A velocity inlet sets velocity and density and copies the pressure, a mass-flow inlet sets the velocity from the mean density, and an
+outlet sets the pressure and copies the rest, so they cannot mirror an arbitrary solution: the solution is made to fit them. The velocity leaves
+$u_{in} = 0.4$, $v_{in} = 0.1$ as the reflection of the convective ghost cell requires (odd) for Euler; with viscosity it must also
+suit the viscous ghost cell of the mass-flow inlet, which copies the interior one, so it leaves them as $x^4$. At the velocity inlet the density
+leaves $\rho_{in} = 1$ in the same way. The pressure reaches $p_{out} = 1$ as $(1-x)^4$, and the mean density over $y$ is 1 at every $x$, so that the
+mass-flow inlet's velocity is $u_{in}$. These two cases verify the implementation of the conditions, not their accuracy on a flow with a
+[normal gradient at the side]({{root}}modules/Boundaries.html#open-sides-with-a-normal-gradient).
 
-With the velocity or mass-flow inlet and the pressure outlet, MUSCL gives 1.7 to 2.2 in every norm, and the two inlets
-give the same orders. The first-order $L_\infty$ order of $v$ (0.86) is below its band and rises with refinement (0.77,
-0.86, 0.92 up to 256²).
+With the velocity or mass-flow inlet and the pressure outlet, MUSCL gives 1.7 to 2.2 in every norm. The first-order $L_\infty$ order of
+$v$ (0.87 and 0.86) is below its band, with the largest error next to the outlet, and rises with refinement.
 
 The 3-D box loses order with MUSCL and first-order boundary faces as the 2-D wall cases do: $L_2$ 1.47 to 1.53 and
 $L_\infty$ 0.9 to 1.4. With `boundary_order = 2` it gives $L_2$ 2.1 to 2.4 and $L_\infty$ 1.6 to 2.55 (finest pair of 12³,

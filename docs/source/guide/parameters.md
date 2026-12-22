@@ -80,7 +80,7 @@ cells are reset to rest after the step, so the source acts on the fluid only.
 | `v_in` | `0.0` | Moving-wall y-velocity [m/s]; may be an expression of `t` |
 | `p0_in` | `1.0` | Reservoir stagnation pressure for `total_inlet` file-mesh patches, in the same units as static pressure |
 | `T0_in` | `1.0` | Reservoir stagnation temperature for `total_inlet`, in the solver convention $T=p/\rho$ (use $R T_0$ for dimensional data) |
-| `rho_in` | `1.0` | Mass-flow inlet density [kg/m³]; also the IBM reference density; may be an expression of `t` |
+| `rho_in` | `1.0` | Density of the gas entering through a velocity or mass-flow inlet [kg/m³]; also the IBM reference density; may be an expression of `t` |
 | `p_out` | `1.0` | Outlet pressure [Pa]; also the IBM reference pressure and the far-field pressure of `nonreflecting`; may be an expression of `t` |
 | `u_in_table`, `v_in_table` | *(empty)* | Optional CSV path with `t,value` columns for the inlet / wall velocity component; linearly interpolated, holding the first and last values outside the table range |
 | `rho_in_table`, `p_out_table` | *(empty)* | Optional CSV path with `t,value` columns for inlet density or outlet pressure; linearly interpolated, holding end values outside the table range |
