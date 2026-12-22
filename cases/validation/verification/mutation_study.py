@@ -10,6 +10,8 @@ boundary (< <-> <=, > <-> >=) or a logical operator swapped (&& <-> ||). Mutants
     python cases/validation/verification/mutation_study.py --list             # the drawn mutants, no build
     python cases/validation/verification/mutation_study.py --report           # table and statistics from results.json
     python cases/validation/verification/mutation_study.py --resume           # continue an interrupted run (results.json is kept per mutant)
+    python cases/validation/verification/mutation_study.py --newer            # the sources outside FILES, see NEWER; results/validation/mutation_newer/
+    python cases/validation/verification/mutation_study.py --newer --shard 1/2   # half of them: one shard per worktree, then --report DIR DIR
 
 THIS SCRIPT EDITS THE SOURCES and rebuilds build/release (see fault_injection.py): run it in a git worktree.
 
@@ -20,13 +22,22 @@ Written before the first run (hypotheses, not predictions per mutant, which cann
 3. the survivors are mostly equivalent mutants (a change that cannot alter any result: an unused branch, a symmetric expression,
    a comparison at a value that is never hit) or lines the suite does not reach (a gap); each survivor is classified by hand after the
    run, with the reason, and the two kinds are reported separately.
+
+--newer draws a fixed number of mutants from each group of the sources the first pool does not hold (the cut-cell wall, the mesh files, the
+vector kernels, the dynamic closure). It asks only whether a mutant is caught: the quick checks run first, together, and the others only on a
+mutant that is still alive, so a survivor has passed every check and "caught by" names the first stage alone. The checks are those CI runs
+on every push (the wall and adaptive comparisons on up to 4 ranks) and the MMS study.
+Written before its first run: (1) more wall mutants survive than the 13 % of the first pool, because the wall has many fallbacks and tie rules that
+a few shapes do not reach; (2) no vector-kernel mutant survives (each kernel has a bitwise twin test); (3) the unit tests kill the most.
 """
 import argparse
 import json
 import os
 import random
 import re
+import shutil
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,6 +47,19 @@ OUT = FI.ROOT / "results" / "validation" / "mutation_study"
 FILES = ["cpp/src/Schemes.cpp", "cpp/include/fv/Schemes.hpp", "cpp/src/Physics.cpp", "cpp/src/Boundaries.cpp", "cpp/src/CellFlux.cpp", "cpp/src/CellFluxResidual.cpp",
          "cpp/src/TimeScheme.cpp", "cpp/src/MPIDecomposition.cpp", "cpp/src/CellParallel.cpp", "cpp/src/CellAdvance.cpp",
          "cpp/src/CellRemesh.cpp", "cpp/src/Core.cpp"]
+NEWER = {"cut wall": (24, ["cpp/src/CutWall.cpp", "cpp/src/CutWall3.cpp", "cpp/src/CutCell.cpp", "cpp/src/CutCell3D.cpp", "cpp/src/CellCut.cpp",
+                          "cpp/src/CellCut3.cpp", "cpp/src/SimulationCut3.cpp"]),
+         "mesh files": (8, ["cpp/src/Unstructured.cpp", "cpp/src/UnstructuredMesh.cpp"]),
+         "vector kernels": (5, ["cpp/src/SchemesSimd.cpp", "cpp/src/SimdOps.hpp"]),
+         "dynamic closure": (3, ["cpp/src/DynamicLES.cpp"])}
+OUT_NEWER = OUT.parent / "mutation_newer"
+V = "cases/validation/"
+STAGES = [[("unit", [str(FI.BUILD / ("fenice_tests" + FI.EXT))], None), ("reg", [FI.PY, "cpp/tests/regression.py"], None),
+           ("file", [FI.PY, "cpp/tests/unstructured.py"], None)],
+          [("reg4", [FI.PY, "cpp/tests/regression.py", "--mpi", "4"], None), ("mms", [FI.PY, V + "verification/mms.py"], "mms"),
+           ("amr", [FI.PY, V + "amr/amr_mpi.py", "--check", "--ranks", "4"], "amr_mpi"),
+           ("ibm", [FI.PY, V + "features/ibm_wall.py", "--check", "--per-push"], "ibm_wall"),
+           ("pos", [FI.PY, V + "features/positivity_mpi.py", "--check"], None)]]
 SKIP = re.compile(r'^\s*(#|//|template|static_assert|assert|throw|return\s*;)|"|std::cout|std::cerr|printf|getenv|FENICE_|\bfor\s*\(|\bwhile\s*\(')
 OPS = [(" + ", " - "), (" - ", " + "), (" * ", " / "), (" / ", " * "), (" < ", " <= "), (" <= ", " < "), (" > ", " >= "),
        (" >= ", " > "), (" && ", " || "), (" || ", " && ")]
@@ -134,14 +158,113 @@ def table(results):
     return "\n".join(rows)
 
 
+def detect_staged(env, log, every=False):
+    """The checks of a stage together; the next stage only if nothing caught the mutant (every: all stages, for the clean solver)."""
+    res = {}
+    for stage in STAGES:
+        def one(key, cmd, cache):
+            if cache:
+                shutil.rmtree(FI.ROOT / "results" / "validation" / cache, ignore_errors=True)
+            code, out, sec = FI.run(cmd, env=env)
+            failed = re.findall(r"\[\s*FAIL\w*\s*\]\s*(\S+)", out) if key == "unit" else []
+            res[key] = dict(caught=code != 0, code=code, seconds=round(sec, 1), failed=failed[:6], tail=out[-1500:] if code else "")
+        jobs = [threading.Thread(target=one, args=c) for c in stage]
+        for j in jobs:
+            j.start()
+        for j in jobs:
+            j.join()
+        print("      " + ", ".join(f"{k} {'CAUGHT' if v['caught'] else 'passes'} ({v['seconds']:.0f} s)" for k, v in res.items()), flush=True)
+        log.write(json.dumps(res) + "\n")
+        log.flush()
+        if not every and any(v["caught"] for v in res.values()):
+            break
+    return res
+
+
+def newer_pool(seed):
+    """[(id, group, index in the group, quota, site)]: every group's sites in random order."""
+    pool = []
+    for g, (quota, files) in NEWER.items():
+        found = [(f, s) for f in files for s in sites(f)]
+        random.Random(f"{seed}-{g}").shuffle(found)
+        pool.append((g, quota, found))
+    return pool
+
+
+def run_newer(a):
+    if a.report is not None:
+        res = {}
+        for d in a.report or [OUT_NEWER]:
+            res.update(json.loads((Path(d) / "results.json").read_text(encoding="utf-8")))
+        done = {k: v for k, v in sorted(res.items()) if "detectors" in v}
+        rows = ["| group | mutants | caught | first caught by unit / regression / mesh files / the rest | survivors |", "|---|---:|---:|---|---|"]
+        for g in list(NEWER) + ["all"]:
+            sel = {k: v for k, v in done.items() if g in (v["group"], "all")}
+            hit = {k: [c for c, d in v["detectors"].items() if d["caught"]] for k, v in sel.items()}
+            n = [sum(c in h for h in hit.values()) for c in ("unit", "reg", "file")]
+            rows.append(f"| {g} | {len(sel)} | {sum(bool(h) for h in hit.values())} | {n[0]} / {n[1]} / {n[2]} / "
+                        f"{sum(bool(h) and not set(h) & {'unit', 'reg', 'file'} for h in hit.values())} | {', '.join(k for k, h in hit.items() if not h)} |")
+        for k, v in done.items():
+            if not any(d["caught"] for d in v["detectors"].values()):
+                rows.append(f"\n{k} {v['file']}:{v['line']}\n    - {v['old']}\n    + {v['new']}")
+        print("\n".join(rows))
+        return 0
+    if FI.git("status", "--porcelain", "--", "cpp", "CMakeLists.txt").stdout.strip():
+        print("cpp/ has uncommitted changes: use a clean worktree")
+        return 2
+    OUT_NEWER.mkdir(parents=True, exist_ok=True)
+    resf = OUT_NEWER / "results.json"
+    results = json.loads(resf.read_text(encoding="utf-8")) if a.resume and resf.exists() else {}
+    shard, shards = (int(q) for q in a.shard.split("/"))
+    env = dict(os.environ, FENICE_EXE=str(FI.BUILD / ("fenice" + FI.EXT)), PYTHONPATH=str(FI.ROOT / "python"))
+    log = open(OUT_NEWER / "log.txt", "a", encoding="utf-8")
+    ok, out = FI.build()
+    if not ok or (not results and any(v["caught"] for v in detect_staged(env, log, every=True).values())):
+        print(out[-2000:] if not ok else "the unmodified solver fails a check: no study possible")
+        return 2
+    try:
+        for g, quota, found in newer_pool(a.seed):
+            # the shard's share of the quota, drawn from its own share of the shuffled sites
+            want = sum(1 for q in range(quota) if q % shards == shard - 1)
+            for i, (f, (no, x, y, pos)) in enumerate(found):
+                if i % shards != shard - 1:
+                    continue
+                if sum(v["group"] == g and "detectors" in v for v in results.values()) >= want:
+                    break
+                mid = f"{''.join(q[0] for q in g.split()).upper()}{i + 1:03d}"
+                if mid in results:
+                    continue
+                old = read(f)[0].split("\n")[no - 1]
+                m = dict(id=mid, group=g, file=f, line=no, old=old, new=mutate_line(old, x, y, pos), a=x, b=y)
+                print(f"{mid} {f}:{no}  {x.strip()} -> {y.strip()}   {old.strip()[:90]}", flush=True)
+                apply_mutant(m)
+                ok, out = FI.build()
+                rec = dict(m, old=old.strip(), new=m["new"].strip())
+                results[mid] = dict(rec, detectors=detect_staged(env, log)) if ok else dict(rec, error="does not compile")
+                kill_strays()
+                restore(m)
+                resf.write_text(json.dumps(results, indent=1), encoding="utf-8")
+    finally:
+        for _, files in NEWER.values():
+            for f in files:
+                FI.git("checkout", "--", f)
+        FI.build()
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--n", type=int, default=60)
     ap.add_argument("--seed", type=int, default=20261106)
     ap.add_argument("--list", action="store_true")
-    ap.add_argument("--report", action="store_true")
+    ap.add_argument("--report", nargs="*", default=None, metavar="DIR", help="statistics from results.json (with --newer: of these folders together)")
+    ap.add_argument("--newer", action="store_true", help="the sources outside the first pool (NEWER)")
+    ap.add_argument("--shard", default="1/1", metavar="I/N", help="with --newer: the I-th of N parts")
     ap.add_argument("--resume", action="store_true")
     a = ap.parse_args()
+    if a.newer:
+        return run_newer(a)
+    a.report = a.report is not None
     OUT.mkdir(parents=True, exist_ok=True)
     resf = OUT / "results.json"
     results = json.loads(resf.read_text(encoding="utf-8")) if (a.resume or a.report) and resf.exists() else {}

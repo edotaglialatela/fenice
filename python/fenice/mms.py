@@ -40,6 +40,7 @@ SLOTS = ("source_rho", "source_mx", "source_my", "source_E", "source_mz")   # or
 K = 2 * sp.pi   # wave number of the unit domain [0, 1]^d
 U_WALL = "0.1"   # velocity of the moving bottom wall of the "walls" solution
 IN_OUT = {"u_in": "0.4", "v_in": "0.1", "rho_in": "1.0", "p_out": "1.0"}   # inlet and outlet of "inflow" / "massflow"
+OPEN = ("outletgrad", "exitgrad", "inletgrad_v", "inletgrad_p", "inletgrad_rho")   # open sides with a normal gradient
 
 
 def _r(value: str) -> sp.Rational:
@@ -73,6 +74,12 @@ class Solution:
       velocity is zero on every wall (no moving wall: it cannot meet a side wall in a smooth solution). With dim = 3 (used on file
       meshes; no case file is generated): the same two kinds on the six sides, left, top and back NoSlip, right, bottom and front
       Wall (slip).
+    * the open sides on a flow whose normal gradient does NOT vanish there (OPEN; used by a study, no case file is generated), one
+      side at a time, y periodic. "outletgrad": the inlet of "inflow" on the left; on the right a pressure outlet, p = p_out on the
+      side itself, and rho, u, v, p all with a slope across it. "exitgrad": NoSlip on the left, a supersonic flow through a
+      Transmissive right side, every variable with a slope. "inletgrad_v", "inletgrad_p", "inletgrad_rho": the outlet of "inflow" on
+      the right; on the left a velocity inlet, u = u_in and v = v_in on the side itself, with a slope of the velocity (the reflected
+      ghost, odd, is exact for it), of the pressure as well, or of the density as well.
 
     The symmetry is checked numerically at construction (check_symmetry).
 
@@ -91,8 +98,8 @@ class Solution:
     def __post_init__(self):
         if self.dim not in (2, 3):
             raise ValueError("dim must be 2 or 3")
-        if self.kind not in ("periodic", "walls", "outflow", "box", "inflow", "massflow"):
-            raise ValueError("kind must be periodic, walls, outflow, box, inflow or massflow")
+        if self.kind not in ("periodic", "walls", "outflow", "box", "inflow", "massflow", *OPEN):
+            raise ValueError("kind must be periodic, walls, outflow, box, inflow, massflow or one of " + ", ".join(OPEN))
         if self.kind not in ("periodic", "box") and self.dim != 2:
             raise ValueError("the walls, outflow, inflow and massflow solutions are 2-D")
         if self.unsteady and (self.kind != "periodic" or self.dim != 2):
@@ -132,6 +139,9 @@ class Solution:
             self.w = sp.Integer(0)
             self.p = _r(IN_OUT["p_out"]) + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * c) * flat_out
             self.check_inflow()
+        elif self.kind in OPEN:
+            self._open_side()
+            self.check_open_side()
         elif self.kind == "box" and self.dim == 3:
             cx, cy, cz = sp.cos(sp.pi * x), sp.cos(sp.pi * y), sp.cos(sp.pi * z)   # even about both ends of their axis
             even = _r("0.7") + _r("0.3") * cx * cy * cz
@@ -172,6 +182,51 @@ class Solution:
             self.w = _r("0.2") * sp.sin(k * (y + z) + _r("0.3")) + _r("0.1") * sp.cos(k * x - k * z + _r("0.7"))
             self.p = 1 + _r("0.2") * sp.cos(k * x - 2 * k * y + _r("0.6")) + _r("0.1") * sp.sin(k * y + _r("0.3")) \
                 + _r("0.1") * sp.cos(k * (x + y + z))
+
+    def _open_side(self):
+        """The fields of the OPEN kinds."""
+        k, c = K, sp.cos(sp.pi * x)
+        waves = lambda a: (_r("0.15") * sp.sin(k * y + _r("0.5") + _r("0.6") * a) + _r("0.05") * sp.cos(2 * k * y + _r("0.3") * a),
+                           -_r("0.2") * sp.cos(k * y + _r("0.2") + _r("0.4") * a) + _r("0.05") * sp.sin(2 * k * y + _r("0.9") - _r("0.3") * a))
+        self.w = sp.Integer(0)
+        u_in, v_in, p_out = (_r(IN_OUT[q]) for q in ("u_in", "v_in", "p_out"))
+        if self.kind in ("outletgrad", "exitgrad"):
+            e = x ** 2   # even about x = 0, slope 2 at x = 1
+            self.rho = 1 + _r("0.2") * sp.sin(k * y + _r("0.4") + _r("0.5") * e) * (_r("0.7") + _r("0.3") * e)
+            wu, wv = waves(e)
+            if self.kind == "outletgrad":
+                ramp = x ** 4 if self.viscous else sp.sin(sp.pi * x / 3)   # as at the inlet of "inflow"; not flat at x = 1
+                self.u, self.v = u_in + ramp * wu, v_in + ramp * wv
+                self.p = p_out + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * e) * (1 - e)   # p_out at x = 1, slope there
+            else:
+                s = sp.sin(sp.pi * x / 3)   # odd about x = 0
+                self.u, self.v = s * (3 + wu), s * wv
+                self.p = 1 + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * e) - _r("0.2") * e
+        else:
+            flat_out = ((1 + c) / 2) ** 2                # even about both sides, O((1 - x)^4) at the outlet
+            odd = sp.sin(sp.pi * x / 2)                  # slope at x = 0, even about x = 1
+            q = 1 - (1 - x) ** 2                         # slope 2 at x = 0, even about x = 1
+            wu, wv = waves(c)
+            self.u, self.v = u_in + odd * wu, v_in + odd * wv
+            er, ep = q if self.kind == "inletgrad_rho" else c, q if self.kind == "inletgrad_p" else c
+            self.rho = 1 + _r("0.2") * sp.sin(k * y + _r("0.4") + _r("0.5") * er) * (_r("0.7") + _r("0.3") * er)
+            self.p = p_out + _r("0.2") * sp.cos(k * y + _r("0.6") - _r("0.5") * ep) * (
+                (1 - q) ** 2 if self.kind == "inletgrad_p" else flat_out)
+
+    def check_open_side(self):
+        """The values an open side sets are met on the side, and the slopes the kind is named after do not vanish there."""
+        ys = np.arange(16) / 16
+        side = 0.0 if self.kind.startswith("inlet") else 1.0
+        val = [np.broadcast_to(np.asarray(g(side, ys), float), ys.shape) for g in (sp.lambdify((x, y), q, "numpy") for q in (self.rho, self.u, self.v, self.p))]
+        slope = [np.max(np.abs(sp.lambdify((x, y), sp.diff(q, x), "numpy")(side, ys) * np.ones_like(ys))) for q in (self.rho, self.u, self.v, self.p)]
+        want = {"outletgrad": (0, 1, 2, 3), "exitgrad": (0, 1, 2, 3), "inletgrad_v": (1, 2), "inletgrad_p": (1, 2, 3), "inletgrad_rho": (0, 1, 2)}[self.kind]
+        assert all((slope[q] > 0.05) == (q in want) for q in range(4)), f"'{self.kind}': slopes at the open side {slope}"
+        if self.kind == "outletgrad":
+            assert np.allclose(val[3], float(IN_OUT["p_out"]), atol=1e-12) and val[1].min() > 0.1, "outletgrad: p_out or outflow"
+        elif self.kind == "exitgrad":
+            assert np.min(val[1] / np.sqrt(self.gamma * val[3] / val[0])) > 1.2, "exitgrad: the exit is not supersonic"
+        else:
+            assert np.allclose(val[1], float(IN_OUT["u_in"]), atol=1e-12) and np.allclose(val[2], float(IN_OUT["v_in"]), atol=1e-12)
 
     def check_symmetry(self, tol=1e-12):
         """The parities the boundary conditions of `kind` need, checked at random points (raises AssertionError)."""
@@ -318,7 +373,8 @@ class Solution:
 
     def name(self) -> str:
         return ("Manufactured Solution" + {"periodic": "", "walls": " Walls", "outflow": " Outflow", "box": " Box",
-                                          "inflow": " Inflow", "massflow": " Mass Flow"}[self.kind] +
+                                          "inflow": " Inflow", "massflow": " Mass Flow", "outletgrad": " Outlet", "exitgrad": " Exit",
+                                          "inletgrad_v": " Inlet V", "inletgrad_p": " Inlet P", "inletgrad_rho": " Inlet Rho"}[self.kind] +
                 (" Stiffened" if self.p_inf else "") +
                 (" Unsteady" if self.unsteady else "") + ("" if self.viscous else " Euler") +
                 (" 3D" if self.dim == 3 else ""))
@@ -330,16 +386,19 @@ class Solution:
             return "periodic, stiffened gas" if self.kind == "periodic" else "stiffened gas"
         return {"periodic": "periodic", "walls": "moving and slip walls", "outflow": "no-slip wall and outflow",
                 "box": f"no-slip and slip walls on {'six' if self.dim == 3 else 'four'} sides",
-                "inflow": "velocity inlet and pressure outlet", "massflow": "mass-flow inlet and pressure outlet"}[self.kind]
+                "inflow": "velocity inlet and pressure outlet", "massflow": "mass-flow inlet and pressure outlet",
+                "outletgrad": "pressure outlet with a normal gradient", "exitgrad": "supersonic outflow with a normal gradient",
+                "inletgrad_v": "velocity inlet, velocity slope", "inletgrad_p": "velocity inlet, velocity and pressure slope",
+                "inletgrad_rho": "velocity inlet, velocity and density slope"}[self.kind]
 
     def boundaries(self) -> dict[str, str]:
         """bc_xmin ... bc_ymax of the case file."""
         if self.kind == "walls":
             return {"bc_xmin": "periodic", "bc_xmax": "periodic", "bc_ymin": "moving_wall", "bc_ymax": "wall"}
-        if self.kind == "outflow":
+        if self.kind in ("outflow", "exitgrad"):
             return {"bc_xmin": "no_slip", "bc_xmax": "transmissive", "bc_ymin": "periodic", "bc_ymax": "periodic"}
-        if self.kind in ("inflow", "massflow"):
-            return {"bc_xmin": "vel_inlet" if self.kind == "inflow" else "massflow_inlet", "bc_xmax": "outlet",
+        if self.kind in ("inflow", "massflow", *OPEN):
+            return {"bc_xmin": "massflow_inlet" if self.kind == "massflow" else "vel_inlet", "bc_xmax": "outlet",
                     "bc_ymin": "periodic", "bc_ymax": "periodic"}
         if self.kind == "box":
             sides = {"bc_xmin": "no_slip", "bc_xmax": "wall", "bc_ymin": "wall", "bc_ymax": "no_slip"}
@@ -356,7 +415,7 @@ class Solution:
         m = np.ones((n, n), bool)
         if self.kind == "walls":
             m[:margin, :] = m[-margin:, :] = False
-        elif self.kind in ("outflow", "inflow", "massflow"):
+        elif self.kind in ("outflow", "inflow", "massflow", *OPEN):
             m[:, :margin] = m[:, -margin:] = False
         elif self.kind == "box":
             m[:margin, :] = m[-margin:, :] = False
@@ -382,6 +441,7 @@ class Solution:
                "outflow": "no-slip wall on the left, transmissive on the right, periodic in y,",
                "inflow": "velocity inlet on the left, pressure outlet on the right, periodic in y,",
                "massflow": "mass-flow inlet on the left, pressure outlet on the right, periodic in y,",
+               **{q: "an open side crossed by a flow with a normal gradient, periodic in y," for q in OPEN},
                "box": "no-slip walls at x = 0, y = 1 and z = 0, slip walls on the other three sides," if self.dim == 3 else
                       "no-slip walls left and top, slip walls right and bottom,"}[self.kind],
             "# domain (Roache 2009, ch. 3). GENERATED by `python -m fenice.mms --write`: do not edit by hand. The source",
@@ -418,7 +478,7 @@ class Solution:
             "[boundaries]",
             *[f'{k} = "{v}"' for k, v in self.boundaries().items()],
             *([f"u_in = {U_WALL}"] if self.kind == "walls" else []),
-            *([f"{key} = {value}" for key, value in IN_OUT.items()] if self.kind in ("inflow", "massflow") else []),
+            *([f"{key} = {value}" for key, value in IN_OUT.items()] if self.kind in ("inflow", "massflow", *OPEN) else []),
             "",
             "[numerics]",
             'riemann_solver = "HLLC"',
