@@ -59,11 +59,17 @@ State boundary_state(const State& u, const UnstructuredMesh& m, int f, BCType bc
         if (vn < 0) w[1] = w[2] = w[4] = 0;
         w[3] = std::max(p.p_out, 1e-5);
     } else {
+        if (bc == BCType::VelInlet) w[0] = inlet_ghost_density(p.rho_in, w[0]);
         w[1] = bc == BCType::NoSlip ? -w[1] : 2*p.u_in-w[1];
         w[2] = bc == BCType::NoSlip ? -w[2] : 2*p.v_in-w[2];
         w[4] = -w[4];
     }
     return eos.prim_to_cons(w);
+}
+
+// d(p/rho)/dn at a velocity inlet, between the cell and the mean of cell and ghost (boundary_state) on the face.
+double inlet_temperature_gradient(const State& w, double rho_in, double inverse_distance) {
+    return 0.5 * (w[3] / inlet_ghost_density(rho_in, w[0]) - w[3] / w[0]) * inverse_distance;
 }
 
 // Include coordinates so moving nodes without changing incidence also invalidates a restart.
@@ -675,6 +681,7 @@ void Unstructured::subtract_viscous(const BCParams& p, double conductivity) {
                     u = p.u_in;
                     v = p.v_in;
                 }
+                if (bc == BCType::VelInlet) heat = conductivity * inlet_temperature_gradient(l, p.rho_in, inverse_distance);
                 const double un = (u-l[1])*inverse_distance, vn = (v-l[2])*inverse_distance;
                 ux = un*nx; uy = un*ny; vx = vn*nx; vy = vn*ny;
                 wn = -l[4]*inverse_distance;
@@ -753,6 +760,7 @@ void Unstructured::subtract_viscous_3d(const BCParams& p, double conductivity) {
                 velocity = inside;
             } else {
                 if (bc == BCType::MovingWall || bc == BCType::VelInlet) velocity = {p.u_in, p.v_in, 0.};
+                if (bc == BCType::VelInlet) heat = conductivity * inlet_temperature_gradient(l, p.rho_in, inverse_distance);
                 for (int i = 0; i < 3; ++i) {
                     const double difference = (velocity[i]-inside[i])*inverse_distance;
                     for (int k = 0; k < 3; ++k) grad[i][k] = difference*n[k];

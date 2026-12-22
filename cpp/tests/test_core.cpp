@@ -1885,11 +1885,12 @@ TEST(bc_inlets_outlets_moving_wall) {
         const int fi = m.boundary_face(f, k);
         return 0.5 * (eos.cons_to_prim(UL[fi])[comp] + eos.cons_to_prim(UR[fi])[comp]);
     };
-    // Velocity inlet (left): face-average velocity = prescribed, rho / p from the interior
+    // Velocity inlet (left): face-average velocity and density = prescribed, p from the interior
     bm.set_boundary_types(BCType::VelInlet, BCType::Outlet, BCType::MovingWall, BCType::MassflowInlet);
     bm.apply_boundary_conditions(U, UL, UR);
     CHECK_NEAR(faceavg(Face::Left, 1, 1), 0.8, 1e-12);
     CHECK_NEAR(faceavg(Face::Left, 1, 2), 0.05, 1e-12);
+    CHECK_NEAR(faceavg(Face::Left, 1, 0), 1.5, 1e-12);
     CHECK_NEAR(eos.cons_to_prim(UL[m.boundary_face(Face::Left, 1)])[3], 2.0, 1e-12);
     // Pressure outlet (right): p fixed, outflow velocity kept
     const State Wo = eos.cons_to_prim(UR[m.boundary_face(Face::Right, 2)]);
@@ -1912,6 +1913,35 @@ TEST(bc_inlets_outlets_moving_wall) {
     Field P;
     bm.get_padded_U(Up, P);
     CHECK(P[3 * (m.nx + 2)][0] == 7.0);
+}
+
+TEST(velocity_inlet_prescribes_the_density_for_convective_and_viscous_fluxes) {
+    // Mean of cell and ghost: velocity (u_in, v_in, 0) and density rho_in; the pressure is the cell's. The viscous stencil reads the same
+    // ghost, in 2-D and 3-D. Beside a much denser cell the ghost density stops at rho_in / 2.
+    const EOS eos = EOS::ideal(1.4);
+    const Mesh m = generate_cartesian_mesh(1.0, 1.0, 5, 4);
+    for (const int order : {1, 2})
+        for (const Face side : {Face::Left, Face::Right, Face::Bottom, Face::Top}) {
+            BoundaryManager bm(m, eos);
+            bm.set_boundary_types(BCType::Transmissive, BCType::Transmissive, BCType::Transmissive, BCType::Transmissive);
+            bm.set_type(side, BCType::VelInlet);
+            BCParams bp;
+            bp.u_in = 0.8;
+            bp.v_in = -0.3;
+            bp.rho_in = 1.5;
+            bp.boundary_order = order;
+            bm.set_params(bp);
+            const State Ui = eos.prim_to_cons({1.2, 0.5, 0.1, 2.0, 0.4});
+            const State g = bm.ghost_state(side, Ui), W = eos.cons_to_prim(g);
+            CHECK_NEAR(0.5 * (W[0] + 1.2), 1.5, 1e-14);
+            CHECK_NEAR(0.5 * (W[1] + 0.5), 0.8, 1e-14);
+            CHECK_NEAR(0.5 * (W[2] + 0.1), -0.3, 1e-14);
+            CHECK_NEAR(W[4], -0.4, 1e-14);
+            CHECK_NEAR(W[3], 2.0, 1e-13);
+            CHECK(bm.viscous_ghost(side, Ui) == g);
+            CHECK(bm.viscous_ghost_3d(side, Ui) == g);
+            CHECK_NEAR(bm.ghost_state(side, eos.prim_to_cons({4.0, 0.5, 0.1, 2.0, 0.0}))[0], 0.75, 1e-14);
+        }
 }
 
 TEST(gradients_and_viscous_properties) {

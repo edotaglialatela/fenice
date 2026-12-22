@@ -128,8 +128,8 @@ State BoundaryManager::ghost_state(Face side, const State& Ui, double u_target) 
         Wg[2] = -Wi[2];
         Wg[4] = -Wi[4];
         break;
+    case BCType::VelInlet: Wg[0] = inlet_ghost_density(params_.rho_in, Wi[0]); [[fallthrough]];
     case BCType::MovingWall:
-    case BCType::VelInlet:
         Wg[1] = 2.0 * params_.u_in - Wi[1];
         Wg[2] = 2.0 * params_.v_in - Wi[2];
         Wg[4] = -Wi[4];   // wall / inlet velocity has no z-component
@@ -252,6 +252,7 @@ State BoundaryManager::viscous_ghost(Face side, const State& in) const {
         }
         if (params_.boundary_order == 2) match_kinetic_energy(g, in);
         break;
+    case BCType::VelInlet: return ghost_state(side, in);
     default: break;
     }
     return g;
@@ -270,6 +271,7 @@ State BoundaryManager::viscous_ghost_3d(Face side, const State& c) const {
         for (int t = 0; t < 3; ++t) gh[kMom[t]] = (t == d) ? -c[kMom[t]] : 2.0 * c[0] * uw[t] - c[kMom[t]];
         if (params_.boundary_order == 2) match_kinetic_energy(gh, c);
         break;
+    case BCType::VelInlet: return ghost_state(side, c);
     default: break;
     }
     return gh;
@@ -443,6 +445,9 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
             if (e2) match_kinetic_energy(at(0, i + 1), in);
         }
         break;
+    case BCType::VelInlet:
+        for (int i = 0; i < nx; ++i) at(0, i + 1) = ghost_state(Face::Bottom, U[i]);
+        break;
     case BCType::Wall:
         for (int i = 0; i < nx; ++i) at(0, i + 1)[2] = -U[i][2];
         break;
@@ -474,6 +479,9 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
             if (e2) match_kinetic_energy(at(ny + 1, i + 1), in);
         }
         break;
+    case BCType::VelInlet:
+        for (int i = 0; i < nx; ++i) at(ny + 1, i + 1) = ghost_state(Face::Top, U[(ny - 1) * nx + i]);
+        break;
     default: break;
     }
     // Left
@@ -499,6 +507,9 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
             if (e2) match_kinetic_energy(at(j + 1, 0), in);
         }
         break;
+    case BCType::VelInlet:
+        for (int j = 0; j < ny; ++j) at(j + 1, 0) = ghost_state(Face::Left, U[j * nx]);
+        break;
     default: break;
     }
     // Right
@@ -523,6 +534,9 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
             at(j + 1, nx + 1)[2] = 2.0 * in[0] * v_in - in[2];
             if (e2) match_kinetic_energy(at(j + 1, nx + 1), in);
         }
+        break;
+    case BCType::VelInlet:
+        for (int j = 0; j < ny; ++j) at(j + 1, nx + 1) = ghost_state(Face::Right, U[j * nx + nx - 1]);
         break;
     default: break;
     }
@@ -577,6 +591,7 @@ void BoundaryManager::fix_frame_corners(PaddedFrame& F, int mpi_axis, bool mpi_l
             g[2] = 2.0 * in[0] * params_.v_in - in[2];
             match_kinetic_energy(g, in);
             break;
+        case BCType::VelInlet: g = ghost_state(right ? Face::Right : Face::Left, in); break;
         case BCType::Periodic: g = at(jj, right ? 1 : nx); break;
         default: break;
         }
@@ -594,6 +609,7 @@ void BoundaryManager::fix_frame_corners(PaddedFrame& F, int mpi_axis, bool mpi_l
             g[2] = -in[2];
             match_kinetic_energy(g, in);
             break;
+        case BCType::VelInlet: g = ghost_state(top ? Face::Top : Face::Bottom, in); break;
         case BCType::Periodic: g = at(top ? 1 : ny, ii); break;
         default: break;
         }
@@ -635,7 +651,7 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame3& F) const {
             g = U[m.cell(c[0], c[1], c[2])];
         } else {
             const State& in = U[m.cell(c[0], c[1], c[2])];
-            g = outside == 1 ? viscous_ghost_3d(side, in) : in;   // a copy of `in` on a side that is not a wall
+            g = outside == 1 ? viscous_ghost_3d(side, in) : in;   // a copy of `in` on a side that is not a wall or a velocity inlet
         }
     };
     const bool threaded = m.nx * m.ny * m.nz >= kOmpMinWork;

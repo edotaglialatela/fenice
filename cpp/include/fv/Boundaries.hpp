@@ -5,6 +5,7 @@
 // calculator and the viscous flux.
 #pragma once
 
+#include <algorithm>
 #include <functional>
 
 #include "fv/Core.hpp"
@@ -27,6 +28,10 @@ struct BCParams {
     double length[3] = {1.0, 1.0, 1.0};   // global domain size per axis (relaxation length of the NRBC)
     int boundary_order = 1;               // 2: the viscous ghost of a moving wall keeps the internal energy of the interior cell
 };
+
+// Density of the ghost of a velocity inlet: the mean of ghost and cell is rho_in, as for the velocity. Beside a cell denser than
+// 1.5 rho_in the ghost stops at rho_in / 2 (the reflected value would go negative).
+inline double inlet_ghost_density(double rho_in, double rho) { return std::max(2.0 * rho_in - rho, 0.5 * rho_in); }
 
 // MPI strip halos, for the non-reflecting BC's derivatives along a boundary that crosses rank
 // interfaces. Layouts as in the halo exchange: y-strips [(d*nz + k)*nx + i], x-strips
@@ -101,7 +106,8 @@ public:
     bool fill_ghost_slab(const Field& U, Face side, int depth, Field& slab) const;
 
     // Ghost cell of the diffusive (viscous) stencil next to a physical side `side` for the interior state `in`:
-    // the zero-gradient copy with the momentum rules of get_padded_U (2-D). Periodic sides use the opposite cell.
+    // the zero-gradient copy with the momentum rules of get_padded_U (2-D); at a velocity inlet the ghost of the convective fluxes
+    // (ghost_state). Periodic sides use the opposite cell.
     State viscous_ghost(Face side, const State& in) const;
     // The same for a 3-D mesh: the face-ghost entry of the 3-D padded state (no-slip negates the three momenta, a slip wall the
     // normal one, a moving wall moves along x and y with u_in, v_in).

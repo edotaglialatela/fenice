@@ -62,12 +62,11 @@ class Solution:
       y = 0 and y = 1, v odd about both, u - U_WALL odd about y = 0 and u even about y = 1;
     * "outflow": y periodic; left NoSlip, right Transmissive. rho, p even about x = 0 and x = 1, u and v odd about
       x = 0 and even about x = 1 (zero normal gradient);
-    * "inflow" / "massflow": y periodic; left velocity inlet / mass-flow inlet, right pressure outlet, IN_OUT. rho even
-      about x = 0 and x = 1, u and v even about x = 1, and p - p_out = O((1 - x)^4): the outlet writes p_out itself
-      into the ghost cell. At x = 0 the Euler solution has u - u_in and v - v_in odd (the reflection of the inlet);
-      with viscosity they are O(x^4), because the viscous ghost of an inlet copies the interior cell (zero normal
-      gradient) while the convective one reflects. The mean of rho over y is rho_in at every x, so the mass-flow
-      inlet's velocity rho_in u_in / mean(rho) is u_in;
+    * "inflow" / "massflow": y periodic; left velocity inlet / mass-flow inlet, right pressure outlet, IN_OUT. rho, u, v even
+      about x = 1, and p - p_out = O((1 - x)^4): the outlet writes p_out itself into the ghost cell. At x = 0 the Euler solution has
+      u - u_in and v - v_in odd (the reflection of the inlet); with viscosity they are O(x^4), which suits both the reflection and
+      the viscous ghost of the mass-flow inlet, a copy of the cell. "inflow": rho - rho_in behaves like them, since the velocity inlet
+      sets the density too. "massflow": rho even, its mean over y rho_in at every x, so the velocity rho_in u_in / mean(rho) is u_in;
     * "box": walls on all four sides, of both kinds at every corner: left NoSlip, right Wall (slip), bottom Wall (slip), top NoSlip.
       rho, p even about all four sides; u odd about x = 0 and x = 1, even about y = 0 and odd about y = 1; v odd about x = 0, even
       about x = 1, odd about y = 0 and y = 1. The four corners are no-slip/slip, slip/slip, no-slip/no-slip and slip/no-slip; the
@@ -129,9 +128,11 @@ class Solution:
         elif self.kind in ("inflow", "massflow"):
             c = sp.cos(sp.pi * x)   # even about x = 0 and x = 1
             flat_out = ((1 + c) / 2) ** 2   # O((1 - x)^4) at the outlet
-            # the velocity's departure from the inlet value: odd about x = 0 (Euler) or O(x^4) there (viscous), even about x = 1
+            # the departure from the inlet values: odd about x = 0 (Euler) or O(x^4) there (viscous), even about x = 1
             ramp = ((1 - c) / 2) ** 2 if self.viscous else sp.sin(sp.pi * x / 2)
-            self.rho = 1 + _r("0.2") * sp.sin(k * y + _r("0.4") + _r("0.5") * c) * (_r("0.7") + _r("0.3") * c)
+            # the mass-flow inlet sets the mean density only; the velocity inlet sets it like the velocity
+            self.rho = 1 + _r("0.2") * sp.sin(k * y + _r("0.4") + _r("0.5") * c) * (
+                ramp if self.kind == "inflow" else _r("0.7") + _r("0.3") * c)
             self.u = _r(IN_OUT["u_in"]) + ramp * (_r("0.15") * sp.sin(k * y + _r("0.5") + _r("0.6") * c)
                                                   + _r("0.05") * sp.cos(2 * k * y + _r("0.3") * c))
             self.v = _r(IN_OUT["v_in"]) + ramp * (-_r("0.2") * sp.cos(k * y + _r("0.2") + _r("0.4") * c)
@@ -274,9 +275,16 @@ class Solution:
             return [np.broadcast_to(np.asarray(q, float), t.shape) for q in f(a, t)]
 
         lo, mid, hi, hi_m = ev(-s), ev(s), ev(1 + s), ev(1 - s)
-        exact = {"rho even at x=0": lo[0] - mid[0], "rho even at x=1": hi[0] - hi_m[0], "u even at x=1": hi[1] - hi_m[1],
+        exact = {"rho even at x=1": hi[0] - hi_m[0], "u even at x=1": hi[1] - hi_m[1],
                  "v even at x=1": hi[2] - hi_m[2], "p even at x=1": hi[3] - hi_m[3], "p even at x=0": lo[3] - mid[3]}
         flat = {"p - p_out at x=1": hi[3] - p_out}
+        rho_in = float(IN_OUT["rho_in"])
+        if self.kind == "massflow" or self.viscous:
+            exact["rho even at x=0"] = lo[0] - mid[0]
+        else:
+            exact["rho - rho_in odd at x=0"] = lo[0] + mid[0] - 2 * rho_in
+        if self.kind == "inflow" and self.viscous:
+            flat["rho - rho_in at x=0"] = mid[0] - rho_in
         if self.viscous:   # even and flat: zero normal gradient and, to fourth order, the reflection
             exact.update({"u even at x=0": lo[1] - mid[1], "v even at x=0": lo[2] - mid[2]})
             flat.update({"u - u_in at x=0": mid[1] - u_in, "v - v_in at x=0": mid[2] - v_in})

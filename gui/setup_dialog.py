@@ -672,7 +672,7 @@ class SetupDialog(QDialog):
         for field in (self.input_p0_in, self.input_T0_in):
             self.reservoir_form.setRowVisible(field, "total_inlet" in bcs)
         needs_uin   = ("Velocity Inlet" in bcs) or ("Mass Flow Inlet" in bcs) or ("Moving Wall" in bcs)
-        needs_rhoin = ("Mass Flow Inlet" in bcs)
+        needs_rhoin = ("Mass Flow Inlet" in bcs) or ("Velocity Inlet" in bcs)
         needs_pout  = ("Pressure Outlet" in bcs)
         self.label_u_in.setVisible(needs_uin); self.input_u_in.setVisible(needs_uin)
         self.label_rho_in.setVisible(needs_rhoin); self.input_rho_in.setVisible(needs_rhoin)
