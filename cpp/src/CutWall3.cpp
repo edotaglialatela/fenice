@@ -1201,8 +1201,13 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         }
         pws[kc] = pw;
         qws[kc] = qw;
-        if (g.root[kc] == c && g.alpha[kc] < 1.0) {
-            const double a = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2] + Wc[4] * Wc[4]) + fluid_.sound_speed(Wc[3], Wc[0]);
+        if (g.root[kc] == c && g.alpha[kc] < 1.0) {   // (a moving wall: the speed relative to it counts too, as in 2-D)
+            double v = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2] + Wc[4] * Wc[4]);
+            if (opt_.moving) {
+                const double ru = Wc[1] - ub[0], rv = Wc[2] - ub[1], rw = Wc[4] - ub[2];
+                v = std::max(v, std::sqrt(ru * ru + rv * rv + rw * rw));
+            }
+            const double a = v + fluid_.sound_speed(Wc[3], Wc[0]);
             sk = std::max(sk, a / g.alpha[kc]);
         }
         sms[kc] = sk;
@@ -1711,6 +1716,17 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             }
         }
     };
+    // the largest velocity component of a cell for the time step; the cut cell kc of a moving wall (kc < 0: none) also counts it relative to the
+    // wall, with the wall velocity its transpiration takes (a sphere: its translation)
+    const auto largest_speed = [&](const State& w, int kc) {
+        double v = std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])});
+        if (opt_.moving && kc >= 0) {
+            double ub[3] = {body_.pose().u, body_.pose().v, body_.pose().w};
+            if (!opt_.round) rigid(g.wall_mid[static_cast<size_t>(kc)].data(), ub);
+            v = std::max({v, std::abs(w[1] - ub[0]), std::abs(w[2] - ub[1]), std::abs(w[4] - ub[2])});
+        }
+        return v;
+    };
     // a face between band cells ka (lower) and kb (upper) normal to axis d, per unit area: the face point is at offset oa from ka's position
     // and ob from kb's; the values are the mean of the two fits there, the gradient the mean of the two fits' at the midpoint of the segment
     // between the positions, its part along the segment replaced by the difference of the values at the positions, carried to the face
@@ -1762,8 +1778,8 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
                 const int slot = C.band[side].slot;
                 const double fraction = C.srd_of[slot] < 0 && C.link[slot] < 0 ? C.lalpha[slot] : 1.0;
                 const double nu = viscous_nu_eff(mu + mut, k_cond + mut * heat, fluid_.gamma, w[0]);
-                const double speed = viscous_speed_bound(std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])}),
-                                                         fluid_.sound_speed(w[3], w[0]), L, inv_h2, nu);
+                const double speed = viscous_speed_bound(largest_speed(w, fraction < 1.0 ? C.cutk[slot] : -1), fluid_.sound_speed(w[3], w[0]), L,
+                                                         inv_h2, nu);
                 bound = std::max(bound, speed / fraction);
             }
         }
@@ -1828,7 +1844,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         const int sc = C.s(g.cut[kc]), kb = C.band_of[static_cast<size_t>(sc)];
         if (C.srd_of[static_cast<size_t>(sc)] < 0 && C.link[static_cast<size_t>(sc)] < 0 && C.lalpha[static_cast<size_t>(sc)] < 1.0) {
             const State& W = C.W[static_cast<size_t>(kb)];
-            const double sp = viscous_speed_bound(std::max({std::abs(W[1]), std::abs(W[2]), std::abs(W[4])}), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
+            const double sp = viscous_speed_bound(largest_speed(W, static_cast<int>(kc)), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
                                                   viscous_nu_eff(mu, k_cond, fluid_.gamma, W[0]));
             vsp[kc] = sp / C.lalpha[static_cast<size_t>(sc)];
         }

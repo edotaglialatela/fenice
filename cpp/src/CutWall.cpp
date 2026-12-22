@@ -239,9 +239,15 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         pws[k] = pw;
         qws[k] = qw;
         // the time step: a cut cell that is not redistributed has a smaller area (at least half a cell); a small one takes the step of
-        // its neighbourhood (state redistribution)
+        // its neighbourhood (state redistribution). Beside a moving wall the speed relative to the wall counts too, the wall velocity being the
+        // one the transpiration takes: with the speed of the grid's frame alone a wall running through slow gas had too long a step
         if (g_->root[c] == c && g.alpha[c] < 1.0) {
-            const double a = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2]) + fluid_.sound_speed(Wc[3], Wc[0]);
+            double v = std::sqrt(Wc[1] * Wc[1] + Wc[2] * Wc[2]);
+            if (opt_.moving) {
+                const double ru = Wc[1] - uw, rv = Wc[2] - vw;
+                v = std::max(v, std::sqrt(ru * ru + rv * rv));
+            }
+            const double a = v + fluid_.sound_speed(Wc[3], Wc[0]);
             sms[k] = std::max(sms[k], a / g.alpha[c]);
         }
     }
@@ -1447,7 +1453,13 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
         // with the sliver's fluid)
         if (srd_of_[c] < 0 && link_[c] < 0 && link_alpha_[c] < 1.0) {
             const State& W = W_[k];
-            const double s = viscous_speed_bound(std::max(std::abs(W[1]), std::abs(W[2])), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
+            double v = std::max(std::abs(W[1]), std::abs(W[2]));
+            if (opt_.moving) {   // relative to the wall too, as in the convective bound (a circle: its translation)
+                double uw = body_.pose().u, vw = body_.pose().v, ww = 0.0;
+                if (!opt_.round) body_.rigid_velocity(g.wall_mid[kc][0], g.wall_mid[kc][1], 0.0, uw, vw, ww);
+                v = std::max({v, std::abs(W[1] - uw), std::abs(W[2] - vw)});
+            }
+            const double s = viscous_speed_bound(v, fluid_.sound_speed(W[3], W[0]), L, inv_h2,
                                                  viscous_nu_eff(mu, k_cond, fluid_.gamma, W[0]));
             vss[kc] = s / link_alpha_[c];
         }

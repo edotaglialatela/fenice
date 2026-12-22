@@ -1427,6 +1427,31 @@ TEST(cutcell_moving_wall_keeps_a_uniform_state_moving_with_the_body) {
         }
 }
 
+TEST(cutcell_moving_wall_speed_bound_sees_the_speed_relative_to_the_wall) {
+    // gas at rest and a wall moving at U along x is, to the wall, a fixed body in gas at -U: the largest speed of the time step is the same
+    // (the cut cells count the speed relative to the wall). U is above the sound speed, so the cut cells with half their volume set it
+    for (const bool viscous : {false, true}) {
+        double S[2];
+        for (const bool moving : {false, true}) {
+            SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "80"}, {"ny", "40"}, {"use_mpi", "false"}});
+            sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = "periodic";
+            sp.use_viscous = viscous;
+            sp.mu = 1e-2;
+            sp.reconstruction = "muscl";
+            sp.time_scheme = "SSP Runge-Kutta 2";
+            sp.ibm_vx = moving ? 3.0 : 0.0;
+            sp.ibm_vy = 0.0;
+            Simulation s;
+            s.setup(sp, false);
+            const State U0 = s.fluid.prim_to_cons({1.0, moving ? 0.0 : -3.0, 0.0, 1.0, 0.0});
+            Field U(static_cast<size_t>(s.mesh.num_cells()), U0), R;
+            S[moving] = s.residual(U, R);
+        }
+        std::printf("    %s: fixed %.12g, moving %.12g\n", viscous ? "no-slip" : "slip", S[0], S[1]);
+        CHECK(std::abs(S[1] - S[0]) < 1e-12 * S[0]);
+    }
+}
+
 TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
     // ibm_wall = cut in 2-D: the fused residual takes the wall's face states in place of the reconstructed ones and keeps the fluxes the
     // wall reads; it gives the two-pass residual and wave speed bit for bit (MUSCL with the viscous wall, WENO5-Z, first order; 1, 3, 7
@@ -2218,6 +2243,28 @@ TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
             }
             CHECK(change > 1e-8);
         }
+    }
+}
+
+TEST(cutcell3d_moving_sphere_speed_bound_sees_the_speed_relative_to_the_wall) {
+    // as in 2-D: a sphere moving at U through gas at rest and a fixed one in gas at -U give the same largest speed (slip, no-slip, LES). U is
+    // small: the solid cells' ghost values reach twice the wall's speed in the grid's frame, and at a large U their faces would set it
+    for (int mode : {0, 1, 2}) {
+        double S[2];
+        for (const bool moving : {false, true}) {
+            auto sp = moving_sphere_params(mode != 0, false, "periodic");
+            sp.use_les = mode == 2;
+            sp.mu = 1e-2;
+            sp.ibm_vx = moving ? 0.5 : 0.0;
+            sp.ibm_vy = sp.ibm_vz = 0.0;
+            Simulation s;
+            s.setup(sp, false);
+            const State U0 = s.fluid.prim_to_cons({1.0, moving ? 0.0 : -0.5, 0.0, 1.0, 0.0});
+            Field U(static_cast<size_t>(s.mesh.num_cells()), U0), R;
+            S[moving] = s.residual(U, R);
+        }
+        std::printf("    %s: fixed %.12g, moving %.12g\n", mode == 0 ? "slip" : mode == 1 ? "no-slip" : "LES", S[0], S[1]);
+        CHECK(std::abs(S[1] - S[0]) < 1e-12 * S[0]);
     }
 }
 
