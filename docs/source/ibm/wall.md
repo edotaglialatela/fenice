@@ -164,6 +164,11 @@ equilibrium wall model keeps its small cells explicit, and inviscid runs have no
 with $1/\alpha$. Beside a moving wall such a cell counts its speed relative to the wall when that is the larger one: a wall may run through gas that is nearly at
 rest on the mesh.
 
+**Strong jets in 2-D: a CFL number of 0.5 or less.** A redistributed small cell shares a volume of half a cell, not of a whole one. Gas that leaves the wall at speed $v$
+(relative to the wall, sound speed $c$) can empty that volume within one stage when $\Delta t\,(v + c)/h$ exceeds about $1/2$, with a fixed or a moving wall. The time step does
+not count this, and it matters only where the gas tears away from the body fast and cold, as in the jets above. There set `cfl` to 0.5 or less, also with `positivity_fallback`:
+at 0.5 a cylinder in such jets (speed about 80) ran to the end at every wall speed tried, 0 to 30.
+
 ## Loads on the body
 
 <img src="{{root}}img/ibm_cut_loads.svg" style="width:85%; display:block; margin:0 auto;">
@@ -367,9 +372,9 @@ is refined, so the error a fixed number of cells above the face falls only at or
 converges at order 2.5. The shock blend of the wall pressure at the nose makes 20-40 % of the spike; the slopes, their limiter and the redistribution of the small cells
 at the nose do not change it. The radiation damping fitted on the heavy cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40
 and 80 per diameter). With `positivity_fallback`, a moving body in jets like those above (speed about 80) can still end single
-steps with a few cells without pressure at wall speeds of 10 and more (the run goes on and ends normally), and can diverge at a high CFL number: a
+steps with a few cells without pressure at wall speeds of 10 and more (the run goes on and ends normally), and can fail at a high CFL number: a
 cylinder at wall speeds of 10 and 30 at 0.9 (as the fixed body in the same relative flow does), one moving against the $x$ axis at speed 30 already at 0.8,
-and a sphere at speed 30 at 0.9. None of the runs tried diverged at CFL 0.6. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
+and a sphere at speed 30 at 0.8 or 0.9, depending on its direction. None of the runs tried failed at CFL 0.6. At 0.5 the cylinder still had one such step, at speed 30. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
 and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
 a fixed sphere's.
 
