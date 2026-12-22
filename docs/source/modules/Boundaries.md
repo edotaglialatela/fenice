@@ -127,11 +127,26 @@ identical to serial ones.
 * **Corners of two walls** need no special rule: a manufactured solution with all four wall combinations (no-slip and slip on the four sides,
   `mms_boundary.py --kinds box`) reaches L2 order 1.9 to 2.7 and L-infinity order 1.4 to 2.9 with `boundary_order = 2` for MUSCL and
   WENO5-Z, Euler and Navier-Stokes. A lid that meets a wall has a velocity discontinuity at the corner, which no ghost rule restores.
-* **Inlets and outlets with a normal gradient** are first order in the free variables. A velocity inlet prescribes the velocity at the face (second
-  order) and copies rho and p from the cell (zero gradient); a pressure outlet fixes p and copies the velocity; the non-reflecting outlet corrects
-  only the incoming wave. Where the true normal gradient of a copied variable is not zero these are first order, also at `boundary_order = 2`
-  (the second ghost layer mirrors the first). The manufactured outflow solution has zero normal gradient by construction, so it reaches order 2
-  and does not test this.
+
+### Open sides with a normal gradient
+
+Manufactured solutions that satisfy what an open side prescribes, and whose other variables have a slope there, give these $L_2$ orders
+(worst variable, $64^2$ to $128^2$ cells, `boundary_order = 2`, MUSCL / WENO5-Z; `mms_boundary.py --kinds outletgrad,exitgrad,inletgrad_v,inletgrad_p,inletgrad_rho`):
+
+| Side | Euler | Navier-Stokes |
+|---|---:|---:|
+| supersonic exit (`transmissive`) | 1.51 / 1.50 | -0.31 / -0.15 |
+| `outlet` | 0.94 / 0.60 | 0.06 / 0.04 |
+| `vel_inlet`, slope of the velocity | 1.02 / 1.97 | -0.19 / 0.03 |
+| `vel_inlet`, slope of the density too | 0.05 / -0.01 | -0.03 / -0.02 |
+| `vel_inlet`, slope of the pressure too | 0.00 / 0.02 | -0.04 / -0.01 |
+
+An order near zero is an error that does not shrink with the grid. Its causes:
+
+* **A velocity inlet prescribes the velocity only.** The density of the gas that enters is that of the cell, so it drifts with the flow; `rho_in` is not used.
+* **The viscous ghosts of an inlet or an outlet copy the cell**, that is zero normal gradients of velocity and temperature. At an outlet this is a
+  model of the flow outside, not an approximation that a finer grid improves: keep a viscous outlet where the normal gradients are small.
+* **The pressure outlet** puts `p_out` in the ghost, not on the face.
 
 ---
 

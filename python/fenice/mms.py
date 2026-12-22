@@ -192,7 +192,7 @@ class Solution:
         u_in, v_in, p_out = (_r(IN_OUT[q]) for q in ("u_in", "v_in", "p_out"))
         if self.kind in ("outletgrad", "exitgrad"):
             e = x ** 2   # even about x = 0, slope 2 at x = 1
-            self.rho = 1 + _r("0.2") * sp.sin(k * y + _r("0.4") + _r("0.5") * e) * (_r("0.7") + _r("0.3") * e)
+            self.rho = _r(IN_OUT["rho_in"]) + _r("0.2") * e * sp.sin(k * y + _r("0.4") + _r("0.5") * e)   # rho_in at x = 0
             wu, wv = waves(e)
             if self.kind == "outletgrad":
                 ramp = x ** 4 if self.viscous else sp.sin(sp.pi * x / 3)   # as at the inlet of "inflow"; not flat at x = 1

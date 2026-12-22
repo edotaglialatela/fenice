@@ -8,8 +8,11 @@ The 2-D solutions of `fenice.mms` with non-periodic sides: moving and slip walls
 no-slip and slip walls on all four sides (the corners; --kinds box), each
 as Navier-Stokes and as Euler (the Euler ones isolate the convective closure from the viscous one). Their variables are
 even or odd about the boundaries exactly as the solver's ghost cells assume, so the ghost state IS the extension of the
-solution across the boundary and the boundary closure itself is verified. They say nothing about the accuracy of a
-transmissive or outlet condition on a real flow, whose normal gradient does not vanish.
+solution across the boundary and the boundary closure itself is verified.
+
+--kinds outletgrad,exitgrad,inletgrad_v,inletgrad_p,inletgrad_rho: solutions that satisfy what an open side prescribes (p_out at an
+outlet, u_in and v_in at an inlet, nothing at a supersonic exit) and whose other variables have a slope there. They measure what the
+conditions do on a flow with a normal gradient; they are not run by default.
 
 Both the initial state and the source terms of the manufactured solutions are evaluated at the cell centres, which is
 a second-order approximation of the cell averages: no order above 2 can show here, whatever the scheme. The table

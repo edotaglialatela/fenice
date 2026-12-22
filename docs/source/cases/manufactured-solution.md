@@ -347,9 +347,9 @@ What it shows:
   second order there; MUSCL is kept with a floor.
 * **Limits of the test.** Both the initial state and the source terms are evaluated at the cell centres (second order in
   the cell averages), so no order above 2 can show here for any scheme: WENO5-Z is at the limit of the data, not of the scheme. The
-  solutions are built so that the mirror is the exact extension, which is also what makes the ghost layers exact; a transmissive or
-  outlet condition on a real flow with a normal gradient is consistent only to first order whatever the reconstruction, and so is an
-  inlet on a flow whose velocity has a normal gradient there. A corner where two walls meet is not treated specially (its padded value is one of the two mirrors); the box
+  solutions are built so that the mirror is the exact extension, which is also what makes the ghost layers exact; a transmissive,
+  outlet or inlet condition on a flow with a normal gradient is less accurate than that whatever the reconstruction, and some errors do not
+  shrink with the grid at all: [measured orders]({{root}}modules/Boundaries.html#open-sides-with-a-normal-gradient). A corner where two walls meet is not treated specially (its padded value is one of the two mirrors); the box
   case above tests it.
 
 What the cases leave untested: moving walls on the left/right, the non-reflecting
