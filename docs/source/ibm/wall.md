@@ -367,8 +367,9 @@ and 80 per diameter). With a slip sphere moving with the gas the error of the st
 error of the eight-interval average of the apertures (a face's open fraction has a kink in time each time a vertex of the triangulated surface crosses the face's plane;
 16 intervals would give about $8\times10^{-7}$, 32 give $2\times10^{-7}$ at 57 % more run time). A body polygon with vertices exactly on grid nodes (a cylinder centred on a grid
 node whose radius is a whole number of cells) is not mirror symmetric at those vertices: on a symmetric channel the lift is $1.4\times10^{-3}$ of the drag after
-200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback`, a body set moving at once in jets like those above can end its first one or two steps on a
-uniform mesh with cells without pressure (they recover; none with a body at rest, or with a moving cylinder on the adaptive mesh). A moving sphere on the adaptive mesh rebuilds its triangulated geometry
+200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback`, a moving body in jets like those above can still end steps with
+cells without pressure, on uniform and adaptive meshes, at the start and later in the run, also at a small CFL number; a run whose final state has such cells ends with an
+error. The same jets flowing past a body at rest leave none. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
 and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
 a fixed sphere's.
 
