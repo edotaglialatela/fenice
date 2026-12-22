@@ -66,8 +66,9 @@ unchanged, which makes the walls adiabatic. In 3-D the same rules act on all thr
 momenta: the wall-normal one is negated and the tangential ones follow the BC.
 
 The prescribed inlet and wall velocities have no z-component, so on the front and back
-sides `vel_inlet`, `massflow_inlet` and `moving_wall` act as walls with tangential motion.
-Feed 3-D inflows through the x or y sides.
+sides `vel_inlet`, `massflow_inlet` and `moving_wall` act as walls with tangential motion (`vel_inlet` also holds the density
+at `rho_in`, so it is not adiabatic). Feed 3-D inflows through the x or y sides. A `vel_inlet` whose velocity points out of the domain
+holds the density of the leaving gas at `rho_in` as well: use an outlet there.
 
 Under MPI the mass-flow average $\langle\rho\rangle$ is reduced over every rank
 sharing the inlet, so the inlet behaves exactly as in a serial run.
