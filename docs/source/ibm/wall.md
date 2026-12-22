@@ -365,11 +365,7 @@ $\ln(p/\rho^\gamma)$ next to the wall, the same strength on every mesh). The flo
 is refined, so the error a fixed number of cells above the face falls only at order 1 or so; with the face on a grid line the spike stays in the first row and the error
 converges at order 2.5. The shock blend of the wall pressure at the nose makes 20-40 % of the spike; the slopes, their limiter and the redistribution of the small cells
 at the nose do not change it. The radiation damping fitted on the heavy cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40
-and 80 per diameter). With a slip sphere moving with the gas the error of the state ($3\times10^{-6}$ after one diameter) does not fall from $32^3$ to $64^3$: it is the
-error of the eight-interval average of the apertures (a face's open fraction has a kink in time each time a vertex of the triangulated surface crosses the face's plane;
-16 intervals would give about $8\times10^{-7}$, 32 give $2\times10^{-7}$ at 57 % more run time). A body polygon with vertices exactly on grid nodes (a cylinder centred on a grid
-node whose radius is a whole number of cells) is not mirror symmetric at those vertices: on a symmetric channel the lift is $1.4\times10^{-3}$ of the drag after
-200 steps, $10^{-12}$ when the vertices are off the grid lines. With `positivity_fallback`, a moving body in jets like those above (speed about 80) can still end single
+and 80 per diameter). With `positivity_fallback`, a moving body in jets like those above (speed about 80) can still end single
 steps with a few cells without pressure at wall speeds of 10 and more (the run goes on and ends normally), and can diverge in its first two steps:
 at a CFL number of 0.9 already at a wall speed of 2 (uniform mesh), and at a wall speed of 30 on the adaptive mesh. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
 and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
