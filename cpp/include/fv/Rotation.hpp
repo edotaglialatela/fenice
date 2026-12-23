@@ -60,4 +60,36 @@ struct RotationMatrix {
     }
 };
 
+using Matrix3 = std::array<std::array<double, 3>, 3>;
+
+inline std::array<double, 3> times(const Matrix3& a, const std::array<double, 3>& v) {
+    return {a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2], a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+            a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2]};
+}
+
+// The inverse of a symmetric positive definite matrix (cofactors).
+inline Matrix3 inverse_symmetric(const Matrix3& a) {
+    const double c00 = a[1][1] * a[2][2] - a[1][2] * a[1][2], c01 = a[0][2] * a[1][2] - a[0][1] * a[2][2], c02 = a[0][1] * a[1][2] - a[0][2] * a[1][1];
+    const double s = 1.0 / (a[0][0] * c00 + a[0][1] * c01 + a[0][2] * c02);
+    const double c11 = a[0][0] * a[2][2] - a[0][2] * a[0][2], c12 = a[0][1] * a[0][2] - a[0][0] * a[1][2], c22 = a[0][0] * a[1][1] - a[0][1] * a[0][1];
+    return {{{s * c00, s * c01, s * c02}, {s * c01, s * c11, s * c12}, {s * c02, s * c12, s * c22}}};
+}
+
+// The angular velocity of a rigid body turned by q from its placement, with the angular momentum l about its centre of mass (axes of space);
+// inv_inertia: the inverse of its inertia about that centre at the placement.
+inline std::array<double, 3> angular_velocity(const Quaternion& q, const std::array<double, 3>& l, const Matrix3& inv_inertia) {
+    const RotationMatrix r(q);
+    return r.turn(times(inv_inertia, r.back(l)));
+}
+
+// The turn of a rigid body after dt, when its angular momentum goes from l0 to l1: by the mean of the angular velocities at the start and, with
+// a predicted turn, at the end (second order; a body whose inertia is the same about every axis: the trapezoid rule).
+inline Quaternion advance_turn(const Quaternion& q, const std::array<double, 3>& l0, const std::array<double, 3>& l1, double dt, const Matrix3& inv_inertia) {
+    const std::array<double, 3> w0 = angular_velocity(q, l0, inv_inertia);
+    const Quaternion guess = normalized(compose(rotation_by({dt * w0[0], dt * w0[1], dt * w0[2]}), q));
+    const std::array<double, 3> w1 = angular_velocity(guess, l1, inv_inertia);
+    const double h = 0.5 * dt;
+    return normalized(compose(rotation_by({h * (w0[0] + w1[0]), h * (w0[1] + w1[1]), h * (w0[2] + w1[2])}), q));
+}
+
 }   // namespace fv

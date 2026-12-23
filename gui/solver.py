@@ -106,6 +106,7 @@ BODY_MOTION_KEYS = (
     ("ibm_mass", "Mass", "Above zero the flow drives the translation [kg per unit depth in 2-D, kg in 3-D]", False, False),
     ("ibm_inertia", "Moment of inertia", "Above zero the flow drives the rotation about the centre [kg m^2 per unit depth in 2-D]",
      False, False),
+    ("ibm_density", "Density", "Surface: above zero the body is free to move and turn; mass, centre of mass and inertia come from its shape [kg/m^3]", True, False),
     ("ibm_stiff_x", "Spring x", "Spring pulling the driven body back to its placement [N/m per unit depth in 2-D]", False, False),
     ("ibm_stiff_y", "Spring y", "Spring pulling the driven body back to its placement [N/m per unit depth in 2-D]", False, False),
     ("ibm_stiff_z", "Spring z", "Spring pulling the driven sphere back to its placement [N/m]", True, False),

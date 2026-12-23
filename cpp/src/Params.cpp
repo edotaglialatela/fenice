@@ -203,6 +203,7 @@ const std::vector<ParamSpec>& parameter_table() {
     {"ibm_omega_until", "ibm", "0.0"},
     {"ibm_mass", "ibm", "0.0"},
     {"ibm_inertia", "ibm", "0.0"},
+    {"ibm_density", "ibm", "0.0"},
     {"ibm_stiff_theta", "ibm", "0.0"},
     {"ibm_damp_theta", "ibm", "0.0"},
     {"ibm_cm_x", "ibm", ""},
@@ -387,6 +388,7 @@ SimParams SimParams::from(const Params& input) {
     s.ibm_omega_until = p.num("ibm_omega_until", 0.0);
     s.ibm_mass = p.num("ibm_mass", 0.0);
     s.ibm_inertia = p.num("ibm_inertia", 0.0);
+    s.ibm_density = p.num("ibm_density", 0.0);
     s.ibm_stiff_theta = p.num("ibm_stiff_theta", 0.0);
     s.ibm_damp_theta = p.num("ibm_damp_theta", 0.0);
     s.ibm_cm_x = p.num("ibm_cm_x", 0.0);
@@ -565,8 +567,14 @@ SimParams SimParams::from(const Params& input) {
         if (s.ibm_file.empty()) throw std::invalid_argument("ibm_shape = Surface needs ibm_file (an STL file)");
         if (s.nz <= 1) throw std::invalid_argument("ibm_shape = Surface needs a 3-D mesh (nz > 1)");
         if (!(s.ibm_scale > 0.0) || !(s.ibm_area >= 0.0)) throw std::invalid_argument("ibm_scale must be positive and ibm_area >= 0 (0: ibm_chord squared)");
-        if (s.ibm_drives_rotation()) throw std::invalid_argument("ibm_shape = Surface: the flow drives its translation only (ibm_mass), not its rotation (ibm_inertia)");
+        if (s.ibm_inertia > 0.0 || s.ibm_cm_given)
+            throw std::invalid_argument("ibm_shape = Surface: ibm_inertia, ibm_cm_x and ibm_cm_y do not apply; ibm_density frees its translation and rotation (mass, centre of mass and inertia "
+                                        "from its shape), ibm_mass its translation only");
+        if (s.ibm_density > 0.0 && s.ibm_mass > 0.0) throw std::invalid_argument("set ibm_density (a body free to move and turn) or ibm_mass (free to move only), not both");
+        if (s.ibm_density > 0.0 && s.ibm_stiff_theta != 0.0) throw std::invalid_argument("ibm_stiff_theta: a body that turns about every axis has no angle to pull back (use ibm_damp_theta)");
     }
+    if (!(s.ibm_density >= 0.0)) throw std::invalid_argument("ibm_density must be >= 0");
+    if (s.use_ibm && !surface && s.ibm_density > 0.0) throw std::invalid_argument("ibm_density is for ibm_shape = Surface (the other bodies: ibm_mass and ibm_inertia)");
     if (s.use_ibm) {   // the cut-cell wall (slip, or no-slip adiabatic with use_viscous)
         if (s.ibm_moving() && s.nz > 1 && shape != "sphere" && !surface && (s.ibm_vz != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
             throw std::invalid_argument("a moving body extruded along z moves in x and y and turns about z: ibm_vz, ibm_omega_x and "
@@ -586,9 +594,9 @@ SimParams SimParams::from(const Params& input) {
         throw std::invalid_argument("ibm_inertia, ibm_stiff_theta and ibm_damp_theta must be >= 0");
     if (s.use_ibm && !s.ibm_drives_translation() &&
         (s.ibm_stiff_x != 0.0 || s.ibm_stiff_y != 0.0 || s.ibm_stiff_z != 0.0 || s.ibm_damp_x != 0.0 || s.ibm_damp_y != 0.0 || s.ibm_damp_z != 0.0))
-        throw std::invalid_argument("ibm_stiff_* and ibm_damp_* act on a body driven by the flow: set ibm_mass > 0");
+        throw std::invalid_argument("ibm_stiff_* and ibm_damp_* act on a body driven by the flow: set ibm_mass > 0 (a Surface: or ibm_density)");
     if (s.use_ibm && !s.ibm_drives_rotation() && (s.ibm_stiff_theta != 0.0 || s.ibm_damp_theta != 0.0))
-        throw std::invalid_argument("ibm_stiff_theta and ibm_damp_theta act on a body whose rotation is driven by the flow: set ibm_inertia > 0");
+        throw std::invalid_argument("ibm_stiff_theta and ibm_damp_theta act on a body whose rotation is driven by the flow: set ibm_inertia > 0 (a Surface: ibm_density)");
     if (s.use_ibm && s.ibm_cm_given) {
         if (s.nz > 1 && shape == "sphere") throw std::invalid_argument("ibm_cm_x / ibm_cm_y are for a 2-D or extruded body (a sphere turns about its centre)");
         if (!s.ibm_drives_translation() || !s.ibm_drives_rotation())
@@ -598,13 +606,13 @@ SimParams SimParams::from(const Params& input) {
     }
     if (s.use_ibm && s.ibm_dynamic()) {
         if (!s.ibm_drives_rotation() && (s.ibm_omega != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
-            throw std::invalid_argument("a body driven by the flow translates only unless its rotation is driven too (ibm_omega must be 0, or set ibm_inertia > 0: then it is the initial angular velocity)");
+            throw std::invalid_argument("a body driven by the flow translates only unless its rotation is driven too (ibm_omega must be 0, or set ibm_inertia > 0, for a Surface ibm_density > 0: then it is the initial angular velocity)");
         if (s.ibm_drives_rotation()) {
             if (s.nz > 1 && shape == "sphere" && s.ibm_stiff_theta != 0.0) throw std::invalid_argument("ibm_stiff_theta: a sphere has no angle to pull back (use ibm_damp_theta)");
             if (s.ibm_omega_from > 0.0 || s.ibm_omega_until > 0.0) throw std::invalid_argument("ibm_omega_from / ibm_omega_until act on a prescribed rotation, not on a driven one");
             if (!s.ibm_drives_translation() && (s.ibm_vx != 0.0 || s.ibm_vy != 0.0 || s.ibm_vz != 0.0))
                 throw std::invalid_argument("a driven rotation with a prescribed translation is not available: the body is pinned at its placement (ibm_vx = ibm_vy = 0), or ibm_mass > 0 frees its translation too");
-            if (s.ibm_drives_translation() && shape != "cylinder" && shape != "sphere" && !s.ibm_cm_given)
+            if (s.ibm_drives_translation() && shape != "cylinder" && shape != "sphere" && !surface && !s.ibm_cm_given)
                 throw std::invalid_argument("a body that translates and turns about its pivot needs the centre of mass: set ibm_cm_x and ibm_cm_y, its offset from the pivot (0 0: at the pivot)");
         }
         if (s.positivity_fallback) throw std::invalid_argument("a body driven by the flow cannot use positivity_fallback");

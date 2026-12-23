@@ -89,6 +89,11 @@ std::vector<double> Simulation::body_checkpoint() const {
         v.insert(v.end(), {body_.th, body_.om, body_.aom});
         if (p.nz > 1) v.insert(v.end(), {body_.omx, body_.omy, body_.aomx, body_.aomy});
     }
+    if (p.ibm_density > 0.0) {   // a surface free to turn: its turn, its angular momentum and the torque of the previous step
+        v.insert(v.end(), body_.q.begin(), body_.q.end());
+        v.insert(v.end(), body_.l.begin(), body_.l.end());
+        v.insert(v.end(), body_.torque.begin(), body_.torque.end());
+    }
     if (p.ibm_surface()) v.insert(v.end(), g.q.begin(), g.q.end());   // a triangulated surface: the turn of the geometry
     return v;
 }
@@ -103,6 +108,13 @@ void Simulation::restore_body_from_checkpoint() {
     if (p.ibm_surface() && b.size() > g.q.size()) {   // (the last entries)
         std::copy(b.end() - static_cast<std::ptrdiff_t>(g.q.size()), b.end(), g.q.begin());
         b.resize(b.size() - g.q.size());
+    }
+    if (p.ibm_density > 0.0 && b.size() == 14u + 7u + 10u) {
+        const auto at = b.end() - 10;
+        std::copy(at, at + 4, body_.q.begin());
+        std::copy(at + 4, at + 7, body_.l.begin());
+        std::copy(at + 7, at + 10, body_.torque.begin());
+        b.resize(b.size() - 10);
     }
     if (b.size() != (p.nz > 1 ? 14u : 10u) + (p.ibm_drives_rotation() ? (p.nz > 1 ? 7u : 3u) : 0u)) throw std::runtime_error("The checkpoint " + path + " has a malformed body pose (a 2-D file with a 3-D run, or the reverse, or a run whose rotation is driven with a file that has no angular state)");
     g.x = b[0];

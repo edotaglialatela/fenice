@@ -110,6 +110,45 @@ TriMesh place_surface(const TriMesh& b, double scale, double aoa_deg, const std:
     return r;
 }
 
+MassProperties mass_properties(const TriMesh& b) {
+    // from the middle of the vertices' box: a body is small next to its position
+    V3 lo = {1e300, 1e300, 1e300}, hi = {-1e300, -1e300, -1e300}, o;
+    for (const V3& v : b.v)
+        for (size_t d = 0; d < 3; ++d) {
+            lo[d] = std::min(lo[d], v[d]);
+            hi[d] = std::max(hi[d], v[d]);
+        }
+    for (size_t d = 0; d < 3; ++d) o[d] = 0.5 * (lo[d] + hi[d]);
+    double v6 = 0.0;                 // 6 x volume
+    V3 m1 = {0.0, 0.0, 0.0};         // 24 x first moments
+    double m2[3][3] = {};            // 120 x second moments
+    for (const auto& t : b.t) {
+        const V3 p[3] = {sub(b.v[static_cast<size_t>(t[0])], o), sub(b.v[static_cast<size_t>(t[1])], o), sub(b.v[static_cast<size_t>(t[2])], o)};
+        const double det = p[0][0] * (p[1][1] * p[2][2] - p[1][2] * p[2][1]) + p[0][1] * (p[1][2] * p[2][0] - p[1][0] * p[2][2]) +
+                           p[0][2] * (p[1][0] * p[2][1] - p[1][1] * p[2][0]);
+        const V3 s = {p[0][0] + p[1][0] + p[2][0], p[0][1] + p[1][1] + p[2][1], p[0][2] + p[1][2] + p[2][2]};
+        v6 += det;
+        for (size_t i = 0; i < 3; ++i) {
+            m1[i] += det * s[i];
+            for (size_t j = i; j < 3; ++j) m2[i][j] += det * (s[i] * s[j] + p[0][i] * p[0][j] + p[1][i] * p[1][j] + p[2][i] * p[2][j]);
+        }
+    }
+    MassProperties r;
+    r.volume = v6 / 6.0;
+    const V3 c = {m1[0] / (4.0 * v6), m1[1] / (4.0 * v6), m1[2] / (4.0 * v6)};
+    double s2[3][3];   // the second moments about the centre of mass
+    for (size_t i = 0; i < 3; ++i) {
+        r.centre[i] = o[i] + c[i];
+        for (size_t j = i; j < 3; ++j) s2[i][j] = m2[i][j] / 120.0 - r.volume * c[i] * c[j];
+    }
+    const double trace = s2[0][0] + s2[1][1] + s2[2][2];
+    for (size_t i = 0; i < 3; ++i) {
+        r.inertia[i][i] = trace - s2[i][i];
+        for (size_t j = i + 1; j < 3; ++j) r.inertia[i][j] = r.inertia[j][i] = -s2[i][j];
+    }
+    return r;
+}
+
 Surface::Surface(TriMesh mesh) : b_(std::move(mesh)) {
     if (b_.t.empty()) throw std::runtime_error("the body's surface has no triangles");
     const int n = static_cast<int>(b_.t.size());

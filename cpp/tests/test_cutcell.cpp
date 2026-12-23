@@ -3398,8 +3398,7 @@ TEST(cutcell_slivers_have_their_fluid_inside_the_cell) {
                     const double y0 = m.y0 + 4 * m.dy - d, y1 = m.y0 + 8 * m.dy + 0.61 * d;
                     const auto off = [&](double c, double lo, double w) { return std::max({0.0, (lo - c) / w, (c - lo) / w - 1.0}); };
                     try {
-                        Polygon2D square;
-                        square.pts = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+                        const Polygon2D square{{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}};
                         const CutGeometry g = build_cut_geometry(m, square);
                         for (size_t q = 0; q < g.cut.size(); ++q) {
                             const int i = g.cut[q] % m.nx, j = g.cut[q] / m.nx;
@@ -3420,7 +3419,9 @@ TEST(cutcell_slivers_have_their_fluid_inside_the_cell) {
                     for (const double z : {m3.z0 + 4 * m3.dz + d, m3.z0 + 8 * m3.dz - 0.83 * d})
                         for (const double y : {y0, y1})
                             for (const double x : {x0, x1}) box.v.push_back({x, y, z});
-                    box.t = {{0, 4, 6}, {0, 6, 2}, {1, 3, 7}, {1, 7, 5}, {0, 1, 5}, {0, 5, 4}, {2, 6, 7}, {2, 7, 3}, {0, 2, 3}, {0, 3, 1}, {4, 5, 7}, {4, 7, 6}};
+                    for (const std::array<int, 3>& t : std::array<std::array<int, 3>, 12>{{{0, 4, 6}, {0, 6, 2}, {1, 3, 7}, {1, 7, 5}, {0, 1, 5}, {0, 5, 4},
+                                                                                        {2, 6, 7}, {2, 7, 3}, {0, 2, 3}, {0, 3, 1}, {4, 5, 7}, {4, 7, 6}}})
+                        box.t.push_back(t);
                     try {
                         const CutGeometry3 g = build_cut_geometry3(m3, box);
                         for (size_t q = 0; q < g.cut.size(); ++q) {

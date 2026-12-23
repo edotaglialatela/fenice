@@ -120,9 +120,13 @@ public:
         double th = 0.0, om = 0.0, aom = 0.0;        // a driven rotation: the angle from the placement, the angular velocity, the acceleration of the previous step
         double mx = 0.0, my = 0.0, mz = 0.0;         // the torque of the first stage about the pivot (the centre of the body)
         double omx = 0.0, omy = 0.0, aomx = 0.0, aomy = 0.0;   // a sphere: the angular velocity about x, y (om is the one about z) and the accelerations of the previous step
+        // a surface with ibm_density: its turn from the placement, its angular momentum about the centre of mass and the torque of the previous step
+        Quaternion q{1.0, 0.0, 0.0, 0.0};
+        std::array<double, 3> l{}, torque{};
         bool captured = false;                       // fx, fy hold this step's loads
     };
     BodyDynamics body_;
+    Matrix3 body_inertia_{}, body_inv_inertia_{};   // a surface with ibm_density: its inertia about the centre of mass at the placement, and the inverse
     std::array<double, 2> body_cm0_{0.0, 0.0};   // the centre of mass from the pivot at the placement (mesh axes; zero: at the pivot)
     // The accelerations of the pivot {x, y} and of the angle for a body whose centre of mass is off its pivot: Newton and Euler about the centre of
     // mass, from the loads in body_ and the state at the start of the step.

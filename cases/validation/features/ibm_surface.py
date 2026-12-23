@@ -16,6 +16,11 @@ per unit length, up to t = 0.5.
   Fy within 0.5 % of the largest drag with the no-slip wall and 1 % with the slip wall, at every monitor row after a tenth of the run.
 * The two spheres carried off by the flow (`ibm_mass`, half the mass of the gas they displace, at the same time step). Band, set before the first
   run: the three components of the path within 0.5 % of its length at every monitor row.
+* The two spheres free to move and turn: the file with `ibm_density` (0.5), the built-in one with the mass and the inertia of the file's facets, thrown with
+  a spin about a tilted axis. Bands, set before the first run: the path within 0.5 % of its length, the angular velocity within 0.5 % of the largest.
+* A brick of three different sides, free (`ibm_density`) in the closed box of gas at rest, thrown with a spin: its kinetic energy, from the columns of the
+  monitor and an inertia tensor summed here, must change by the work the gas does on it, up to the first-order error of the explicit coupling (the gas
+  sees the velocities of the start of each step): the difference must fall by at least 30 % when the time step is halved.
 * The cube translating and turning about a tilted axis: the run must end.
 * The cube on the same path in a closed box of gas at rest (no-slip walls): bands, set before the first run: the mass of the gas constant and its energy
   changed by the work of the wall, both to 1e-12 of their totals.
@@ -81,6 +86,8 @@ state = { rho = 1.0, u = 1.0, v = 0.0, p = 7.936507936507938, w = 0.0 }
 FORCES = ("Fx", "Fy")
 MOTION = ["ibm_vx=-0.4", "ibm_vy=0.25", "ibm_vz=0.15", "ibm_omega_x=1.0", "ibm_omega_y=-0.8", "ibm_omega=1.2", "dt_max=0.002"]
 FREE = ["ibm_mass=0.26", "ibm_vy=0.25", "ibm_vz=0.15", "dt_max=0.002"]
+THROWN = ["ibm_vy=0.25", "ibm_vz=0.15", "ibm_omega_x=2.0", "ibm_omega_y=-1.6", "ibm_omega=2.4", "dt_max=0.002"]
+DENSITY = 0.5
 CLOSED = [f"bc_{s}=no_slip" for s in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")]
 AMR = ["use_amr=true", "amr_max_level=1", "nx=24", "ny=18", "nz=18", "amr_refine_every=4"]
 
@@ -104,14 +111,37 @@ def sphere(r, max_edge):
     return r * t
 
 
-def cube(side):
-    """The twelve triangles of a cube about the origin, turned by 0.5 rad about x and 0.3 rad about y."""
+def cube(side, stretch=(1.0, 1.0, 1.0)):
+    """The twelve triangles of a cube (a brick: its sides times stretch) about the origin, turned by 0.5 rad about x and 0.3 rad about y."""
     s = 0.5 * side
-    p = np.array([[(s if k >> d & 1 else -s) for d in range(3)] for k in range(8)])
+    p = np.array([[(s if k >> d & 1 else -s) for d in range(3)] for k in range(8)]) * np.array(stretch)
     quads = [(0, 4, 6, 2), (1, 3, 7, 5), (0, 1, 5, 4), (2, 6, 7, 3), (0, 2, 3, 1), (4, 5, 7, 6)]
     ca, sa, cb, sb = np.cos(0.5), np.sin(0.5), np.cos(0.3), np.sin(0.3)
     p = p @ np.array([[1, 0, 0], [0, ca, sa], [0, -sa, ca]]) @ np.array([[cb, 0, -sb], [0, 1, 0], [sb, 0, cb]])
     return np.array([p[list(t)] for a, b, c, d in quads for t in ((a, b, c), (a, c, d))])
+
+
+def rigid(triangles):
+    """Volume, centre and inertia tensor about the centre of the body inside the triangles (density 1): a tetrahedron from the origin to each."""
+    det = np.linalg.det(triangles)
+    s = triangles.sum(axis=1)
+    volume, first = det.sum() / 6.0, (det[:, None] * s).sum(axis=0) / 24.0
+    second = (np.einsum("t,ti,tj->ij", det, s, s) + np.einsum("t,tvi,tvj->ij", det, triangles, triangles)) / 120.0
+    centre = first / volume
+    second -= volume * np.outer(centre, centre)
+    return volume, centre, np.trace(second) * np.eye(3) - second
+
+
+def body_energy(rows, mass, inertia):
+    """Kinetic energy of a free body at each monitor row (inertia: at its placement)."""
+    out = []
+    for r in rows:
+        w, x, y, z = (float(r[f"body_q{k}"]) for k in range(4))
+        turn = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                         [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+        u, om = (np.array([float(r[k]) for k in ks]) for ks in (("body_u", "body_v", "body_w"), ("body_omega_x", "body_omega_y", "body_omega_z")))
+        out.append(0.5 * mass * u @ u + 0.5 * om @ turn @ inertia @ turn.T @ om)
+    return np.array(out)
 
 
 def write_stl(path, triangles):
@@ -138,6 +168,9 @@ def main():
     folder = study.write_case(STUDY, "body", CASE)
     rest = study.write_case(STUDY, "rest", CASE.replace("rho = 1.0, u = 1.0", "rho = 1.0, u = 0.0"))   # the gas at rest, for the closed box
     write_stl(rest / "cube.stl", cube(0.8))
+    brick = cube(0.8, (1.0, 0.5, 0.8)) + np.array([0.05, -0.04, 0.03])   # (its centre is not the origin of the file)
+    write_stl(rest / "brick.stl", brick)
+    ball_volume, _, ball_inertia = rigid(sphere(0.5, 0.25 / 12))
     write_stl(folder / "ball_mm.stl", 1000.0 * (sphere(0.5, 0.25 / 12) + 0.5))
     write_stl(folder / "ball.stl", sphere(0.5, 0.25 / 12))   # (about its centre: the pivot of its rotation)
     write_stl(folder / "cube.stl", cube(0.8))
@@ -157,6 +190,8 @@ def main():
             jobs[f"{mesh}_moving_{body}"] = (sets + extra + MOTION, 0, 1)
             if body != "cube":
                 jobs[f"{mesh}_free_{body}"] = (sets + extra + FREE, 0, 1)
+                own = [f"ibm_density={DENSITY}"] if body == "file" else [f"ibm_mass={DENSITY * ball_volume:.17g}", f"ibm_inertia={DENSITY * np.trace(ball_inertia) / 3.0:.17g}"]
+                jobs[f"{mesh}_thrown_{body}"] = (sets + extra + THROWN + own, 0, 1)
             if body == "cube":
                 jobs[f"{mesh}_moving_{body}_t4"] = (sets + extra + MOTION, 0, 4)
                 jobs[f"{mesh}_moving_{body}_r3"] = (sets + extra + MOTION + ["use_mpi=true"], 3, 1)
@@ -169,13 +204,17 @@ def main():
         runs = {tag: r.result() for tag, r in runs.items()}
         closed = {mesh: pool.submit(fenice.run, rest, *bodies["cube"], *extra, *MOTION, *CLOSED, "monitor_interval=1", threads=2, polite=True,
                                     out_root=study.study_dir(STUDY) / f"{mesh}_closed_cube") for mesh, extra in (("uniform", []), ("octree", AMR))}
+        thrown = {(mesh, dt): pool.submit(fenice.run, rest, "ibm_shape=Surface", "ibm_file=brick.stl", f"ibm_density={DENSITY}", *extra, *THROWN, *CLOSED, f"dt_max={dt}",
+                                          "monitor_interval=1", threads=2, polite=True, out_root=study.study_dir(STUDY) / f"{mesh}_closed_brick_{dt}")
+                  for mesh, extra in (("uniform", []), ("octree", AMR)) for dt in (0.002, 0.001)}
         closed = {mesh: r.result().stdout for mesh, r in closed.items()}
+        thrown = {mesh: r.result().stdout for mesh, r in thrown.items()}
     ok = True
 
-    def path(run):
+    def path(run, *extra):
         with open(next(run.glob("*/*_monitor.csv")), newline="") as f:
             rows = list(csv.DictReader(f))
-        return np.array([[float(r[k]) for k in ("t", "body_x", "body_y", "body_z")] for r in rows])
+        return np.array([[float(r[k]) for k in ("t", "body_x", "body_y", "body_z", *extra)] for r in rows])
 
     def verdict(good, text):
         nonlocal ok
@@ -206,6 +245,14 @@ def main():
         off = float(np.max(np.abs(b - a)[:, 1:])) / length if same_times else float("inf")
         verdict(off < 5e-3 and length > 1.0 / 12, f"{mesh}: path of the sphere carried by the flow, from the file against the built-in one, largest difference "
                                                  f"{off:.2e} of its length {length:.3f} (band 0.005)")
+        spin = ("body_omega_x", "body_omega_y", "body_omega_z")
+        a, b = path(runs[f"{mesh}_thrown_sphere"], *spin), path(runs[f"{mesh}_thrown_file"], *spin)
+        same_times = len(a) == len(b) and np.allclose(a[:, 0], b[:, 0], rtol=0.0, atol=1e-12)
+        length = float(np.linalg.norm(a[-1, 1:4]))
+        off, turn = (float(np.max(np.abs(b - a)[:, 1:4])) / length, float(np.max(np.abs(b - a)[:, 4:]) / np.max(np.abs(a[:, 4:])))) if same_times else (float("inf"),) * 2
+        slowed = 1.0 - float(np.linalg.norm(a[-1, 4:]) / np.linalg.norm(a[0, 4:]))
+        verdict(off < 5e-3 and turn < 5e-3, f"{mesh}: the free, spinning sphere from the file (a density) against the built-in one (its mass and inertia): path {off:.2e} of its "
+                                            f"length, angular velocity {turn:.2e} of the largest (bands 0.005; the gas took {100 * slowed:.1f} % of the spin)")
         tc, c = drag(runs[f"{mesh}_moving_cube"])
         verdict(tc[-1] > 0.45 and bool(np.isfinite(c).all()), f"{mesh}: the turning cube ran to t = {tc[-1]:.3f}, drag {c[-1]:.6f}")
         with open(next((study.study_dir(STUDY) / f"{mesh}_closed_cube").glob("*/*_monitor.csv")), newline="") as f:
@@ -216,6 +263,18 @@ def main():
         lost, gap = float(np.max(np.abs(mass / mass[0] - 1.0))), abs(energy[-1] / energy[0] - 1.0 - work / start)   # (the monitor writes averages)
         verdict(lost < 1e-12 and gap < 1e-12 and abs(work) > 1e-6 * start, f"{mesh}: the turning cube in a closed box, {len(rows)} steps: mass changes by "
                 f"{lost:.1e}, energy minus the wall's work ({work:.4e}, {work / start:.1e} of the total) {gap:.1e} (bands 1e-12)")
+        volume, _, inertia = rigid(brick)
+        gaps, lost = [], 0.0
+        for dt in (0.002, 0.001):
+            with open(next((study.study_dir(STUDY) / f"{mesh}_closed_brick_{dt}").glob("*/*_monitor.csv")), newline="") as f:
+                rows = list(csv.DictReader(f))
+            kinetic = body_energy(rows, DENSITY * volume, DENSITY * inertia)
+            work = float(re.search(r"work of the moving wall on the fluid in this run (\S+)", thrown[mesh, dt])[1])
+            mass = np.array([float(r["mass"]) for r in rows])
+            gaps.append(abs(kinetic[-1] - kinetic[0] + work) / abs(work))
+            lost = max(lost, float(np.max(np.abs(mass / mass[0] - 1.0))))
+        verdict(lost < 1e-12 and gaps[1] < 0.7 * gaps[0], f"{mesh}: the free brick in a closed box: what it loses in kinetic energy and what the gas gets are {100 * gaps[0]:.2f} % apart, "
+                f"{100 * gaps[1]:.2f} % with half the time step (band: a fall by 30 %); mass changes by {lost:.1e}")
         for body in ("file", "cube", "moving_cube"):
             ref = np.load(runs[f"{mesh}_{body}"] / "final.npz")
             for tag, what in (("t4", "4 threads"), ("r3", "3 ranks")):

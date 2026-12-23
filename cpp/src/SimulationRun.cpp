@@ -94,9 +94,9 @@ std::FILE* Simulation::open_monitor() const {
     const std::string path = (fs::path(exporter.output_dir()) / (file_prefix + "_monitor.csv")).string();
     std::FILE* f = std::fopen(path.c_str(), start_step > 0 ? "a" : "w");
     if (f && start_step == 0)
-        std::fprintf(f, "step,t,mass,kinetic_energy,total_energy%s%s%s,res_rho,res_mom,res_E\n", p.use_ibm ? ",Fx,Fy,Cd,Cl,Cm" : "",
+        std::fprintf(f, "step,t,mass,kinetic_energy,total_energy%s%s%s%s,res_rho,res_mom,res_E\n", p.use_ibm ? ",Fx,Fy,Cd,Cl,Cm" : "",
                      p.ibm_dynamic() ? (p.nz > 1 ? ",body_x,body_y,body_u,body_v,body_z,body_w" : ",body_x,body_y,body_u,body_v") : "",
-                     p.ibm_drives_rotation() ? (body_3d() ? ",body_omega_x,body_omega_y,body_omega_z" : ",body_angle,body_omega") : "");
+                     p.ibm_drives_rotation() ? (body_3d() ? ",body_omega_x,body_omega_y,body_omega_z" : ",body_angle,body_omega") : "", p.ibm_density > 0.0 ? ",body_q0,body_q1,body_q2,body_q3" : "");
     return f;
 }
 
@@ -124,6 +124,7 @@ void Simulation::monitor_row(std::FILE* f, int step, const std::array<double, 3>
         if (p.ibm_drives_rotation()) {
             if (body_3d()) std::fprintf(f, ",%.15e,%.15e,%.15e", body_.omx, body_.omy, body_.om);
             else std::fprintf(f, ",%.15e,%.15e", body_.th, body_.om);
+            if (p.ibm_density > 0.0) std::fprintf(f, ",%.15e,%.15e,%.15e,%.15e", body_.q[0], body_.q[1], body_.q[2], body_.q[3]);
         }
     }
     std::fprintf(f, ",%.10e,%.10e,%.10e\n", res[0], res[1], res[2]);
@@ -255,6 +256,7 @@ ImmersedBoundary::BodyPose Simulation::body_pose(double t) const {
     pose.omega = body_.om;
     pose.omega_x = body_.omx;
     pose.omega_y = body_.omy;
+    pose.q = body_.q;   // (no turn but for a surface with ibm_density)
     return pose;
 }
 
@@ -285,20 +287,34 @@ void Simulation::advance_body(double dt) {
         const bool ab = b.dt > 0.0 && dt <= 2.0 * b.dt;
         const double r = ab ? dt / b.dt : 0.0;
         const auto advance = [&](double om, double prev, double a) { return ab ? om + dt * ((1.0 + 0.5 * r) * a - 0.5 * r * prev) : om + dt * a; };
-        const double a = coupled ? acc[2] : (b.mz - p.ibm_stiff_theta * b.th - p.ibm_damp_theta * b.om) / p.ibm_inertia;
-        const double om1 = advance(b.om, b.aom, a);
-        if (body_3d()) {   // a sphere (isotropic: no gyroscopic term): the three components, and no angle
-            const double ax = (b.mx - p.ibm_damp_theta * b.omx) / p.ibm_inertia, ay = (b.my - p.ibm_damp_theta * b.omy) / p.ibm_inertia;
-            const double omx1 = advance(b.omx, b.aomx, ax), omy1 = advance(b.omy, b.aomy, ay);
-            b.omx = omx1;
-            b.omy = omy1;
-            b.aomx = ax;
-            b.aomy = ay;
+        if (p.ibm_density > 0.0) {   // the angular momentum by the same law, then the turn; the angular velocity follows from the two
+            const std::array<double, 3> w = {b.omx, b.omy, b.om}, m = {b.mx, b.my, b.mz}, l0 = b.l;
+            for (size_t d = 0; d < 3; ++d) {
+                const double a = m[d] - p.ibm_damp_theta * w[d];
+                b.l[d] = advance(l0[d], b.torque[d], a);
+                b.torque[d] = a;
+            }
+            b.q = advance_turn(b.q, l0, b.l, dt, body_inv_inertia_);
+            const std::array<double, 3> w1 = angular_velocity(b.q, b.l, body_inv_inertia_);
+            b.omx = w1[0];
+            b.omy = w1[1];
+            b.om = w1[2];
         } else {
-            b.th += 0.5 * dt * (b.om + om1);
+            const double a = coupled ? acc[2] : (b.mz - p.ibm_stiff_theta * b.th - p.ibm_damp_theta * b.om) / p.ibm_inertia;
+            const double om1 = advance(b.om, b.aom, a);
+            if (body_3d()) {   // a sphere (isotropic: no gyroscopic term): the three components, and no angle
+                const double ax = (b.mx - p.ibm_damp_theta * b.omx) / p.ibm_inertia, ay = (b.my - p.ibm_damp_theta * b.omy) / p.ibm_inertia;
+                const double omx1 = advance(b.omx, b.aomx, ax), omy1 = advance(b.omy, b.aomy, ay);
+                b.omx = omx1;
+                b.omy = omy1;
+                b.aomx = ax;
+                b.aomy = ay;
+            } else {
+                b.th += 0.5 * dt * (b.om + om1);
+            }
+            b.om = om1;
+            b.aom = a;
         }
-        b.om = om1;
-        b.aom = a;
     }
     if (!p.ibm_drives_translation()) {   // a body pinned at its placement turns only
         b.dt = dt;
@@ -587,7 +603,9 @@ void Simulation::solve() {
             const std::array<double, 3> w = body_velocity();
             double travel = r.dt * std::max(std::abs(w[0]) / mesh.dx, std::abs(w[1]) / mesh.dy);
             if (mesh.is3d()) travel = std::max(travel, r.dt * std::abs(w[2]) / mesh.dz);
-            if (p.ibm_drives_rotation()) {   // (with the pivot moving too, the two add)
+            if (p.ibm_density > 0.0) {   // (the pose of the step: the body advances below)
+                travel += r.dt * ibm->spin_speed(body_pose(t)) / std::min({mesh.dx, mesh.dy, mesh.dz});
+            } else if (p.ibm_drives_rotation()) {   // (with the pivot moving too, the two add)
                 const double turn = r.dt * std::abs(body_.om) * ibm->rotation_reach() / std::min(mesh.dx, mesh.dy);
                 travel = p.ibm_cm_offset() ? travel + turn : std::max(travel, turn);
             }
@@ -1624,7 +1642,9 @@ void Simulation::run_mpi(MPI_Comm comm) {
             const std::array<double, 3> w = body_velocity();
             double travel = sr.dt * std::max(std::abs(w[0]) / mesh.dx, std::abs(w[1]) / mesh.dy);
             if (mesh.is3d()) travel = std::max(travel, sr.dt * std::abs(w[2]) / mesh.dz);
-            if (p.ibm_drives_rotation()) {   // (with the pivot moving too, the two add)
+            if (p.ibm_density > 0.0) {   // (the pose of the step: the body advances below)
+                travel += sr.dt * ibm->spin_speed(body_pose(t)) / std::min({mesh.dx, mesh.dy, mesh.dz});
+            } else if (p.ibm_drives_rotation()) {   // (with the pivot moving too, the two add)
                 const double turn = sr.dt * std::abs(body_.om) * local_ibm->rotation_reach() / std::min(mesh.dx, mesh.dy);
                 travel = p.ibm_cm_offset() ? travel + turn : std::max(travel, turn);
             }

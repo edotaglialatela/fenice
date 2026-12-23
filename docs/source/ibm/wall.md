@@ -323,7 +323,7 @@ them. The states and the loads are those of the serial run bit for bit for any n
 ## What is supported
 
 A fixed body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving one (a cylinder or polygon in 2-D or extruded along z, moving in x and y and
-turning about z; a sphere in 3-D; prescribed or driven by the flow; a surface from an STL file, fixed, on a prescribed path or with its translation driven by the flow), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
+turning about z; a sphere in 3-D; prescribed or driven by the flow; a surface from an STL file, fixed, on a prescribed path or free to move and turn), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
 SSP Runge-Kutta; any reconstruction (`weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six);
 `flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere or a surface from every side). `positivity_fallback` works with
 a fixed or prescribed body. Not available (the run stops with a message): `flux_quadrature = fourth`, and an octree whose finest level would have more than $2^{31}$ cells.
@@ -357,6 +357,8 @@ the only wall), any other value stops the run with a message.
 | moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) |
 | moving: a sphere, and a tilted block from an STL file, and the gas moving together (`ibm_free_stream.py`: $32^3$ over $2^3$, 0.6 diameters; uniform and octree) | slip $1.4\times10^{-13}$, no-slip $1.0\times10^{-13}$ at most (roundoff) |
 | moving: a sphere from an STL file against the built-in one, moving and spinning; then both carried off by the flow (`ibm_surface.py`, uniform and octree) | force: largest difference $3\times10^{-4}$ (no-slip) and $5\times10^{-4}$ (slip) of the largest force; path: $5\times10^{-10}$ and $8\times10^{-8}$ of its length |
+| free: a sphere from an STL file with a density against the built-in one with its mass and inertia, thrown with a spin (uniform and octree) | path within $3.4\times10^{-4}$ of its length, angular velocity within $1.7\times10^{-4}$ of the largest, while the gas takes 77 % of the spin |
+| free: a brick from an STL file thrown with a spin in a closed box: its loss of kinetic energy against the energy the gas gets | 3.3 % apart at $\Delta t=0.002$, 2.0 % at 0.001, 1.1 % at 0.0005 (uniform; the explicit coupling is first order in it); the built-in sphere 1.5, 0.75, 0.37 % |
 | moving: a turning cube from an STL file in a closed box (uniform and octree, 250 steps) | mass $2\times10^{-14}$ and 0; energy = work of the wall to $3\times10^{-13}$ of the total |
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ |
 | moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.833 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.46 %) |

@@ -24,7 +24,7 @@ $$\mathbf u_w=\mathbf U_b+\boldsymbol\Omega\times(\mathbf x-\mathbf x_b),$$
 the sphere itself does not change, so a spin only changes the velocity of the wall (and of the cells inside the body).
 
 A **body read from an STL file** (`ibm_shape = "Surface"`) translates and turns in any direction. It turns about the axis $\boldsymbol\Omega/|\boldsymbol\Omega|$ through its pivot, which is the origin of the file
-(placed at `ibm_cx`, `ibm_cy`, `ibm_cz`): choose that origin in the drawing. The wall velocity is that of the sphere with the pivot in place of the centre, and the triangles turn with it by the angle $|\boldsymbol\Omega|\,t$.
+(placed at `ibm_cx`, `ibm_cy`, `ibm_cz`): choose that origin in the drawing (a body free to turn turns about its centre of mass instead, see below). The wall velocity is that of the sphere with the pivot in place of the centre, and the triangles turn with it by the angle $|\boldsymbol\Omega|\,t$.
 Every pose is computed from the placed body, never from the pose before it, so no error builds up over many steps.
 
 The rotation can be limited in time (all its components): with `ibm_omega_from` $=t_0$ and `ibm_omega_until` $=t_1$ the angle is
@@ -69,6 +69,16 @@ both evaluated at the start of the step and advanced by the same law as above (t
 A **sphere** has the isotropic inertia $I$ and no angle (its geometry does not change): the state is the angular velocity vector $\boldsymbol\Omega=(\Omega_x,\Omega_y,\Omega_z)$, started from (`ibm_omega_x`, `ibm_omega_y`, `ibm_omega`),
 $I\,\dot{\boldsymbol\Omega}=\mathbf M_f-c_\theta\boldsymbol\Omega$ (no gyroscopic term, as $I$ is a scalar; no spring: `ibm_stiff_theta` is rejected), and the three moments are summed in the same global order.
 
+**A surface from an STL file free to move and turn** takes one number, its density $\rho_b=$ `ibm_density`. The mass, the centre of mass and the inertia tensor $\mathsf I_b$ about it are the exact
+integrals over the volume inside the surface (cavities do not count; the run prints them). The body translates with, and turns about, its centre of mass, so the two motions are not coupled. The state of the rotation is
+the angular momentum $\mathbf L$ about that centre and the turn from the placement, a unit quaternion $q$ with the rotation matrix $\mathsf R(q)$:
+
+$$\dot{\mathbf L}=\mathbf M_f-c_\theta\boldsymbol\Omega,\qquad \boldsymbol\Omega=\mathsf R\,\mathsf I_b^{-1}\mathsf R^\top\mathbf L,\qquad \dot q=\tfrac12\,\boldsymbol\Omega\,q .$$
+
+The gyroscopic terms are in the second relation, and without a torque $\mathbf L$ is constant to the last bit. (`ibm_vx`, `ibm_vy`, `ibm_vz`) and (`ibm_omega_x`, `ibm_omega_y`, `ibm_omega`) are the initial velocity of the centre of mass and
+the initial spin; springs and dampers act on the centre of mass, `ibm_damp_theta` on the spin. With `ibm_mass` in place of the density the body only translates and keeps its attitude. The monitor holds the displacement of the
+centre of mass, the velocities and the quaternion (`body_q0` to `body_q3`, scalar first); its moment coefficient is about the centre of mass.
+
 <img src="{{root}}img/ibm_coupling.svg">
 
 *The coupled system. The body hands the fluid its pose and velocity, and the fluid hands the body its load. The spring, damper and weight act on the body only. Buoyancy needs no term of its own: it is part of the pressure load $\mathbf F_f$.*
@@ -81,6 +91,7 @@ $I\,\dot{\boldsymbol\Omega}=\mathbf M_f-c_\theta\boldsymbol\Omega$ (no gyroscopi
 | $\mathsf C$ | `ibm_damp_x`, `ibm_damp_y`, `ibm_damp_z` | damping, force $-c\,U_b$ |
 | $\mathbf g$ | `gx`, `gy`, `gz` with `use_bodyforce` | weight $m\mathbf g$ on the body, and the gravity of the fluid |
 | $I$ | `ibm_inertia` | moment of inertia about the pivot [kg m$^2$ per unit depth]; $>0$ frees the rotation; `ibm_omega` is then its initial angular velocity |
+| $\rho_b$ | `ibm_density` | density of a surface from an STL file [kg m$^{-3}$]; $>0$ frees its translation and its rotation about every axis |
 | $k_\theta$, $c_\theta$ | `ibm_stiff_theta`, `ibm_damp_theta` | torsional spring (moment $-k_\theta\theta$ toward the placement) and damper (moment $-c_\theta\dot\theta$) |
 
 **Buoyancy needs no model.** In a gas at rest, $\nabla p_0=\rho_0\mathbf g$, the pressure part of $\mathbf F_f$ is $-\oint p_0\,\mathbf n\,\mathrm dS=-\int_{\Omega_b}\nabla p_0\,\mathrm dV=-\rho_c V\,\mathbf g$
@@ -104,7 +115,8 @@ Let $\mathbf x_b^n,\mathbf U_b^n$ be the body at the start of step $n$ and $\Del
 $$\mathbf U_b^{n+1}=\mathbf U_b^n+\Delta t\Bigl[\bigl(1+\tfrac r2\bigr)\mathbf a^n-\tfrac r2\,\mathbf a^{n-1}\Bigr],\qquad
 \mathbf x_b^{n+1}=\mathbf x_b^n+\tfrac{\Delta t}{2}\bigl(\mathbf U_b^n+\mathbf U_b^{n+1}\bigr).$$
 
-A driven rotation is advanced by the same law, with $\alpha^n=(M_f^n-k_\theta\theta^n-c_\theta\Omega^n)/I$ in place of $\mathbf a^n$ and $\theta,\Omega$ in place of $\mathbf x_b,\mathbf U_b$ (a sphere: each component of $\boldsymbol\Omega$). 
+A driven rotation is advanced by the same law, with $\alpha^n=(M_f^n-k_\theta\theta^n-c_\theta\Omega^n)/I$ in place of $\mathbf a^n$ and $\theta,\Omega$ in place of $\mathbf x_b,\mathbf U_b$ (a sphere: each component of $\boldsymbol\Omega$).
+A free surface from a file: the same law advances each component of $\mathbf L$; the body then turns by the vector $\tfrac{\Delta t}2(\boldsymbol\Omega^n+\boldsymbol\Omega^{n+1})$, the second one from $\mathbf L^{n+1}$ and a predicted turn.
 5. **Move.** The wall is built again at the new pose and the states are carried over to it conservatively: the swept volume of every face, the cells the body covers and uncovers
    ([the wall's move]({{root}}ibm/wall.html#moving-bodies)).
 
@@ -124,13 +136,13 @@ diverges at CFL 0.4), so a lighter body needs a smaller time step or an implicit
 | cylinder, airfoil | adaptive, 2-D (serial, MPI) | translation, rotation (polygon) | translation; rotation (pinned, or with free translation about a pivot on or off the centre of mass) |
 | sphere | uniform, 3-D (serial, MPI) | translation, spin about any axis | translation; spin about any axis |
 | sphere | adaptive, 3-D octree (serial, MPI) | translation, spin about any axis | translation; spin about any axis |
-| surface from an STL file | uniform, 3-D, and octree (serial, MPI) | translation in any direction, rotation about any axis through the file's origin | translation in any direction |
+| surface from an STL file | uniform, 3-D, and octree (serial, MPI) | translation in any direction, rotation about any axis through the file's origin | translation in any direction; translation and rotation about every axis through the centre of mass |
 | cylinder, airfoil extruded along z | uniform, 3-D, and octree (serial, MPI) | translation in x and y, rotation about z (polygon) | translation in x and y; rotation about z (pinned, or with free translation about a pivot on or off the centre of mass) |
 
-Not available: a rotation driven by the flow for a surface from an STL file, a centre of mass away from the pivot for a sphere, a body extruded along z moving along z, `positivity_fallback` with a body driven by the flow.
+Not available: a surface from an STL file driven about a fixed point or axis (a hinge), a centre of mass away from the pivot for a sphere, a body extruded along z moving along z, `positivity_fallback` with a body driven by the flow.
 On the adaptive mesh the wall follows the body after every substep of the finest level, and a body driven by the flow advances its law after every one of those substeps.
 
-**Checkpoints.** The checkpoint keeps the pose the geometry was last built at (a surface from a file: also its turn in space) and, for a driven body, its position, velocity and last acceleration, and for a driven rotation its angle, angular velocity and last angular acceleration (the key `body_pose`). A resumed run continues bit
+**Checkpoints.** The checkpoint keeps the pose the geometry was last built at (a surface from a file: also its turn in space) and, for a driven body, its position, velocity and last acceleration, and for a driven rotation its angle, angular velocity and last angular acceleration and for a free surface its turn, angular momentum and last torque (the key `body_pose`). A resumed run continues bit
 for bit, also on another rank count.
 
 ## Validation

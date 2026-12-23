@@ -509,7 +509,7 @@ TEST(surface_turning_sweep_equals_the_2d_one_and_does_not_prefer_an_axis) {
 }
 
 TEST(surface_body_motion_that_is_not_available_is_refused) {
-    // a prescribed motion along and about every axis and a translation driven by the flow are read; a driven rotation and a 2-D mesh are not
+    // a prescribed motion along and about every axis, a translation driven by the flow (ibm_mass) and a free body (ibm_density) are read; a scalar inertia and a 2-D mesh are not
     const auto read = [](std::initializer_list<std::pair<const char*, const char*>> more) {
         Params p = baseline_defaults();
         p.merge(get_test_case("IBM Flow over Cylinder").defaults);
@@ -524,6 +524,93 @@ TEST(surface_body_motion_that_is_not_available_is_refused) {
     CHECK(read({}) == 0);
     CHECK(read({{"ibm_vz", "0.1"}, {"ibm_omega_x", "1"}, {"ibm_omega_y", "2"}, {"ibm_omega_until", "0.5"}}) == 1);
     CHECK(read({{"ibm_mass", "0.1"}, {"ibm_vz", "0.1"}}) == 1);
+    CHECK(read({{"ibm_density", "2"}, {"ibm_vz", "0.1"}, {"ibm_omega_x", "1"}, {"ibm_damp_theta", "0.1"}, {"ibm_stiff_x", "1"}}) == 1);
     CHECK(read({{"ibm_mass", "0.1"}, {"ibm_inertia", "0.1"}}) == -1);
+    CHECK(read({{"ibm_density", "2"}, {"ibm_mass", "0.1"}}) == -1);
+    CHECK(read({{"ibm_density", "2"}, {"ibm_stiff_theta", "0.1"}}) == -1);
+    CHECK(read({{"ibm_density", "2"}, {"ibm_shape", "Sphere"}}) == -1);
     CHECK(read({{"ibm_vx", "0.1"}, {"nz", "1"}}) == -1);
+}
+
+TEST(surface_mass_properties_are_exact) {
+    const auto near3 = [](const V3& a, const V3& b, double tol) { return std::abs(a[0] - b[0]) < tol && std::abs(a[1] - b[1]) < tol && std::abs(a[2] - b[2]) < tol; };
+    // a box off the origin: a b c, its middle, a b c (b^2 + c^2) / 12
+    const MassProperties box = mass_properties(box_mesh({3.0, -2.0, 5.0}, {3.4, -1.0, 7.0}));
+    CHECK_NEAR(box.volume, 0.8, 1e-14);
+    CHECK(near3(box.centre, {3.2, -1.5, 6.0}, 1e-14));
+    CHECK_NEAR(box.inertia[0][0], 0.8 * (1.0 + 4.0) / 12.0, 1e-14);
+    CHECK_NEAR(box.inertia[1][1], 0.8 * (0.16 + 4.0) / 12.0, 1e-14);
+    CHECK_NEAR(box.inertia[2][2], 0.8 * (0.16 + 1.0) / 12.0, 1e-14);
+    CHECK(std::abs(box.inertia[0][1]) + std::abs(box.inertia[0][2]) + std::abs(box.inertia[1][2]) < 1e-14);
+    // two separate boxes: the parallel-axis sum of the two, with products of inertia
+    const MassProperties one = mass_properties(box_mesh({0, 0, 0}, {1, 1, 1})), two = mass_properties(box_mesh({2, 1.5, 3}, {2.5, 3.5, 4}));
+    const MassProperties both = mass_properties(joined(box_mesh({0, 0, 0}, {1, 1, 1}), box_mesh({2, 1.5, 3}, {2.5, 3.5, 4})));
+    CHECK_NEAR(both.volume, one.volume + two.volume, 1e-14);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK_NEAR(both.centre[i], (one.volume * one.centre[i] + two.volume * two.centre[i]) / both.volume, 1e-14);
+        for (size_t j = 0; j < 3; ++j) {
+            double want = 0.0;
+            for (const MassProperties& q : {one, two}) {
+                const V3 d = {q.centre[0] - both.centre[0], q.centre[1] - both.centre[1], q.centre[2] - both.centre[2]};
+                want += q.inertia[i][j] + q.volume * ((i == j ? d[0] * d[0] + d[1] * d[1] + d[2] * d[2] : 0.0) - d[i] * d[j]);
+            }
+            CHECK_NEAR(both.inertia[i][j], want, 1e-13);
+        }
+    }
+    // the inverse, and a sphere far from the origin (its polyhedron: 2 / 5 m r^2 about every axis to the error of the facets)
+    const Matrix3 inv = inverse_symmetric(both.inertia);
+    for (size_t j = 0; j < 3; ++j) {
+        const V3 e = times(inv, {both.inertia[0][j], both.inertia[1][j], both.inertia[2][j]});
+        CHECK(near3(e, {j == 0 ? 1.0 : 0.0, j == 1 ? 1.0 : 0.0, j == 2 ? 1.0 : 0.0}, 1e-13));
+    }
+    const MassProperties ball = mass_properties(sphere_tri_mesh(100.0, -50.0, 20.0, 0.5, 0.02));
+    CHECK(near3(ball.centre, {100.0, -50.0, 20.0}, 1e-12));
+    for (size_t i = 0; i < 3; ++i) CHECK_NEAR(ball.inertia[i][i] / (0.4 * ball.volume * 0.25), 1.0, 1e-3);
+}
+
+TEST(surface_free_turn_follows_the_torque_free_top) {
+    // a symmetric body without a torque: its angular momentum l stands still and its axis goes round l at |l| / I1 while the body spins about the
+    // axis (exact). Seen from other axes (the same body placed turned) the numbers must be the same motion
+    const double i1 = 0.7, i3 = 0.3, pi = std::acos(-1.0);
+    const V3 l = {0.4, -0.2, 0.9};
+    const double ln = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]), t_end = 7.0;
+    const Matrix3 inv = {{{1.0 / i1, 0.0, 0.0}, {0.0, 1.0 / i1, 0.0}, {0.0, 0.0, 1.0 / i3}}};
+    // exact: the turn about l by |l| t / I1 after the spin about the body's axis z by l_z (1 / I3 - 1 / I1) t
+    const double s = l[2] * (1.0 / i3 - 1.0 / i1) * t_end;
+    const Quaternion exact = compose(rotation_by({l[0] * t_end / i1, l[1] * t_end / i1, l[2] * t_end / i1}), rotation_by({0.0, 0.0, s}));
+    const auto distance = [](const Quaternion& a, const Quaternion& b) {
+        const V3 v = rotation_vector(compose(a, inverse(b)));
+        return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    };
+    double err[3];
+    for (int k = 0; k < 3; ++k) {
+        const int n = 200 << k;
+        Quaternion q = {1.0, 0.0, 0.0, 0.0};
+        for (int i = 0; i < n; ++i) q = advance_turn(q, l, l, t_end / n, inv);
+        err[k] = distance(q, exact);
+    }
+    std::printf("    error of the turn %.2e %.2e %.2e rad, orders %.2f %.2f (the axis went round %.1f times)\n", err[0], err[1], err[2], std::log2(err[0] / err[1]),
+                std::log2(err[1] / err[2]), ln * t_end / i1 / (2.0 * pi));
+    CHECK(err[2] < 1e-3);
+    CHECK(std::log2(err[1] / err[2]) > 1.9);
+    // a body whose inertia is the same about every axis turns by the trapezoid rule, whatever its turn was
+    const Matrix3 same = {{{2.0, 0.0, 0.0}, {0.0, 2.0, 0.0}, {0.0, 0.0, 2.0}}};
+    const Quaternion q0 = rotation_by({0.3, 1.1, -0.4});
+    const V3 l1 = {0.5, 0.1, 0.7};
+    CHECK(distance(advance_turn(q0, l, l1, 0.1, same), compose(rotation_by({0.1 * (l[0] + l1[0]), 0.1 * (l[1] + l1[1]), 0.1 * (l[2] + l1[2])}), q0)) < 1e-14);
+    // three different inertias, and the same body placed turned by p: the same motion in space
+    const Matrix3 three = {{{1.0 / 0.2, 0.0, 0.0}, {0.0, 1.0 / 0.5, 0.0}, {0.0, 0.0, 1.0 / 0.6}}};
+    const Quaternion place = rotation_by({0.9, -0.3, 0.5});
+    const RotationMatrix rp(place);
+    Matrix3 turned{};   // R three R^T
+    for (size_t j = 0; j < 3; ++j) {
+        const V3 c = rp.turn(times(three, rp.back({j == 0 ? 1.0 : 0.0, j == 1 ? 1.0 : 0.0, j == 2 ? 1.0 : 0.0})));
+        for (size_t i = 0; i < 3; ++i) turned[i][j] = c[i];
+    }
+    Quaternion a = place, b = {1.0, 0.0, 0.0, 0.0};
+    for (int i = 0; i < 300; ++i) {
+        a = advance_turn(a, l, l, 0.02, three);
+        b = advance_turn(b, l, l, 0.02, turned);
+    }
+    CHECK(distance(a, compose(b, place)) < 1e-11);
 }

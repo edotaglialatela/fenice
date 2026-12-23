@@ -1012,7 +1012,7 @@ class SetupDialog(QDialog):
         if self.file_mesh is None and not {"Velocity Inlet", "Mass Flow Inlet"} & set(sides):
             out.append("This case has no inlet: its start state keeps the density, pressure and speed of the case file.")
         kept = [self._body_rows[key][0].text().rstrip(":") for key, *_ in BODY_MOTION_KEYS
-                if key.startswith(("ibm_mass", "ibm_inertia", "ibm_stiff", "ibm_damp")) and self._value_of(self._body_rows[key][1])]
+                if key.startswith(("ibm_mass", "ibm_inertia", "ibm_density", "ibm_stiff", "ibm_damp")) and self._value_of(self._body_rows[key][1])]
         if self.check_ibm.isChecked() and kept:
             out.append(f"Not changed, give them in SI yourself: {', '.join(kept)}.")
         return out

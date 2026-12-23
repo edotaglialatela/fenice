@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "fv/CutCell.hpp"
+#include "fv/Rotation.hpp"
 
 namespace fv {
 
@@ -17,6 +18,15 @@ TriMesh load_stl(const std::string& path);
 // `b` scaled by `scale`, turned by `aoa_deg` about the z axis through the origin (positive: nose up for a flow along +x, as
 // place_airfoil) and moved so that the origin sits at `at`.
 TriMesh place_surface(const TriMesh& b, double scale, double aoa_deg, const std::array<double, 3>& at);
+
+// The volume of a body, its centre of mass and its inertia tensor about that centre (axes of space), for the density 1.
+struct MassProperties {
+    double volume = 0.0;
+    std::array<double, 3> centre{};
+    Matrix3 inertia{};
+};
+// Of the body inside a closed surface with outward normals, exactly (a tetrahedron per triangle). A hollow body: the cavities do not count.
+MassProperties mass_properties(const TriMesh& b);
 
 // A closed triangulated surface with a tree over its triangles. The surface may have several separate parts and need not be convex.
 class Surface {

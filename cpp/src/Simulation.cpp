@@ -323,6 +323,21 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                             hi[0], lo[1], hi[1], lo[2], hi[2], tri_mesh_volume(surface->mesh()));
             if (!(lo[0] > mesh.x0 && lo[1] > mesh.y0 && lo[2] > mesh.z0 && hi[0] < mesh.x0 + mesh.Lx && hi[1] < mesh.y0 + mesh.Ly && hi[2] < mesh.z0 + mesh.Lz))
                 throw std::invalid_argument("the body's surface must lie inside the domain (see ibm_scale, ibm_cx, ibm_cy, ibm_cz)");
+            if (p.ibm_density > 0.0) {   // free to move and turn: from here on (ibm_cx, ibm_cy, ibm_cz), the pivot of the motion and of the moments, is the centre of mass
+                const MassProperties mp = mass_properties(surface->mesh());
+                p.ibm_mass = p.ibm_density * mp.volume;
+                p.ibm_cx = mp.centre[0];
+                p.ibm_cy = mp.centre[1];
+                p.ibm_cz = mp.centre[2];
+                body_inertia_ = mp.inertia;
+                for (auto& row : body_inertia_)
+                    for (double& v : row) v *= p.ibm_density;
+                body_inv_inertia_ = inverse_symmetric(body_inertia_);
+                if (verbose)
+                    std::printf("[IBM] Density %g: mass %g, centre of mass (%g, %g, %g), inertia about it xx %g yy %g zz %g xy %g xz %g yz %g\n", p.ibm_density,
+                                p.ibm_mass, p.ibm_cx, p.ibm_cy, p.ibm_cz, body_inertia_[0][0], body_inertia_[1][1], body_inertia_[2][2],
+                                body_inertia_[0][1], body_inertia_[0][2], body_inertia_[1][2]);
+            }
             ibm_factory = [surface, rho = p.rho_in, pout = p.p_out, grav](const Mesh& m) {
                 ImmersedBoundary body(m, surface, rho, pout);
                 body.set_gravity(grav[0], grav[1], grav[2]);
@@ -421,6 +436,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                     body_.om = p.ibm_omega;
                     body_.omx = p.ibm_omega_x;
                     body_.omy = p.ibm_omega_y;
+                    if (p.ibm_density > 0.0) body_.l = times(body_inertia_, {body_.omx, body_.omy, body_.om});
                 }
             }
             // the cut-cell wall of a moving body: built at the pose of the start, with the body's motion (mesh, pose and velocities set)

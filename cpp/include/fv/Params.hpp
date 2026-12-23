@@ -111,9 +111,12 @@ struct SimParams {
     // Driven rotation (provisional keys): ibm_inertia > 0 [kg m^2 per unit depth in 2-D] frees the rotation about the pivot (ibm_cx, ibm_cy); ibm_omega is then
     // its initial angular velocity; ibm_stiff_theta, ibm_damp_theta [N m/rad, N m s/rad per unit depth] are a torsional spring and damper about the placement.
     double ibm_inertia = 0.0, ibm_stiff_theta = 0.0, ibm_damp_theta = 0.0;
-    bool ibm_drives_translation() const { return ibm_mass > 0.0; }
-    bool ibm_drives_rotation() const { return ibm_inertia > 0.0; }
-    bool ibm_dynamic() const { return ibm_mass > 0.0 || ibm_inertia > 0.0; }
+    // A surface from a file: ibm_density > 0 [kg/m^3] frees its translation and its rotation; the mass, the centre of mass, about which it then turns,
+    // and the inertia tensor follow from the shape.
+    double ibm_density = 0.0;
+    bool ibm_drives_translation() const { return ibm_mass > 0.0 || ibm_density > 0.0; }
+    bool ibm_drives_rotation() const { return ibm_inertia > 0.0 || ibm_density > 0.0; }
+    bool ibm_dynamic() const { return ibm_drives_translation() || ibm_drives_rotation(); }
     // The centre of mass of a body driven in translation and rotation, from its pivot (ibm_cx, ibm_cy) [m], in the body frame: for an airfoil x along the
     // chord toward the trailing edge and y normal to it (the frame turns with ibm_aoa), otherwise the axes of the mesh at the placement. ibm_cm_given:
     // both keys are set (2-D); a polygon that translates and turns needs them.

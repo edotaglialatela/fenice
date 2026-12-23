@@ -30,6 +30,8 @@ from ibm_surface import cube, write_stl
 
 STUDY = "ibm_wall"
 BLOCK_FILE = study.study_dir(STUDY) / "block.stl"   # a tilted block, its file's origin off its centre (written by check)
+BRICK_FILE = study.study_dir(STUDY) / "brick.stl"   # the same with three different sides
+BRICK = ["ibm_shape=Surface", f"ibm_file={BRICK_FILE}", "ibm_cz=0.5"]
 BLOCK = ["ibm_shape=Surface", f"ibm_file={BLOCK_FILE}", "ibm_cz=0.5"]
 CHECK_CASES = {   # name: (case, overrides)
     # WENO5-Z next to the wall (three-cell strip halos; the faces beside the wall take the four-cell stencil)
@@ -180,6 +182,13 @@ CHECK_CASES = {   # name: (case, overrides)
     # the same block carried by the flow (its translation; the springs and the start give it a path along all three axes)
     "cut3_dynamic_surface": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.7", "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
                                                         "ibm_mass=0.05", "ibm_stiff_x=5", "ibm_vx=2.0", "ibm_vy=0.4", "ibm_vz=0.3"]),
+    # a body of three different sides free to move and turn (ibm_density): no axis of its spin or its shape is an axis of the mesh
+    "cut3_free_surface": ("IBM Flow over Cylinder", [*BRICK, "ibm_scale=0.7", "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
+                                                     "ibm_density=1.0", "ibm_vx=2.0", "ibm_vy=0.4", "ibm_vz=0.3", "ibm_omega=6.0", "ibm_omega_x=4.0",
+                                                     "ibm_omega_y=-3.0", "ibm_damp_theta=1e-4"]),
+    "cut3_amr_free_surface": ("IBM Flow over Cylinder", [*BRICK, "nx=32", "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true",
+                                                         "amr_max_level=2", "amr_refine_every=4", "max_steps=12", "ibm_density=1.0", "ibm_vx=2.0", "ibm_vy=0.5",
+                                                         "ibm_vz=0.2", "ibm_omega=4.0", "ibm_omega_x=3.0", "ibm_omega_y=-2.0"]),
     "cut3_amr_moving_surface": ("IBM Flow over Cylinder", [*BLOCK, "nx=32", "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true",
                                                            "amr_max_level=2", "amr_refine_every=4", "max_steps=12", "ibm_vx=2.0", "ibm_vy=0.5", "ibm_vz=0.2",
                                                            "ibm_omega=4.0", "ibm_omega_x=3.0", "ibm_omega_y=-2.0"]),
@@ -387,7 +396,7 @@ def amr3d_motion_check():
     return worst < 0.05
 
 
-RESUME_CASES = ("cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut3_moving_surface", "cut3_dynamic_surface", "cut3_amr_moving_surface")
+RESUME_CASES = ("cut3_free_surface", "cut3_amr_free_surface", "cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut3_moving_surface", "cut3_dynamic_surface", "cut3_amr_moving_surface")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
 
 # --per-push (CI on every push; the whole --check runs weekly): every row against ONE rank count, the counts 2, 3, 4 in turn down the table
@@ -415,6 +424,7 @@ PER_PUSH_SETS = {
     "cut3_dynamic_sphere": ["max_steps=16", "ibm_vx=4.0"],
     "cut3_moving_airfoil": ["max_steps=8"],
     "cut3_amr_moving_surface": ["max_steps=6"],
+    "cut3_amr_free_surface": ["max_steps=6"],
 }
 PER_PUSH_RESUME_CASES = (
     "cut_moving_cylinder",              # 2-D uniform, prescribed translation
@@ -431,6 +441,8 @@ PER_PUSH_RESUME_CASES = (
     "cut3_dynamic_sphere",              # 3-D uniform, driven translation and spin
     "cut3_moving_surface",              # 3-D uniform, a body given as triangles, a turn about a tilted axis that stops
     "cut3_dynamic_surface",             # 3-D uniform, a body given as triangles, driven translation
+    "cut3_free_surface",                # 3-D uniform, a body given as triangles free to move and turn
+    "cut3_amr_free_surface",            # octree, the same
     "cut3_moving_airfoil",              # 3-D uniform, extruded body, prescribed turn
     "cut3_amr_extruded",                # octree, fixed extruded body
     "cut3_amr_dynamic_cylinder",        # octree, driven extruded body
@@ -503,7 +515,7 @@ def perturb_body_pose(folder, index, delta):
 
 
 # case: (entry of body_pose, change). A resume that reads a wrong pose must not end where the whole run does.
-NEGATIVE_CONTROL_CASES = {"cut3_moving_surface": (15, 1e-3), "cut3_dynamic_sphere": (17, 1e-3), "cut3_amr_dynamic_cylinder": (5, 1e-4), "cut_amr_dynamic_cylinder_weno5": (5, 1e-4),
+NEGATIVE_CONTROL_CASES = {"cut3_free_surface": (25, 1e-5), "cut3_moving_surface": (15, 1e-3), "cut3_dynamic_sphere": (17, 1e-3), "cut3_amr_dynamic_cylinder": (5, 1e-4), "cut_amr_dynamic_cylinder_weno5": (5, 1e-4),
                           "dynamic_spin_cylinder": (5, 1e-4), "amr_dynamic_spin_cylinder": (5, 1e-4),
                           "amr_moving_slow_cylinder": (0, 0.002), "cut_dynamic_cylinder": (5, 1e-4), "amr_dynamic_cylinder": (5, 1e-4),
                           "cut_dynamic_pitch_airfoil": (11, 1e-3), "cut_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_pitch_airfoil": (11, 1e-3),
@@ -538,6 +550,7 @@ def check(ranks, only=None, per_push=False, part=None):
     """Serial against 2..N ranks: identical final states, loads equal to roundoff (only: the cases whose name starts with it;
     per_push: one rank count per row and the shorter runs of PER_PUSH_SETS; part (k, n): rows k, k + n, ... in groups of three)."""
     write_stl(BLOCK_FILE, cube(0.42) + np.array([0.04, -0.03, 0.02]))
+    write_stl(BRICK_FILE, cube(0.42, (1.0, 0.6, 0.8)) + np.array([0.04, -0.03, 0.02]))
     ok = True
     for row, (name, (case, sets)) in enumerate(CHECK_CASES.items()):
         if only and not name.startswith(only) or only == "resume":
