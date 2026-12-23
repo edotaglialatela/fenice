@@ -256,8 +256,8 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
   body's slice crosses a side of the face or a side of the slice passes a corner of the face, and two Gauss points on each interval are exact. No point
   lies at such an instant, where the aperture jumps if a side of the body parallel to the face crosses it.
   A uniform state moving with the body then stays uniform to roundoff (the free-stream study: $10^{-13}$ or less with slip and no-slip walls, in 2-D and 3-D,
-  uniform and adaptive). A crossed cell that keeps less than $10^{-12}$ of its volume is made solid (on very fine meshes less than 64 roundings of a coordinate
-  over the cell size, below which the place of the wall in the cell is noise). A face that the geometry closes for that reason takes
+  uniform and adaptive). A crossed cell that keeps less than $10^{-12}$ of its volume, or less than 64 roundings of a coordinate over the cell size, is made solid: below that the place of the wall in the cell is noise.
+  The second limit is the larger one from about 70 cells per direction on ($1.5\times10^{-11}$ at 1024 cells). A face that the geometry closes for that reason takes
   the body's own aperture at that end. A turning polygon or surface is averaged by the trapezoid rule on eight sub-intervals of the step, and the wall's velocity is taken at the centroid of the face's open part. The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error
   per step of order $(|\mathbf u_w|\Delta t/h)^2$ that does not shrink with the mesh at a fixed CFL number;
 * every cell keeps its amount $\alpha V\mathbf U$ over its new volume; a cell the body covers gives its amount to its neighbour across its most

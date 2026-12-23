@@ -19,8 +19,8 @@ constexpr double kCutMergeFraction = 0.5;
 // A crossed cell with less fluid than this fraction counts as solid (an edge through a corner leaves no fluid area); its wetted faces
 // become the wall of the fluid cells beyond them; fixed. Its volume is lost to a moving wall's sweep, so it is close to roundoff.
 constexpr double kCutMinFraction = 1e-12;
-// The limit on the mesh `m`: kCutMinFraction, but at least 64 roundings of the largest coordinate relative to the cell size: below that the
-// position of the wall in the cell, and with it the centroid of the fluid, is noise.
+// The limit on the mesh `m`: kCutMinFraction, but at least 64 roundings of the largest coordinate relative to the cell size (the larger of the two
+// from about 70 cells on; 1.5e-11 at 1024 cells): below that the position of the wall in the cell, and with it the centroid of the fluid, is noise.
 double cut_min_fraction(const Mesh& m);
 // Two apertures or wetted lengths that differ by less than this relative amount tie when a cell picks a neighbour (the first in the
 // fixed order left, right, bottom, top wins): a choice symmetric under mirrors about the axes; fixed.
