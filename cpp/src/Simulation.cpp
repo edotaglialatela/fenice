@@ -430,13 +430,14 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             if (verbose && p.ibm_dynamic())
                 std::printf("[IBM] Body driven by the flow: mass %g, springs (%g, %g), dampers (%g, %g), initial velocity (%g, %g)\n", p.ibm_mass,
                             p.ibm_stiff_x, p.ibm_stiff_y, p.ibm_damp_x, p.ibm_damp_y, p.ibm_vx, p.ibm_vy);
-            else if (verbose)
+            else if (verbose) {
                 if (p.ibm_surface())
                     std::printf("[IBM] Prescribed motion: v = (%g, %g, %g), omega = (%g, %g, %g) about (%g, %g, %g)\n", p.ibm_vx, p.ibm_vy, p.ibm_vz,
                                 p.ibm_omega_x, p.ibm_omega_y, p.ibm_omega, p.ibm_cx, p.ibm_cy, p.ibm_cz);
                 else
                     std::printf("[IBM] Prescribed motion: v = (%g, %g), omega = %g about (%g, %g)\n", p.ibm_vx, p.ibm_vy, p.ibm_omega,
                                 p.ibm_cx, p.ibm_cy);
+            }
         }
         if (verbose && p.reynolds > 0.0) std::printf("[PHYSICS] Re = %g -> mu = %g\n", p.reynolds, p.mu);
     }

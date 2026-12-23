@@ -1055,7 +1055,7 @@ std::vector<double> swept_apertures3(const Mesh& m, const std::function<TriMesh(
                     const V3& p0 = b.v[static_cast<size_t>(std::min(tri[e], tri[f]))];
                     const V3& p1 = b.v[static_cast<size_t>(std::max(tri[e], tri[f]))];
                     const double w = (X - p0[d]) / (p1[d] - p0[d]);
-                    (up[e] ? from : to) = {p0[du] + w * (p1[du] - p0[du]), p0[dv] + w * (p1[dv] - p0[dv])};
+                    (up[e] ? from : to) = P2{p0[du] + w * (p1[du] - p0[du]), p0[dv] + w * (p1[dv] - p0[dv])};
                 }
                 const int c0 = static_cast<int>(std::floor((std::min(from[0], to[0]) - o3[du]) / h3[du])) - 1;   // (one more on each side: rounding)
                 const int c1 = static_cast<int>(std::floor((std::max(from[0], to[0]) - o3[du]) / h3[du])) + 1;
