@@ -320,6 +320,19 @@ public:
             double d;
             if (parse_number(v, d)) add(k, d);
         }
+        // An inlet or outlet value that is an expression of t: its value at t = 0, so that a start state can name it
+        for (const char* key : {"p_out", "rho_in", "u_in", "v_in"}) {
+            double d;
+            const std::string text = run.str(key);
+            if (text.empty() || parse_number(text, d)) continue;
+            std::vector<te_variable> known;
+            for (size_t i = 0; i < names_.size(); ++i) known.push_back({names_[i].c_str(), &values_[i], 0, nullptr});
+            int err = 0;
+            if (te_expr* e = te_compile(text.c_str(), known.data(), static_cast<int>(known.size()), &err)) {
+                add(key, te_eval(e));
+                te_free(e);
+            }
+        }
         // The mesh is authoritative for the domain (e.g. one z-layer of an extruded case)
         add("Lx", m.Lx);
         add("Ly", m.Ly);

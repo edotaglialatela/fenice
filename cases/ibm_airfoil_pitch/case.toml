@@ -60,4 +60,4 @@ ibm_omega_from = 15.0
 ibm_omega_until = 16.5
 
 [initial]
-state = { rho = 1.0, u = 1.0, v = 0.0, p = 17.857142857142858 }
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # the flow of the inlet

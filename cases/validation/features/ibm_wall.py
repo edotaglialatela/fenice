@@ -565,10 +565,10 @@ RE40 = {"mu": 5e-3, "p": 9.8, "D": 0.2, "cx": 1.0, "cy": 1.0, "Lx": 4.0, "Ly": 2
 
 
 def re40_case():
-    """The cylinder case at Re = 40, Mach 0.27 (a case folder in the study directory: the initial pressure is part of the case)."""
+    """The cylinder case at Re = 40, Mach 0.27 (a case folder in the study directory: the run starts from p_out)."""
     src = (fenice.ROOT / "cases" / "ibm_flow_over_cylinder" / "case.toml").read_text()
     for a, b in [("mu = 2e-3", f"mu = {RE40['mu']}"), ("p_out = 100.0", f"p_out = {RE40['p']}"),
-                 ("p = 100.0 }", f"p = {RE40['p']} }}"), ('name = "IBM Flow over Cylinder"', 'name = "Cylinder Re40"')]:
+                 ('name = "IBM Flow over Cylinder"', 'name = "Cylinder Re40"')]:
         assert a in src, a
         src = src.replace(a, b)
     d = study.study_dir(STUDY) / "re40_case"

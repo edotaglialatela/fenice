@@ -97,6 +97,23 @@ TEST(check_case_flags_keys_without_effect_and_restated_defaults) {
         l.requires_viscous = true;
         CHECK(mentions(check_case(l), "nz", CaseFinding::Error) && mentions(check_case(l), "use_viscous", CaseFinding::Warning));
     }
+    {   // a start state far from the inlet's: other units; not judged when it is not known, or without an inlet
+        ParamLayers l;
+        l.baseline = baseline_defaults();
+        l.case_file.set("bc_xmin", "vel_inlet");
+        l.case_file.set("u_in", "30");
+        l.case_file.set("rho_in", "1.2");
+        l.case_file.set("p_out", "101325");
+        CHECK(!mentions(check_case(l), "rho_in", CaseFinding::Warning));
+        l.start_rho = 1.0;
+        l.start_p = 100.0;
+        CHECK(mentions(check_case(l), "rho_in", CaseFinding::Warning));
+        l.start_p = 101325.0;
+        CHECK(!mentions(check_case(l), "rho_in", CaseFinding::Warning));
+        l.start_p = 100.0;
+        l.case_file.set("bc_xmin", "wall");
+        CHECK(!mentions(check_case(l), "rho_in", CaseFinding::Warning));
+    }
     // --set is examined too, and the origin of each value is reported
     CHECK(mentions(findings({}, {{"gx", "1"}}), "gx", CaseFinding::Unused));
     ParamLayers layers;
@@ -387,6 +404,24 @@ TEST(case_file_errors_are_helpful) {
     CHECK(has(case_error("e10", base + "[mesh]\ntest_case = \"Sod\"\n"), "cannot be set in a case file"));
     CHECK(has(case_error("e11", "[initial]\nstate = { rho = 1.0, p = 1.0 }\n"), "missing [case] name"));
     CHECK(case_error("ok", base).empty());
+}
+
+TEST(start_state_reads_an_inlet_speed_that_is_an_expression) {
+    // u_in from other parameters, or of time: its value at t = 0
+    const Mesh m = generate_cartesian_mesh(1.0, 1.0, 4, 4);
+    const EOS eos = EOS::ideal(1.4);
+    Params run = baseline_defaults();
+    run.set("rho_in", "2.0");
+    run.set("p_out", "3.5*(1 + t)");
+    InitialSpec spec;
+    spec.state = {{"rho", "rho_in"}, {"u", "u_in"}, {"v", "0.0"}, {"p", "p_out"}};
+    for (const char* u : {"0.3*sqrt(gamma*p_out/rho_in)", "0.3*sqrt(gamma*3.5/rho_in) + sin(t)"}) {
+        run.set("u_in", u);
+        const State W = eos.cons_to_prim(evaluate_initial(spec, m, eos, run)[5]);
+        CHECK_NEAR(W[0], 2.0, 1e-14);
+        CHECK_NEAR(W[1], 0.3 * std::sqrt(1.4 * 3.5 / 2.0), 1e-14);
+        CHECK_NEAR(W[3], 3.5, 1e-13);
+    }
 }
 
 TEST(initial_regions_and_expressions) {

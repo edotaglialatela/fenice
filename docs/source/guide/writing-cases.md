@@ -69,12 +69,14 @@ rho_in = 1.0
 p_out = 1.0
 
 [initial]
-state = { rho = "rho_in", u = "0.3*sqrt(gamma*p_out/rho_in)", v = 0.0, p = "p_out" }   # the same speed, written out
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # start from the flow of the inlet
 ```
 
 - **Mach number.** Write the speed as `Mach * sqrt(gamma * p / rho)` with the parameters of the same flow (`gamma`, `p_out`, `rho_in`).
-  The expression is evaluated at the start of the run. A key written as an expression is not a variable for other expressions
-  (`u = "u_in"` fails when `u_in` is an expression), so repeat the expression in `[initial]`, as the channel template does.
+  The expression is evaluated at the start of the run.
+- **Start state.** Write it with `rho_in`, `u_in` and `p_out`, as above: a run with other inlet values, or in SI
+  ([Units]({{root}}guide/parameters.html#units)), then starts from its own flow. Where one of them is an expression of `t`, the start
+  state reads its value at `t = 0`.
 - **Reynolds number.** With an immersed body, `reynolds = 100` sets `mu = rho_in * u_in * L / reynolds` (`L` the diameter, or the chord
   of an airfoil). Without a body, give `mu` from `Re = rho u L / mu` yourself.
 - **Angle of attack.** An airfoil takes `ibm_aoa` in degrees; the stream stays along x.

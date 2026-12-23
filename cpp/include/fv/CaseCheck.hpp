@@ -14,6 +14,7 @@ struct ParamLayers {
     Params baseline, case_file, config, overrides;
     bool requires_3d = false;        // the case file's [case] requires_3d
     bool requires_viscous = false;   // the case file's [case] requires_viscous
+    double start_rho = 0.0, start_p = 0.0;   // density and pressure of the start state in the middle of the first column (0: not known)
 };
 
 // Where the value of `key` in the resolved run comes from: "baseline", "case", "config" or "--set" ("" if no layer sets it).

@@ -330,7 +330,20 @@ def test_moc():
           + " (axis, wall, every point, angle; band >= 1.8)")
 
 
+def test_air():
+    from fenice import air
+    (t0, p0), (t11, p11), (t20, p20) = (air.standard_atmosphere(h) for h in (0, 11000, 20000))   # the tables of the standard atmosphere
+    check(t0 == 288.15 and p0 == 101325 and abs(t11 - 216.65) < 1e-9 and abs(p11 / 22632.1 - 1) < 1e-4 and abs(p20 / 5474.9 - 1) < 1e-4,
+          f"standard atmosphere: {p11:.1f} Pa at 11 km (22632.1), {p20:.1f} Pa at 20 km (5474.9)")
+    check(abs(air.viscosity(288.15) / 1.7894e-5 - 1) < 1e-4, f"viscosity of air at 15 C: {air.viscosity(288.15):.4e} Pa s (1.7894e-5)")
+    f = air.flow(speed=34.0, temperature=t0, pressure=p0, length=1.0)
+    g = air.flow(mach=f["mach"], temperature=t0, pressure=p0, length=1.0)
+    check(abs(f["density"] - 1.225) < 1e-4 and abs(f["sound_speed"] - 340.294) < 1e-2 and abs(g["speed"] - 34.0) < 1e-12,
+          f"air at sea level: density {f['density']:.4f} (1.2250), sound speed {f['sound_speed']:.3f} (340.294), speed from Mach number")
+
+
 if __name__ == "__main__":
+    test_air()
     test_uq()
     test_modal()
     test_spectra()

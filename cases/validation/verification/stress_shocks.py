@@ -173,7 +173,7 @@ def cylinder_case(mach=10.0):
     """The Mach 2 immersed-cylinder case with the inflow and the initial state at `mach` (sound speed 1)."""
     text = (fenice.ROOT / "cases" / "ibm_supersonic_flow_over_cylinder" / "case.toml").read_text()
     text = text.replace('name = "IBM Supersonic Flow over Cylinder"', f'name = "stress cylinder mach {mach:g}"')
-    text = text.replace("u_in = 2.0", f"u_in = {mach!r}").replace("u = 2.0,", f"u = {mach!r},")
+    text = text.replace("u_in = 2.0", f"u_in = {mach!r}")   # the run starts from u_in
     text = text.replace("nx = 800", "nx = 100").replace("ny = 1200", "ny = 150")
     text = text.replace("t_end = 5.0", "t_end = 1.0").replace("use_mpi = true", "use_mpi = false")
     return text

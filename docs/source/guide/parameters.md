@@ -17,6 +17,29 @@ come from a test case's file (`cases/<case>/case.toml`, see
 `true/false`, `1/0`, `yes/no` and `on/off`. Choice values accept either the GUI label or the
 short alias shown in brackets.
 
+## Units
+
+The solver has no units of its own: any consistent set works. The brackets below give the SI unit of each value; a run in SI takes
+metres, m/s, kg/m³, Pa, Pa s and seconds. Two things to know:
+
+* **Temperature** is $T = p/\rho$, that is $R T$ in J/kg: multiply kelvin by the gas constant (287.05 J/(kg K) for air).
+* **Many cases use unit values** (density, speed and size near 1), which gives the same coefficients at the same Reynolds and Mach numbers.
+  To run such a case in SI change every value: the inlet, the start state, the end time, and the reference values of a `[[force]]` block.
+
+`fenice.air` gives the values of real air (the workbench fills them in with
+[Air in SI units]({{root}}guide/gui.html#air-in-si-units)):
+
+```python
+from fenice import air
+T, p = air.standard_atmosphere(1000.0)                          # K and Pa at 1000 m
+f = air.flow(speed=30.0, temperature=T, pressure=p, length=0.1)
+f["mach"], f["reynolds"]                                        # 0.089, 1.9e5
+f["params"]                                                     # rho_in, p_out, u_in, mu, gamma, pr, ...
+```
+
+`--check-case` warns when a run starts from a density or pressure more than ten times away from the inlet's.
+`cases/validation/check_units.py` checks that a cylinder in air has the same drag and lift in SI and with unit values.
+
 ## Problem and mesh
 
 | Key | Default | Meaning |

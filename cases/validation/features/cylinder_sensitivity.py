@@ -44,7 +44,7 @@ def case_folder():
     """The Re = 40 cylinder case with the initial speed tied to the inlet speed (u = u_in)."""
     src = (fenice.ROOT / "cases" / "ibm_flow_over_cylinder" / "case.toml").read_text()
     for a, b in [("mu = 2e-3", "mu = 5e-3"), ("p_out = 100.0", "p_out = 9.8"),
-                 ("state = { rho = 1.0, u = 1.0, v = 0.0, p = 100.0 }", 'state = { rho = 1.0, u = "u_in", v = 0.0, p = 9.8 }'),
+                 ('state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }', 'state = { rho = 1.0, u = "u_in", v = 0.0, p = 9.8 }'),
                  ('name = "IBM Flow over Cylinder"', 'name = "Cylinder Re40 sensitivity"')]:
         assert a in src, a
         src = src.replace(a, b)

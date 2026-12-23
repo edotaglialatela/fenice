@@ -300,6 +300,16 @@ int main(int argc, char** argv) {
     }
     if (check_case) {
         int warnings = 0, notes = 0;
+        if (sp.source.str("mesh_file").empty()) {
+            try {   // the start state on a coarse mesh of the domain, in the middle of the left side
+                const fv::Mesh coarse = layers.requires_3d ? fv::generate_cartesian_mesh_3d(sp.Lx, sp.Ly, sp.Lz, 8, 8, 8)
+                                                           : fv::generate_cartesian_mesh(sp.Lx, sp.Ly, 8, 8);
+                const fv::EOS eos = sp.p_inf > 0.0 ? fv::EOS::stiffened(sp.gamma, sp.p_inf) : fv::EOS::ideal(sp.gamma);
+                const fv::State start = eos.cons_to_prim(fv::get_test_case(case_name).initialize(coarse, eos, merged)[layers.requires_3d ? (4 * 8 + 4) * 8 : 4 * 8]);
+                layers.start_rho = start[0];
+                layers.start_p = start[3];
+            } catch (const std::exception&) {}   // the run itself reports a start state that cannot be read
+        }
         for (const fv::CaseFinding& f : fv::check_case(layers)) {
             (f.level == fv::CaseFinding::Note ? notes : warnings) += 1;
             const char* const label[] = {"note", "unused", "warning", "error"};

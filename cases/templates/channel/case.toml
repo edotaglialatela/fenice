@@ -35,4 +35,4 @@ t_end = 10.0
 save_interval = 200
 
 [initial]
-state = { rho = 1.0, u = "0.3*sqrt(gamma*p_out/rho_in)", v = 0.0, p = "p_out" }   # start from the inlet flow; use u = 0.0 for a start from rest
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # start from the inlet flow; use u = 0.0 for a start from rest

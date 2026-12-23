@@ -47,4 +47,4 @@ ibm_cx = 2.0
 ibm_cy = 6.0
 
 [initial]
-state = { rho = 1.0, u = 2.0, v = 0.0, p = 0.7142857142857143 }
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # the flow of the inlet

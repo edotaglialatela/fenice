@@ -224,6 +224,34 @@ page3.combo_testcase.setCurrentText("IBM Airfoil AMR")
 pump(0.3)
 ok(page3.input_amr_refine_every.text() == "5" and geo3.amr_fields["amr_refine_every"].text() == "5", "a case that sets its own AMR value keeps it")
 
+# ---- air in SI units, and the Reynolds number
+from gui.setup_dialog import AirDialog  # noqa: E402
+
+page3.combo_testcase.setCurrentText("IBM Flow over Cylinder")
+pump(0.2)
+page3.input_t_end.setText("10")
+page3.input_u_in.setText("1.0")
+dialog = AirDialog(page3._body_length(), page3._finest_cell(), page3)
+ok(float(dialog.input_length.text()) == 2 * float(page3.input_radius.text()), "the air dialog takes the length from the body")
+dialog.input_altitude.setText("11000")
+ok(abs(float(dialog.input_celsius.text()) + 56.5) < 1e-3 and abs(float(dialog.input_pressure.text()) - 22632) < 1, "an altitude gives the air's state")
+dialog.input_speed.setText("180")
+dialog.combo_speed.setCurrentText("km/h")
+ok(abs(dialog.flow["speed"] - 50) < 1e-12 and "Mach 0.169" in dialog.label_flow.text(), "a speed in km/h")
+ok("boundary layer" in dialog.label_remarks.text(), "a boundary layer thinner than the cells is reported")
+dialog.input_speed.setText("fast")
+ok(dialog.flow is None and "needs a number" in dialog.label_flow.text(), "a speed that is no number leaves nothing to fill in")
+dialog.input_speed.setText("180")
+page3.apply_air(dialog.flow)
+got = page3.peek_params()
+ok(abs(got["u_in"] - 50) < 1e-9 and got["p_out"] == float(f"{dialog.flow['params']['p_out']:.8g}") and got["reynolds"] == 0
+   and abs(got["t_end"] - 0.2) < 1e-9, "the flow of air reaches the run, its end time scaled with the speed")
+page3.input_reynolds.setText("100")
+ok(not page3.input_mu.isEnabled() and page3.peek_params()["reynolds"] == 100, "a Reynolds number replaces the viscosity")
+page3.input_reynolds.setText("0")
+ok(page3.input_mu.isEnabled(), "without it the viscosity counts")
+dialog.close()
+
 # ---- the 3-D view of the geometry node
 import numpy as np  # noqa: E402
 from fenice import geometry  # noqa: E402

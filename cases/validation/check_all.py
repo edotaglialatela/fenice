@@ -48,6 +48,7 @@ def steps(args):
         ("mms quick", [PY, "cases/validation/verification/mms.py"], {}, "quick"),
         ("switch table", [PY, "cases/validation/check_switches.py"], {}, "quick"),
         ("geometry preview", [PY, "cases/validation/check_geometry.py"], {}, "quick"),
+        ("units of measure", [PY, "cases/validation/check_units.py"], {}, "quick"),
         ("unit tests no simd", [t], {"FENICE_NO_SIMD": "1"}, "quick"),
         ("workbench canvas", [PY, "cases/validation/check_workbench.py"], {}, "quick"),
         ("study machinery", [PY, "cases/validation/check_budget.py"], {}, "quick"),

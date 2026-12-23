@@ -34,7 +34,7 @@ Each step is judged by its exit code and logs to `results/validation/check_all/`
 `--full` also dumps with `FENICE_NO_SIMD=1` and `FENICE_FULL_REBUILD=1`, which must give the same states.
 
 On Linux x64, CI also runs the unit tests without the vector kernels, the checks of the study machinery and of the analysis
-layer (`check_budget.py`, `check_analysis.py`) and, headless, the workbench (`check_workbench.py`).
+layer (`check_budget.py`, `check_analysis.py`), one flow in SI and with unit values (`check_units.py`) and, headless, the workbench (`check_workbench.py`).
 
 CI compiles with warnings as errors (`-DFV_WERROR=ON`, or `.\cpp\build.ps1 -Werror`) and runs the unit tests once more in a build
 with the address and undefined-behaviour checks of the compiler (GCC or Clang):

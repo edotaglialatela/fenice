@@ -128,6 +128,8 @@ jobs:
         run: FENICE_NO_SIMD=1 ./build/release/fenice_tests
       - name: Immersed-body preview (solid cells equal the solver's)
         run: python cases/validation/check_geometry.py
+      - name: One flow in SI units and with unit values
+        run: python cases/validation/check_units.py
       - name: Study machinery and analysis layer (known answers)
         run: |
           python cases/validation/check_budget.py

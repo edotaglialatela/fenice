@@ -16,6 +16,7 @@ The test-case list and each case's defaults come from the solver itself
 import os
 
 import numpy as np
+from fenice import air
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
                              QInputDialog,
@@ -96,6 +97,80 @@ class IndicatorBox(QWidget):
     def text(self) -> str:
         """The string for the solver; an unknown variable of the case is kept, so that the solver rejects it, not the dialog."""
         return "+".join([k for k, b in self.boxes.items() if b.isChecked()] + self._unknown)
+
+
+class AirDialog(QDialog):
+    """Asks for a flow of air in everyday units; `flow` holds the answer of `fenice.air.flow` (None while the fields cannot be read)."""
+    SPEEDS = {"m/s": 1.0, "km/h": 1.0 / 3.6, "Mach": None}
+
+    def __init__(self, length: float = 0.0, cell: float = 0.0, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Air in SI units")
+        self.flow, self._cell = None, cell
+        self.input_altitude = QLineEdit("0")
+        self.input_celsius, self.input_pressure = QLineEdit(), QLineEdit()
+        self.input_speed, self.combo_speed = QLineEdit("50"), QComboBox()
+        self.combo_speed.addItems(self.SPEEDS)
+        self.input_length = QLineEdit(f"{length:.6g}" if length > 0 else "1")
+        self.keep_time = QCheckBox("Scale the end time with the speed")
+        self.keep_time.setChecked(True)
+        self.keep_time.setToolTip("The run then covers as many body lengths of flow as before")
+        speed = QHBoxLayout()
+        speed.addWidget(self.input_speed); speed.addWidget(self.combo_speed)
+        form = QFormLayout()
+        form.addRow("Altitude [m]:", self.input_altitude)
+        form.addRow("Temperature [°C]:", self.input_celsius)
+        form.addRow("Pressure [Pa]:", self.input_pressure)
+        form.addRow("Speed:", speed)
+        form.addRow("Body length [m]:", self.input_length)
+        self.input_length.setReadOnly(length > 0)
+        self.input_length.setToolTip("The diameter or chord of the immersed body, from the form" if length > 0 else
+                                     "The length the Reynolds number is made with; the run does not use it")
+        self.label_flow, self.label_remarks = QLabel(), QLabel()
+        for label in (self.label_flow, self.label_remarks):
+            label.setWordWrap(True)
+            label.setMinimumWidth(380)
+        self.label_remarks.setStyleSheet(f"color: {COLORS['error']};")
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Fill in the form")
+        self.buttons.accepted.connect(self.accept); self.buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        for w in (self.keep_time, self.label_flow, self.label_remarks, self.buttons):
+            lay.addWidget(w)
+        self.input_altitude.textChanged.connect(self._from_altitude)
+        for field in (self.input_celsius, self.input_pressure, self.input_speed, self.input_length):
+            field.textChanged.connect(self._update)
+        self.combo_speed.currentTextChanged.connect(self._update)
+        self._from_altitude()
+
+    def _from_altitude(self, *_):
+        """The temperature and pressure of the standard atmosphere; both can be changed afterwards."""
+        try:
+            kelvin, pressure = air.standard_atmosphere(float(self.input_altitude.text()))
+        except ValueError:
+            kelvin = pressure = None
+        mark_invalid(self.input_altitude, kelvin is None)
+        if kelvin is not None:
+            self.input_celsius.setText(f"{kelvin - 273.15:.6g}")
+            self.input_pressure.setText(f"{pressure:.7g}")
+
+    def _update(self, *_):
+        try:
+            speed, unit = float(self.input_speed.text()), self.SPEEDS[self.combo_speed.currentText()]
+            length = float(self.input_length.text())
+            self.flow = f = air.flow(**({"mach": speed} if unit is None else {"speed": speed * unit}), length=length,
+                                     temperature=float(self.input_celsius.text()) + 273.15, pressure=float(self.input_pressure.text()))
+        except ValueError as problem:
+            self.flow = None
+            text = str(problem)
+            self.label_flow.setText("Every field needs a number." if text.startswith("could not convert") else text[0].upper() + text[1:] + ".")
+            self.label_remarks.setText("")
+        else:
+            self.label_flow.setText(f"Mach {f['mach']:.3g}, Reynolds {f['reynolds']:.3g}\nDensity {f['density']:.4g} kg/m³, viscosity "
+                                    f"{f['viscosity']:.4g} Pa s\nOne body length of flow takes {f['time']:.3g} s")
+            self.label_remarks.setText("\n".join(air.remarks(f, length, self._cell)))
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(self.flow is not None)
 
 
 class SetupDialog(QDialog):
@@ -253,7 +328,7 @@ class SetupDialog(QDialog):
     # ---- marks: what cannot be read, and what is not the case's
     def _number_fields(self):
         """(field, whole number, may be empty) of every number the run needs as the form stands."""
-        for name in ("Lx", "Ly", "Lz", "gx", "gy", "gz", "gamma", "mu", "pr", "rho_in", "p_out", "cfl", "t_end", "radius", "cx", "cy", "cz",
+        for name in ("Lx", "Ly", "Lz", "gx", "gy", "gz", "gamma", "mu", "pr", "reynolds", "rho_in", "p_out", "cfl", "t_end", "radius", "cx", "cy", "cz",
                      "amr_criterion", "amr_refine_thr", "amr_derefine_thr"):
             yield getattr(self, f"input_{name}"), False, False
         for name in ("nx", "ny", "nz", "save_interval", "amr_max_level", "amr_refine_every", "amr_init_levels", "amr_diffusion"):
@@ -445,6 +520,10 @@ class SetupDialog(QDialog):
         f2.addRow("EOS model:", self.eos_combo)
         f2.addRow("Gamma:",     self.input_gamma)
         f2.addRow(self.label_p_inf, self.input_p_inf)
+        self.btn_air = QPushButton("Air in SI units...")
+        self.btn_air.setToolTip("Fill in the density, pressure, speed and viscosity of real air from an altitude, a speed and a length")
+        self.btn_air.clicked.connect(self._set_air)
+        f2.addRow("", self.btn_air)
         g2.setLayout(f2)
         add_group("Case and physics", g2)
 
@@ -466,9 +545,15 @@ class SetupDialog(QDialog):
         self.combo_wall_model.setEnabled(False)
         self.input_mu = QLineEdit("1e-3")
         self.input_pr = QLineEdit("0.72")
-        self.label_mu = QLabel("Dynamic viscosity (mu):")
+        self.input_reynolds = QLineEdit("0")
+        self.input_reynolds.setToolTip("On the diameter or the chord of the immersed body. Above 0 it sets the viscosity, from the inlet's "
+                                       "density and speed; 0 uses the viscosity below")
+        self.label_reynolds = QLabel("Reynolds number (0: use mu):")
+        self.input_reynolds.textChanged.connect(self._update_viscosity_inputs)
+        self.label_mu = QLabel("Dynamic viscosity (mu) [Pa s]:")
         self.label_pr = QLabel("Prandtl number (Pr):")
         f2b.addRow("", self.check_viscous)
+        f2b.addRow(self.label_reynolds, self.input_reynolds)
         f2b.addRow(self.label_mu, self.input_mu)
         f2b.addRow(self.label_pr, self.input_pr)
         self.label_gradient = QLabel("Viscous gradients:")
@@ -521,7 +606,7 @@ class SetupDialog(QDialog):
         f3.addRow(self.label_bc_zmin, self.bc_zmin); f3.addRow(self.label_bc_zmax, self.bc_zmax)
         self.label_u_in = QLabel("Inlet Velocity (u_in) [m/s]:"); self.input_u_in = QLineEdit("0.0")
         self.label_rho_in = QLabel("Inlet Density (rho_in) [kg/m³]:"); self.input_rho_in = QLineEdit("1.0")
-        self.label_p_out = QLabel("Outlet Pressure (p_out) [Pa]:"); self.input_p_out = QLineEdit("1.0")
+        self.label_p_out = QLabel("Pressure at the start and outlet (p_out) [Pa]:"); self.input_p_out = QLineEdit("1.0")
         f3.addRow(self.label_u_in, self.input_u_in); f3.addRow(self.label_rho_in, self.input_rho_in)
         self.input_p0_in = QLineEdit("1.0")
         self.input_T0_in = QLineEdit("1.0")
@@ -837,7 +922,7 @@ class SetupDialog(QDialog):
             self.reservoir_form.setRowVisible(field, "total_inlet" in bcs)
         needs_uin   = ("Velocity Inlet" in bcs) or ("Mass Flow Inlet" in bcs) or ("Moving Wall" in bcs)
         needs_rhoin = ("Mass Flow Inlet" in bcs) or ("Velocity Inlet" in bcs)
-        needs_pout  = ("Pressure Outlet" in bcs)
+        needs_pout  = ("Pressure Outlet" in bcs) or ("Velocity Inlet" in bcs)   # with an inlet it is the pressure the run starts from
         self.label_u_in.setVisible(needs_uin); self.input_u_in.setVisible(needs_uin)
         self.label_rho_in.setVisible(needs_rhoin); self.input_rho_in.setVisible(needs_rhoin)
         self.label_p_out.setVisible(needs_pout); self.input_p_out.setVisible(needs_pout)
@@ -879,6 +964,62 @@ class SetupDialog(QDialog):
         self.label_pr.setVisible(checked); self.input_pr.setVisible(checked)
         self.label_gradient.setVisible(checked); self.combo_gradient.setVisible(checked)
 
+        self._update_viscosity_inputs()
+
+    def _update_viscosity_inputs(self, *_):
+        """The Reynolds number is asked with a body (its length); above 0 it sets the viscosity, whose field is then greyed."""
+        shown = self.check_viscous.isChecked() and self.check_ibm.isChecked()
+        self.label_reynolds.setVisible(shown); self.input_reynolds.setVisible(shown)
+        self.input_mu.setEnabled(not (shown and self._reynolds() > 0.0))
+
+    def _reynolds(self) -> float:
+        try:
+            return float(self.input_reynolds.text())
+        except ValueError:
+            return 0.0
+
+    def _body_length(self) -> float:
+        """The length of the body the Reynolds number is made with (diameter or chord), or 0 without a body."""
+        shape = self.combo_shape.currentText().strip().lower()
+        try:
+            if not self.check_ibm.isChecked() or shape == "surface":
+                return 0.0
+            if shape == "airfoil" or shape.startswith("naca"):
+                return float(self._body_rows["ibm_chord"][1].text() or 1.0)
+            return 2.0 * float(self.input_radius.text())
+        except ValueError:
+            return 0.0
+
+    def _finest_cell(self) -> float:
+        """The size of the finest cells [m], or 0 if the mesh fields cannot be read."""
+        try:
+            h = float(self.input_Lx.text()) / int(self.input_nx.text())
+            return h / 2 ** int(self.input_amr_max_level.text()) if self.check_amr.isChecked() else h
+        except (ValueError, ZeroDivisionError):
+            return 0.0
+
+    def _set_air(self) -> None:
+        """Ask for the flow of air and write it into the form."""
+        dialog = AirDialog(self._body_length(), self._finest_cell(), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.flow is not None:
+            self.apply_air(dialog.flow, dialog.keep_time.isChecked())
+
+    def apply_air(self, flow: dict, keep_time: bool = True) -> None:
+        """Write a flow of `fenice.air.flow` into the form; keep_time: the end time covers as many body lengths as before."""
+        params = flow["params"]
+        old = {}
+        for key, field in (("u_in", self.input_u_in), ("t_end", self.input_t_end)):
+            try:
+                old[key] = float(field.text())
+            except ValueError:
+                pass
+        if keep_time and old.get("u_in", 0.0) > 0.0 and "t_end" in old:
+            self.input_t_end.setText(f"{old['t_end'] * old['u_in'] / params['u_in']:.6g}")
+        self.eos_combo.setCurrentText(params["eos_type"])
+        for key, field in (("gamma", self.input_gamma), ("pr", self.input_pr), ("rho_in", self.input_rho_in), ("p_out", self.input_p_out),
+                           ("u_in", self.input_u_in), ("mu", self.input_mu), ("reynolds", self.input_reynolds)):
+            field.setText(f"{params[key]:.8g}")
+
     def _toggle_bodyforce_inputs(self, checked):
         self.label_gx.setVisible(checked); self.input_gx.setVisible(checked)
         self.label_gy.setVisible(checked); self.input_gy.setVisible(checked)
@@ -893,6 +1034,7 @@ class SetupDialog(QDialog):
         self.l_cx.setVisible(checked); self.input_cx.setVisible(checked)
         self.l_cy.setVisible(checked); self.input_cy.setVisible(checked)
         self.g_motion.setVisible(checked)
+        self._update_viscosity_inputs()
         self._update_dim_inputs()
 
     # reconstruction choices (label -> value of the `reconstruction` key) and the rules the solver enforces (Params.cpp)
@@ -1068,7 +1210,7 @@ class SetupDialog(QDialog):
             'gz': lambda v: self.input_gz.setText(str(v)), 'ibm_cz': lambda v: self.input_cz.setText(str(v)),
             'eos_type': lambda v: set_combo(self.eos_combo, v), 'p_inf': lambda v: self.input_p_inf.setText(str(v)),
             'gamma': lambda v: self.input_gamma.setText(str(v)), 'mu': lambda v: self.input_mu.setText(str(v)),
-            'pr': lambda v: self.input_pr.setText(str(v)), 'cfl': lambda v: self.input_cfl.setText(str(v)),
+            'pr': lambda v: self.input_pr.setText(str(v)), 'reynolds': lambda v: self.input_reynolds.setText(str(v)), 'cfl': lambda v: self.input_cfl.setText(str(v)),
             't_end': lambda v: self.input_t_end.setText(str(v)), 'save_interval': lambda v: self.input_save_interval.setText(str(v)),
             'use_channel_wall_model': lambda v: self.check_channel_wall.setChecked(bool(v)),
             'use_les': lambda v: self.check_les.setChecked(bool(v)),
@@ -1148,6 +1290,7 @@ class SetupDialog(QDialog):
         text_fields = {
             "Lx": self.input_Lx, "Ly": self.input_Ly, "Lz": self.input_Lz, "nx": self.input_nx, "ny": self.input_ny,
             "nz": self.input_nz, "gamma": self.input_gamma, "p_inf": self.input_p_inf, "mu": self.input_mu, "pr": self.input_pr,
+            "reynolds": self.input_reynolds,
             "gx": self.input_gx, "gy": self.input_gy, "gz": self.input_gz, "u_in": self.input_u_in, "rho_in": self.input_rho_in,
             "p0_in": self.input_p0_in, "T0_in": self.input_T0_in,
             "p_out": self.input_p_out, "cfl": self.input_cfl, "t_end": self.input_t_end, "save_interval": self.input_save_interval,
@@ -1441,6 +1584,8 @@ class SetupDialog(QDialog):
                                            and self.check_channel_wall.isChecked()),
                 'use_les': self.check_viscous.isChecked() and self.check_les.isChecked(),
                 'use_viscous': self.check_viscous.isChecked(), 'mu': float(self.input_mu.text()),
+                'reynolds': (float(self.input_reynolds.text())
+                             if self.check_viscous.isChecked() and self.check_ibm.isChecked() and self.file_mesh is None else 0.0),
                 'pr': float(self.input_pr.text()), 'u_in': _number_or_expression(self.input_u_in.text()),
                 'rho_in': float(self.input_rho_in.text()), 'p_out': float(self.input_p_out.text()),
                 'use_bodyforce': self.check_bodyforce.isChecked(), 'gx': float(self.input_gx.text()),
@@ -1476,6 +1621,8 @@ class SetupDialog(QDialog):
                 self.sim_params['shock_blend'] = 0.0
             elif not self._case_has_blend:
                 self.sim_params['shock_blend'] = "auto"
+            if self.sim_params['reynolds'] > 0.0:   # it sets the viscosity: the solver remarks on a mu beside it
+                del self.sim_params['mu']
             for key, *_ in BODY_KEYS:   # an empty field is not sent: the solver's default applies
                 text = self._body_rows[key][1].text().strip()
                 if text:
