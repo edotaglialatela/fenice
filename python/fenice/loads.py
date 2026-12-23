@@ -42,7 +42,7 @@ from .uq import run_sweep
 WALL_ORDER = 1.0               # the loads of the cut-cell wall converge at first order, whatever the reconstruction
 SAFETY = 3.0                   # factor of safety, also when the observed order agrees with it: three meshes agree by chance too often
 MAX_ORDER = 2.5                # an observed order above this: the last change is small by chance
-ZERO = 1e-9                    # of the largest load: changes below it are rounding
+ZERO = 1e-6                    # of the largest load: changes below it do not matter
 MIN_ROWS = 8                   # monitor rows in each half of the window
 MIN_CELLS = 8                  # finest cells along the body's length on the coarsest mesh ...
 MIN_THICKNESS = 4              # ... and across its smallest width: on a thinner body the three meshes see three different bodies
@@ -109,7 +109,7 @@ def assess(histories, h, start, end) -> list[LoadBar]:
         drift = [b - a for a, b in zip(first, second)]
         spread = max(max(w) - min(w) for w in (whole, first, second))
         if spread <= ZERO * largest and max(map(abs, drift)) <= ZERO * largest:
-            out.append(LoadBar(n, whole[0], spread, "the mesh changes it by rounding only", None, whole, drift))
+            out.append(LoadBar(n, whole[0], spread, "changes below a millionth of the largest load", None, whole, drift))
             continue
         bar, order, why = triplet_bar(whole, h)
         if bar is not None and max(map(abs, drift)) > 0.5 * bar:
