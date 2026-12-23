@@ -177,6 +177,9 @@ CHECK_CASES = {   # name: (case, overrides)
     "cut3_moving_surface_xstrips": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.35", "use_viscous=false", "Lx=1.6", "Ly=0.4", "Lz=0.4", "nx=64", "ny=16", "nz=16",
                                                                "ibm_cx=0.6", "ibm_cy=0.2", "ibm_cz=0.2", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
                                                                "ibm_vx=2.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=8.0", "ibm_omega_x=6.0", "ibm_omega_y=-4.0"]),
+    # the same block carried by the flow (its translation; the springs and the start give it a path along all three axes)
+    "cut3_dynamic_surface": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.7", "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
+                                                        "ibm_mass=0.05", "ibm_stiff_x=5", "ibm_vx=2.0", "ibm_vy=0.4", "ibm_vz=0.3"]),
     "cut3_amr_moving_surface": ("IBM Flow over Cylinder", [*BLOCK, "nx=32", "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true",
                                                            "amr_max_level=2", "amr_refine_every=4", "max_steps=12", "ibm_vx=2.0", "ibm_vy=0.5", "ibm_vz=0.2",
                                                            "ibm_omega=4.0", "ibm_omega_x=3.0", "ibm_omega_y=-2.0"]),
@@ -384,7 +387,7 @@ def amr3d_motion_check():
     return worst < 0.05
 
 
-RESUME_CASES = ("cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut3_moving_surface", "cut3_amr_moving_surface")
+RESUME_CASES = ("cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut3_moving_surface", "cut3_dynamic_surface", "cut3_amr_moving_surface")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
 
 # --per-push (CI on every push; the whole --check runs weekly): every row against ONE rank count, the counts 2, 3, 4 in turn down the table
@@ -427,6 +430,7 @@ PER_PUSH_RESUME_CASES = (
     "spin_sphere3d",                    # 3-D uniform, prescribed spin about three axes that stops
     "cut3_dynamic_sphere",              # 3-D uniform, driven translation and spin
     "cut3_moving_surface",              # 3-D uniform, a body given as triangles, a turn about a tilted axis that stops
+    "cut3_dynamic_surface",             # 3-D uniform, a body given as triangles, driven translation
     "cut3_moving_airfoil",              # 3-D uniform, extruded body, prescribed turn
     "cut3_amr_extruded",                # octree, fixed extruded body
     "cut3_amr_dynamic_cylinder",        # octree, driven extruded body

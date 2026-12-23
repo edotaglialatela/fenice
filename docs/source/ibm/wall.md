@@ -52,7 +52,7 @@ M_z = -\oint_\Gamma (\mathbf x-\mathbf x_{\rm ref})\times\bigl(p\,\mathbf n - \b
 * **Surface.** In 3-D, `ibm_shape = "Surface"` reads any closed triangulated surface from an STL file (`Surface.hpp`): scaled by `ibm_scale`, turned nose up by `ibm_aoa`
   about the z axis through the file's origin, and moved so that this origin sits at (`ibm_cx`, `ibm_cy`, `ibm_cz`). It may be concave, hollow or in several separate parts.
   The run stops, naming the place, if the surface has a hole, an edge shared by more than two triangles or neighbours of opposite orientation, or if it leaves the domain;
-  a part that is inside out is turned. Crossings of the surface with itself are not searched for. The body does not move, and it must stay three cells away from
+  a part that is inside out is turned. Crossings of the surface with itself are not searched for. The body may [move and turn]({{root}}ibm/moving-bodies.html) in any direction, and it must stay three cells away from
   every side of the domain with `use_viscous`. Triangles larger than a cell are clipped exactly; a curved wall needs edges no longer than about a cell, or the flow sees its facets.
   A part thinner than about two cells is not resolved.
 
@@ -251,12 +251,13 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
 * the apertures of the faces of the cut cells averaged over the step, $\bar\beta_f = \int_0^1\beta_f(s)\,ds$ along the body's motion, enter as a
   volume per face, $\phi_f = -\Delta t\,(\bar\beta_f-\beta_f^{n})A_f\,\mathbf u_w\cdot\mathbf n_f$, passed between the face's two cells with the state
   of the cell that gives it, so a cell's volume changes by the swept volume of the wall. For a translating polygon the wetted length of a face is
-  linear in $s$ between the instants where a vertex crosses the face's line or an edge passes an end of the face. For a translating triangulated
-  surface (the sphere) the open area of a face is quadratic in $s$ between the instants where a vertex crosses the face's plane, a corner of the
-  body's slice crosses a side of the face or a side of the slice passes a corner of the face, and Simpson's rule on each interval is exact.
-  A uniform state moving with the body then stays uniform to roundoff (the free-stream study: below $10^{-11}$ in 2-D and on a uniform 3-D mesh;
-  the 3-D adaptive runs end at $2\times10^{-10}$). A face that the geometry closes because a crossed cell keeps less than $10^{-9}$ of its volume takes
-  the body's own aperture at that end. A turning polygon is averaged by the trapezoid rule on eight sub-intervals of the step. The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error
+  linear in $s$ between the instants where a vertex crosses the face's line or an edge passes an end of the face, so its value in the middle of each interval
+  gives the exact average. For a translating triangulated surface (the sphere, or a surface from a file) the open area of a face is quadratic in $s$ between the instants where a vertex crosses the face's plane, a corner of the
+  body's slice crosses a side of the face or a side of the slice passes a corner of the face, and two Gauss points on each interval are exact. No point
+  lies at such an instant, where the aperture jumps if a side of the body parallel to the face crosses it.
+  A uniform state moving with the body then stays uniform to roundoff (the free-stream study: below $10^{-10}$ with a slip wall and in 2-D; a no-slip wall in 3-D may show single
+  deviations of up to $10^{-9}$, the volume of a cell that is made solid). A face that the geometry closes because a crossed cell keeps less than $10^{-9}$ of its volume takes
+  the body's own aperture at that end. A turning polygon or surface is averaged by the trapezoid rule on eight sub-intervals of the step, and the wall's velocity is taken at the centroid of the face's open part. The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error
   per step of order $(|\mathbf u_w|\Delta t/h)^2$ that does not shrink with the mesh at a fixed CFL number;
 * every cell keeps its amount $\alpha V\mathbf U$ over its new volume; a cell the body covers gives its amount to its neighbour across its most
   wetted face; a cell the body uncovers takes a share of a neighbour's amount (the two take the state of their pooled amount over their pooled volume);
@@ -284,7 +285,8 @@ body law is the 2-D one), and its loads, mass, inertia, springs and dampers are 
 test: a point on a grid plane counts as lying above it. The body is sliced by every grid plane (the slice chained along the surface's edges) for the faces' wetted
 parts, each triangle is clipped to the cell boxes for the wall, and the fluid fraction, centroid and second moments follow from the divergence theorem over the two;
 a body face lying on a grid plane is the wall of the fluid cell beside it. The pressure balance of the band fit uses the sphere's own curvature, $1/r$ in every
-tangential direction. A sphere may translate in any direction and spin about all three axes.
+tangential direction. A sphere may translate in any direction and spin about all three axes; a surface from a file may translate in any direction and turn about any axis through its
+file's origin, its triangles carried from the placed body to each pose.
 
 ## On the adaptive mesh
 
@@ -320,9 +322,9 @@ them. The states and the loads are those of the serial run bit for bit for any n
 ## What is supported
 
 A fixed body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving one (a cylinder or polygon in 2-D or extruded along z, moving in x and y and
-turning about z; a sphere in 3-D; prescribed or driven by the flow), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
+turning about z; a sphere in 3-D; prescribed or driven by the flow; a surface from an STL file, fixed, on a prescribed path or with its translation driven by the flow), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
 SSP Runge-Kutta; any reconstruction (`weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six);
-`flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere from every side). `positivity_fallback` works with
+`flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere or a surface from every side). `positivity_fallback` works with
 a fixed or prescribed body. Not available (the run stops with a message): `flux_quadrature = fourth`, and an octree whose finest level would have more than $2^{31}$ cells.
 
 The keys `ibm_method`, `ibm_wall` and `ibm_curvature` are retired: `ibm_method = auto`, `ibm_wall = cut` and `ibm_curvature = true` are still read (they describe

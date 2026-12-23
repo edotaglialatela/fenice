@@ -23,7 +23,11 @@ $$\mathbf u_w=\mathbf U_b+\boldsymbol\Omega\times(\mathbf x-\mathbf x_b),$$
 
 the sphere itself does not change, so a spin only changes the velocity of the wall (and of the cells inside the body).
 
-The rotation can be limited in time: with `ibm_omega_from` $=t_0$ and `ibm_omega_until` $=t_1$ the angle is
+A **body read from an STL file** (`ibm_shape = "Surface"`) translates and turns in any direction. It turns about the axis $\boldsymbol\Omega/|\boldsymbol\Omega|$ through its pivot, which is the origin of the file
+(placed at `ibm_cx`, `ibm_cy`, `ibm_cz`): choose that origin in the drawing. The wall velocity is that of the sphere with the pivot in place of the centre, and the triangles turn with it by the angle $|\boldsymbol\Omega|\,t$.
+Every pose is computed from the placed body, never from the pose before it, so no error builds up over many steps.
+
+The rotation can be limited in time (all its components): with `ibm_omega_from` $=t_0$ and `ibm_omega_until` $=t_1$ the angle is
 $\theta(t)=\Omega\,\bigl(\min(\max(t,t_0),t_1)-t_0\bigr)$ and $\Omega(t)=\Omega$ only for $t_0\le t<t_1$: the body rests, turns, and holds the new angle (`ibm_omega_until = 0`: it never stops).
 A nose-up pitch is clockwise, so `ibm_omega` is negative. The case [`IBM Airfoil Pitch`]({{root}}cases/airfoil-pitch.html) uses it for a NACA 0012 at Re = 1000 that rests at 0 degrees, pitches to 15 degrees and holds.
 
@@ -91,7 +95,7 @@ Let $\mathbf x_b^n,\mathbf U_b^n$ be the body at the start of step $n$ and $\Del
 *One coupled step. The fluid advances with the body frozen at its state at $t^n$. The load is read from the first stage, and only then does the body advance. The fluid is not solved again with the new pose within the step.*
 
 1. **Pose.** The pose is fixed during the step, at the pose the wall was last built at. A body may not travel more than half a cell in a step (with a rotation,
-   $\Delta t\,|\Omega|\,r_{\max}$ counts, $r_{\max}$ the largest distance of the body from its pivot); otherwise the run stops (lower the CFL number).
+   $\Delta t\,|\Omega|\,r_{\max}$ counts, $r_{\max}$ the largest distance of the body from its pivot; for a surface from a file, the largest move of a corner); otherwise the run stops (lower the CFL number).
 2. **Fluid step.** The usual Runge-Kutta step with the wall at $\mathbf x_b^n$, moving at the rigid velocity of $\mathbf U_b^n$ (and $\Omega^n$).
 3. **Loads.** $\mathbf F_f^n=\sum_{c\ \rm cut}\bigl(p_w\mathbf L_c-\boldsymbol\tau_w\mathbf L_c\bigr)$, the [wall's loads]({{root}}ibm/wall.html#loads-on-the-body) of the first Runge-Kutta stage (with AMR, of the first stage of each finest substep:
    the body advances after every one of them). The wall terms are summed in the serial order on every rank, so every rank adds the same bits and advances its own copy of the body identically.
@@ -120,12 +124,13 @@ diverges at CFL 0.4), so a lighter body needs a smaller time step or an implicit
 | cylinder, airfoil | adaptive, 2-D (serial, MPI) | translation, rotation (polygon) | translation; rotation (pinned, or with free translation about a pivot on or off the centre of mass) |
 | sphere | uniform, 3-D (serial, MPI) | translation, spin about any axis | translation; spin about any axis |
 | sphere | adaptive, 3-D octree (serial, MPI) | translation, spin about any axis | translation; spin about any axis |
+| surface from an STL file | uniform, 3-D, and octree (serial, MPI) | translation in any direction, rotation about any axis through the file's origin | translation in any direction |
 | cylinder, airfoil extruded along z | uniform, 3-D, and octree (serial, MPI) | translation in x and y, rotation about z (polygon) | translation in x and y; rotation about z (pinned, or with free translation about a pivot on or off the centre of mass) |
 
-Not available: a centre of mass away from the pivot for a sphere, a body extruded along z moving along z, `positivity_fallback` with a body driven by the flow.
+Not available: a rotation driven by the flow for a surface from an STL file, a centre of mass away from the pivot for a sphere, a body extruded along z moving along z, `positivity_fallback` with a body driven by the flow.
 On the adaptive mesh the wall follows the body after every substep of the finest level, and a body driven by the flow advances its law after every one of those substeps.
 
-**Checkpoints.** The checkpoint keeps the pose the geometry was last built at and, for a driven body, its position, velocity and last acceleration, and for a driven rotation its angle, angular velocity and last angular acceleration (the key `body_pose`). A resumed run continues bit
+**Checkpoints.** The checkpoint keeps the pose the geometry was last built at (a surface from a file: also its turn in space) and, for a driven body, its position, velocity and last acceleration, and for a driven rotation its angle, angular velocity and last angular acceleration (the key `body_pose`). A resumed run continues bit
 for bit, also on another rank count.
 
 ## Validation

@@ -99,7 +99,7 @@ uncertainty of the reference too.
 | `ibm_loads.py cylinder` / `airfoil` | IBM loads from the monitor, Strouhal number |
 | `les_pipe.py` | turbulent flow in an immersed pipe with the equilibrium wall model: `--quick` checks that the closure and the wall model act, the long run compares the bulk velocity with the friction law of smooth pipes; `--octree` runs it with the core one level coarser |
 | `les_sphere.py` | LES past a sphere read from an STL file on the octree at Re = 3700 (`--re 10000`): `--quick` checks the runs and the start of the finer from the coarser, the long run compares the drag and the Strouhal number with direct simulations |
-| `ibm_surface.py` | bodies read from an STL file, uniform and octree: a sphere from a file against the built-in one (drag within 0.5 %, slip 1 %), a turned cube, and 1 thread, 4 threads and 3 ranks bit for bit |
+| `ibm_surface.py` | bodies read from an STL file, uniform and octree: a sphere from a file against the built-in one (drag within 0.5 %, slip 1 %), the same two spheres moving and spinning (0.5 %, slip 1 %) and carried off by the flow (path within 0.5 %), a cube, fixed and turning, and 1 thread, 4 threads and 3 ranks bit for bit |
 | `ibm_sphere.py` | 3-D sphere in a channel (Re = 20, Mach 0.3) at 10 and 20 cells per diameter: the change of the drag between the meshes (self-convergence, no exact 3-D reference) |
 
 </details>
@@ -120,7 +120,7 @@ uncertainty of the reference too.
 | Script | Shows |
 |---|---|
 | `cylinder_mesh_transition.py` | cylinder loads across a 400×200 → 800×400 hot start (animation) |
-| `ibm_free_stream.py` | a cylinder or sphere carried by a uniform stream leaves it uniform to roundoff: the wall and solid states of a moving body (slip and no-slip, uniform and adaptive mesh, 2-D and 3-D), with a body at rest as the negative control; it cannot see a wrongly moved cell (`ibm_wall.py --check` covers those) |
+| `ibm_free_stream.py` | a cylinder, a sphere or a tilted block from an STL file carried by a uniform stream leaves it uniform to roundoff: the wall and solid states of a moving body (slip and no-slip, uniform and adaptive mesh, 2-D and 3-D), with a body at rest as the negative control; it cannot see a wrongly moved cell (`ibm_wall.py --check` covers those) |
 | `ibm_wall.py --check` | the immersed wall, serial against 2 to 7 MPI ranks bit for bit (`--per-push` on every push: each case against one of 2, 3, 4 ranks, one resume per family, shorter runs; every case on 2 to 7 ranks weekly): 2-D cylinder, thin strips, Mach 2, airfoil, AMR, fixed, prescribed and driven bodies, and in 3-D a no-slip sphere, a slip sphere and bodies extruded along z; resumes on another rank count |
 
 ### Order of accuracy at a shock (`verification/shock_order.py`)

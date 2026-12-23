@@ -275,7 +275,7 @@ std::array<double, 3> Simulation::coupled_accelerations(const BodyDynamics& b) c
     return {fx / p.ibm_mass + gx + alpha * ry + b.om * b.om * rx, fy / p.ibm_mass + gy - alpha * rx + b.om * b.om * ry, alpha};
 }
 
-bool Simulation::body_3d() const { return p.nz > 1 && lower(p.ibm_shape) == "sphere"; }
+bool Simulation::body_3d() const { return p.nz > 1 && (lower(p.ibm_shape) == "sphere" || p.ibm_surface()); }
 
 void Simulation::advance_body(double dt) {
     BodyDynamics& b = body_;

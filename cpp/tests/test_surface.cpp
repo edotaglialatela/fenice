@@ -507,3 +507,23 @@ TEST(surface_turning_sweep_equals_the_2d_one_and_does_not_prefer_an_axis) {
         CHECK(defect[1] < 0.5 * defect[0]);
     }
 }
+
+TEST(surface_body_motion_that_is_not_available_is_refused) {
+    // a prescribed motion along and about every axis and a translation driven by the flow are read; a driven rotation and a 2-D mesh are not
+    const auto read = [](std::initializer_list<std::pair<const char*, const char*>> more) {
+        Params p = baseline_defaults();
+        p.merge(get_test_case("IBM Flow over Cylinder").defaults);
+        for (const auto& [k, v] : {std::pair<const char*, const char*>{"ibm_shape", "Surface"}, {"ibm_file", "body.stl"}, {"nz", "8"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"}}) p.set(k, v);
+        for (const auto& [k, v] : more) p.set(k, v);
+        try {
+            return SimParams::from(p).ibm_moving() ? 1 : 0;
+        } catch (const std::invalid_argument&) {
+            return -1;
+        }
+    };
+    CHECK(read({}) == 0);
+    CHECK(read({{"ibm_vz", "0.1"}, {"ibm_omega_x", "1"}, {"ibm_omega_y", "2"}, {"ibm_omega_until", "0.5"}}) == 1);
+    CHECK(read({{"ibm_mass", "0.1"}, {"ibm_vz", "0.1"}}) == 1);
+    CHECK(read({{"ibm_mass", "0.1"}, {"ibm_inertia", "0.1"}}) == -1);
+    CHECK(read({{"ibm_vx", "0.1"}, {"nz", "1"}}) == -1);
+}

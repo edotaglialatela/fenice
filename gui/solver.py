@@ -99,8 +99,8 @@ BODY_MOTION_KEYS = (
     ("ibm_vz", "Velocity z", "Prescribed velocity of a sphere [m/s] (with a mass: its initial velocity)", True, False),
     ("ibm_omega", "Angular velocity", "Prescribed angular velocity [rad/s], counter-clockwise about the centre (the quarter chord of "
      "an airfoil; a sphere: about z); with an inertia the initial one", False, False),
-    ("ibm_omega_x", "Angular velocity x", "Sphere: angular velocity about the x axis through its centre [rad/s]", True, False),
-    ("ibm_omega_y", "Angular velocity y", "Sphere: angular velocity about the y axis through its centre [rad/s]", True, False),
+    ("ibm_omega_x", "Angular velocity x", "Sphere, Surface: angular velocity about the x axis through its centre (a surface: its file's origin) [rad/s]", True, False),
+    ("ibm_omega_y", "Angular velocity y", "Sphere, Surface: angular velocity about the y axis through its centre (a surface: its file's origin) [rad/s]", True, False),
     ("ibm_omega_from", "Rotate from t", "The prescribed rotation starts at this time; before it the angle is held", False, False),
     ("ibm_omega_until", "Rotate until t", "The prescribed rotation stops at this time and the angle is held (0: never stops)", False, False),
     ("ibm_mass", "Mass", "Above zero the flow drives the translation [kg per unit depth in 2-D, kg in 3-D]", False, False),

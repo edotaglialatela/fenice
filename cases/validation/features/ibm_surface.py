@@ -14,6 +14,8 @@ per unit length, up to t = 0.5.
 * The two spheres translating obliquely and spinning about a tilted axis (three cells on the way; the built-in sphere's spin only moves its wall
   along itself, the sphere of the file turns its facets through the cells), at the same time step. Bands, set before the first run: Fx and
   Fy within 0.5 % of the largest drag with the no-slip wall and 1 % with the slip wall, at every monitor row after a tenth of the run.
+* The two spheres carried off by the flow (`ibm_mass`, half the mass of the gas they displace, at the same time step). Band, set before the first
+  run: the three components of the path within 0.5 % of its length at every monitor row.
 * The cube translating and turning about a tilted axis: the run must end.
 * Every run of a body from a file with 1 thread, 4 threads and 3 ranks: the same final state bit for bit.
 """
@@ -74,6 +76,7 @@ state = { rho = 1.0, u = 1.0, v = 0.0, p = 7.936507936507938, w = 0.0 }
 """
 FORCES = ("Fx", "Fy")
 MOTION = ["ibm_vx=-0.4", "ibm_vy=0.25", "ibm_vz=0.15", "ibm_omega_x=1.0", "ibm_omega_y=-0.8", "ibm_omega=1.2", "dt_max=0.002"]
+FREE = ["ibm_mass=0.26", "ibm_vy=0.25", "ibm_vz=0.15", "dt_max=0.002"]
 AMR = ["use_amr=true", "amr_max_level=1", "nx=24", "ny=18", "nz=18", "amr_refine_every=4"]
 
 
@@ -145,6 +148,8 @@ def main():
         moving = {"sphere": bodies["sphere"], "file": ["ibm_shape=Surface", "ibm_file=ball.stl"], "cube": bodies["cube"]}
         for body, sets in moving.items():
             jobs[f"{mesh}_moving_{body}"] = (sets + extra + MOTION, 0, 1)
+            if body != "cube":
+                jobs[f"{mesh}_free_{body}"] = (sets + extra + FREE, 0, 1)
             if body == "cube":
                 jobs[f"{mesh}_moving_{body}_t4"] = (sets + extra + MOTION, 0, 4)
                 jobs[f"{mesh}_moving_{body}_r3"] = (sets + extra + MOTION + ["use_mpi=true"], 3, 1)
@@ -156,6 +161,11 @@ def main():
                 for tag, (sets, ranks, threads) in jobs.items()}
         runs = {tag: r.result() for tag, r in runs.items()}
     ok = True
+
+    def path(run):
+        with open(next(run.glob("*/*_monitor.csv")), newline="") as f:
+            rows = list(csv.DictReader(f))
+        return np.array([[float(r[k]) for k in ("t", "body_x", "body_y", "body_z")] for r in rows])
 
     def verdict(good, text):
         nonlocal ok
@@ -180,6 +190,12 @@ def main():
             off = float(np.max(np.abs(b - a)[t > 0.05]) / np.max(np.abs(a[t > 0.05]))) if same_times else float("inf")
             verdict(off < band, f"{mesh}, {name}: Fx and Fy of the moving, spinning sphere from the file against the built-in one, largest "
                                 f"difference {off:.2e} of the largest force (band {band:g}), at the end {b[-1]} / {a[-1]}")
+        a, b = path(runs[f"{mesh}_free_sphere"]), path(runs[f"{mesh}_free_file"])
+        same_times = len(a) == len(b) and np.allclose(a[:, 0], b[:, 0], rtol=0.0, atol=1e-12)
+        length = float(np.linalg.norm(a[-1, 1:]))
+        off = float(np.max(np.abs(b - a)[:, 1:])) / length if same_times else float("inf")
+        verdict(off < 5e-3 and length > 1.0 / 12, f"{mesh}: path of the sphere carried by the flow, from the file against the built-in one, largest difference "
+                                                 f"{off:.2e} of its length {length:.3f} (band 0.005)")
         tc, c = drag(runs[f"{mesh}_moving_cube"])
         verdict(tc[-1] > 0.45 and bool(np.isfinite(c).all()), f"{mesh}: the turning cube ran to t = {tc[-1]:.3f}, drag {c[-1]:.6f}")
         for body in ("file", "cube", "moving_cube"):
