@@ -1,47 +1,47 @@
-<div style="max-width: 680px; margin: 20px 0; padding: 15px; border: 1px solid #e1e4e8; border-radius: 6px; background-color: #fafbfc; font-family: sans-serif;">
-    <h4 style="margin-top: 0; color: #24292e;">Run-Time Estimator</h4>
-    <p style="font-size: 13px; color: #586069; margin-bottom: 12px;">
+<div class="w-panel">
+    <h4>Run-Time Estimator</h4>
+    <p class="w-intro">
         A rough guide to how long a uniform-mesh run takes, from the cost per cell and stage measured on the workstation of this page
         (Threadripper PRO 5965WX, 1, 16 and 48 threads, 2048&sup2; to 4096&sup2; and 256&sup3; meshes): time = cells &times; stages &times; steps &times; cost. It scales the numbers of one machine and one set of cases, so treat it as an order of magnitude
         (the cost per cell is higher on small meshes that fit in the cache, and 3-D costs more per cell than 2-D).
     </p>
 
-    <div style="display: flex; gap: 15px; flex-wrap: wrap; margin-bottom: 12px;">
-        <label style="font-size: 12px; font-weight: bold; color: #333;">nx
-            <input type="number" id="ceNx" value="512" min="1" style="width: 70px; padding: 4px; margin-left: 4px;"></label>
-        <label style="font-size: 12px; font-weight: bold; color: #333;">ny
-            <input type="number" id="ceNy" value="512" min="1" style="width: 70px; padding: 4px; margin-left: 4px;"></label>
-        <label style="font-size: 12px; font-weight: bold; color: #333;">nz
-            <input type="number" id="ceNz" value="1" min="1" style="width: 70px; padding: 4px; margin-left: 4px;"></label>
-        <label style="font-size: 12px; font-weight: bold; color: #333;">steps
-            <input type="number" id="ceSteps" value="5000" min="1" style="width: 90px; padding: 4px; margin-left: 4px;"></label>
+    <div class="w-row">
+        <label class="w-field-name">nx
+            <input class="w-num" type="number" id="ceNx" value="512" min="1"></label>
+        <label class="w-field-name">ny
+            <input class="w-num" type="number" id="ceNy" value="512" min="1"></label>
+        <label class="w-field-name">nz
+            <input class="w-num" type="number" id="ceNz" value="1" min="1"></label>
+        <label class="w-field-name">steps
+            <input class="w-num" type="number" id="ceSteps" value="5000" min="1"></label>
     </div>
-    <div style="display: flex; gap: 15px; flex-wrap: wrap; margin-bottom: 12px;">
-        <select id="ceKind" style="padding: 5px; font-size: 13px; border-radius: 4px; border: 1px solid #ccc;">
+    <div class="w-row">
+        <select id="ceKind">
             <option value="46.4,5.0,3.8" selected>MUSCL, Euler equations (2-D)</option>
             <option value="66.3,8.4,6.9">MUSCL, Navier-Stokes (2-D)</option>
             <option value="165.9,30.8,31.5">MUSCL, Navier-Stokes (3-D)</option>
             <option value="85.2,8.4,7.0">WENO5-Z, Euler equations (2-D)</option>
             <option value="157.9,13.0,11.0">WENO5-Z, fourth-order flux, Euler equations (2-D)</option>
         </select>
-        <select id="ceStages" style="padding: 5px; font-size: 13px; border-radius: 4px; border: 1px solid #ccc;">
+        <select id="ceStages">
             <option value="1">Explicit Euler (1 stage)</option>
             <option value="2" selected>SSP-RK2 (2 stages)</option>
             <option value="3">SSP-RK3 (3 stages)</option>
         </select>
-        <select id="ceThreads" style="padding: 5px; font-size: 13px; border-radius: 4px; border: 1px solid #ccc;">
+        <select id="ceThreads">
             <option value="0">1 thread</option>
             <option value="1" selected>16 threads</option>
             <option value="2">48 threads</option>
         </select>
     </div>
 
-    <div style="display: flex; justify-content: space-around; background: #fff; border: 1px solid #ddd; padding: 10px; border-radius: 4px; text-align: center;">
-        <div><div style="font-size: 11px; color: #7f8c8d; text-transform: uppercase;">Cells</div><div id="ceCells" style="font-size: 18px; font-weight: bold; font-family: monospace;"></div></div>
-        <div><div style="font-size: 11px; color: #7f8c8d; text-transform: uppercase;">Estimated time</div><div id="ceTime" style="font-size: 22px; font-weight: bold; font-family: monospace; color: #2980b9;"></div></div>
-        <div><div style="font-size: 11px; color: #7f8c8d; text-transform: uppercase;">Memory (state only)</div><div id="ceMem" style="font-size: 18px; font-weight: bold; font-family: monospace;"></div></div>
+    <div class="w-stats">
+        <div><div class="w-label">Cells</div><div class="w-value" id="ceCells"></div></div>
+        <div><div class="w-label">Estimated time</div><div class="w-value" id="ceTime" style="color: var(--w-blue);"></div></div>
+        <div><div class="w-label">Memory (state only)</div><div class="w-value" id="ceMem"></div></div>
     </div>
-    <p style="font-size: 12px; color: #586069; margin: 8px 0 0 0;">Memory counts the conservative state (5 doubles per cell); the solver needs several times that for the stage copies and the residual.</p>
+    <p class="w-note">Memory counts the conservative state (5 doubles per cell); the solver needs several times that for the stage copies and the residual.</p>
 
     <script>
         (function() {

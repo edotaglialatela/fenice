@@ -4,7 +4,7 @@ nav: Compressible HIT
 section: Test cases
 order: 91
 group: Vortices, instabilities and turbulence
-thumb: img/compressible_hit_128_dynamic.png
+thumb: img/covers/compressible-hit.webp cover
 summary: How the Smagorinsky and dynamic mixed closures change kinetic energy, enstrophy, temperature variance and dilatation.
 ---
 
@@ -20,7 +20,7 @@ The $128^3$ runs use `HLLC (Low-Mach Thornber)`, MUSCL with Superbee and SSP-RK2
 differ only in the subgrid model. The run without LES retains molecular viscosity and heat conduction.
 
 <figure>
-<img src="{{root}}img/compressible_hit_128_dynamic.svg" style="width:100%" alt="Smagorinsky follows the reference enstrophy peak closely, DMM-1 lies between it and the run without a model. All three retain excess kinetic energy and underestimate early dilatation.">
+<img src="{{root}}img/compressible_hit_128_dynamic.svg" alt="Smagorinsky follows the reference enstrophy peak closely, DMM-1 lies between it and the run without a model. All three retain excess kinetic energy and underestimate early dilatation.">
 <figcaption>Blue, green and orange show the three Fenice runs. Black shows the filtered
 512<sup>3</sup> direct numerical simulation (DNS) digitized from Figure 3 of Taglialatela,
 De Stefano and Schmidmayer, <em>Towards Large Eddy Simulations of Multiphase
@@ -72,7 +72,7 @@ Smagorinsky in all four quantities, and the run with molecular transport alone g
 same numerical schemes and reference as at $128^3$.
 
 <figure>
-<img src="{{root}}img/compressible_hit_32_dynamic.svg" style="width:100%" alt="On the coarse grid all three solutions lose kinetic energy too rapidly and underestimate the enstrophy peak.">
+<img src="{{root}}img/compressible_hit_32_dynamic.svg" alt="On the coarse grid all three solutions lose kinetic energy too rapidly and underestimate the enstrophy peak.">
 <figcaption>All three runs start from the same field on a 32<sup>3</sup> grid. The black curve is the filtered 512<sup>3</sup> DNS.</figcaption>
 </figure>
 

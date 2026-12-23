@@ -53,13 +53,13 @@ build\release\fenice.exe --case "IBM Supersonic Flow over Cylinder"
 
 ### Visualisation
 
-<div style="display:flex; gap:1em; align-items:flex-start; flex-wrap:wrap;">
-<figure style="margin:0; flex:1 1 45%;">
-<img src="{{root}}img/supersonic_cylinder_schlieren.gif" style="width:100%">
+<div class="fig-row">
+<figure>
+<img src="{{root}}img/supersonic_cylinder_schlieren.gif">
 <figcaption>Numerical schlieren ~ |∇ρ|: bow shock, slip lines, recompression shocks and the start-up wave in the wake.</figcaption>
 </figure>
-<figure style="margin:0; flex:1 1 45%;">
-<img src="{{root}}img/supersonic_cylinder_velocity.gif" style="width:100%">
+<figure>
+<img src="{{root}}img/supersonic_cylinder_velocity.gif">
 <figcaption>Velocity magnitude: subsonic pocket and high-speed wake.</figcaption>
 </figure>
 </div>
@@ -105,11 +105,11 @@ the **nose** of the front, its most upstream point, stays at $x \approx 1.40$, 0
 The front is sampled on a grid of 0.01 (twice the finest cell) every 0.05 time units; the lag is a least-squares fit over $t > 7$. The mesh ends the run with 171 483 leaves.
 
 <figure>
-<img src="{{root}}img/supersonic_cylinder_heave_path.svg" style="width:70%">
+<img src="{{root}}img/supersonic_cylinder_heave_path.svg" class="w-70">
 <figcaption>Top: the height of the cylinder (black) and of the nose of the bow shock (red) above the placement; the nose follows with a lag of 0.40. Bottom: the stand-off distance at the height of the cylinder.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/supersonic_cylinder_heave.gif" style="width:45%">
+<img src="{{root}}img/supersonic_cylinder_heave.gif" class="w-45">
 <figcaption>Numerical schlieren ($\log(1 + |\nabla\rho|)$), $t = 0$ to 20, with the front of the bow shock traced in red.</figcaption>
 </figure>

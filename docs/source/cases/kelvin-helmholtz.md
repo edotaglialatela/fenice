@@ -4,7 +4,7 @@ nav: Kelvin-Helmholtz
 section: Test cases
 order: 56
 group: Vortices, instabilities and turbulence
-thumb: img/kelvin_helmholtz.png
+thumb: img/covers/kelvin-helmholtz.webp cover
 summary: Growth of the most unstable mode of a shear layer against linear theory.
 ---
 
@@ -17,7 +17,8 @@ growth. The incompressible layer without walls grows at $\sigma = 0.1897\,U/\del
 
 ```powershell
 build\release\fenice.exe --case "Kelvin-Helmholtz"
-python cases\validation\verification\kelvin_helmholtz.py      # 96 x 109 and 144 x 163 cells (about 10 s)
+# 96 x 109 and 144 x 163 cells (about 10 s)
+python cases\validation\verification\kelvin_helmholtz.py
 ```
 
 ## Default parameters
@@ -44,7 +45,7 @@ lowers the rate of the unstable mode by 4.6 %. The rest is the seed: it is not t
 sound waves, which the fit from $t = 30$ still sees; the rate fitted later in the growth tends to that of the mode.
 
 <figure>
-<img src="{{root}}img/kelvin_helmholtz.svg" style="width:52%">
+<img src="{{root}}img/kelvin_helmholtz.svg" class="w-52">
 <figcaption>Growth of the transverse kinetic energy (a sum over the cells, so the finer grid lies higher). Dashed: the compressible Euler
 equations linearised about the layer, between the walls and from the case's seed, scaled to the first point of the 144-cell run.</figcaption>
 </figure>

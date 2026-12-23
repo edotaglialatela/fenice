@@ -1,6 +1,6 @@
 ---
-title: Boundaries - ghost-cell boundary conditions
-nav: Boundaries
+title: Boundary conditions - ghost cells
+nav: Boundary conditions
 section: Methods
 order: 20
 ---

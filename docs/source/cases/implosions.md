@@ -4,7 +4,7 @@ nav: Noh and Sedov
 section: Test cases
 order: 54
 group: Shocks and Riemann problems
-thumb: img/implosions.png
+thumb: img/covers/implosions.webp cover
 summary: Noh implosion and Sedov-Taylor blast against their exact solutions.
 ---
 
@@ -24,7 +24,8 @@ prefactor (the runs give $\alpha \approx 1.0$).
 
 ```powershell
 build\release\fenice.exe --case "Noh Implosion"
-python cases\validation\verification\implosions.py      # Noh 100, 200; Sedov 200, 400 at four times (about 3 minutes)
+# Noh 100, 200; Sedov 200, 400 at four times (about 3 minutes)
+python cases\validation\verification\implosions.py
 ```
 
 ## Default parameters
@@ -39,7 +40,7 @@ symmetry to $10^{-9}$. Sedov: energy conserved to $10^{-11}$, exponent of $R(t)$
 density in $[3.5, 6.2]$, $R(0.2)$ of 200 and 400 cells within two coarse cells.
 
 <figure>
-<img src="{{root}}img/implosions.svg" style="width:100%">
+<img src="{{root}}img/implosions.svg">
 <figcaption>Left: Noh density against the radius at t = 0.6 (the shock radius is within a cell of 0.2; plateau 15.7 and 15.8 on
 100 and 200 cells, relative L1 error 2.8 % and 1.5 %). Right: Sedov radially averaged density at t = 0.2 (exponent 0.495
 and 0.506, peak density 4.6 and 5.2 on 200 and 400 cells per unit length; symmetry exact).</figcaption>

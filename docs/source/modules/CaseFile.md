@@ -1,6 +1,6 @@
 ---
-title: CaseFile - case.toml reader and writer
-nav: CaseFile
+title: Case files - reading and writing case.toml
+nav: Case files
 section: Methods
 order: 105
 ---

@@ -4,7 +4,7 @@ nav: Shu-Osher
 section: Test cases
 order: 50
 group: Shocks and Riemann problems
-thumb: img/shu_osher_schemes.png
+thumb: img/covers/shu-osher.webp cover
 summary: A Mach 3 shock running into an entropy wave: how well MUSCL and WENO resolve the waves behind it.
 ---
 
@@ -36,7 +36,8 @@ uses the **X-direction** decomposition.
 ```powershell
 build\release\fenice.exe --case "Shu-Osher Test"
 build\release\fenice.exe --case "Shu-Osher Test" --set reconstruction=weno5 --set "time_scheme=SSP Runge-Kutta 3"
-python cases\validation\benchmarks\shu_osher_schemes.py   # MUSCL-MC, WENO5-Z, 200-1600 cells vs 6400 cells
+# MUSCL-MC, WENO5-Z, 200-1600 cells vs 6400 cells
+python cases\validation\benchmarks\shu_osher_schemes.py
 ```
 
 ## Default parameters
@@ -56,13 +57,13 @@ L1 density error against the WENO5-Z reference:
 | WENO5-Z | 0.540 | 0.149 | 0.089 | 0.042 |
 
 <figure>
-<img src="{{root}}img/shu_osher_schemes.svg" style="width:100%">
+<img src="{{root}}img/shu_osher_schemes.svg">
 <figcaption>Left: the post-shock entropy waves on 400 cells with each reconstruction against the 6400-cell WENO5-Z reference.
 Right: $L_1$ density error against the number of cells; the dashed line is first order.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/shu_osher_schemes_profile.svg" style="width:100%">
+<img src="{{root}}img/shu_osher_schemes_profile.svg">
 <figcaption>The whole profile on 400 cells.</figcaption>
 </figure>
 

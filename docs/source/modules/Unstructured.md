@@ -120,7 +120,7 @@ The time step uses a combined rate per cell. For cell area $V$ and face lengths 
 
 Run `python cases/validation/unstructured/viscous.py --check` to generate and check the three cases. Use `--docs` to regenerate the figure. All three use MUSCL, SSP-RK2 and CFL 0.30.
 
-<img src="{{root}}img/unstructured_viscous.svg" alt="Triangle error against second-order decay, parabolic channel velocity and flat-plate profile against Blasius" style="width:100%">
+<img src="{{root}}img/unstructured_viscous.svg" alt="Triangle error against second-order decay, parabolic channel velocity and flat-plate profile against Blasius">
 
 * **Manufactured solution.** The viscous box has slip and no-slip walls. Splitting each square into two triangles gives 512, 2048 and 8192 cells. At time 0.05 the sum of the four conserved L1 errors is 0.005984, 0.001411 and 0.000361. The two observed orders are 2.08 and 1.97.
 * **Poiseuille flow.** A constant streamwise momentum source of 0.0024 drives a unit-height channel from rest with viscosity 0.02 and transmissive ends. At time 30, the RMS difference from $u=0.06y(1-y)$ is 0.117% of the peak. The mean speed differs from 0.01 by 0.071%.
@@ -146,10 +146,10 @@ The mesh covers the upstream quadrant of a unit cylinder out to radius four. The
 
 The 96 by 64 mesh gives 0.68668 radii at t = 6, 5.88% above the correlation. The change since t = 5 is 0.01531 radii, below the 0.02 limit. **The shock is still moving at this point.**
 
-<img src="{{root}}img/unstructured_shocks.svg" alt="Wedge shock samples against theory and cylinder pressure across the shock at time six" style="width:100%">
+<img src="{{root}}img/unstructured_shocks.svg" alt="Wedge shock samples against theory and cylinder pressure across the shock at time six">
 
 At t = 24 the original mesh gives 0.72648 radii, **12.02% high and outside the 10% band**. Refining both directions threefold gives 0.70767 radii, 9.12% high. Both change by less than 0.000012 radii over the last unit of time. Use the refined run for the late stand-off comparison.
 
-<img src="{{root}}img/unstructured_standoff.svg" alt="The coarse solution rises above the correlation band while the refined solution settles inside it" style="width:100%">
+<img src="{{root}}img/unstructured_standoff.svg" alt="The coarse solution rises above the correlation band while the refined solution settles inside it">
 
 Run `python cases/validation/unstructured/shocks.py --check` for the two short checks. Add `--extended` for both histories and the refined late-time check. Use `--docs` to generate both figures. The mesh generators are `fenice.msh.wedge` and `fenice.msh.cylinder`.

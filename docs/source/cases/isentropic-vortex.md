@@ -4,7 +4,7 @@ nav: Isentropic vortex
 section: Test cases
 order: 80
 group: Vortices, instabilities and turbulence
-thumb: img/isentropic_vortex_validation.png
+thumb: img/covers/isentropic-vortex.webp cover
 summary: A vortex advected over one period of a periodic box: order of accuracy against the exact solution.
 ---
 
@@ -39,7 +39,7 @@ python cases\validation\verification\isentropic_vortex.py
 ## Validation results
 
 <figure>
-<img src="{{root}}img/isentropic_vortex_validation.svg" style="width:100%">
+<img src="{{root}}img/isentropic_vortex_validation.svg">
 <figcaption>After one full period (t = 10). Left: centreline density at N = 40, 80, 160 against the
 exact profile. Right: L1 density error (MC limiter) with observed orders 1.8, 2.25 and 1.95, and the
 other limiters at N = 80. MC is the most accurate, followed by Van Leer, Koren and Minmod.</figcaption>

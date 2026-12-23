@@ -140,8 +140,8 @@ Requirements: Visual Studio 2022 or newer with the *Desktop development with C++
 workload (it provides `cl`, CMake and Ninja).
 
 ```powershell
-.\cpp\build.ps1 -Test     # Release build + unit tests -> build\release\fenice.exe
-.\cpp\build.ps1 -NoMpi    # build without MPI
+.\cpp\build.ps1 -Test    # Release build + unit tests -> build\release\fenice.exe
+.\cpp\build.ps1 -NoMpi   # build without MPI
 ```
 
 `build.ps1` loads the Visual Studio x64 environment, configures CMake with Ninja

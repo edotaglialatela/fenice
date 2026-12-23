@@ -4,7 +4,7 @@ nav: Manufactured solutions
 section: Verification
 order: 15
 group: Code verification
-thumb: img/mms.png
+thumb: img/covers/manufactured-solution.webp cover
 summary: Exact solutions built for the equations: observed orders of every term, in space and time.
 ---
 
@@ -82,10 +82,14 @@ error cannot hide below the convective one.
 
 ```powershell
 build\release\fenice.exe --case "Manufactured Solution" --set nx=64 --set ny=64
-python cases\validation\verification\mms.py            # the verification study (quick mode)
-python cases\validation\verification\mms.py --full     # all grids, the bands as fixed
-python -m fenice.mms --write                           # regenerate the case files
-python -m fenice.mms --check                           # are the committed case files what the generator writes?
+# the verification study (quick mode)
+python cases\validation\verification\mms.py
+# all grids, the bands as fixed
+python cases\validation\verification\mms.py --full
+# regenerate the case files
+python -m fenice.mms --write
+# are the committed case files what the generator writes?
+python -m fenice.mms --check
 ```
 
 The case files are **generated** (`fenice.mms`, which needs sympy): the source expressions are the sympy
@@ -122,7 +126,7 @@ figure and the table of this page come from it.
    (MUSCL with Van Leer's limiter, SSP-RK2; or Godunov with SSP-RK2).
 
 <figure>
-<img src="{{root}}img/mms.svg" style="width:100%">
+<img src="{{root}}img/mms.svg">
 <figcaption>(a) Truncation error from the exact state, the rms of $(U_1 - U_0)/\Delta t$. (b), (c) $L_2$ and $L_\infty$ error at $t = 0.5$ of the worst variable. One legend serves the three panels: the colour is the solution (NS: Navier-Stokes), the line and marker the scheme; the
 observed orders of the finest pair of grids are in the table below.</figcaption>
 </figure>
@@ -406,8 +410,10 @@ for the seam); the first-order columns are the baseline and have no band.
 ### Interior level jumps
 
 ```powershell
-python cases\validation\verification\mms_amr_weno.py            # base grids 16, 32, 64 (quick tier)
-python cases\validation\verification\mms_amr_weno.py --full     # and 128
+# base grids 16, 32, 64 (quick tier)
+python cases\validation\verification\mms_amr_weno.py
+# and 128
+python cases\validation\verification\mms_amr_weno.py --full
 ```
 
 The boundary study above has its level jumps at the walls. `mms_amr_weno.py` puts them in the interior: the periodic Euler and
@@ -455,8 +461,10 @@ of the uniform base mesh.
 ## WENO-Z reconstruction on the periodic cases
 
 ```powershell
-python cases\validation\verification\mms_weno.py            # up to 64^2 / 48^3 (about 1.5 minutes)
-python cases\validation\verification\mms_weno.py --full     # up to 128^2 / 96^3, and 256^2 for the diagnostic
+# up to 64^2 / 48^3 (about 1.5 minutes)
+python cases\validation\verification\mms_weno.py
+# up to 128^2 / 96^3, and 256^2 for the diagnostic
+python cases\validation\verification\mms_weno.py --full
 ```
 
 <details markdown="1">
@@ -481,7 +489,7 @@ Only an order below the lower bound, or a truncation error from the exact state 
 * Table: `results/validation/mms_weno/mms_weno_table.md`; figure below.
 
 <figure>
-<img src="{{root}}img/mms_weno.svg" style="width:100%" alt="Manufactured solutions with WENO5-Z">
+<img src="{{root}}img/mms_weno.svg" alt="Manufactured solutions with WENO5-Z">
 <figcaption>Truncation error from the exact state, and $L_2$ and $L_\infty$ errors at $t = 0.5$ (worst variable) for
 WENO5-Z on the periodic solutions.</figcaption>
 </figure>
@@ -513,7 +521,7 @@ a self-convergence in time alone would converge to the wrong solution. The expec
 first run.
 
 <figure>
-<img src="{{root}}img/mms_time.svg" style="width:100%">
+<img src="{{root}}img/mms_time.svg">
 <figcaption>Difference to the small-step reference against the time step (CFL 0.4 to 0.05); the observed orders of the finest pair are in the table below.</figcaption>
 </figure>
 
@@ -536,8 +544,10 @@ first run.
 ### With WENO-Z
 
 ```powershell
-python cases\validation\verification\mms_time_weno.py            # a few minutes
-python cases\validation\verification\mms_time_weno.py --full     # plus the finer-step diagnostic of the WENO5-Z weights
+# a few minutes
+python cases\validation\verification\mms_time_weno.py
+# plus the finer-step diagnostic of the WENO5-Z weights
+python cases\validation\verification\mms_time_weno.py --full
 ```
 
 The WENO schemes require SSP-RK3, so only that integrator is run, with `reconstruction = weno5` in space, to check the
@@ -559,7 +569,7 @@ failure).
   stays in the table as reported, without a band. The diagnostic is `results/validation/mms_time_weno/mms_time_weno_diagnostic.md`.
 
 <figure>
-<img src="{{root}}img/mms_time_weno.svg" style="width:60%" alt="Order in time with WENO-Z">
+<img src="{{root}}img/mms_time_weno.svg" class="w-60" alt="Order in time with WENO-Z">
 <figcaption>Difference to the small-step reference against the time step for WENO5-Z (default and
 <code>weno_epsilon</code> 1e-2), SSP-RK3.</figcaption>
 </figure>

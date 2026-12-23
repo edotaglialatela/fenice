@@ -1,6 +1,6 @@
 ---
-title: Schemes - Riemann solvers, TVD limiters, MUSCL, WENO
-nav: Schemes
+title: Spatial schemes - Riemann solvers, TVD limiters, MUSCL, WENO
+nav: Spatial schemes
 section: Methods
 order: 30
 ---
@@ -204,7 +204,7 @@ response of the scheme to that mode: with $\lambda$ the growth rate in units of 
 It is not a stability bound, and the harmonics the nonlinear schemes generate are left out of the amplitude.
 
 <figure>
-<img src="{{root}}img/fourier_schemes.svg" style="width:100%">
+<img src="{{root}}img/fourier_schemes.svg">
 <figcaption>Damping $D$ and numerical wavenumber $k^*h$ against $kh/\pi$ ($kh/\pi=1$ is the Nyquist wavenumber) for first order, the five
 MUSCL limiters, WENO5-Z with and without the fourth-order flux quadrature, and WENO5 with its linear weights (a reference, not a solver option):
 the spatial operator alone and with a complete SSP-RK2 or SSP-RK3 step.</figcaption>

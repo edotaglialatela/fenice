@@ -4,7 +4,7 @@ nav: Lid-driven cavity
 section: Test cases
 order: 30
 group: Viscous flows with walls
-thumb: img/cavity_streamlines.png cover
+thumb: img/covers/cavity.webp cover
 summary: Lid-driven cavity: centreline velocities against tabulated data, with grid convergence.
 ---
 
@@ -38,7 +38,7 @@ primary vortex with Ghia's stream function.
 ## Validation results
 
 <figure>
-<img src="{{root}}img/cavity_validation.svg" style="width:100%">
+<img src="{{root}}img/cavity_validation.svg">
 <figcaption>(a) u on the vertical centreline and (b) v on the horizontal one, against
 Ghia et al. (1982). (c) RMS difference from Ghia's points over the grids, with the fitted slopes: MUSCL 1.9 with the
 default second-order boundary faces (2.1 with first-order ones, table below), Godunov 1.0.</figcaption>
@@ -60,7 +60,7 @@ v error: it cannot lie on a smooth profile between its neighbours (−0.450 at 0
 still plotted (red cross).
 
 <figure>
-<img src="{{root}}img/cavity_streamlines.svg" style="width:70%; display:block; margin:0 auto;">
+<img src="{{root}}img/cavity_streamlines.svg" class="w-70">
 <figcaption>Streamlines and speed at 128² (MUSCL): the primary vortex, its centre against
 Ghia's, and the secondary vortex in the bottom-right corner.</figcaption>
 </figure>

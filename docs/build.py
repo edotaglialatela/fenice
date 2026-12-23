@@ -15,9 +15,18 @@ Pages are Markdown files in ``docs/source/`` with a small front-matter block::
     header: Schemes.hpp          # optional: C++ header documented on this page
     ---
 
+A title of the form ``Name - explanation`` is shown as a heading and a subtitle.
+
 Optional keys: ``layout: home`` with ``tagline:`` (the landing page); on a case page ``group:`` (one of
 ``GROUPS``), ``thumb: img/NAME.png`` (add ``cover`` to fill the tile; an animated GIF or WebP gives a still frame and plays on hover) and ``summary:``
-(one sentence, also the page description) put it in the gallery.
+(one sentence, also the page description and the lead under the title) put it in the gallery. The covers in ``img/covers/``
+are drawn by ``docs/covers.py``.
+
+A block quote that starts with ``**In short.**`` or ``**Run it**`` is styled as a summary or as a command panel (every
+command in it gets its own line and a copy button); any other block quote is a note.
+
+Figures: ``<figure>`` with an ``<img>`` (full width; ``class="w-70"`` and so on for a narrower one) and a ``<figcaption>``;
+``<div class="fig-row">`` puts figures side by side.
 
 Directives inside a page:
 
@@ -49,6 +58,7 @@ import json
 import re
 import shutil
 import sys
+import textwrap
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,6 +135,12 @@ def protect_math(text: str):
     return text, store
 
 
+def split_title(title: str):
+    """``Name - explanation`` -> (name, explanation with a capital); no explanation: an empty string."""
+    name, _, rest = title.partition(" - ")
+    return name, rest[:1].upper() + rest[1:]
+
+
 def restore_math(text: str, store: list) -> str:
     return re.sub(r"\x00MATH(\d+)\x00", lambda m: html.escape(store[int(m.group(1))], quote=False), text)
 
@@ -148,6 +164,7 @@ def render_markdown(text: str):
         html_out = html_out.replace(
             f"<p>\x00DETAILS{n}\x00</p>",
             f"<details>\n<summary>{summary}</summary>\n{body}</details>")
+    html_out = re.sub(r"(?<![\w-])([123]-D)\b(?![^<]*>)", r'<span class="nb">\1</span>', html_out)   # "2-D" stays on one line
     return restore_math(html_out, store), restore_math(out.toc_html or "", store)
 
 
@@ -389,8 +406,8 @@ TABS = [("Guide", ("Start here", "User guide"), "guide/getting-started.html"),
 GROUPS = ["Showcase", "Shocks and Riemann problems","Vortices, instabilities and turbulence", "Viscous flows with walls",
           "Bodies in the flow", "Code verification"]
 # Case pages shown on the home page ({{showcase}}), by file name; the first is shown large.
-SHOWCASE = ["cylinder", "taylor-green-3d", "cylinder-supersonic", "sphere", "airfoil-pitch", "cavity"]
-THUMB = (720, 450)   # gallery thumbnail size (16:10)
+SHOWCASE = ["ibm-blast-logo", "kelvin-helmholtz", "taylor-green-3d", "airfoil-pitch", "riemann-2d", "sphere", "compressible-hit", "cavity"]
+THUMB = (960, 600)   # gallery thumbnail size (16:10)
 
 ICON_MENU = ('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>')
 ICON_GITHUB = ('<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 '
@@ -418,11 +435,11 @@ HEAD = """<!doctype html>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
 <link rel="stylesheet" href="{root}site.css">
-<script>window.MathJax = {{ tex: {{ inlineMath: [['$', '$'], ['\\\\(', '\\\\)']] }} }};</script>
+<script>window.MathJax = {{ tex: {{ inlineMath: [['$', '$'], ['\\\\(', '\\\\)']] }}, chtml: {{ matchFontHeight: false, scale: 1.04 }} }};</script>
 <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 <script src="{root}search_index.js" defer></script>
 <script src="{root}site.js" defer></script>
-</head>
+{extra}</head>
 """
 
 TOPBAR = """<a class="skip" href="#content">Skip to content</a>
@@ -449,7 +466,9 @@ DOC = """<body data-root="{root}">
 {crumbs}
 <article class="doc-article">
 <section class="module-info">
+<header class="page-head">
 <h1 class="page-title">{heading}</h1>
+{lead}</header>
 {toc_inline}
 <div class="docstring">
 {body}
@@ -471,15 +490,17 @@ DOC = """<body data-root="{root}">
 HOME = """<body class="home" data-root="{root}">
 {topbar}
 <section class="hero" aria-label="Fenice">
+<div class="hero-flow" aria-hidden="true"><img src="{root}img/covers/hero.webp" data-loop="{root}img/covers/hero-loop.webp" alt="" width="1200" height="600" fetchpriority="high"></div>
 <div class="hero-inner">
 <div class="hero-text">
-<h1 class="hero-title"><img src="{root}img/brand/fenice-logo-on-dark.svg" alt="Fenice" width="328" height="96" fetchpriority="high"></h1>
+<h1 class="hero-title"><img src="{root}img/brand/fenice-logo-on-dark.svg" alt="Fenice" width="328" height="96"></h1>
 <p class="hero-tagline">{tagline}</p>
 <p class="hero-actions"><a class="btn btn-primary" href="{root}guide/getting-started.html">Get started</a>
 <a class="btn btn-quiet" href="{root}cases/index.html">Browse the gallery</a>
 <a class="btn btn-quiet" href="{repo}">Source on GitHub</a></p>
-<p class="hero-meta">C++17 &middot; OpenMP and MPI &middot; 2-D and 3-D &middot; Windows, Linux and macOS &middot; MIT licence</p>
 </div>
+<p class="hero-note"><a href="{root}cases/cylinder.html">Vorticity behind a cylinder at Re = 100, computed with Fenice</a>
+<button type="button" class="hero-pause" hidden aria-label="Pause the animation"></button></p>
 </div>
 </section>
 <main id="content" class="home-main">
@@ -495,8 +516,10 @@ HOME = """<body class="home" data-root="{root}">
 
 def ordered(pages):
     """The pages of the tree, section by section, each section by ``order``."""
-    return sorted((p for p in pages if p.meta.get("section") in SECTIONS),
-                  key=lambda p: (SECTIONS.index(p.meta["section"]), int(p.meta.get("order", 99))))
+    def key(p):
+        group = p.meta.get("group") if p.meta["section"] == "Test cases" else None   # the test cases follow the gallery
+        return SECTIONS.index(p.meta["section"]), GROUPS.index(group) if group in GROUPS else -1, int(p.meta.get("order", 99))
+    return sorted((p for p in pages if p.meta.get("section") in SECTIONS), key=key)
 
 
 def link(cur, p) -> str:
@@ -522,7 +545,12 @@ def tree(pages, cur) -> str:
         group = [p for p in seq if p.meta["section"] == sec]
         if not group:
             continue
-        items = "".join(f'<li><a href="{link(cur, p)}"{here if p is cur else ""}>{label(p)}</a></li>' for p in group)
+        items, sub = "", None
+        for p in group:
+            if sec == "Test cases" and p.meta.get("group") != sub:
+                sub = p.meta.get("group")
+                items += f'<li class="tree-group">{html.escape(sub)}</li>'
+            items += f'<li><a href="{link(cur, p)}"{here if p is cur else ""}>{label(p)}</a></li>'
         is_open = " open" if cur.meta.get("section") == sec else ""
         out.append(f"<details{is_open}><summary>{sec}</summary><ul>{items}</ul></details>")
     return "\n".join(out)
@@ -536,6 +564,13 @@ def crumbs(pages, cur) -> str:
     sec_html = html.escape(sec) if first is cur else f'<a href="{link(cur, first)}">{html.escape(sec)}</a>'
     return (f'<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="{cur.rel_root}index.html">Fenice</a></li>'
             f'<li>{sec_html}</li><li aria-current="page">{label(cur)}</li></ol></nav>')
+
+
+def lead(p) -> str:
+    """The subtitle of the page and, on a case page, its one-sentence summary."""
+    rest, summary = split_title(p.title)[1], p.meta.get("summary")
+    return ((f'<p class="page-sub">{html.escape(rest)}</p>\n' if rest else "")
+            + (f'<p class="page-lead">{html.escape(summary)}</p>\n' if summary else ""))
 
 
 def pager(pages, cur) -> str:
@@ -648,12 +683,57 @@ def showcase_md(pages, cur) -> str:
     return f'\n<div class="showcase">{"".join(tile(cur, by_name[s]) for s in SHOWCASE)}</div>\n'
 
 
+def callout(m) -> str:
+    """A block quote: summary (In short), command panel (Run it) or note."""
+    body = m[1]
+    if "<strong>In short" in body[:60]:
+        return f'<div class="callout short">{body}</div>'
+    if "<strong>Run it" in body[:60]:
+        body = re.sub(r"<code>(build\\release[^<]*)</code>", r'<span class="cmd"><code>\1</code></span>', body)
+        return f'<div class="callout run">{body}</div>'
+    return f'<div class="callout note">{body}</div>'
+
+
+def image_size(m: re.Match) -> str:
+    """Width and height of an image under ``docs/img``, so that the page keeps its place while the image loads."""
+    src = re.search(r'src="[^"]*?(img/[^"]+)"', m[0])
+    path = DOCS / src[1] if src else None
+    if path is None or not path.exists() or re.search(r"\b(width|height)=", m[0]):
+        return m[0]
+    if path.suffix == ".svg":
+        box = re.search(r'viewBox="[\d.eE+-]+[ ,]+[\d.eE+-]+[ ,]+([\d.]+)[ ,]+([\d.]+)"', path.read_text(encoding="utf-8")[:4000])
+        size = (float(box[1]), float(box[2])) if box else None
+    else:
+        try:
+            from PIL import Image
+        except ImportError:
+            return m[0]
+        with Image.open(path) as im:
+            size = im.size
+    return m[0].replace("<img ", f'<img width="{size[0]:.0f}" height="{size[1]:.0f}" ', 1) if size else m[0]
+
+
+def figure_alt(m: re.Match) -> str:
+    """An image without its own ``alt`` takes the start of the figure's caption, cut at a word."""
+    cap = re.search(r"<figcaption>(.*?)</figcaption>", m[0], re.S)
+    if not cap:
+        return m[0]
+    words = html.unescape(re.sub(r"<[^>]+>", "", cap[1])).replace("$", "").split()
+    alt = textwrap.shorten(" ".join(words), 140, placeholder=" ...")
+    return re.sub(r"<img (?![^>]*\balt=)", lambda _: f'<img alt="{html.escape(alt)}" ', m[0])
+
+
 def finish_html(text: str) -> str:
-    """Heading permalinks, scrollable tables and lazy images on a rendered body (before the widgets go in)."""
+    """Callouts, heading permalinks, scrollable tables and lazy images on a rendered body (before the widgets go in)."""
+    text = re.sub(r"<blockquote>(.*?)</blockquote>", callout, text, flags=re.S)
     text = re.sub(r'<(h[234]) id="([^"]+)">(.*?)</\1>',
                   lambda m: (f'<{m[1]} id="{m[2]}">{m[3]}<a class="headerlink" href="#{m[2]}" '
                              f'aria-label="Link to this section"></a></{m[1]}>'), text, flags=re.S)
     text = text.replace("<table>", '<div class="table-wrap"><table>').replace("</table>", "</table></div>")
+    # an image followed by a paragraph in italics is a figure with its caption
+    text = re.sub(r"<p>(<img [^>]*>)</p>\s*<p><em>((?:(?!</p>).)*)</em></p>", r"<figure>\n\1\n<figcaption>\2</figcaption>\n</figure>", text, flags=re.S)
+    text = re.sub(r"<figure.*?</figure>", figure_alt, text, flags=re.S)
+    text = re.sub(r"<img [^>]*>", image_size, text)
     return re.sub(r"<img (?![^>]*\bloading=)", '<img loading="lazy" decoding="async" ', text)
 
 
@@ -747,7 +827,8 @@ def build(open_browser: bool = False) -> None:
         description = p.meta.get("summary") or p.meta.get("tagline") or plain[:155].rsplit(" ", 1)[0]
         home = p.meta.get("layout") == "home"
         title = "Fenice: a finite-volume solver for compressible flow" if home else f"{p.title} · Fenice"
-        head = HEAD.format(title=html.escape(title), description=html.escape(description), root=p.rel_root)
+        head = HEAD.format(title=html.escape(title), description=html.escape(description), root=p.rel_root,
+                           extra=f'<script src="{p.rel_root}widgets.js"></script>\n' if widgets else "")
         if home:
             page = HOME.format(root=p.rel_root, topbar=topbar(p, menu=False), tagline=html.escape(p.meta.get("tagline", "")),
                                repo=REPO, body=html_body, footer=footer(p))
@@ -755,14 +836,14 @@ def build(open_browser: bool = False) -> None:
             toc_side = (f"<h2>On this page</h2>{toc}" if toc else "") + nav_api(nav)
             toc_inline = f'<details class="toc-inline"><summary>On this page</summary>{toc}</details>' if toc else ""
             page = DOC.format(root=p.rel_root, topbar=topbar(p, menu=True), tree=tree(pages, p), crumbs=crumbs(pages, p),
-                              heading=html.escape(p.title), toc_inline=toc_inline, body=html_body, api=api,
+                              heading=html.escape(split_title(p.title)[0]), lead=lead(p), toc_inline=toc_inline, body=html_body, api=api,
                               pager=pager(pages, p), footer=footer(p), toc=toc_side)
         p.out.parent.mkdir(parents=True, exist_ok=True)
         p.out.write_text(head + page, encoding="utf-8")
 
     (SITE / "search_index.js").write_text("window.FV_SEARCH = " + json.dumps(search) + ";\n", encoding="utf-8")
     shutil.copytree(DOCS / "img", SITE / "img", dirs_exist_ok=True)
-    for name in ("site.css", "site.js"):
+    for name in ("site.css", "site.js", "widgets.js"):
         shutil.copyfile(TEMPLATES / name, SITE / name)
     (SITE / ".nojekyll").write_text("", encoding="utf-8")   # GitHub Pages: serve the files as they are
     print(f"Built {len(pages)} pages into {SITE}")

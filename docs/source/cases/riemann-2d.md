@@ -4,7 +4,7 @@ nav: 2-D Riemann
 section: Test cases
 order: 58
 group: Shocks and Riemann problems
-thumb: img/riemann_2d.png
+thumb: img/covers/riemann-2d.webp cover
 summary: Four constant states meeting at a point: interacting shocks, contacts and rarefactions in 2-D.
 ---
 
@@ -15,8 +15,10 @@ they were not compared with the original papers, and the repository holds no pub
 claim about published shock positions**.
 
 ```powershell
-python cases\validation\verification\riemann_2d.py           # 100, 200 and AMR on configuration 3 (7 s)
-python cases\validation\verification\riemann_2d.py --full    # + the 400 x 400 reference and the convergence rates
+# 100, 200 and AMR on configuration 3 (7 s)
+python cases\validation\verification\riemann_2d.py
+# + the 400 x 400 reference and the convergence rates
+python cases\validation\verification\riemann_2d.py --full
 ```
 
 ## Validation results
@@ -27,7 +29,7 @@ to the 400 x 400 run decreases at an observed rate of at least 0.3 from 100 to 2
 level) is closer to the uniform 200 x 200 run than the uniform 100 x 100 run is, by a factor of at least 0.75.
 
 <figure>
-<img src="{{root}}img/riemann_2d.svg" style="width:100%">
+<img src="{{root}}img/riemann_2d.svg">
 <figcaption>Density contours on 200 x 200 cells. Observed rates 0.92, 1.08, 1.24 and 1.34 (configurations 3, 4, 6, 12);
 symmetry exact (0) on both grids; the AMR run differs from the uniform 200 x 200 run by 9.4e-4, the uniform 100 x 100 run
 by 1.3e-2.</figcaption>

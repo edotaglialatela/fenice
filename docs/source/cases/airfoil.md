@@ -4,7 +4,7 @@ nav: Airfoil (IBM, Re = 1000)
 section: Test cases
 order: 45
 group: Bodies in the flow
-thumb: img/airfoil_loads.png
+thumb: img/covers/airfoil.webp cover
 summary: A NACA 0012 at Re = 1000 traced by the immersed wall, on a uniform or adaptive mesh.
 ---
 
@@ -21,9 +21,9 @@ a $12c \times 6c$ box with the quarter chord at $(3c, 3c)$: a velocity inlet on 
 slip walls three chords above and below.
 
 ```powershell
-build\release\fenice.exe --case "IBM Airfoil"                       # uses MPI (16 ranks) by default
+build\release\fenice.exe --case "IBM Airfoil"             # uses MPI (16 ranks) by default
 build\release\fenice.exe --case "IBM Airfoil" --set "ibm_shape=NACA 4412" --set ibm_aoa=5
-python cases\validation\benchmarks\ibm_loads.py airfoil                        # loads figure + mean coefficients
+python cases\validation\benchmarks\ibm_loads.py airfoil   # loads figure + mean coefficients
 ```
 
 ## Loads
@@ -41,7 +41,7 @@ momentum flux into the body, so they include pressure and friction; see
 ## Results
 
 <figure>
-<img src="{{root}}img/airfoil_loads.png" style="width:100%">
+<img src="{{root}}img/airfoil_loads.png">
 <figcaption>NACA 0012 at 10°, Re = 1000, 720 × 360 cells. Top: vorticity at t = 20, with the
 shear layers rolling up into a vortex street. Bottom: lift, drag and moment coefficients;
 over t ≥ 10 (shaded) C<sub>l</sub> = 0.38 (between 0.26 and 0.51), C<sub>d</sub> = 0.17 and
@@ -59,8 +59,10 @@ density, because at Ma = 0.2 the density hardly varies in the wake (the density 
 leave it coarse).
 
 ```powershell
-build\release\fenice.exe --case "IBM Airfoil AMR"        # OpenMP threads; writes Cl, Cd, Cm like the uniform case
-python cases\validation\amr\airfoil_amr.py --docs                  # AMR against uniform 192x96 and 768x384
+# OpenMP threads; writes Cl, Cd, Cm like the uniform case
+build\release\fenice.exe --case "IBM Airfoil AMR"
+# AMR against uniform 192x96 and 768x384
+python cases\validation\amr\airfoil_amr.py --docs
 ```
 
 **The large airfoil.** The scaling and memory tables of the [AMR]({{root}}modules/AMR.html) and [performance]({{root}}guide/performance.html) pages use the same case on a
@@ -69,14 +71,16 @@ python cases\validation\amr\airfoil_amr.py --docs                  # AMR against
 ```powershell
 build\release\fenice.exe --case "IBM Airfoil AMR" --set nx=1440 --set ny=720 --set max_steps=50 --set save_interval=1000000000 --threads 16
 mpiexec -n 16 build\release\fenice.exe --case "IBM Airfoil AMR" --set nx=1440 --set ny=720 --set max_steps=50 --set save_interval=1000000000
-$env:FENICE_PROFILE = "1"                                           # also prints the amr: and fetch: sections of the remesh
-python cases\validation\amr\amr_memory.py --only airfoil_1440 --ranks 1 2 4 8 16   # memory and time per rank (the table of the AMR page)
+# also prints the amr: and fetch: sections of the remesh
+$env:FENICE_PROFILE = "1"
+# memory and time per rank (the table of the AMR page)
+python cases\validation\amr\amr_memory.py --only airfoil_1440 --ranks 1 2 4 8 16
 ```
 
 Add `--set reconstruction=weno5 --set "time_scheme=SSP Runge-Kutta 3"` for the WENO5-Z runs. More ranks than physical cores gain little (see the performance guide).
 
-<figure style="margin:1em 0;">
-<img src="{{root}}img/airfoil_amr.svg" style="width:100%">
+<figure>
+<img src="{{root}}img/airfoil_amr.svg">
 <figcaption>NACA 0012 at 10°, Re = 1000, up to $t = 6$ (<code>cases/validation/amr/airfoil_amr.py</code>).
 (a) Vorticity with the outlines of the refined regions of the AMR run (dashed: level 1, solid: level 2), which follow the airfoil and the wake. Bottom: drag and lift of the AMR run and of
 uniform 192×96, 384×192 and 768×384 meshes. Bottom right: work and precision, the wall time of each run (on the workstation) against its

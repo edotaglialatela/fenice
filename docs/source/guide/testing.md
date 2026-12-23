@@ -10,16 +10,19 @@ order: 10
 > [Validation]({{root}}guide/validation.html).
 
 ```powershell
-.\cpp\build.ps1 -Test                          # build + unit tests
-python cpp\tests\regression.py --mpi 4          # regression against the reference states
+.\cpp\build.ps1 -Test                    # build + unit tests
+python cpp\tests\regression.py --mpi 4   # regression against the reference states
 ```
 
 Run both after any change to the solver, or all the checks of CI in one command:
 
 ```powershell
-python cases\validation\check_all.py            # unit tests (with and without SIMD), regression (serial, 4 ranks), AMR on 1-7 ranks, IBM walls, MMS, the Python and GUI checks
-python cases\validation\check_all.py --full     # + the replicated-storage variant of the AMR check
-python cases\validation\check_all.py --golden OLD   # + golden dumps of this build compared bit for bit with the dump OLD
+# unit tests (with and without SIMD), regression (serial, 4 ranks), AMR on 1-7 ranks, IBM walls, MMS, the Python and GUI checks
+python cases\validation\check_all.py
+# + the replicated-storage variant of the AMR check
+python cases\validation\check_all.py --full
+# + golden dumps of this build compared bit for bit with the dump OLD
+python cases\validation\check_all.py --golden OLD
 ```
 
 CI runs the rank comparisons in a short form at every push (`amr_mpi.py --check --per-push`, `ibm_wall.py --check --per-push`): one rank count
@@ -38,7 +41,8 @@ with the address and undefined-behaviour checks of the compiler (GCC or Clang):
 
 ```bash
 cmake --preset sanitize && cmake --build --preset sanitize --target fenice_tests
-./build/sanitize/fenice_tests                   # stops at the first invalid read or write, use after free or signed overflow
+# stops at the first invalid read or write, use after free or signed overflow
+./build/sanitize/fenice_tests
 ```
 
 These checks see what a comparison of bits cannot: a read past a halo that happens to hold the right value.
