@@ -178,6 +178,15 @@ geo3.fields["Lx"].editingFinished.emit()
 geo3._set_mesh("123", "45")
 pump(0.2)
 ok(geo3.p["Lx"] == "7.5" and geo3.p["nx"] == "123" and geo3.project is None, "an unlinked geometry node can be edited")
+geo3._scale_mesh(2.0)
+flat = [str(geo3.p[k]) for k in ("nx", "ny", "nz")]
+geo3.fields["nz"].setText("12")
+geo3.fields["nz"].editingFinished.emit()
+geo3._scale_mesh(0.5)
+ok(flat == ["246", "90", "1"] and [str(geo3.p[k]) for k in ("nx", "ny", "nz")] == ["123", "45", "6"],
+   "halving and doubling the mesh scale nz in 3-D and leave a 2-D mesh one layer deep")
+geo3.fields["nz"].setText("1")
+geo3.fields["nz"].editingFinished.emit()
 w.connect_nodes(g3.node_id, "geometry", s3.node_id, "geometry")
 pump(0.3)
 page3 = w.editors[s3.node_id]

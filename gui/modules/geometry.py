@@ -72,9 +72,9 @@ def _make(project=None):
             self.btn_apply = QPushButton("Apply mesh")
             self.btn_apply.setToolTip("Set nx and ny of the base mesh in Setup")
             self.btn_half = QPushButton("\u00bd\u00d7")
-            self.btn_half.setToolTip("Halve nx and ny: a quarter of the cells in 2-D, an eighth in 3-D")
+            self.btn_half.setToolTip("Halve nx and ny (and nz in 3-D): a quarter of the cells in 2-D, an eighth in 3-D")
             self.btn_double = QPushButton("2\u00d7")
-            self.btn_double.setToolTip("Double nx and ny: four times the cells in 2-D, eight times in 3-D (the usual step of a grid study)")
+            self.btn_double.setToolTip("Double nx and ny (and nz in 3-D): four times the cells in 2-D, eight times in 3-D (the usual step of a grid study)")
             self.fields: dict[str, QLineEdit] = {}   # solver key -> edit: the domain and the body
             for key in ("Lx", "Ly", "Lz", "nz", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz") + tuple(k for k, *_ in BODY_KEYS):
                 self.fields[key] = e = QLineEdit()
@@ -135,7 +135,7 @@ def _make(project=None):
             self.label_file = QLabel("File")
             self.domain_labels: dict[str, QLabel] = {}
             domain_form = QFormLayout()
-            for key, text in (("Lx", "Width Lx"), ("Ly", "Height Ly"), ("Lz", "Depth Lz"), ("nz", "Cells in z")):
+            for key, text in (("Lx", "Width Lx"), ("Ly", "Height Ly"), ("Lz", "Depth Lz")):
                 self.domain_labels[key] = QLabel(text)
                 domain_form.addRow(self.domain_labels[key], self.fields[key])
             body_form = QFormLayout()
@@ -170,6 +170,8 @@ def _make(project=None):
             mesh_form = QFormLayout()
             mesh_form.addRow("Cells in x (nx)", self.edit_nx)
             mesh_form.addRow("Cells in y (ny)", self.edit_ny)
+            self.fields["nz"].setToolTip("1: a 2-D run; 2 or more: a 3-D run")
+            mesh_form.addRow("Cells in z (nz)", self.fields["nz"])
             mesh_layout.addLayout(mesh_form)
             self.btn_apply.setObjectName("primaryButton")
             mesh_actions = QHBoxLayout()
@@ -469,10 +471,10 @@ def _make(project=None):
             self.cb_view.setEnabled(solid_3d)
             if not solid_3d:
                 self._select_view(False)
-            nx, ny = int(p["nx"]), int(p["ny"])
+            nx, ny, nz = int(p["nx"]), int(p["ny"]), int(p["nz"])
             self.cb_level.blockSignals(True)
             self.cb_level.clear()
-            self.cb_level.addItems([f"{l}: {nx << l} x {ny << l}" for l in range(levels + 1)])
+            self.cb_level.addItems([f"{l}: {nx << l} x {ny << l}" + (f" x {nz << l}" if nz > 1 else "") for l in range(levels + 1)])
             self.cb_level.setCurrentIndex(min(max(keep, 0), levels))
             self.cb_level.blockSignals(False)
             self._fill_controls(p)
@@ -588,7 +590,7 @@ def _make(project=None):
                 return
             self.refresh(reset_view=False)
 
-        def _set_mesh(self, nx_text: str, ny_text: str) -> None:
+        def _set_mesh(self, nx_text: str, ny_text: str, nz: int | None = None) -> None:
             try:
                 nx, ny = int(nx_text), int(ny_text)
             except ValueError:
@@ -597,7 +599,7 @@ def _make(project=None):
             if nx < 1 or ny < 1:
                 self.warn.setText("nx and ny must be at least 1.")
                 return
-            self._push({"nx": nx, "ny": ny})
+            self._push({"nx": nx, "ny": ny} | ({} if nz is None else {"nz": nz}))
             self._warn_mpi(nx, ny)
 
         def _mesh_typed(self) -> None:
@@ -610,7 +612,8 @@ def _make(project=None):
             if self.p is None:
                 return
             nx, ny = int(self.p["nx"]), int(self.p["ny"])
-            self._set_mesh(str(max(1, round(nx * factor))), str(max(1, round(ny * factor))))
+            nz = int(self.p.get("nz", "1"))   # one layer is a 2-D run: it stays one, and a 3-D run keeps at least two
+            self._set_mesh(str(max(1, round(nx * factor))), str(max(1, round(ny * factor))), max(2, round(nz * factor)) if nz > 1 else None)
 
         def _warn_mpi(self, nx: int, ny: int) -> None:
             for project in self.projects:
