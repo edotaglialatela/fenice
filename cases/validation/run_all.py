@@ -69,6 +69,7 @@ GROUPS = {
         "shu_osher": (["benchmarks/shu_osher.py"], "quick", None),
         "shu_osher_schemes": (["benchmarks/shu_osher_schemes.py"], "quick", None),
         "cavity": (["benchmarks/cavity.py"], "medium", 2.1),   # measured: 32 min on 4 threads (the 128^2 runs to t = 40 dominate)
+        "les_pipe": (["benchmarks/les_pipe.py", "--quick"], "quick", None),   # do the closure and the wall model act
         "les_channel": (["benchmarks/les_channel.py", "--quick"], "quick", None),
         "taylor_green_3d": (["benchmarks/taylor_green_3d.py", "--grids", "32", "64", "96", "--vorticity-n", "96",
                              "--mpi", "16", "--q-animation"], "long", None),   # the settings of the docs figures
@@ -87,6 +88,7 @@ GROUPS = {
         "sod_amr": (["amr/sod_amr.py"], "quick", None),
         "sod_amr_animation": (["amr/sod_amr_animation.py"], "quick", None),
         "airfoil_amr": (["amr/airfoil_amr.py"], "long", None),
+        "les_octree": (["amr/les_octree.py"], "quick", None),   # LES through level jumps
         "amr_mpi": (["amr/amr_mpi.py"], "long", None),   # timings: needs an idle machine
         "amr_advantage": (["amr/amr_advantage.py"], "long", None),   # airfoil: adaptive against uniform at the same finest mesh on 1-16 threads; idle machine
         "amr_memory": (["amr/amr_memory.py"], "long", None),   # memory per MPI rank, remesh parts (the distributed-storage baseline)
@@ -96,6 +98,7 @@ GROUPS = {
         "cylinder_sensitivity_full": (["features/cylinder_sensitivity.py", "--full"], "long", 5.0),   # 32 base points = 161 runs, measured 18000 s of solver time (about 40 min on 8 workers)
         "sod_sensitivity": (["features/sod_sensitivity.py"], "quick", 0.01),   # C1c: Sobol indices of the Sod L1 error (CFL, resolution, limiter), 320 runs
         "cylinder_mesh_transition": (["features/cylinder_mesh_transition.py"], "long", None),
+        "ibm_surface": (["features/ibm_surface.py"], "quick", None),   # bodies from an STL file
         "ibm_free_stream": (["features/ibm_free_stream.py"], "quick", None),   # a body carried by a uniform stream leaves it uniform (uniform / AMR, 2-D / 3-D)
         "ibm_spring": (["features/ibm_spring.py"], "quick", None),   # a cylinder on a spring in a gas at rest against the exact linear response (20 cells per diameter)
         "ibm_gravity": (["features/ibm_gravity.py"], "quick", None),   # a cylinder released in a stratified gas: weight and buoyancy against the exact linear response

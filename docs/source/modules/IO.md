@@ -21,7 +21,7 @@ the run is interrupted mid-write.
   has the z coordinates $0 \ldots L_z$ and the real $w$.
 * **AMR.** One `UnstructuredGrid` `<case>_<step>.vtu` with a quad per leaf (a hexahedron, `VTK_HEXAHEDRON`, in 3-D: the four
   corners of the lower face counter-clockwise, then the four above) and the same cell
-  fields (`export_cells`), plus `AMR_Level`. Under MPI every rank writes the `.vtu` of its owned leaves and
+  fields (`export_cells`), plus `AMR_Level`; an LES round a body adds the [wall fields]({{root}}modules/Physics.html#wall-diagnostics). Under MPI every rank writes the `.vtu` of its owned leaves and
   rank 0 a `.pvtu` that lists them.
 * **Time series.** `write_pvd` writes `<case>.pvd` with one entry per snapshot (the
   `.vtr`, `.vtu` or `.pvtu`).

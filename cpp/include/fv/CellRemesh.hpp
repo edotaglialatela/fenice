@@ -85,7 +85,7 @@ public:
     // deep interior of the body is not kept at the finest level). The ghost table is ready with margin 6 (its own rule).
     void set_body(std::function<ImmersedBoundary(const Mesh&)> factory, int margin = 2);
     // Keep every leaf that overlaps the box [x0, x1] x [y0, y1] at the finest level, whatever the indicator says (a static refined
-    // region: a test hook for orders of accuracy across a level jump, `amr_force_box`). Call before remesh / init_adapt.
+    // region, `amr_force_box`). Call before remesh / init_adapt.
     void set_force_box(double x0, double x1, double y0, double y1) {
         box_ = {x0, x1, y0, y1, -1e300, 1e300};
         has_box_ = true;

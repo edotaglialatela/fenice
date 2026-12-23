@@ -1,0 +1,165 @@
+"""Bodies given by a triangulated surface (`ibm_shape = Surface`, an STL file) in 3-D, on the uniform mesh and on the octree.
+
+    python cases/validation/features/ibm_surface.py            # about a minute
+
+The flow starts impulsively past a body of size 1 in a box of 4 x 3 x 3 (velocity inlet, Mach 0.3, Reynolds number 100, slip walls), 12 cells
+per unit length, up to t = 0.5.
+
+* A sphere read from a file against the built-in sphere (`ibm_shape = Sphere`). The file holds the same facets in single precision, about
+  a corner of the box that holds it, in millimetres: `ibm_scale` and the placement are part of the test. Band, set before the first run: the
+  drag at every monitor row after a tenth of the run within 0.5 %.
+* The same two spheres with a slip wall (`use_viscous = false`), whose pressure takes the wall's curvature: 1 / r for the built-in sphere, the turning
+  of the normal for the file. Band, set before the first run: 1 %.
+* A cube turned about two axes: the run must end, with a positive drag (sharp edges in every direction).
+* Every run with 1 thread, 4 threads and 3 ranks: the same final state bit for bit.
+"""
+import csv
+import struct
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+from fenice import study
+
+STUDY = "ibm_surface"
+CASE = """[case]
+name = "Surface Body"
+description = "a triangulated body in a channel"
+gui = false
+requires_3d = true
+[mesh]
+Lx = 4.0
+Ly = 3.0
+Lz = 3.0
+nx = 48
+ny = 36
+nz = 36
+[physics]
+use_viscous = true
+mu = 0.01
+use_bodyforce = false
+[boundaries]
+bc_xmin = "vel_inlet"
+bc_xmax = "transmissive"
+bc_ymin = "wall"
+bc_ymax = "wall"
+bc_zmin = "wall"
+bc_zmax = "wall"
+u_in = 1.0
+rho_in = 1.0
+p_out = 7.936507936507938
+[numerics]
+reconstruction = "muscl"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+[run]
+t_end = 0.5
+save_interval = 1000000000
+monitor_interval = 2
+[parallel]
+use_mpi = false
+[ibm]
+use_ibm = true
+ibm_cx = 1.5
+ibm_cy = 1.5
+ibm_cz = 1.5
+[initial]
+state = { rho = 1.0, u = 1.0, v = 0.0, p = 7.936507936507938, w = 0.0 }
+"""
+AMR = ["use_amr=true", "amr_max_level=1", "nx=24", "ny=18", "nz=18", "amr_refine_every=4"]
+
+
+def sphere(r, max_edge):
+    """The triangles (n, 3, 3) of the solver's sphere: an icosahedron halved until its edges are at most max_edge, the corners on the sphere."""
+    g = (1.0 + 5.0 ** 0.5) / 2.0
+    v = np.array([(-1, g, 0), (1, g, 0), (-1, -g, 0), (1, -g, 0), (0, -1, g), (0, 1, g), (0, -1, -g), (0, 1, -g), (g, 0, -1), (g, 0, 1),
+                  (-g, 0, -1), (-g, 0, 1)], dtype=float)
+    f = np.array([(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+                  (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)])
+
+    def unit(p):
+        return p / np.linalg.norm(p, axis=-1, keepdims=True)
+
+    t, edge = unit(v)[f], 1.0515 * r
+    while edge * 1.05 > max_edge:
+        a, b, c = unit(t[:, 0] + t[:, 1]), unit(t[:, 1] + t[:, 2]), unit(t[:, 2] + t[:, 0])
+        t = np.concatenate([np.stack(s, axis=1) for s in ((t[:, 0], a, c), (t[:, 1], b, a), (t[:, 2], c, b), (a, b, c))])
+        edge *= 0.5
+    return r * t
+
+
+def cube(side):
+    """The twelve triangles of a cube about the origin, turned by 0.5 rad about x and 0.3 rad about y."""
+    s = 0.5 * side
+    p = np.array([[(s if k >> d & 1 else -s) for d in range(3)] for k in range(8)])
+    quads = [(0, 4, 6, 2), (1, 3, 7, 5), (0, 1, 5, 4), (2, 6, 7, 3), (0, 2, 3, 1), (4, 5, 7, 6)]
+    ca, sa, cb, sb = np.cos(0.5), np.sin(0.5), np.cos(0.3), np.sin(0.3)
+    p = p @ np.array([[1, 0, 0], [0, ca, sa], [0, -sa, ca]]) @ np.array([[cb, 0, -sb], [0, 1, 0], [sb, 0, cb]])
+    return np.array([p[list(t)] for a, b, c, d in quads for t in ((a, b, c), (a, c, d))])
+
+
+def write_stl(path, triangles):
+    """A binary STL file of the triangles (n, 3, 3)."""
+    record = np.zeros(len(triangles), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+    record["v"] = triangles
+    path.write_bytes(b" " * 80 + struct.pack("<I", len(triangles)) + record.tobytes())
+
+
+def drag(folder):
+    with open(next(folder.glob("*/*_monitor.csv")), newline="") as f:
+        rows = list(csv.DictReader(f))
+    return np.array([float(r["t"]) for r in rows]), np.array([float(r["Fx"]) for r in rows])
+
+
+def main():
+    args = study.parser(__doc__).parse_args()
+    folder = study.write_case(STUDY, "body", CASE)
+    write_stl(folder / "ball_mm.stl", 1000.0 * (sphere(0.5, 0.25 / 12) + 0.5))
+    write_stl(folder / "cube.stl", cube(0.8))
+    ball = ["ibm_shape=Surface", "ibm_file=ball_mm.stl", "ibm_scale=0.001", "ibm_cx=1.0", "ibm_cy=1.0", "ibm_cz=1.0", "ibm_area=0.7853981633974483"]
+    bodies = {"sphere": ["ibm_shape=Sphere", "ibm_radius=0.5"], "file": ball, "cube": ["ibm_shape=Surface", "ibm_file=cube.stl"]}
+    jobs = {}
+    for mesh, extra in (("uniform", []), ("octree", AMR)):
+        for body, sets in bodies.items():
+            jobs[f"{mesh}_{body}"] = (sets + extra, 0, 1)
+            if body != "sphere":
+                jobs[f"{mesh}_{body}_t4"] = (sets + extra, 0, 4)
+                jobs[f"{mesh}_{body}_r3"] = (sets + extra + ["use_mpi=true"], 3, 1)
+        for body in ("sphere", "file"):
+            jobs[f"{mesh}_{body}_slip"] = (bodies[body] + extra + ["use_viscous=false"], 0, 1)
+    os.environ.setdefault("FENICE_NO_PIN", "1")   # the runs go side by side: pinned, all of them would sit on the first cores
+    with ThreadPoolExecutor(3) as pool:   # (at most a dozen threads at once)
+        runs = {tag: pool.submit(study.run_cached, STUDY, tag, folder, *sets, mpi=ranks, threads=threads, force=args.force)
+                for tag, (sets, ranks, threads) in jobs.items()}
+        runs = {tag: r.result() for tag, r in runs.items()}
+    ok = True
+
+    def verdict(good, text):
+        nonlocal ok
+        ok = ok and good
+        print(f"[{'PASS' if good else 'FAIL'}] {text}")
+
+    for mesh in ("uniform", "octree"):
+        for wall, name, band in (("", "no-slip", 5e-3), ("_slip", "slip", 1e-2)):
+            t, a = drag(runs[f"{mesh}_sphere{wall}"])
+            tb, b = drag(runs[f"{mesh}_file{wall}"])
+            n = min(len(a), len(b))
+            late = t[:n] > 0.05
+            off = float(np.max(np.abs(b[:n][late] / a[:n][late] - 1.0))) if abs(len(a) - len(b)) <= 1 and late.any() else float("inf")
+            verdict(off < band, f"{mesh}, {name}: drag of the sphere from the file against the built-in one, largest difference {off:.2e} "
+                                f"(band {band:g}), at the end {b[-1]:.6f} / {a[-1]:.6f}")
+        tc, c = drag(runs[f"{mesh}_cube"])
+        verdict(tc[-1] > 0.45 and c[-1] > 0.0 and bool(np.isfinite(c).all()), f"{mesh}: the turned cube ran to t = {tc[-1]:.3f}, drag {c[-1]:.6f}")
+        for body in ("file", "cube"):
+            ref = np.load(runs[f"{mesh}_{body}"] / "final.npz")
+            for tag, what in (("t4", "4 threads"), ("r3", "3 ranks")):
+                other = np.load(runs[f"{mesh}_{body}_{tag}"] / "final.npz")
+                same = ref["U"].shape == other["U"].shape and ref["U"].tobytes() == other["U"].tobytes()
+                verdict(same, f"{mesh} {body}: {what} against one thread, {'the same bits' if same else 'DIFFERENT'}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

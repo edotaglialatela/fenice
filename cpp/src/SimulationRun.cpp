@@ -109,13 +109,13 @@ void Simulation::monitor_row(std::FILE* f, int step, const std::array<double, 3>
     if (!f) return;
     std::fprintf(f, "%d,%.10e,%.15e,%.15e,%.15e", step, t, v[0], v[1], v[2]);
     if (loads) {
-        // Coefficients on q A (2-D: per unit depth, A = L; 3-D: L Lz, or pi r^2 for a sphere);
-        // L = chord (airfoil) or diameter; Cm about (ibm_cx, ibm_cy), nose-up positive
-        const bool airfoil = !naca_digits(p.ibm_shape).empty() || lower(p.ibm_shape) == "airfoil";
-        const double L = airfoil ? p.ibm_chord : 2.0 * p.ibm_radius;
+        // Coefficients on q A (2-D: per unit depth, A = L; 3-D: L Lz, pi r^2 for a sphere, ibm_area or L^2 for a surface);
+        // L = chord (airfoil, surface) or diameter; Cm about (ibm_cx, ibm_cy), nose-up positive
+        const double L = p.ibm_length();
         const double A =
             !mesh.is3d()
                 ? L
+                : p.ibm_surface() ? (p.ibm_area > 0.0 ? p.ibm_area : L * L)
                 : (lower(p.ibm_shape) == "sphere" ? 3.14159265358979323846 * p.ibm_radius * p.ibm_radius : L * mesh.Lz);
         const double qA = 0.5 * p.rho_in * p.u_in * p.u_in * A;
         const double Fx = (*loads)[0], Fy = (*loads)[1], Mz = (*loads)[2];
@@ -752,7 +752,7 @@ void Simulation::solve_amr() {
             for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) owned.push_back(c);
         exporter.export_cells(file_prefix, fluid, cm, owned, t, st, rank, nranks, [&] {
             if (cell_par) cell_par->reduce_max(0.0);   // a barrier
-        });
+        }, les_scalars_leaves(eng, cm));
     };
 
     // Monitor: area-weighted means over the leaves and the IBM loads. Every rank sums its owned leaves in leaf order and the

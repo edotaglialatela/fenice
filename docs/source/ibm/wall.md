@@ -49,6 +49,12 @@ M_z = -\oint_\Gamma (\mathbf x-\mathbf x_{\rm ref})\times\bigl(p\,\mathbf n - \b
   The file need not be an airfoil: any closed polygon that does not cross itself is a body, a concave one included (the V of the
   [university-logo case]({{root}}cases/ibm-blast-logo.html)). A case reads one polygon, one loop; a body of several pieces is joined by zero-width slits that cancel in the
   area and in the inside test, as the V and its two dots are there.
+* **Surface.** In 3-D, `ibm_shape = "Surface"` reads any closed triangulated surface from an STL file (`Surface.hpp`): scaled by `ibm_scale`, turned nose up by `ibm_aoa`
+  about the z axis through the file's origin, and moved so that this origin sits at (`ibm_cx`, `ibm_cy`, `ibm_cz`). It may be concave, hollow or in several separate parts.
+  The run stops, naming the place, if the surface has a hole, an edge shared by more than two triangles or neighbours of opposite orientation, or if it leaves the domain;
+  a part that is inside out is turned. Crossings of the surface with itself are not searched for. The body does not move, and it must stay three cells away from
+  every side of the domain with `use_viscous`. Triangles larger than a cell are clipped exactly; a curved wall needs edges no longer than about a cell, or the flow sees its facets.
+  A part thinner than about two cells is not resolved.
 
 A sharp trailing edge is only a few cells thick, so airfoil lift converges slowly with the grid; resolve the chord with at least ~60 cells.
 

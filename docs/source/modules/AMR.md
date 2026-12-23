@@ -233,6 +233,9 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
 Viscous terms, the body force, the immersed-boundary forcing, manufactured-solution sources
 (steady and time dependent) and every boundary condition run on the
 face list. The immersed boundary forcing acts in every residual, the solid reset once per complete step.
+In 3-D the [Smagorinsky closure]({{root}}modules/Physics.html#compressible-les) runs on it too, each leaf with the filter width of its own
+size and a coarse-fine face with the finer one's, so its flux is replaced and conserved like the molecular one
+(`cases/validation/amr/les_octree.py`).
 A closed viscous box conserves energy to roundoff, and the airfoil study below uses the full
 Navier-Stokes + IBM path.
 
@@ -274,7 +277,8 @@ Only the original faces contribute to the rank's flux balance and wave speed. A 
 ## Output, checkpoints, restart
 
 Each snapshot is one `<case>_<step>.vtu` (an unstructured grid with one quad per leaf, or one hexahedron per leaf of a 3-D octree;
-cell fields Density, Pressure, Temperature_nondim, Mach, Velocity and `AMR_Level`). Under MPI each rank writes the `.vtu` of
+cell fields Density, Pressure, Temperature_nondim, Mach, Velocity and `AMR_Level`, and in an LES round a body the
+[wall fields]({{root}}modules/Physics.html#wall-diagnostics)). Under MPI each rank writes the `.vtu` of
 its owned leaves and rank 0 a `<case>_<step>.pvtu` that lists them; the `.pvd` series points at the
 `.vtu` or `.pvtu`. `python/fenice` reads both with `fenice.read_vtu`.
 

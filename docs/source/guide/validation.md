@@ -91,6 +91,8 @@ uncertainty of the reference too.
 | `vv20.py` | validation uncertainty (V&V 20): $E = S - D$ and $U_{val}$ of the cavity extrema against Ghia and the 3-D Taylor-Green peak against the DNS |
 | `gci.py` | observed order, Grid Convergence Index and Richardson extrapolation of the cavity, airfoil and 3-D Taylor-Green results |
 | `ibm_loads.py cylinder` / `airfoil` | IBM loads from the monitor, Strouhal number |
+| `les_pipe.py` | turbulent flow in an immersed pipe with the equilibrium wall model: `--quick` checks that the closure and the wall model act, the long run compares the bulk velocity with the friction law of smooth pipes; `--octree` runs it with the core one level coarser |
+| `ibm_surface.py` | bodies read from an STL file, uniform and octree: a sphere from a file against the built-in one (drag within 0.5 %, slip 1 %), a turned cube, and 1 thread, 4 threads and 3 ranks bit for bit |
 | `ibm_sphere.py` | 3-D sphere in a channel (Re = 20, Mach 0.3) at 10 and 20 cells per diameter: the change of the drag between the meshes (self-convergence, no exact 3-D reference) |
 
 </details>
@@ -103,6 +105,7 @@ uncertainty of the reference too.
 | `sod_amr_animation.py` | animation of the AMR leaves following the waves of the Sod tube |
 | `airfoil_amr.py` | AMR airfoil against uniform 192×96 and 768×384 meshes (cells, time, rms error of Cd and Cl) |
 | `amr_advantage.py` | AMR airfoil against the uniform solver on the same finest mesh, 1 to 16 threads: time and memory |
+| `les_octree.py` | decaying isotropic turbulence (Smagorinsky) on an octree refined in the middle of the periodic cube, between the uniform runs on its coarse and its fine cells: kinetic energy, conservation, and how far from the jump the finer scales are missing |
 | `amr_mpi.py` | AMR airfoil on OpenMP threads and MPI ranks: states identical to serial, time and remesh share; `--check`: the adaptive cases (2-D and 3-D) on 1 to 7 ranks, a stop and resume on another rank count (2-D and 3-D), and a 3-D hot start on 1 to 4 ranks, bit for bit |
 
 **`features/`: demonstrations of solver features.**

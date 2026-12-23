@@ -40,15 +40,16 @@ const std::vector<Dependency>& dependencies() {
         {{"gx", "gy", "gz"}, [](const Params& p) { return p.flag("use_bodyforce"); }, "use_bodyforce is false"},
         {{"gz"}, [](const Params& p) { return p.integer("nz") > 1; }, "the run is 2-D (nz = 1)"},
         {{"Lz", "bc_zmin", "bc_zmax", "ibm_cz"}, [](const Params& p) { return p.integer("nz") > 1; }, "the run is 2-D (nz = 1)"},
-        {{"ibm_shape", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz", "ibm_file", "ibm_chord", "ibm_aoa", "ibm_curvature", "ibm_wall", "ibm_vx", "ibm_vy",
+        {{"ibm_shape", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz", "ibm_file", "ibm_chord", "ibm_aoa", "ibm_scale", "ibm_area", "ibm_curvature", "ibm_wall", "ibm_vx", "ibm_vy",
           "ibm_omega", "ibm_omega_x", "ibm_omega_y", "ibm_omega_from", "ibm_omega_until", "ibm_mass", "ibm_inertia", "ibm_stiff_theta", "ibm_damp_theta", "ibm_cm_x", "ibm_cm_y", "ibm_stiff_x", "ibm_stiff_y", "ibm_damp_x", "ibm_damp_y"},
          [](const Params& p) { return p.flag("use_ibm"); }, "use_ibm is false"},
         {{"ibm_file", "ibm_chord", "ibm_aoa"},
          [](const Params& p) {
              const std::string s = lower(p.str("ibm_shape"));
-             return s == "airfoil" || s.rfind("naca", 0) == 0;
+             return s == "airfoil" || s == "surface" || s.rfind("naca", 0) == 0;
          },
-         "ibm_shape is not an airfoil"},
+         "ibm_shape is not an airfoil or a surface"},
+        {{"ibm_scale", "ibm_area"}, [](const Params& p) { return lower(p.str("ibm_shape")) == "surface"; }, "ibm_shape is not a surface"},
         {{"amr_max_level", "amr_indicator", "amr_criterion", "amr_refine_threshold", "amr_derefine_threshold", "amr_diffusion",
           "amr_refine_every", "amr_init_levels", "amr_force_box"},
          [](const Params& p) { return p.flag("use_amr"); }, "use_amr is false"},
@@ -125,7 +126,9 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
         const double r = round_body ? number_or_nan(run, "ibm_radius") : 0.0;
         auto outside = [&](double c, double L) { return c < 0.0 || c > L; };
         auto across = [&](double c, double L) { return c - r < 0.0 || c + r > L; };
-        if (outside(cx, Lx) || outside(cy, Ly) || (three_d && outside(cz, Lz)))
+        if (shape == "surface")
+            ;   // (its file's origin may lie anywhere: the run checks the placed surface)
+        else if (outside(cx, Lx) || outside(cy, Ly) || (three_d && outside(cz, Lz)))
             out.push_back({CaseFinding::Warning, "ibm_cx", "the immersed body is centred outside the domain (ibm_cx, ibm_cy, ibm_cz)"});
         else if (round_body && (across(cx, Lx) || across(cy, Ly) || (three_d && across(cz, Lz))))
             out.push_back({CaseFinding::Warning, "ibm_radius", "the immersed body crosses the domain edge: shrink ibm_radius or move the centre"});

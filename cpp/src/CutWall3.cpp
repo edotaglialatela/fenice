@@ -15,6 +15,7 @@
 
 #include "fv/Physics.hpp"
 #include "fv/Schemes.hpp"
+#include "fv/Surface.hpp"
 #include "fv/Switches.hpp"
 #include "fv/ViscousBound.hpp"
 
@@ -204,7 +205,7 @@ void CutWall3::setup() {
     Cut3& C = *c_;
     const Mesh& m = m_;
     const int nx = m.nx, ny = m.ny, nz = m.nz, n = m.num_cells(), nxy = nx * ny;
-    const bool sphere = opt_.sphere;
+    const bool sphere = opt_.sphere, closed = sphere || opt_.surface;   // closed: not extruded through the z sides
     const CutGeometry3& g = C.g;
     // the window's place in the mesh: its offsets, and whether it spans the mesh along z (then its z sides are the domain's)
     const int off[3] = {g.i0, g.j0, g.k0};
@@ -345,6 +346,18 @@ void CutWall3::setup() {
     C.band_of.assign(nzone, -1);
     for (size_t b = 0; b < cells.size(); ++b) C.band_of[static_cast<size_t>(C.s(cells[b]))] = static_cast<int>(b);
     C.band.resize(cells.size());
+    // a surface: the curvature of the wall of every cut cell (read by the slip wall's pressure balance only)
+    std::vector<std::array<double, 6>> bend(opt_.surface && !opt_.viscous ? g.cut.size() : 0);
+    const int nbend = static_cast<int>(bend.size());
+#pragma omp parallel for schedule(dynamic, 16) if (nbend >= kOmpMinHeavyWork)
+    for (int k = 0; k < nbend; ++k) {
+        const auto& wm = g.wall_mid[static_cast<size_t>(k)];
+        std::array<double, 3> w, nw;
+        double K[6];
+        body_.surface()->closest(wm, w, nw);
+        body_.surface()->curvature(w, nw, 1.5 * h, K);
+        std::copy(K, K + 6, bend[static_cast<size_t>(k)].begin());
+    }
     // the fit of each band cell (one cell per task: it writes only its own entry, the same bits whatever the thread count)
     const auto fit = [&](size_t bi, int& fallback, int& linear) {
         Band3& b = C.band[bi];
@@ -356,8 +369,8 @@ void CutWall3::setup() {
         int i, j, k;
         ijk(c, i, j, k);
         if (opt_.viscous && (i + off[0] < 2 || i + off[0] > opt_.domain[0] - 3 || j + off[1] < 2 || j + off[1] > opt_.domain[1] - 3 ||
-                             (sphere && (k + off[2] < 2 || k + off[2] > opt_.domain[2] - 3))))
-            throw std::invalid_argument(sphere ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides"
+                             (closed && (k + off[2] < 2 || k + off[2] > opt_.domain[2] - 3))))
+            throw std::invalid_argument(closed ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides"
                                                : "the cut-cell wall with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];
@@ -425,6 +438,8 @@ void CutWall3::setup() {
                     b.wv[b.nw] = 1.0 / (dist * dist);
                     if (sphere) {   // the sphere's exact curvature: 1 / r in every tangential direction
                         b.wk[b.nw][0] = b.wk[b.nw][3] = b.wk[b.nw][5] = 1.0 / opt_.radius;
+                    } else if (opt_.surface) {
+                        if (!opt_.viscous) std::copy(bend[static_cast<size_t>(kn)].begin(), bend[static_cast<size_t>(kn)].end(), b.wk[b.nw]);
                     } else {   // the curvature of an extruded wall: in the layer, along its tangent (none along z)
                         double wx, wy, bnx, bny;
                         const auto& wm = g.wall_mid[static_cast<size_t>(kn)];

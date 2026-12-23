@@ -1029,6 +1029,9 @@ TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
                           {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "false"}}},
         {"sphere, no-slip", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"}, {"Lz", "1.0"},
                              {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}}},
+        {"sphere, Smagorinsky and wall model", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"},
+                             {"Lz", "1.0"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}, {"use_les", "true"},
+                             {"les_model", "smagorinsky"}, {"ibm_wall_model", "equilibrium"}, {"reynolds", "10000"}}},
         {"extruded, periodic z", {{"nx", "100"}, {"ny", "50"}, {"nz", "4"}, {"Lz", "0.08"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"},
                                   {"use_viscous", "false"}}},
         {"extruded, no-slip z walls", {{"nx", "100"}, {"ny", "50"}, {"nz", "4"}, {"Lz", "0.08"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "no_slip"},
@@ -1065,8 +1068,19 @@ TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
         }
         CellMesh& cm = *a.cells;
         for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))];
-        u.residual(U, Ru);
-        a.cell_engine->residual(cm, cm.U, Ra);
+        const double Su = u.residual(U, Ru), Sa = a.cell_engine->residual(cm, cm.U, Ra);
+        CHECK(std::abs(Su - Sa) < 1e-10 * Su);
+        if (u.p.use_les) {   // the wall's samples of the snapshot files
+            const SnapshotScalars fu = u.les_scalars(U), fa = a.les_scalars_leaves(*a.cell_engine, cm);
+            double worst = 0.0, top = 0.0;
+            for (const char* key : {"WallMask", "WallShear", "WallShearX", "FrictionVelocity", "MatchingYPlus", "WallModelFallback"})
+                for (int l = 0; l < cm.num_leaves(); ++l) {
+                    const double x = fu.at(key)[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))], y = fa.at(key)[static_cast<size_t>(l)];
+                    worst = std::max(worst, std::abs(x - y) / (1.0 + std::abs(x)));
+                    if (std::string(key) == "WallShear") top = std::max(top, y);
+                }
+            CHECK(top > 0.0 && worst < 1e-10);
+        }
         double big = 0.0, diff = 0.0;
         for (int l = 0; l < cm.num_leaves(); ++l) {
             const int c = m.cell(cm.ci[l], cm.cj[l], cm.ck[l]);

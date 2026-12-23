@@ -254,6 +254,11 @@ public:
     // The 2-D wall and the finest level's ghost table as they are (null: none); tests.
     const CutWall2* cut_wall2() const { return cut_wall_.get(); }
     const CutWall3* cut_wall3() const { return cut_wall3_.get(); }
+    // The no-slip wall of an octree sampled on the leaves' states U: one (leaf, sample) per cut leaf this rank owns, in the cut cells' order.
+    // Collective on several ranks. It overwrites the wall's working states, which every residual fills again.
+    std::vector<std::pair<int, CutWall3::WallSample>> wall_samples(const Field& U);
+    // Whether the body is a triangulated surface.
+    bool surface_body() const { return phys_.cut_options3.surface; }
     const ImmersedBoundary* ghost_table() const { return ghost_ib_.get(); }
     // Several ranks (set by CellParallel): every rank's records gathered on every rank, in rank order. The wall's passes are then
     // collective: every rank runs them at the same points (the finest level's flux pass runs on every rank, holding leaves of it or not).
@@ -352,11 +357,12 @@ private:
     void mass_flow_targets(const CellMesh& m, double* u_target) const;
     double fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target);
     void cell_quantities(const CellMesh& m, const std::vector<int>& cells);
-    void viscous_fluxes(const CellMesh& m, const std::vector<int>& faces);
+    // Returns the time-step bound of the leaves at these faces with the eddy viscosity (use_les; 0 without a closure, see viscous_speed)
+    double viscous_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double viscous_speed(const CellMesh& m, int cb, int ce) const;
     // 3-D versions (scalar; the expressions of NavierStokes::viscous_residual_3d, so a level-0 octree gives its bits)
     void cell_quantities_3d(const CellMesh& m, const std::vector<int>& cells);
-    void viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces);
+    double viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces);
     double viscous_speed_3d(const CellMesh& m, int cb, int ce) const;
     void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R);
     void update_source(const CellMesh& m, int cb, int ce);

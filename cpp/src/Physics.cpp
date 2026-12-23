@@ -15,6 +15,7 @@
 #include "fv/CutWall.hpp"
 #include "fv/MemoryBytes.hpp"
 #include "fv/Profile.hpp"
+#include "fv/Surface.hpp"
 #include "fv/ViscousBound.hpp"
 #include "SchemesSimd.hpp"
 #include "DynamicLES.hpp"
@@ -1009,8 +1010,20 @@ ImmersedBoundary::ImmersedBoundary(const Mesh& mesh, const Polygon2D& section, d
         }
 }
 
+ImmersedBoundary::ImmersedBoundary(const Mesh& mesh, std::shared_ptr<const Surface> surface, double rho_ref, double p_ref)
+    : nx_(mesh.nx), ny_(mesh.ny), nz_(mesh.nz), rho_ref_(rho_ref), p_ref_(p_ref),
+      mask_(static_cast<size_t>(mesh.num_cells()), 0) {
+    if (!mesh.is3d()) throw std::invalid_argument("a body given by its surface needs a 3-D mesh (nz > 1)");
+    shape_ = Shape::Surface;
+    surface_ = std::move(surface);
+    const int n = mesh.num_cells();
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int c = 0; c < n; ++c) mask_[static_cast<size_t>(c)] = solid_at(mesh.xc(c % nx_), mesh.yc((c / nx_) % ny_), mesh.zc(c / (nx_ * ny_)));
+}
+
 bool ImmersedBoundary::solid_at(double x, double y, double z) const {
     switch (shape_) {
+    case Shape::Surface: return surface_->contains(x, y, z);
     case Shape::Ball: {
         const double dxc = x - cx_, dyc = y - cy_;
         const double r2 = dxc * dxc + dyc * dyc + (z - cz_) * (z - cz_);
@@ -1193,6 +1206,17 @@ void ImmersedBoundary::closest_wall_point3(double x, double y, double z, double&
         wz = cz_ + r_ * nz;
         return;
     }
+    if (shape_ == Shape::Surface) {
+        std::array<double, 3> w, n;
+        surface_->closest({x, y, z}, w, n);
+        wx = w[0];
+        wy = w[1];
+        wz = w[2];
+        nx = n[0];
+        ny = n[1];
+        nz = n[2];
+        return;
+    }
     closest_wall_point(x, y, wx, wy, nx, ny);   // cylinder / section extruded along z
     wz = z;
     nz = 0.0;
@@ -1293,6 +1317,7 @@ void ImmersedBoundary::refresh_wall_velocity() {
 void ImmersedBoundary::enable_motion(double px, double py) {
     if (sparse_) throw std::logic_error("ImmersedBoundary::enable_motion: needs the dense ghost table");
     if (shape_ == Shape::None) throw std::invalid_argument("a moving body is built from its geometry");
+    if (shape_ == Shape::Surface) throw std::invalid_argument("a body given by its surface does not move");
     if (curvature_) throw std::invalid_argument("the curved-wall ghost values are not available for a moving body");
     moving_ = true;
     ref_cx_ = cx_;
@@ -1450,9 +1475,9 @@ void ImmersedBoundary::enable_ghost_cells_sparse_box3(const Mesh& fine, bool sli
 }
 
 void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, const std::vector<int>* candidates) {
-    if (shape_ == Shape::None || (shape_ == Shape::Ball && !m.is3d()))
-        throw std::invalid_argument("the immersed body: cylinder, airfoil (2-D, or extruded in 3-D) or sphere bodies only");
-    const bool d3 = m.is3d(), ball = shape_ == Shape::Ball;
+    if (shape_ == Shape::None || ((shape_ == Shape::Ball || shape_ == Shape::Surface) && !m.is3d()))
+        throw std::invalid_argument("the immersed body: cylinder, airfoil (2-D, or extruded in 3-D), sphere or surface bodies only");
+    const bool d3 = m.is3d(), ball = shape_ == Shape::Ball || shape_ == Shape::Surface;   // ball: a wall that also turns along z
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const double h = ball ? std::max({m.dx, m.dy, m.dz}) : std::max(m.dx, m.dy);   // an extruded body: the in-plane cell size (dz can be huge)
     slip_ = slip;
@@ -1471,7 +1496,7 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
             if (make_probe(m, wx + d * nxw, wy + d * nyw, pr, layer)) return true;
         return false;
     };
-    // a sphere: the image point lies between layers (trilinear over eight cells); the other bodies are the same in every layer,
+    // a sphere or a surface: the image point lies between layers (trilinear over eight cells); the other bodies are the same in every layer,
     // so the image point is that of the 2-D run, taken in the ghost cell's own layer (the same bits per layer)
     const auto probe_out3 = [&](double wx, double wy, double wz, double nxw, double nyw, double nzw, double d0, double& d, Probe& pr) {
         for (d = std::max(d0, 1.5 * h); d <= 4.0 * h + 1e-12; d += 0.5 * h)

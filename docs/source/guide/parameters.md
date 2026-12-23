@@ -41,10 +41,10 @@ short alias shown in brackets.
 | Key | Default | Meaning |
 |---|---|---|
 | `use_viscous` | `false` | Navier-Stokes viscous and heat fluxes. File meshes support laminar flow with constant `mu` and `pr` and adiabatic walls. |
-| `use_les` | `false` | [Compressible LES]({{root}}modules/Physics.html#compressible-les) on a uniform 3-D ideal-gas mesh. Requires `use_viscous` and excludes AMR. Immersed bodies require `smagorinsky`. |
-| `use_channel_wall_model` | `false` | Equilibrium shear on both stationary `no_slip` y walls, from the velocity of the third cell. Requires periodic x and z, `ny` >= 6, positive viscosity and Smagorinsky LES without IBM. |
+| `use_les` | `false` | [Compressible LES]({{root}}modules/Physics.html#compressible-les) on a 3-D ideal-gas mesh, uniform or adaptive. Requires `use_viscous`. Immersed bodies and `use_amr` require `smagorinsky`. |
+| `use_channel_wall_model` | `false` | Equilibrium shear on both stationary `no_slip` y walls, from the velocity of the third cell. Requires periodic x and z, `ny` >= 6, positive viscosity and Smagorinsky LES without IBM or AMR. |
 | `ibm_wall_model` | `resolved` | Immersed wall shear from the no-slip fit or [`equilibrium`]({{root}}modules/Physics.html#equilibrium-wall-model) with an adiabatic compressibility correction and a target sample 2.5 projected grid spacings into the fluid. The latter requires `use_ibm`, Smagorinsky LES and positive molecular viscosity (direct or from `reynolds`). |
-| `les_model` | `smagorinsky` | Fixed `smagorinsky` or dynamic mixed `dmm1`. The latter requires periodic boundaries on all axes and no immersed bodies. |
+| `les_model` | `smagorinsky` | Fixed `smagorinsky` or dynamic mixed `dmm1`. The latter requires a uniform mesh, periodic boundaries on all axes and no immersed bodies. |
 | `mu` | `1e-3` | Dynamic viscosity [Pa s] |
 | `reynolds` | `0` | If > 0, sets `mu` = `rho_in` `u_in` L / `reynolds`, with L the IBM chord (airfoil) or diameter (cylinder, sphere); 0 keeps `mu` |
 | `pr` | `0.72` | Prandtl number |
@@ -136,13 +136,15 @@ The OpenMP thread count is set with `--threads` or `OMP_NUM_THREADS`.
 | Key | Default | Meaning |
 |---|---|---|
 | `use_ibm` | `false` | Enable the immersed obstacle |
-| `ibm_shape` | `Cylinder` | `Cylinder` or `Sphere` (identical in 2-D; in 3-D a ball, or a cylinder through the whole depth), `NACA dddd` (4-digit section, e.g. `NACA 2412`) or `Airfoil` (from `ibm_file`); case-insensitive. Airfoils are extruded along z in 3-D |
+| `ibm_shape` | `Cylinder` | `Cylinder` or `Sphere` (identical in 2-D; in 3-D a ball, or a cylinder through the whole depth), `NACA dddd` (4-digit section, e.g. `NACA 2412`) `Airfoil` (from `ibm_file`) or `Surface` (3-D only: the closed triangulated surface of `ibm_file`); case-insensitive. Airfoils are extruded along z in 3-D |
 | `ibm_radius` | `0.1` | Radius [m] (cylinder, sphere) |
-| `ibm_cx`, `ibm_cy` | `0.5`, `0.5` | Centre [m]; for an airfoil, the quarter-chord point |
-| `ibm_file` | (empty) | `Airfoil`: Selig or Lednicer coordinate file (UIUC format), or any closed polygon that does not cross itself, one `x y` per line (scaled to the width `ibm_chord`, see [the wall]({{root}}ibm/wall.html)); a relative path is looked up next to the case's `case.toml`, then in the current folder |
-| `ibm_chord` | `1.0` | Airfoil chord [m] (the file is normalised to unit chord first) |
-| `ibm_aoa` | `0.0` | Airfoil angle of attack [deg], positive nose up for a flow along +x; rotation about the quarter chord |
-| `ibm_cz` | `0.5` | Sphere centre z [m] (3-D only) |
+| `ibm_cx`, `ibm_cy` | `0.5`, `0.5` | Centre [m]; for an airfoil, the quarter-chord point; for a surface, where the origin of its file goes |
+| `ibm_file` | (empty) | `Airfoil`: Selig or Lednicer coordinate file (UIUC format), or any closed polygon that does not cross itself, one `x y` per line (scaled to the width `ibm_chord`, see [the wall]({{root}}ibm/wall.html)); a relative path is looked up next to the case's `case.toml`, then in the current folder. `Surface`: an STL file, binary or text |
+| `ibm_chord` | `1.0` | Airfoil chord [m] (the file is normalised to unit chord first). `Surface`: the reference length of the Reynolds number and of the moment coefficient; it does not scale the body |
+| `ibm_aoa` | `0.0` | Airfoil angle of attack [deg], positive nose up for a flow along +x; rotation about the quarter chord (a surface: about the z axis through its file's origin) |
+| `ibm_scale` | `1.0` | `Surface`: metres per unit of the file (`0.001` for a file in millimetres) |
+| `ibm_area` | `0.0` | `Surface`: reference area of the force and moment coefficients [m^2]; `0` takes `ibm_chord` squared |
+| `ibm_cz` | `0.5` | Sphere centre z, or the z of a surface's file origin [m] (3-D only) |
 | `ibm_vx`, `ibm_vy`, `ibm_vz` | `0.0`, `0.0`, `0.0` | Prescribed translation velocity of the body [m/s], constant, from its placement at t = 0. Any nonzero value (or `ibm_omega`) makes the body move: uniform or adaptive mesh (serial or MPI, the same bits for any rank count), 2-D, or a sphere in 3-D, uniform or octree (translation, `ibm_vz`, and spin, `ibm_omega`, `ibm_omega_x`, `ibm_omega_y`), or a body extruded along z (translation in x and y, rotation about z: `ibm_vz`, `ibm_omega_x`, `ibm_omega_y` must be 0); a resumed run continues bit for bit, also on another rank count (the checkpoint keeps the pose the geometry was last built at and, for a body driven by the flow, its position, velocity and last acceleration). The pose is fixed during a step and the wall carries the velocity of the rigid motion; the wall is built again at the end of every step (on an adaptive mesh, of every finest substep), and a body may not travel more than half a cell (half a finest cell) in a step |
 | `ibm_omega` | `0.0` | Prescribed angular velocity of the body [rad/s], counter-clockwise, about (`ibm_cx`, `ibm_cy`) (the quarter chord of an airfoil); a circle only translates (with `ibm_inertia` > 0 it is the initial angular velocity of a rotation driven by the flow). For a sphere in 3-D it is the component about the z axis through its centre (the sphere does not change, the wall carries the velocity $\boldsymbol\omega\times\mathbf r$) |
 | `ibm_omega_x`, `ibm_omega_y` | `0.0`, `0.0` | The other two components of the prescribed angular velocity of a sphere in 3-D [rad/s], about the axes through its centre; `ibm_omega_from` / `ibm_omega_until` window all three. Not for a body driven by the flow |
@@ -178,7 +180,7 @@ The OpenMP thread count is set with `--threads` or `OMP_NUM_THREADS`.
 | `amr_diffusion` | `2` | Smoothing iterations of the indicator: the refined band extends about this many cells beyond the flagged ones |
 | `amr_refine_every` | `3` | Remesh every N coarse steps; keep N at most 3 / (2^M CFL v/S) for a feature of speed v ([choosing the interval](../modules/AMR.html#error-indicator)) |
 | `amr_init_levels` | `0` | Uniform pre-refinement levels at t = 0 |
-| `amr_force_box` | (empty) | `x0 x1 y0 y1` (3-D: also `z0 z1`; four values span every z): the leaves that overlap this box stay at `amr_max_level` whatever the indicator says, a static refined region (a test hook: the orders of accuracy across a level jump are measured with it). Empty: none |
+| `amr_force_box` | (empty) | `x0 x1 y0 y1` (3-D: also `z0 z1`; four values span every z): the leaves that overlap this box stay at `amr_max_level` whatever the indicator says, a static refined region, for example round a body and its wake in an LES. Empty: none |
 | `amr_refine_ibm` | (none) | Retired key, still read for old case files: with `use_ibm` the body is always kept at the finest level (leaves touching the body and the band the wall reads, six finest cells round the solid and cut cells in 2-D and seven in 3-D, are refined to `amr_max_level` from t = 0 and never joined; the deep interior is not refined). `true` is accepted and does nothing; `false` is an error. |
 
 {{api}}

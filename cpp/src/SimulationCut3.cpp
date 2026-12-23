@@ -5,6 +5,7 @@
 // cells, the per-cut-cell results gathered over the ranks.
 #include "fv/Profile.hpp"
 #include "fv/Simulation.hpp"
+#include "fv/Surface.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,30 @@
 namespace fv {
 
 using sim_detail::lower;
+
+std::function<void(int, const CutWall3::WallSample&)> Simulation::wall_fields(SnapshotScalars& out, size_t n, double q) const {
+    for (const char* key : {"WallMask", "WallShear", "WallShearX", "FrictionVelocity", "MatchingYPlus", "WallModelFallback"}) out[key].resize(n);
+    if (q > 0) out["SkinFrictionCoefficient"].resize(n);
+    return [this, &out, q](int cell, const CutWall3::WallSample& s) {
+        const size_t c = static_cast<size_t>(cell);
+        const double ut = std::sqrt(s.tau / s.rho);
+        out["WallMask"][c] = 1;
+        out["WallShear"][c] = s.tau;
+        out["WallShearX"][c] = s.tx;
+        out["FrictionVelocity"][c] = ut;
+        out["MatchingYPlus"][c] = s.h > 0 ? s.h * ut * s.rho / p.mu : 0;
+        out["WallModelFallback"][c] = s.fallback ? 1 : 0;
+        if (q > 0) out["SkinFrictionCoefficient"][c] = s.tau / q;
+    };
+}
+
+SnapshotScalars Simulation::les_scalars_leaves(CellFluxEngine& engine, const CellMesh& m) const {
+    SnapshotScalars out;
+    if (!p.use_les || !engine.cut_wall3() || !engine.cut_ready()) return out;
+    const auto record = wall_fields(out, static_cast<size_t>(m.num_leaves()), 0.5 * p.rho_in * p.u_in * p.u_in);
+    for (const auto& [leaf, sample] : engine.wall_samples(m.U)) record(leaf, sample);
+    return out;
+}
 
 SnapshotScalars Simulation::les_scalars(const Field& state) const {
     SnapshotScalars out;
@@ -64,19 +89,7 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
     if (p.mu == 0) out.erase("SGSViscosityRatio");
     const double bulk = mass > 0 ? momentum / mass : 0;
     const double q = geometry ? 0.5 * p.rho_in * p.u_in * p.u_in : 0.5 * mass / n * bulk * bulk;
-    for (const char* key : {"WallMask", "WallShear", "WallShearX", "FrictionVelocity", "MatchingYPlus", "WallModelFallback"})
-        out[key].resize(n);
-    if (q > 0) out["SkinFrictionCoefficient"].resize(n);
-    auto record = [&](int c, const CutWall3::WallSample& s) {
-        const double ut = std::sqrt(s.tau / s.rho);
-        out["WallMask"][c] = 1;
-        out["WallShear"][c] = s.tau;
-        out["WallShearX"][c] = s.tx;
-        out["FrictionVelocity"][c] = ut;
-        out["MatchingYPlus"][c] = s.h > 0 ? s.h * ut * s.rho / p.mu : 0;
-        out["WallModelFallback"][c] = s.fallback ? 1 : 0;
-        if (q > 0) out["SkinFrictionCoefficient"][c] = s.tau / q;
-    };
+    const auto record = wall_fields(out, static_cast<size_t>(n), q);
     if (geometry) {
         // Refit on the gathered snapshot. No stale stage values or changes to the live MPI share.
         CutWall3 wall(m, *geometry, *ibm, fluid, riemann, cut3_options());
@@ -102,11 +115,13 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
 void Simulation::cut3_setup(bool verbose) {
     const Mesh& m = mesh;
     // the body: a sphere as a triangulated surface (edges at most a quarter cell, the vertices on the sphere), clipped exactly to the cells;
-    // a circle or polygon extruded along z through every layer
+    // a surface as it is; a circle or polygon extruded along z through every layer
     const bool sphere = lower(p.ibm_shape) == "sphere";
     CutGeometry3 g;
     if (sphere) {
         g = build_cut_geometry3(m, sphere_tri_mesh(p.ibm_cx, p.ibm_cy, p.ibm_cz, p.ibm_radius, 0.25 * std::min({m.dx, m.dy, m.dz})));
+    } else if (p.ibm_surface()) {
+        g = build_cut_geometry3(m, ibm->surface()->mesh());
     } else {
         const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
         cut3_layer_ = std::make_shared<const CutGeometry>(build_cut_geometry(layer, ibm->boundary_polygon()));
@@ -118,6 +133,7 @@ void Simulation::cut3_setup(bool verbose) {
         std::printf("[IBM] Cut-cell wall (3-D): %zu cut cells, %zu small ones redistributed, %zu link groups, %zu band cells (%d from the ghost "
                     "values), zone of %zu cells\n", cut3_->num_cut(), cut3_->num_small(), cut3_->link_groups().size(), cut3_->num_band(),
                     cut3_->num_fallback(), cut3_->zone().size());
+    if (verbose && p.ibm_surface()) sim_detail::warn_thin_body(cut_thin_cells3(cut3_->geometry()));
     if (verbose && p.use_viscous)
         std::printf("[IBM] Cut-cell wall (3-D): no-slip, quadratic velocity fit (%d cells keep a linear one)\n", cut3_->num_linear());
 }
@@ -131,6 +147,7 @@ CutWall3::Options Simulation::cut3_options() const {
     o.cx = p.ibm_cx;
     o.cy = p.ibm_cy;
     o.sphere = lower(p.ibm_shape) == "sphere";
+    o.surface = p.ibm_surface();
     o.round = o.sphere || lower(p.ibm_shape) == "cylinder";   // (a spin moves no geometry)
     o.radius = p.ibm_radius;
     o.domain[0] = m.nx;

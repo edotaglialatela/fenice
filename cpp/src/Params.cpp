@@ -189,6 +189,8 @@ const std::vector<ParamSpec>& parameter_table() {
     {"ibm_file", "ibm", ""},
     {"ibm_chord", "ibm", "1.0"},
     {"ibm_aoa", "ibm", "0.0"},
+    {"ibm_scale", "ibm", "1.0"},
+    {"ibm_area", "ibm", "0.0"},
     // ibm_method, ibm_wall, ibm_curvature: retired (the cut-cell wall is the only wall); ibm_method = auto, ibm_wall = cut and ibm_curvature = true
     // are still read, any other value is an error (SimParams::from)
     {"ibm_method", "ibm", nullptr},
@@ -241,6 +243,13 @@ Params baseline_defaults() {
     for (const ParamSpec& s : parameter_table())
         if (s.default_value) p.set(s.key, s.default_value);
     return p;
+}
+
+bool SimParams::ibm_surface() const { return lower(ibm_shape) == "surface"; }
+
+double SimParams::ibm_length() const {
+    const bool chord = lower(ibm_shape) == "airfoil" || !naca_digits(ibm_shape).empty() || ibm_surface();
+    return chord ? ibm_chord : 2.0 * ibm_radius;
 }
 
 SimParams SimParams::from(const Params& input) {
@@ -352,6 +361,8 @@ SimParams SimParams::from(const Params& input) {
     s.ibm_cz = p.num("ibm_cz", 0.5);
     s.ibm_file = p.str("ibm_file", "");
     s.ibm_chord = p.num("ibm_chord", 1.0);
+    s.ibm_scale = p.num("ibm_scale", 1.0);
+    s.ibm_area = p.num("ibm_area", 0.0);
     s.ibm_aoa = p.num("ibm_aoa", 0.0);
     // retired keys of the wall: the immersed body always has the cut-cell wall (its ghost values always take the wall's curvature)
     if (p.has("ibm_method")) {
@@ -522,7 +533,7 @@ SimParams SimParams::from(const Params& input) {
             throw std::invalid_argument("les_model = dmm1 requires periodic boundaries in all three directions");
         if (!s.use_viscous) throw std::invalid_argument("use_les requires use_viscous = true (mu may be zero)");
         if (s.nz <= 1) throw std::invalid_argument("use_les requires a 3-D mesh");
-        if (s.use_amr) throw std::invalid_argument("use_les requires a uniform filter width, disable use_amr");
+        if (s.use_amr && s.les_model == "dmm1") throw std::invalid_argument("les_model = dmm1 filters on a uniform mesh, disable use_amr or take smagorinsky");
         if (s.use_ibm && s.les_model == "dmm1") throw std::invalid_argument("les_model = dmm1 is unavailable at immersed cut-cell walls");
         if (eos != "ideal gas") throw std::invalid_argument("use_les requires Ideal Gas");
     }
@@ -546,12 +557,19 @@ SimParams SimParams::from(const Params& input) {
     if (!(s.gamma > 1.0)) throw std::invalid_argument("gamma must be greater than 1");
     const std::string shape = lower(s.ibm_shape);
     const bool airfoil = shape == "airfoil" || !naca_digits(s.ibm_shape).empty();
-    if (shape != "cylinder" && shape != "sphere" && !airfoil)
+    const bool surface = s.ibm_surface();
+    if (shape != "cylinder" && shape != "sphere" && !airfoil && !surface)
         throw std::invalid_argument("Unknown ibm_shape: '" + s.ibm_shape +
-                                    "' (use Cylinder, Sphere, Airfoil or NACA dddd)");
+                                    "' (use Cylinder, Sphere, Airfoil, NACA dddd or Surface)");
     if (s.use_ibm && shape == "airfoil" && s.ibm_file.empty())
         throw std::invalid_argument("ibm_shape = Airfoil needs ibm_file (a Selig or Lednicer coordinate file)");
-    if (s.use_ibm && airfoil && !(s.ibm_chord > 0.0)) throw std::invalid_argument("ibm_chord must be positive");
+    if (s.use_ibm && (airfoil || surface) && !(s.ibm_chord > 0.0)) throw std::invalid_argument("ibm_chord must be positive");
+    if (s.use_ibm && surface) {
+        if (s.ibm_file.empty()) throw std::invalid_argument("ibm_shape = Surface needs ibm_file (an STL file)");
+        if (s.nz <= 1) throw std::invalid_argument("ibm_shape = Surface needs a 3-D mesh (nz > 1)");
+        if (!(s.ibm_scale > 0.0) || !(s.ibm_area >= 0.0)) throw std::invalid_argument("ibm_scale must be positive and ibm_area >= 0 (0: ibm_chord squared)");
+        if (s.ibm_moving()) throw std::invalid_argument("ibm_shape = Surface: the body does not move (no ibm_vx, ibm_omega, ibm_mass, ibm_inertia ...)");
+    }
     if (s.use_ibm) {   // the cut-cell wall (slip, or no-slip adiabatic with use_viscous)
         if (s.ibm_moving() && s.nz > 1 && shape != "sphere" && (s.ibm_vz != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
             throw std::invalid_argument("a moving body extruded along z moves in x and y and turns about z: ibm_vz, ibm_omega_x and "
@@ -601,7 +619,7 @@ SimParams SimParams::from(const Params& input) {
         // A boundary table is resolved next to the case file in Simulation::setup; defer the
         // positive-reference check and derived mu until then if the numeric t=0 values are absent.
         if (s.u_in > 0.0 && s.rho_in > 0.0) {
-            const double L = airfoil ? s.ibm_chord : 2.0 * s.ibm_radius;
+            const double L = s.ibm_length();
             s.mu = s.rho_in * s.u_in * L / s.reynolds;
             char buf[32];
             std::snprintf(buf, sizeof(buf), "%.17g", s.mu);
@@ -611,6 +629,7 @@ SimParams SimParams::from(const Params& input) {
             s.source.set("mu", "0.0");
         }
     }
+    if (s.use_channel_wall_model && s.use_amr) throw std::invalid_argument("use_channel_wall_model is for the uniform mesh, disable use_amr");
     if (s.use_channel_wall_model && (!s.use_les || s.use_ibm || !(s.mu > 0) || s.ny < 2 * (NavierStokes::kChannelSampleCell + 1) ||
         lower(s.bc_ymin) != "no_slip" || lower(s.bc_ymax) != "no_slip" ||
         lower(s.bc_xmin) != "periodic" || lower(s.bc_zmin) != "periodic"))

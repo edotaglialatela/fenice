@@ -287,7 +287,7 @@ void int_array(std::string& s, const char* type, const char* name, const std::ve
 
 // One UnstructuredGrid piece of the given leaves: a VTK_QUAD per leaf (a VTK_HEXAHEDRON in 3-D: the four corners of the bottom
 // face counter-clockwise, then the same four on top), the cell fields of build_vtr and the level.
-std::string build_vtu(const EOS& eos, const CellMesh& m, const std::vector<int>& leaves, bool binary) {
+std::string build_vtu(const EOS& eos, const CellMesh& m, const std::vector<int>& leaves, bool binary, const SnapshotScalars& extra) {
     const int n = static_cast<int>(leaves.size());
     const bool three_d = m.dim == 3;
     const int corners = three_d ? 8 : 4;
@@ -353,6 +353,11 @@ std::string build_vtu(const EOS& eos, const CellMesh& m, const std::vector<int>&
     }
     data_array(s, "Name=\"Velocity\" NumberOfComponents=\"3\"", vel, 3, 5, binary);
     scalar("AMR_Level", lev);
+    for (const auto& [name, values] : extra) {
+        std::vector<double> d(static_cast<size_t>(n));
+        for (int k = 0; k < n; ++k) d[static_cast<size_t>(k)] = sanitize(values[static_cast<size_t>(leaves[static_cast<size_t>(k)])]);
+        scalar(name.c_str(), d);
+    }
     s += "      </CellData>\n";
     s += "    </Piece>\n";
     s += "  </UnstructuredGrid>\n";
@@ -427,10 +432,10 @@ void VTKExporter::export_vtr(const std::string& prefix, const EOS& eos, const Fi
 }
 
 void VTKExporter::export_cells(const std::string& prefix, const EOS& eos, const CellMesh& mesh, const std::vector<int>& leaves,
-                               double time, int step, int rank, int size, const std::function<void()>& sync) {
+                               double time, int step, int rank, int size, const std::function<void()>& sync, const SnapshotScalars& extra) {
     if (size <= 1) {
         const std::string name = step_name(prefix, step, ".vtu");
-        write_file_atomic(fs::path(dir_) / name, build_vtu(eos, mesh, leaves, binary_));
+        write_file_atomic(fs::path(dir_) / name, build_vtu(eos, mesh, leaves, binary_, extra));
         collection.push_back({time, name});
         return;
     }
@@ -439,7 +444,7 @@ void VTKExporter::export_cells(const std::string& prefix, const EOS& eos, const 
     fs::create_directories(fs::path(dir_) / piece_dir);
     char piece[32];
     std::snprintf(piece, sizeof(piece), "r%04d.vtu", rank);
-    write_file_atomic(fs::path(dir_) / piece_dir / piece, build_vtu(eos, mesh, leaves, binary_));
+    write_file_atomic(fs::path(dir_) / piece_dir / piece, build_vtu(eos, mesh, leaves, binary_, extra));
     if (sync) sync();   // all pieces are on disk before the index points at them
     if (rank != 0) return;
     const std::string name = step_name(prefix, step, ".pvtu");
@@ -453,8 +458,9 @@ void VTKExporter::export_cells(const std::string& prefix, const EOS& eos, const 
                     "      <PDataArray type=\"Float32\" Name=\"Temperature_nondim\" NumberOfComponents=\"1\"/>\n"
                     "      <PDataArray type=\"Float32\" Name=\"Mach\" NumberOfComponents=\"1\"/>\n"
                     "      <PDataArray type=\"Float32\" Name=\"Velocity\" NumberOfComponents=\"3\"/>\n"
-                    "      <PDataArray type=\"Float32\" Name=\"AMR_Level\" NumberOfComponents=\"1\"/>\n"
-                    "    </PCellData>\n";
+                    "      <PDataArray type=\"Float32\" Name=\"AMR_Level\" NumberOfComponents=\"1\"/>\n";
+    for (const auto& field : extra) s += "      <PDataArray type=\"Float32\" Name=\"" + field.first + "\" NumberOfComponents=\"1\"/>\n";
+    s += "    </PCellData>\n";
     char line[256];
     for (int r = 0; r < size; ++r) {
         std::snprintf(line, sizeof(line), "    <Piece Source=\"%s/r%04d.vtu\"/>\n", piece_dir.c_str(), r);

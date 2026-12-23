@@ -338,6 +338,7 @@ public:
         double cx = 0.0, cy = 0.0;   // the point the body's moment is taken about
         bool sphere = false;         // a sphere (its exact curvature, 1 / radius); else a section extruded along z (curvature in the layer)
         double radius = 0.0;
+        bool surface = false;        // a body given by its triangulated surface (the curvature from the turning of its normal)
         int domain[3] = {0, 0, 0};   // the cell counts of the mesh the window is cut from (its sides are the domain's)
         bool zper = false;           // periodic along z
         bool wall_lo = false, wall_hi = false;   // the z sides are walls (a mirror image's z velocity reversed)

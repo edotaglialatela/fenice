@@ -33,6 +33,13 @@ namespace sim_detail {
 
 using Clock = std::chrono::steady_clock;
 
+// Says at setup that `cells` cut cells (cut_thin_cells3) hold both faces of a thin part of the body.
+inline void warn_thin_body(int cells) {
+    if (cells > 0)
+        std::printf("[WARNING] %d cut cells hold both faces of a part of the body thinner than a cell, or an edge sharper than 30 degrees: the fluid "
+                    "on its two sides shares one state there; refine the mesh round it\n", cells);
+}
+
 inline double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
 inline std::string to_prefix(std::string s) {
