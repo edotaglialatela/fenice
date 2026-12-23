@@ -470,7 +470,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
     }
 
     if (p.use_viscous) {
-        ns = std::make_unique<NavierStokes>(fluid, p.mu, p.pr, p.use_les, p.les_model == "dmm1");
+        ns = std::make_unique<NavierStokes>(fluid, p.mu, p.pr, p.use_les, p.les_model == "dmm1", p.les_model == "wale");
         ns->set_channel_wall_model(p.use_channel_wall_model);
         ns->set_second_order_boundary(p.boundary_order == 2);
         ns->set_fused_sweep(fused_enabled());

@@ -1619,8 +1619,9 @@ WallRatio shoot_wall_ratio(double re, double beta) {
 
 // ln f at fixed nodes in (ln re, beta), built once from the shooting solve and read with four-point Lagrange weights in each direction.
 // The shear differs from the solve's by less than 2e-5 anywhere in the range.
-constexpr double kWallReMin = 1.0, kWallReMax = 1.e7, kWallBetaMax = 0.5;
-constexpr int kWallReNodes = 257, kWallBetaNodes = 21;
+// Below kWallReMin the shear is the laminar mu U / h. (Still fluid beside a wall is at low re: it must not fall to the solve, 1000 times the cost.)
+constexpr double kWallReMin = 1.e-5, kWallReMax = 1.e7, kWallBetaMax = 0.5;
+constexpr int kWallReNodes = 440, kWallBetaNodes = 21;
 
 double lagrange4(const double* p, double t) {   // the nodes -1, 0, 1, 2
     return p[0] * (-t * (t - 1) * (t - 2) / 6) + p[1] * ((t + 1) * (t - 1) * (t - 2) / 2)
@@ -1653,7 +1654,7 @@ double CutWall3::equilibrium_shear_direct(double speed, double h, double rho, do
     const double rise = std::cbrt(pr) * speed * speed / (2.0 * cp);
     const double beta = rise / (T + rise), rw = rho * T / (T + rise);
     const double re = rw * speed * h / mu;
-    if (re < 1.e-5) return mu * speed / h;
+    if (re < kWallReMin) return mu * speed / h;
     const WallRatio r = shoot_wall_ratio(re, beta);
     if (r.converged) return rw * speed * speed * r.f * r.f;
     const double ut = speed * r.f;
@@ -1684,7 +1685,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     const Mesh& m = m_;
     const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy}, V = m.cell_volume();
     const double mu = ns.mu(), k_cond = fluid_.transport_law().thermal_conductivity(mu, ns.prandtl());
-    const bool les = ns.smagorinsky();
+    const bool les = ns.eddy_viscosity();
     const double delta = les ? std::cbrt(V) : 0.0, heat = les ? ns.turbulent_heat_factor() : 0.0;
     const double L = step_length_3d(m.dx, m.dy, m.dz), inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
     C.Rvx.assign(C.band.size(), State{});
@@ -1787,7 +1788,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             const double s2 = 2.0 * (sq(G[d][d]) + sq(G[b][b]) + sq(G[c][c]))
                             + sq(dev[b]) + sq(dev[c]) + sq(G[c][b] + G[b][c]);
             const double rho = 0.5 * (C.W[ka][0] + C.W[kb][0]);
-            const double mut = ns.add_smagorinsky_flux(flux, d, 1.0, rho, delta * delta, heat, s2, dev, vf, dT[d]);
+            const double mut = ns.add_closure_flux(flux, d, 1.0, rho, delta * delta, heat, s2, G, dev, vf, dT[d]);
             for (int side : {ka, kb}) {
                 const State& w = C.W[side];
                 const int slot = C.band[side].slot;

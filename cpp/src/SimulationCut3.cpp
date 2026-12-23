@@ -43,7 +43,7 @@ SnapshotScalars Simulation::les_scalars_leaves(CellFluxEngine& engine, const Cel
 
 SnapshotScalars Simulation::les_scalars(const Field& state) const {
     SnapshotScalars out;
-    if (!p.use_les || p.les_model != "smagorinsky" || (!cut3_ && !p.use_channel_wall_model)) return out;
+    if (!p.use_les || p.les_model == "dmm1" || (!cut3_ && !p.use_channel_wall_model)) return out;
     const Mesh& m = mesh;
     const int n = m.num_cells();
     const auto* geometry = cut3_ ? &cut3_->geometry() : nullptr;
@@ -53,7 +53,8 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
                              parse_bc(p.bc_zmin) == BCType::Periodic};
     const int dims[] = {m.nx, m.ny, m.nz}, stride[] = {1, m.nx, m.nx * m.ny};
     const double h[] = {m.dx, m.dy, m.dz};
-    const double length = NavierStokes::kSmagorinskyCs * std::cbrt(m.cell_volume());
+    const bool wale = p.les_model == "wale";
+    const double length = (wale ? NavierStokes::kWaleCw : NavierStokes::kSmagorinskyCs) * std::cbrt(m.cell_volume());
     double mass = 0, momentum = 0;
     for (int c = 0; c < n; ++c) {
         if (geometry && geometry->solid[c]) continue;
@@ -84,7 +85,7 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
                 const double twice = grad[a][b] + grad[b][a];
                 s2 += 0.5 * twice * twice;
             }
-        ratio[c] = state[c][0] * length * length * std::sqrt(s2) / p.mu;
+        ratio[c] = state[c][0] * length * length * (wale ? NavierStokes::wale_rate(grad) : std::sqrt(s2)) / p.mu;
     }
     if (p.mu == 0) out.erase("SGSViscosityRatio");
     const double bulk = mass > 0 ? momentum / mass : 0;

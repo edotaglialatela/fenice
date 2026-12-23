@@ -454,7 +454,7 @@ class SetupDialog(QDialog):
         self.check_viscous = QCheckBox("Enable Viscous Fluxes (Navier-Stokes)")
         self.check_les = QCheckBox("LES (3-D ideal gas)")
         self.combo_les = NamedCombo()
-        self.combo_les.addItems(["smagorinsky", "dmm1"])
+        self.combo_les.addItems(["smagorinsky", "wale", "dmm1"])
         self.check_les.toggled.connect(self.combo_les.setEnabled)
         self.combo_les.setEnabled(False)
         self.check_channel_wall = QCheckBox("Equilibrium shear on periodic channel walls")

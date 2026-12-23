@@ -1010,8 +1010,8 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
     // the two tangential derivatives |S| needs besides (the closure's faces only): du_c / dx_b and du_b / dx_c of the face's tangents b < c
     static const int kShear[3][2][2] = {{{2, 1}, {1, 2}}, {{2, 0}, {0, 2}}, {{1, 0}, {0, 1}}};
     const auto hsz = [&](int axis, int l) { return axis == 0 ? m.dx(l) : (axis == 1 ? m.dy(l) : m.dz(l)); };
-    // Smagorinsky closure (use_les): the filter width of a face is that of its level, at a coarse-fine face the fine one, as its gradients are
-    const bool les = ns.smagorinsky();
+    // Eddy-viscosity closure (use_les): the filter width of a face is that of its level, at a coarse-fine face the fine one, as its gradients are
+    const bool les = ns.eddy_viscosity();
     const double heat = les ? ns.turbulent_heat_factor() : 0.0;
     const double gamma = eos_.gamma;
     // the time-step bound of a leaf with the eddy viscosity of one of its faces (NavierStokes::viscous_residual_3d, with the leaf's own sizes)
@@ -1140,10 +1140,11 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
         double dev[3];
         for (int a = 0; a < 3; ++a) dev[a] = a == d ? kMuDiag * Gn[d] - kMuOff * (Gc[b][b] + Gc[c][c]) : Gn[a] + Gc[d][a];
         const double shear = Gc[c][b] + Gc[b][c];
+        for (int a = 0; a < 3; ++a) Gc[a][d] = Gn[a];
         const auto sq = [](double x) { return x * x; };
         const double s2 = 2.0 * (sq(Gn[d]) + sq(Gc[b][b]) + sq(Gc[c][c])) + sq(dev[b]) + sq(dev[c]) + sq(shear);
         const double width = std::cbrt(m.dx(lv) * m.dy(lv) * m.dz(lv));
-        const double mu_t = NavierStokes::add_smagorinsky_flux(Fv_[f], d, area, 0.5 * (rhoL + rhoR), width * width, heat, s2, dev, vf, dT);
+        const double mu_t = ns.add_closure_flux(Fv_[f], d, area, 0.5 * (rhoL + rhoR), width * width, heat, s2, Gc, dev, vf, dT);
         for (const int side : {face.left, face.right})
             if (side >= 0) local = std::max(local, leaf_speed(side, mu + mu_t, k_cond + mu_t * heat));
     }
@@ -1298,7 +1299,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         for (int c = 0; c < N; ++c) all[c] = c;
         cell_quantities(m, all);
         const double s_les = viscous_fluxes(m, all_faces_);
-        s = std::max(s, phys_.ns->smagorinsky() ? s_les : viscous_speed(m, 0, N));
+        s = std::max(s, phys_.ns->eddy_viscosity() ? s_les : viscous_speed(m, 0, N));
     }
     if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
@@ -1332,7 +1333,7 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
         const double s_les = viscous_fluxes(m, lface_[static_cast<size_t>(l)]);
-        s = std::max(s, phys_.ns->smagorinsky() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
+        s = std::max(s, phys_.ns->eddy_viscosity() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
     }
     if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
     return s;

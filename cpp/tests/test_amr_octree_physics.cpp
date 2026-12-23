@@ -87,18 +87,19 @@ TEST(cellflux3d_viscous_level0_matches_uniform_residual_bitwise) {
     }
 }
 
-TEST(cellflux3d_smagorinsky_level0_matches_uniform_residual_bitwise) {
+TEST(cellflux3d_eddy_viscosity_level0_matches_uniform_residual_bitwise) {
     // The closure's fluxes and its time-step bound on a level-0 octree: the uniform solver's bits, on every kind of side
     const BCs sets[] = {{"moving_wall", "no_slip", "wall", "moving_wall", "no_slip", "moving_wall"},
                         {"wall", "transmissive", "no_slip", "moving_wall", "periodic", "periodic"},
                         {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}};
     int wins = 0;
+    for (const char* model : {"smagorinsky", "wale"})
     for (const BCs& bc : sets)
         for (const char* bo : {"1", "2"})
             for (const char* mu : {"0", "0.02"}) {
                 bool w = false;
                 CHECK(viscous_level0_equal(bc, {{"nx", "24"}, {"ny", "20"}, {"nz", "10"}, {"reconstruction", "muscl"}, {"boundary_order", bo},
-                                                {"use_viscous", "true"}, {"use_les", "true"}, {"les_model", "smagorinsky"}, {"mu", mu}}, w));
+                                                {"use_viscous", "true"}, {"use_les", "true"}, {"les_model", model}, {"mu", mu}}, w));
                 wins += w;
             }
     CHECK(wins > 0);   // (the bound with the eddy viscosity is the larger one somewhere: the comparison tests it)

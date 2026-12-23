@@ -41,10 +41,10 @@ short alias shown in brackets.
 | Key | Default | Meaning |
 |---|---|---|
 | `use_viscous` | `false` | Navier-Stokes viscous and heat fluxes. File meshes support laminar flow with constant `mu` and `pr` and adiabatic walls. |
-| `use_les` | `false` | [Compressible LES]({{root}}modules/Physics.html#compressible-les) on a 3-D ideal-gas mesh, uniform or adaptive. Requires `use_viscous`. Immersed bodies and `use_amr` require `smagorinsky`. |
-| `use_channel_wall_model` | `false` | Equilibrium shear on both stationary `no_slip` y walls, from the velocity of the third cell. Requires periodic x and z, `ny` >= 6, positive viscosity and Smagorinsky LES without IBM or AMR. |
-| `ibm_wall_model` | `resolved` | Immersed wall shear from the no-slip fit or [`equilibrium`]({{root}}modules/Physics.html#equilibrium-wall-model) with an adiabatic compressibility correction and a target sample 2.5 projected grid spacings into the fluid. The latter requires `use_ibm`, Smagorinsky LES and positive molecular viscosity (direct or from `reynolds`). |
-| `les_model` | `smagorinsky` | Fixed `smagorinsky` or dynamic mixed `dmm1`. The latter requires a uniform mesh, periodic boundaries on all axes and no immersed bodies. |
+| `use_les` | `false` | [Compressible LES]({{root}}modules/Physics.html#compressible-les) on a 3-D ideal-gas mesh, uniform or adaptive. Requires `use_viscous`. Immersed bodies and `use_amr` require `smagorinsky` or `wale`. |
+| `use_channel_wall_model` | `false` | Equilibrium shear on both stationary `no_slip` y walls, from the velocity of the third cell. Requires periodic x and z, `ny` >= 6, positive viscosity and LES without IBM or AMR. |
+| `ibm_wall_model` | `resolved` | Immersed wall shear from the no-slip fit or [`equilibrium`]({{root}}modules/Physics.html#equilibrium-wall-model) with an adiabatic compressibility correction and a target sample 2.5 projected grid spacings into the fluid. The latter requires `use_ibm`, LES and positive molecular viscosity (direct or from `reynolds`). |
+| `les_model` | `smagorinsky` | Fixed `smagorinsky`, [`wale`]({{root}}modules/Physics.html#wale-model) (no eddy viscosity in plain shear, for resolved laminar layers) or dynamic mixed `dmm1`. The last requires a uniform mesh, periodic boundaries on all axes and no immersed bodies. |
 | `mu` | `1e-3` | Dynamic viscosity [Pa s] |
 | `reynolds` | `0` | If > 0, sets `mu` = `rho_in` `u_in` L / `reynolds`, with L the IBM chord (airfoil) or diameter (cylinder, sphere); 0 keeps `mu` |
 | `pr` | `0.72` | Prandtl number |

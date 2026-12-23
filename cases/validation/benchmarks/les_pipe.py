@@ -3,6 +3,8 @@
     python cases/validation/benchmarks/les_pipe.py --quick      # do the closure and the wall model act? (about a minute)
     python cases/validation/benchmarks/les_pipe.py              # the scored run (long: a batch job)
     python cases/validation/benchmarks/les_pipe.py --octree     # the same on an adaptive mesh whose core is one level coarser (also with --quick)
+    python cases/validation/benchmarks/les_pipe.py --mpi 8      # on MPI ranks (the uniform mesh splits into strips of its 46 rows, two at least)
+    python cases/validation/benchmarks/les_pipe.py --octree --together --threads 12     # both scored runs side by side
 
 A body force along the periodic z axis fixes the friction velocity (0.05) and the friction Reynolds number (1000 on the radius); the bulk
 velocity is the result. The friction law 1 / sqrt(f) = 2 log10(Re sqrt(f)) - 0.8 gives U_bulk / u_tau = 18.97. 16 cells per radius, bulk Mach about 0.2.
@@ -15,8 +17,10 @@ Bands, set before the first run:
   between the third and the fourth quarter below 1 %; cross-stream velocity (rms) above 0.3 u_tau: the flow is still turbulent.
 * --octree: the bands above and U_bulk within 2 % of the uniform run's; with --quick, at least 5 % of the pipe's volume on the coarser level.
 """
+import os
 import sys
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -190,16 +194,22 @@ def main():
     p = study.parser(__doc__)
     p.add_argument("--octree", action="store_true", help="the core of the pipe one level coarser, the wall's cells the same")
     p.add_argument("--quick", action="store_true", help="a short run: do the closure and the wall model act?")
+    p.add_argument("--together", action="store_true", help="with --octree: its run and the uniform one at the same time, each on --threads threads")
     args = p.parse_args()
     folder = study.write_case(STUDY, "pipe", CASE)
     np.savetxt(folder / "block.dat", block(), fmt="%.17g")
 
     def run(name, *sets, octree=args.octree):
-        return study.run_cached(STUDY, name + "_octree" * octree, folder, *(OCTREE if octree else []), *sets, threads=args.threads or (4 if args.quick else 8),
-                                force=args.force)
+        return study.run_cached(STUDY, name + "_octree" * octree, folder, *(OCTREE if octree else []), *sets, mpi=args.mpi,
+                                threads=args.threads or (None if args.mpi else 4 if args.quick else 8), force=args.force)
 
     if args.quick:
         return int(bool(quick(run("quick", "t_end=0.1", "write_interval_time=0.1"))))
+    if args.octree and args.together:
+        os.environ["FENICE_NO_PIN"] = "1"   # each run would pin its threads to the same cores
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda octree: run("scored", octree=octree), (True, False)))
+        args.force = False
     bad, bulk = scored(run("scored"))
     if args.octree:
         print("the uniform run:")

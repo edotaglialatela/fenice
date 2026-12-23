@@ -6,7 +6,7 @@ _NAMES = {
     # colour maps
     "viridis": "Viridis", "turbo": "Turbo", "coolwarm": "Cool-warm", "magma": "Magma", "gray": "Gray", "Spectral_r": "Spectral (blue to red)",
     # settings
-    "smagorinsky": "Smagorinsky", "dmm1": "Dynamic mixed (DMM-1)", "resolved": "Resolved", "equilibrium": "Equilibrium",
+    "smagorinsky": "Smagorinsky", "wale": "WALE", "dmm1": "Dynamic mixed (DMM-1)", "resolved": "Resolved", "equilibrium": "Equilibrium",
     "linear": "Linear", "quadratic": "Quadratic", "midpoint": "Midpoint", "fourth": "Fourth order",
     # fields of a snapshot
     "Temperature_nondim": "Temperature", "|Velocity|": "Speed", "Velocity_x": "Velocity x", "Velocity_y": "Velocity y",

@@ -233,7 +233,7 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
 Viscous terms, the body force, the immersed-boundary forcing, manufactured-solution sources
 (steady and time dependent) and every boundary condition run on the
 face list. The immersed boundary forcing acts in every residual, the solid reset once per complete step.
-In 3-D the [Smagorinsky closure]({{root}}modules/Physics.html#compressible-les) runs on it too, each leaf with the filter width of its own
+In 3-D the [Smagorinsky and WALE closures]({{root}}modules/Physics.html#compressible-les) run on it too, each leaf with the filter width of its own
 size and a coarse-fine face with the finer one's, so its flux is replaced and conserved like the molecular one
 (`cases/validation/amr/les_octree.py`).
 A closed viscous box conserves energy to roundoff, and the airfoil study below uses the full

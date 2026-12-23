@@ -70,6 +70,7 @@ GROUPS = {
         "shu_osher_schemes": (["benchmarks/shu_osher_schemes.py"], "quick", None),
         "cavity": (["benchmarks/cavity.py"], "medium", 2.1),   # measured: 32 min on 4 threads (the 128^2 runs to t = 40 dominate)
         "les_pipe": (["benchmarks/les_pipe.py", "--quick"], "quick", None),   # do the closure and the wall model act
+        "les_sphere": (["benchmarks/les_sphere.py", "--quick"], "quick", None),   # two short runs, the finer started from the coarser
         "les_channel": (["benchmarks/les_channel.py", "--quick"], "quick", None),
         "taylor_green_3d": (["benchmarks/taylor_green_3d.py", "--grids", "32", "64", "96", "--vorticity-n", "96",
                              "--mpi", "16", "--q-animation"], "long", None),   # the settings of the docs figures

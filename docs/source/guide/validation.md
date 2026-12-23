@@ -97,6 +97,7 @@ uncertainty of the reference too.
 | `gci.py` | observed order, Grid Convergence Index and Richardson extrapolation of the cavity, airfoil and 3-D Taylor-Green results |
 | `ibm_loads.py cylinder` / `airfoil` | IBM loads from the monitor, Strouhal number |
 | `les_pipe.py` | turbulent flow in an immersed pipe with the equilibrium wall model: `--quick` checks that the closure and the wall model act, the long run compares the bulk velocity with the friction law of smooth pipes; `--octree` runs it with the core one level coarser |
+| `les_sphere.py` | LES past a sphere read from an STL file on the octree at Re = 3700 (`--re 10000`): `--quick` checks the runs and the start of the finer from the coarser, the long run compares the drag and the Strouhal number with direct simulations |
 | `ibm_surface.py` | bodies read from an STL file, uniform and octree: a sphere from a file against the built-in one (drag within 0.5 %, slip 1 %), a turned cube, and 1 thread, 4 threads and 3 ranks bit for bit |
 | `ibm_sphere.py` | 3-D sphere in a channel (Re = 20, Mach 0.3) at 10 and 20 cells per diameter: the change of the drag between the meshes (self-convergence, no exact 3-D reference) |
 

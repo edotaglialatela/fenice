@@ -482,13 +482,31 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
     return s_max;
 }
 
-// Compressible Smagorinsky model, DLES Eqs. (2)-(3). Add -tau_sgs and
+// Wall-adapting local eddy viscosity: with Sd the traceless symmetric part of G G, (Sd:Sd)^(3/2) / ((S:S)^(5/2) + (Sd:Sd)^(5/4)).
+double NavierStokes::wale_rate(const double (*G)[3]) {
+    double g2[3][3];
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) g2[a][b] = G[a][0] * G[0][b] + G[a][1] * G[1][b] + G[a][2] * G[2][b];
+    const double third = (g2[0][0] + g2[1][1] + g2[2][2]) / 3.0;
+    double ss = 0.0, dd = 0.0;
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) {
+            const double s = 0.5 * (G[a][b] + G[b][a]), sd = 0.5 * (g2[a][b] + g2[b][a]) - (a == b ? third : 0.0);
+            ss += s * s;
+            dd += sd * sd;
+        }
+    const double below = ss * ss * std::sqrt(ss) + dd * std::sqrt(std::sqrt(dd));
+    return below > 0.0 ? dd * std::sqrt(dd) / below : 0.0;
+}
+
+// Compressible Smagorinsky model, DLES Eqs. (2)-(3), or WALE. Add -tau_sgs and
 // -Cp Q - J/2 to the diffusive flux. Return the dynamic eddy viscosity for the CFL estimate.
-double NavierStokes::add_smagorinsky_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt,
-                            double s2, const double dev[3], const double vf[3], double dT) {
-    constexpr double Cs = kSmagorinskyCs, Ci = 0.09;
-    const double mu_t = rho * (Cs * Cs * delta2) * std::sqrt(s2);
-    const double trace = Ci * rho * delta2 * s2;
+// (WALE carries no isotropic part: the model of it grows with |S|, also in a laminar shear layer.)
+double NavierStokes::add_closure_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt, double s2,
+                                      const double (*G)[3], const double dev[3], const double vf[3], double dT) const {
+    constexpr double Cs = kSmagorinskyCs, Cw = kWaleCw, Ci = 0.09;
+    const double mu_t = wale_ ? rho * (Cw * Cw * delta2) * wale_rate(G) : rho * (Cs * Cs * delta2) * std::sqrt(s2);
+    const double trace = wale_ ? 0.0 : Ci * rho * delta2 * s2;
     double work = 0.0;
     for (int a = 0; a < 3; ++a) {
         const double stress = mu_t * dev[a] - (a == d ? trace / 3.0 : 0.0);
@@ -755,7 +773,10 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     }
                     // Only the shear in the tangential plane is missing from 2 S:S.
                     const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
-                    const double shear = cross(c, b, 4) + cross(b, c, 5);
+                    Gc[c][b] = cross(c, b, 4);
+                    Gc[b][c] = cross(b, c, 5);
+                    for (int a = 0; a < 3; ++a) Gc[a][d] = Gn[a];
+                    const double shear = Gc[c][b] + Gc[b][c];
                     const auto sq = [](double x) { return x * x; };
                     const double s2 = 2.0 * (sq(Gn[d]) + sq(Gc[b][b]) + sq(Gc[c][c]))
                                     + sq(dev[b]) + sq(dev[c]) + sq(shear);
@@ -770,7 +791,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                         mu_t = model->viscosity * scale;
                         conductivity = k_cond + cp * model->diffusivity * scale;
                     } else {
-                        mu_t = add_smagorinsky_flux(out[i], d, area, rho, filter_width * filter_width, cp_over_prt, s2, dev, vf, dT);
+                        mu_t = add_closure_flux(out[i], d, area, rho, filter_width * filter_width, cp_over_prt, s2, Gc, dev, vf, dT);
                         conductivity = k_cond + mu_t * cp_over_prt;
                     }
                     // Each cell uses the largest diffusivity of its six faces, including across rank boundaries.

@@ -651,6 +651,34 @@ TEST(les_smagorinsky_stress_heat_and_knight_work) {
     }
 }
 
+TEST(les_wale_rate_vanishes_in_shear_and_matches_its_definition) {
+    // Plain shear on any axis: exactly zero (Smagorinsky's |S| is not); solid-body rotation: Sd is not zero, S is, so the rate is (Sd:Sd)^(1/4).
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) {
+            if (a == b) continue;
+            double G[3][3] = {};
+            G[a][b] = 7.0;
+            CHECK(NavierStokes::wale_rate(G) == 0.0);
+        }
+    const double none[3][3] = {}, spin[3][3] = {{0, -2, 0}, {2, 0, 0}, {0, 0, 0}};
+    CHECK(NavierStokes::wale_rate(none) == 0.0);
+    CHECK_NEAR(NavierStokes::wale_rate(spin), std::pow(32.0 / 3.0, 0.25), 1e-14);   // G G = -4 on x and y: Sd = (-4/3, -4/3, 8/3)
+    // the affine field of the test above, G G by hand: {{3, -1, -1}, {5, 8, 1}, {17, 6, 10}}, trace 21; S:S = 77/2
+    const double G[3][3] = {{1, 2, -1}, {3, -2, 2}, {4, -1, 4}};
+    const double dd = 16 + 1 + 9 + 2 * (4.0 + 64.0 + 12.25), ss = 1 + 4 + 16 + 2 * (6.25 + 2.25 + 0.25);
+    const double rate = std::pow(dd, 1.5) / (std::pow(ss, 2.5) + std::pow(dd, 1.25));
+    CHECK_NEAR(NavierStokes::wale_rate(G), rate, 1e-13);
+    // on a face: the stress is mu_t times twice the deviatoric strain with no isotropic part
+    const EOS eos = EOS::ideal(1.4);
+    const double dev[3] = {0, 5, 3}, vf[3] = {1, 2, 3};
+    State F{};
+    const double mu_t = NavierStokes(eos, 0.0, 0.72, true, false, true).add_closure_flux(F, 0, 1.0, 2.0, 1.0, 0.0, 77.0, G, dev, vf, 0.0);
+    CHECK_NEAR(mu_t, 2.0 * 0.25 * rate, 1e-13);
+    CHECK(F[1] == 0.0);
+    CHECK_NEAR(F[2], 5 * mu_t, 1e-13);
+    CHECK_NEAR(F[4], 3 * mu_t, 1e-13);
+}
+
 TEST(les_periodic_decay_conserves_total_energy) {
     for (const char* name : {"LES Taylor-Green Vortex 3D", "LES Compressible HIT"}) {
         const SimParams sp = params_for(name, {{"nx", "16"}, {"ny", "16"}, {"nz", "16"}});

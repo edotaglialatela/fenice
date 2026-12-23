@@ -227,6 +227,8 @@ const Spec3 kSpecs[] = {
      {{"use_viscous", "true"}, {"mu", "0.03"}, {"boundary_order", "2"}, {"rho_in", "1.1"}}, 13u, true},
     {"smagorinsky, walls", {"periodic", "periodic", "no_slip", "moving_wall", "periodic", "periodic"},
      {{"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "smagorinsky"}, {"boundary_order", "2"}}, 14u, true},
+    {"wale, walls", {"periodic", "periodic", "no_slip", "moving_wall", "periodic", "periodic"},
+     {{"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "wale"}}, 15u, true},
     // WENO5-Z: six cells where they are fluid leaves of the level, the outer two in the halo
     {"weno5 euler periodic", {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
      {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}, 16u, true},

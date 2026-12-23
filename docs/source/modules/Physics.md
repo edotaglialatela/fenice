@@ -79,9 +79,9 @@ convective step (see [How Fenice works]({{root}}modules/overview.html#one-time-s
 
 Set `use_viscous = true` and `use_les = true` in `[physics]` on a 3-D
 ideal-gas mesh, uniform or adaptive. The molecular `mu` can be zero.
-Choose `les_model = "smagorinsky"` (default) or `les_model = "dmm1"`.
+Choose `les_model = "smagorinsky"` (default), `"wale"` or `"dmm1"`.
 
-On an adaptive mesh only Smagorinsky runs, with either immersed wall shear. The filter
+On an adaptive mesh Smagorinsky and WALE run, with either immersed wall shear. The filter
 width follows each leaf's own size, and a face between two levels takes the finer one's,
 so the eddy viscosity changes by a factor of four across a jump for the same strain. Turbulence that enters a finer region
 arrives without the scales the coarser cells could not hold, and nothing is added
@@ -89,7 +89,7 @@ to make up for them: they develop inside the region, so begin the refinement ups
 resolve. A fixed refined region ([`amr_force_box`]({{root}}guide/parameters.html))
 keeps the filter constant in time where statistics are taken.
 
-Only Smagorinsky supports immersed bodies. On open faces between cells in the
+Only Smagorinsky and WALE support immersed bodies. On open faces between cells in the
 wall band, the model uses the cut-cell velocity and temperature gradients,
 the mean density of the two fluid states and the full Cartesian cell volume
 for the filter width. The open area weights the flux once. Both adjacent cells
@@ -129,7 +129,7 @@ gives $T=T_m+Pr^{1/3}(U_m^2-U^2)/(2c_p)$ and density follows the ideal gas law.
 A shooting solve matches $U(h)=U_m$ starting from no slip, using semi-local
 damping with $A^+=17$ and $\kappa=0.41$. The resulting shear magnitude is
 $\rho_w u_\tau^2$. The solve is tabulated once over the matching Reynolds number
-$\rho_w U_m h/\mu$ from 1 to $10^7$ and $1-T_m/T_w$ from 0 to 0.5, and the shear is
+$\rho_w U_m h/\mu$ from $10^{-5}$ to $10^7$ and $1-T_m/T_w$ from 0 to 0.5, and the shear is
 interpolated to within $2\times10^{-5}$ of the solve. Samples outside the table are
 solved directly. The model assumes local equilibrium and uses instantaneous
 samples. Strong pressure gradients, separation and shock interactions can
@@ -141,7 +141,7 @@ flow, where the wall law does not apply.
 
 ### Wall diagnostics
 
-For Smagorinsky LES with IBM or `use_channel_wall_model`, the snapshots
+For Smagorinsky or WALE LES with IBM or `use_channel_wall_model`, the snapshots
 include the following cell fields (on an adaptive mesh all but `SGSViscosityRatio`). The wall is sampled again on the saved
 state, including at step zero. Select `WallMask = 1` for wall quantities.
 
@@ -221,6 +221,18 @@ of Multiphase Compressible Flows*, Eqs. (2)-(3), and Pino Martin, Piomelli and C
 *Subgrid-scale models for compressible large-eddy simulations*, Eqs. (6), (16), (23) and (37).
 Each cell's CFL estimate uses its largest face eddy viscosity in both the momentum and
 heat diffusivities, together with molecular transport.
+
+### WALE model
+
+`les_model = "wale"` takes the wall-adapting local eddy viscosity of Nicoud and Ducros (1999). With the velocity gradient
+$g_{ij}=\partial_j\tilde u_i$ and $S^d$ the traceless symmetric part of $g\,g$,
+
+$$\mu_t = \bar\rho(0.5\Delta)^2\,
+ \frac{(S^d:S^d)^{3/2}}{(S:S)^{5/2}+(S^d:S^d)^{5/4}}.$$
+
+It is zero in a plain shear, whatever the strain, so a laminar boundary layer keeps its molecular viscosity; Smagorinsky's $|S|$ is largest
+there. The isotropic part of the subgrid stress is left out, as its model grows with $|S|$ too. The deviatoric stress, the energy flux, the filter
+width and the CFL estimate are those of the Smagorinsky model.
 
 ### Dynamic mixed model
 

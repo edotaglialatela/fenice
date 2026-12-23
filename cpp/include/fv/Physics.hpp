@@ -87,9 +87,10 @@ struct CrossGhosts {
 // stress tensor (Stokes hypothesis) and Fourier heat flux, k = mu gamma / (Pr (gamma-1)).
 class NavierStokes {
 public:
-    // Molecular viscosity [Pa s], Prandtl number and optional compressible LES closure for the 3-D sweep.
-    NavierStokes(const EOS& eos, double mu, double Pr, bool les = false, bool dmm = false)
-        : eos_(eos), mu_(mu), Pr_(Pr), les_(les), dmm_(les && dmm) {}
+    // Molecular viscosity [Pa s], Prandtl number and optional compressible LES closure for the 3-D sweep: Smagorinsky, or the dynamic
+    // mixed model (dmm), or WALE (wale).
+    NavierStokes(const EOS& eos, double mu, double Pr, bool les = false, bool dmm = false, bool wale = false)
+        : eos_(eos), mu_(mu), Pr_(Pr), les_(les), dmm_(les && dmm), wale_(les && wale) {}
 
     // Writes the viscous residual into R_visc and returns the wave speed that bounds the explicit time
     // step: the maximum over cells of |u| + c + 2 L D sum 1/h^2, with D = max(4/3 nu, kappa / (rho c_v))
@@ -127,19 +128,24 @@ public:
 
     // Smagorinsky coefficient Cs of the eddy viscosity mu_t = rho (Cs Delta)^2 |S|.
     static constexpr double kSmagorinskyCs = 0.18;
+    // WALE coefficient Cw of the eddy viscosity mu_t = rho (Cw Delta)^2 wale_rate(G).
+    static constexpr double kWaleCw = 0.5;
+    // The rate [1/s] of the WALE eddy viscosity for the velocity gradient G[a][b] = du_a/dx_b; zero in a plain shear.
+    static double wale_rate(const double (*G)[3]);
     // The channel wall model reads the third cell from each wall (index 2 from the wall), 2.5 cells out: the cells next to
     // a wall are under-resolved, and a model that reads them shifts the mean profile off the log law.
     static constexpr int kChannelSampleCell = 2;
     // Wall distance of that cell's centre on cells of height dy.
     static double channel_sample_height(double dy) { return (kChannelSampleCell + 0.5) * dy; }
 
-    // Smagorinsky transport on open faces of the immersed boundary band.
-    bool smagorinsky() const { return les_ && !dmm_; }
+    // True with a closure that is a local eddy viscosity (Smagorinsky, WALE): these also run on the octree and at immersed walls.
+    bool eddy_viscosity() const { return les_ && !dmm_; }
     // Heat capacity divided by the turbulent Prandtl number.
     double turbulent_heat_factor() const { return eos_.transport_law().thermal_conductivity(1.0, 0.71); }
-    // Add subgrid momentum and energy fluxes and return the eddy viscosity.
-    static double add_smagorinsky_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt,
-                                       double s2, const double dev[3], const double vf[3], double dT);
+    // Add the subgrid momentum and energy fluxes of that closure on a face normal to axis d and return the eddy viscosity. s2 = 2 S:S and G
+    // are of the velocity gradient on the face (du_a/dx_b), dev is the column d of twice its deviatoric strain.
+    double add_closure_flux(State& flux, int d, double area, double rho, double delta2, double cp_over_prt, double s2, const double (*G)[3],
+                            const double dev[3], const double vf[3], double dT) const;
 
     // Use equilibrium tangential stress at the two stationary y walls of a periodic channel.
     void set_channel_wall_model(bool on) { channel_wall_ = on; }
@@ -152,7 +158,7 @@ public:
 private:
     EOS eos_;
     double mu_, Pr_;
-    bool les_, dmm_;
+    bool les_, dmm_, wale_;
     bool channel_wall_ = false;
     bool bface2_ = false;
     bool fused3d_ = true;

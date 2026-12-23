@@ -1032,6 +1032,8 @@ TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
         {"sphere, Smagorinsky and wall model", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"},
                              {"Lz", "1.0"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}, {"use_les", "true"},
                              {"les_model", "smagorinsky"}, {"ibm_wall_model", "equilibrium"}, {"reynolds", "10000"}}},
+        {"sphere, WALE", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"}, {"Lz", "1.0"},
+                          {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}, {"use_les", "true"}, {"les_model", "wale"}, {"reynolds", "1000"}}},
         {"extruded, periodic z", {{"nx", "100"}, {"ny", "50"}, {"nz", "4"}, {"Lz", "0.08"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"},
                                   {"use_viscous", "false"}}},
         {"extruded, no-slip z walls", {{"nx", "100"}, {"ny", "50"}, {"nz", "4"}, {"Lz", "0.08"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "no_slip"},
@@ -2169,7 +2171,7 @@ TEST(cutcell3d_equilibrium_shear_table_matches_the_shooting_solve) {
     };
     for (int k = 0; k < 1000; ++k) {
         // the last 100: the table's upper corner, where the interpolation error is largest
-        const double re = k < 900 ? std::exp(std::log(1.0001) + (std::log(9.999e6) - std::log(1.0001)) * next()) : 5.e6 + 4.999e6 * next();
+        const double re = k < 900 ? std::exp(std::log(1.0001e-5) + (std::log(9.999e6) - std::log(1.0001e-5)) * next()) : 5.e6 + 4.999e6 * next();
         const double beta = k < 900 ? 1.e-6 + 0.4999 * next() : 0.45 + 0.0499 * next();
         const double T = rise * (1.0 - beta) / beta, mu = (1.0 - beta) / re;
         const double table = CutWall3::equilibrium_shear(1, 1, 1, T, mu, cp, pr);
@@ -2177,9 +2179,9 @@ TEST(cutcell3d_equilibrium_shear_table_matches_the_shooting_solve) {
         worst = std::max(worst, std::abs(table / solve - 1.0));
     }
     CHECK(worst < 2.e-5);
-    // outside the table (beta above 0.5; re below 1): the solve itself
+    // outside the table (beta above 0.5: the solve itself; re below 1e-5: the laminar shear)
     CHECK(CutWall3::equilibrium_shear(10, 1, 1, 1, 1e-4, cp, pr) == CutWall3::equilibrium_shear_direct(10, 1, 1, 1, 1e-4, cp, pr));
-    CHECK(CutWall3::equilibrium_shear(0.01, 1, 1, 1, 0.1, cp, pr) == CutWall3::equilibrium_shear_direct(0.01, 1, 1, 1, 0.1, cp, pr));
+    CHECK(CutWall3::equilibrium_shear(1e-7, 1, 1, 1, 0.1, cp, pr) == 0.1 * 1e-7);
 }
 
 TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
