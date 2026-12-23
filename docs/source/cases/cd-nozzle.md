@@ -4,7 +4,7 @@ nav: Nozzle (file mesh)
 section: Test cases
 order: 56
 group: Shocks and Riemann problems
-thumb: img/cd_nozzle_mach.webp cover
+thumb: img/covers/cd-nozzle.webp cover
 summary: A planar nozzle on triangles: the start-up, a normal shock held in the diverging part, quasi-1D theory, characteristics and a mesh study.
 ---
 

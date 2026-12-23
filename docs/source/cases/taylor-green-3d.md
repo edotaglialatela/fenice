@@ -4,7 +4,7 @@ nav: Taylor-Green vortex 3-D
 section: Test cases
 order: 90
 group: Vortices, instabilities and turbulence
-thumb: img/taylor_green_3d_q.gif cover
+thumb: img/covers/taylor-green-3d.webp cover
 summary: Transition to turbulence at Re = 1600: kinetic energy and dissipation against reference data.
 ---
 

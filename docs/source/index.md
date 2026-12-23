@@ -34,10 +34,10 @@ python gui\run.py</code></pre>
 <div class="feature wide"><img src="{{root}}img/covers/riemann-2d.webp" alt="Density of a two-dimensional Riemann problem: four shocks meet and roll up a jet">
 <div><h3>Shocks and smooth flow</h3>
 <p>HLLC and low-Mach HLLC Riemann solvers; first order, MUSCL with five limiters or WENO5-Z reconstruction; explicit Euler, SSP-RK2 and SSP-RK3 in time. See <a href="{{root}}modules/Schemes.html">spatial schemes</a> and <a href="{{root}}modules/TimeScheme.html">time integration</a>.</p></div></div>
-<div class="feature wide"><img src="{{root}}img/covers/airfoil.webp" alt="Adaptive mesh round an airfoil, fine at the body and in the wake, coloured by the speed">
+<div class="feature wide"><img src="{{root}}img/covers/airfoil.webp" alt="Adaptive mesh round an airfoil, fine at the body and in the wake, over the vorticity">
 <div><h3>Adaptive meshes</h3>
 <p>Cell-based refinement, a quadtree in 2-D and an octree in 3-D, with subcycling in time, also on many MPI ranks. See <a href="{{root}}modules/AMR.html">adaptive refinement</a>.</p></div></div>
-<div class="feature"><img src="{{root}}img/covers/bodies.webp" alt="Numerical schlieren of the bow shock of a cylinder at Mach 2">
+<div class="feature"><img src="{{root}}img/covers/cylinder-supersonic.webp" alt="Numerical schlieren of the bow shock of a cylinder at Mach 2">
 <div><h3>Bodies in the flow</h3>
 <p>A cylinder, a sphere or any closed polygon on the Cartesian grid, with a conservative cut-cell wall; lift, drag and moment are monitored. See <a href="{{root}}ibm/wall.html">the wall</a>.</p></div></div>
 <div class="feature"><img src="{{root}}img/covers/compressible-hit.webp" alt="Vorticity in a slice of compressible turbulence">

@@ -407,7 +407,7 @@ GROUPS = ["Showcase", "Shocks and Riemann problems","Vortices, instabilities and
           "Bodies in the flow", "Code verification"]
 # Case pages shown on the home page ({{showcase}}), by file name; the first is shown large.
 SHOWCASE = ["ibm-blast-logo", "kelvin-helmholtz", "taylor-green-3d", "airfoil-pitch", "riemann-2d", "sphere", "compressible-hit", "cavity"]
-THUMB = (960, 600)   # gallery thumbnail size (16:10)
+THUMB = (1280, 800)   # gallery thumbnail size (16:10), that of the covers
 
 ICON_MENU = ('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>')
 ICON_GITHUB = ('<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 '
@@ -618,6 +618,9 @@ def thumbnail(spec: str):
         from PIL import Image
     except ImportError:
         return src, None, None, fit
+    with Image.open(path) as im:
+        if im.format == "WEBP" and im.size == THUMB and getattr(im, "n_frames", 1) == 1:
+            return src, im.width, im.height, fit   # a cover is used as it is
     rel = f"img/thumbs/{path.stem}.{fit}.webp"
     dst = SITE / rel
     if not dst.exists() or dst.stat().st_mtime < path.stat().st_mtime:
@@ -635,7 +638,7 @@ def thumbnail(spec: str):
         else:
             im.thumbnail((w, h), Image.LANCZOS)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        im.save(dst, "WEBP", quality=82, method=6)
+        im.save(dst, "WEBP", quality=90, method=6)
     with Image.open(dst) as im:
         return rel, im.width, im.height, fit
 

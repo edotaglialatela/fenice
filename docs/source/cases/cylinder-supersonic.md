@@ -4,7 +4,7 @@ nav: Cylinder, supersonic (IBM, Mach 2)
 section: Test cases
 order: 41
 group: Bodies in the flow
-thumb: img/supersonic_cylinder_schlieren.gif cover
+thumb: img/covers/cylinder-supersonic.webp cover
 summary: Mach 2 bow shock: stand-off distance, and a cylinder heaving through its own shock.
 ---
 
