@@ -4,7 +4,7 @@ nav: University logo (IBM)
 section: Test cases
 order: -5
 group: Showcase
-thumb: img/covers/logo.webp cover
+thumb: img/ibm_blast_logo.gif cover
 summary: The "V:" logo of the Università degli Studi della Campania "Luigi Vanvitelli" as an immersed body, a custom polygon read from a file.
 ---
 

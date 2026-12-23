@@ -18,11 +18,11 @@ import matplotlib
 import matplotlib.patches
 import numpy as np
 from matplotlib.collections import LineCollection
-from matplotlib.colors import LinearSegmentedColormap, to_rgb
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from PIL import Image
 from scipy.interpolate import CloughTocher2DInterpolator
-from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, gaussian_filter, map_coordinates, zoom
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, zoom
 from scipy.spatial import cKDTree
 
 import fenice
@@ -39,12 +39,12 @@ HERO = (1200, 600)   # landing page, the 4 x 2 domain of the cylinder
 BODY, RIM = "#b64e40", "#f6f6ef"   # a solid body: the terracotta of the site, with a cream outline
 TEAL = LinearSegmentedColormap.from_list("teal", ["#04121a", "#08293a", "#0f4a5e", "#1f7485", "#4ba3ad", "#93cfd0", "#e6f6f2"], 1024)
 EMBER = LinearSegmentedColormap.from_list("ember", ["#07090f", "#1b1830", "#45203f", "#7d2c42", "#b64e40", "#e08a4a", "#f6c97a", "#fff6dd"], 1024)
-GRAY, VIRIDIS, MAGMA, SPECTRAL, SIGNED = (matplotlib.colormaps[n] for n in ("gray", "viridis", "magma", "Spectral_r", "coolwarm"))
+GRAY, VIRIDIS, MAGMA, SPECTRAL, SIGNED, VORTICITY = (matplotlib.colormaps[n] for n in ("gray", "viridis", "magma", "Spectral_r", "coolwarm", "RdBu_r"))
 # the colour map of each cover: neighbours in the gallery differ, the schlieren pictures are gray
 MAPS = {
     "sod": SPECTRAL, "shu-osher": EMBER, "blast-waves": MAGMA, "implosions": TEAL, "riemann-2d": SPECTRAL, "kelvin-helmholtz": EMBER,
     "taylor-green": SIGNED, "isentropic-vortex": TEAL, "poiseuille": SPECTRAL, "cavity": TEAL, "compressible-hit": SPECTRAL, "taylor-green-3d": TEAL,
-    "cylinder": TEAL, "cylinder-supersonic": GRAY.reversed(), "airfoil": VIRIDIS, "airfoil-pitch": EMBER, "sphere": MAGMA, "logo": GRAY,
+    "cylinder-supersonic": GRAY.reversed(), "airfoil": VORTICITY, "airfoil-pitch": VORTICITY, "sphere": MAGMA,
     "cd-nozzle": VIRIDIS, "manufactured-solution": SIGNED,
 }
 
@@ -272,7 +272,7 @@ def draw_hit():
 
 
 def leaves(name, view):
-    """The last adaptive field of a run: its leaves and the vorticity magnitude in the view (x0, x1, y0, y1), smooth between the leaves."""
+    """The last adaptive field of a run: its leaves and the vorticity in the view (x0, x1, y0, y1), smooth between the leaves."""
     f = fenice.read_vtu(snapshots(name)[-1][1])
     x0, x1, y0, y1 = (f[k] for k in ("x0", "x1", "y0", "y1"))
     x, y = (x0 + x1) / 2, (y0 + y1) / 2
@@ -281,7 +281,7 @@ def leaves(name, view):
     X, Y = np.meshgrid(np.arange(view[0], view[1], h), np.arange(view[2], view[3], h))
     velocity = CloughTocher2DInterpolator(np.c_[x, y][near], f["Velocity"][near, :2])(X, Y)
     u, v = (gaussian_filter(velocity[..., k], 1.5) for k in (0, 1))
-    return x0, x1, y0, y1, np.abs(np.gradient(v, h, axis=1) - np.gradient(u, h, axis=0))
+    return x0, x1, y0, y1, np.gradient(v, h, axis=1) - np.gradient(u, h, axis=0)
 
 
 def foil(ax, degrees):
@@ -289,18 +289,18 @@ def foil(ax, degrees):
     a, t = np.radians(degrees), np.linspace(0, 1, 200) ** 2
     th = 0.6 * (0.2969 * np.sqrt(t) - 0.1260 * t - 0.3516 * t ** 2 + 0.2843 * t ** 3 - 0.1036 * t ** 4)
     px, py = np.r_[t, t[::-1]] - 0.25, np.r_[th, -th[::-1]]
-    ax.fill(3 + px * np.cos(a) + py * np.sin(a), 3 - px * np.sin(a) + py * np.cos(a), facecolor=BODY, edgecolor=RIM, linewidth=1.8, zorder=3)
+    ax.fill(3 + px * np.cos(a) + py * np.sin(a), 3 - px * np.sin(a) + py * np.cos(a), facecolor="#3a3a3a", edgecolor="#3a3a3a", linewidth=2, zorder=3)
 
 
 def draw_airfoil(name, degrees, view, mesh, top):
-    """Vorticity magnitude round an airfoil, with the leaves of the adaptive mesh on request."""
+    """Vorticity round an airfoil, blue clockwise and red counter-clockwise, with the leaves of the adaptive mesh on request."""
     view = (*view, view[2] + (view[1] - view[0]) * SIZE[1] / SIZE[0])
     x0, x1, y0, y1, w = leaves(name, view)
     fig, ax = canvas()
-    ax.imshow(np.sqrt(np.clip(w - 0.5, 0, None)), origin="lower", extent=view, cmap=MAPS[name], vmin=0, vmax=np.sqrt(top), interpolation="bicubic", aspect="auto")
+    ax.imshow(np.sign(w) * np.sqrt(np.clip(np.abs(w) - 0.3, 0, None)), origin="lower", extent=view, cmap=MAPS[name], vmin=-np.sqrt(top), vmax=np.sqrt(top), interpolation="bicubic", aspect="auto")
     if mesh:
         c = np.stack([np.stack([x0, y0], 1), np.stack([x1, y0], 1), np.stack([x1, y1], 1)], 1)   # two sides of each leaf
-        ax.add_collection(LineCollection(c, colors=[(0.75, 0.93, 0.94, 0.28)], linewidths=0.45))
+        ax.add_collection(LineCollection(c, colors=[(0.1, 0.2, 0.25, 0.22)], linewidths=0.45))
     foil(ax, degrees)
     ax.set_xlim(view[0], view[1])
     ax.set_ylim(view[2], view[3])
@@ -378,17 +378,6 @@ def draw_sphere():
     store("sphere", MAPS["sphere"](a)[..., :3] * (1 - disc) + light(np.clip(0.15 + 0.6 * a, 0, 1))[..., :3] * disc)
 
 
-def draw_logo():
-    """The blast past the logo, a frame of its animation: the three bodies are the only wide black areas."""
-    src = "ibm_blast_logo.gif"
-    black = np.asarray(still(src).convert("L")) < 12
-    wide = binary_opening(black, np.hypot(*np.mgrid[-7:8, -7:8]) <= 7.5)
-    black = binary_dilation(wide, iterations=9, mask=black)   # the sharp corners back
-    body = Image.fromarray((black * 255).astype(np.uint8))
-    body = np.asarray(body.crop(cover_box(body.size)).resize(SIZE, Image.LANCZOS), float)[..., None] / 255
-    store("logo", MAPS["logo"](recolour(src, invert=True, lo=0.03, gamma=0.75))[..., :3] * (1 - body) + np.array(to_rgb(BODY)) * body)
-
-
 def draw_nozzle():
     """The Mach number in the nozzle, read back from the colours of its animation; the walls in the colour of the bodies."""
     sys.path.insert(0, str(ROOT / "cases" / "validation" / "unstructured"))
@@ -414,23 +403,6 @@ def draw_nozzle():
     ax.set_xlim(0, 1)
     ax.set_ylim(1, 0)
     store_figure("cd-nozzle", fig)
-
-
-def draw_cylinder():
-    """The vorticity magnitude of the shedding cylinder, read back from the colours of its animation."""
-    rgb = np.asarray(still("cylinder_vortices.gif"), float)
-    value = np.linspace(-1, 1, 513)
-    q = np.abs(value[cKDTree(matplotlib.colormaps["RdBu_r"](0.5 + 0.5 * value)[:, :3] * 255).query(rgb)[1]])
-    n, m = q.shape
-    X, Y = np.meshgrid((np.arange(m) + 0.5) * 4 / m, (np.arange(n) + 0.5) * 2 / n)
-    q[np.hypot(X - 1.0, Y - 1.0) < 0.106] = 0
-    q = np.clip(gaussian_filter(q, 0.8) - 0.03, 0, 1) ** 0.7
-    fig, ax = canvas()
-    ax.imshow(q, extent=(0, 4, 0, 2), cmap=MAPS["cylinder"], vmin=0, vmax=0.95, interpolation="bicubic", aspect="auto")
-    ax.add_patch(matplotlib.patches.Circle((1, 1), 0.104, facecolor=BODY, edgecolor=RIM, linewidth=1.8))
-    ax.set_xlim(0.7, 3.5)
-    ax.set_ylim(1 - 0.875, 1 + 0.875)
-    store_figure("cylinder", fig)
 
 
 def cover_box(size):
@@ -491,12 +463,10 @@ DRAW = {
     "airfoil": lambda: draw_airfoil("airfoil", 10, (2.6, 5.6, 2.1), True, 22),
     "airfoil-pitch": lambda: draw_airfoil("airfoil-pitch", 15, (2.55, 6.15, 1.95), False, 18),
     "cd-nozzle": draw_nozzle,
-    "cylinder": draw_cylinder,
     "cylinder-supersonic": draw_supersonic,
     "taylor-green-3d": draw_box,
     "manufactured-solution": draw_mms,
     "sphere": draw_sphere,
-    "logo": draw_logo,
     "hero": draw_hero,
 }
 

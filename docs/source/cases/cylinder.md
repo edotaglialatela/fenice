@@ -4,7 +4,7 @@ nav: Cylinder, subsonic (IBM, AMR)
 section: Test cases
 order: 40
 group: Bodies in the flow
-thumb: img/covers/cylinder.webp cover
+thumb: img/cylinder_vortices.gif cover
 summary: Vortex shedding at Re = 100 behind an immersed cylinder: loads, Strouhal number, confinement.
 ---
 
