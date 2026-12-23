@@ -18,6 +18,6 @@ def _make(project):
 MODULE = ModuleSpec(
     "analysis", "Analysis Tools", _make, order=50, requires=("PyQt6", "matplotlib", "numpy"),
     inputs=(Port("results", "results"),),
-    summary="Profiles, spectra, modes",
-    description="Field statistics and profiles, monitor spectra, POD/DMD modes and Sobol sensitivity intervals.",
+    summary="Profiles, spectra, error bars",
+    description="Field statistics and profiles, monitor spectra, error bars on the loads, POD/DMD modes and Sobol sensitivity intervals.",
 )

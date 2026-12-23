@@ -297,11 +297,11 @@ The viewer is a widget (`gui.viewer.ViewerPanel`), so it can sit in its own wind
 ## Analysis Tools
 
 The workbench's separate **Analysis Tools** module reads the same results folder as Postprocessing and groups quantitative work into
-four general-purpose pages. The cylinder recipes in the case guide are examples of how to set them up.
+five general-purpose pages. The cylinder recipes in the case guide are examples of how to set them up.
 
 <figure>
 <img src="{{root}}img/gui_analysis.png">
-<figcaption>Analysis Tools, POD / DMD page, on the vortex-shedding wake of the Re = 100 cylinder (82 snapshots of the y velocity): the two leading POD modes, the real and imaginary parts of the leading exact-DMD mode, the POD energy spectrum and the phase portrait of the first two coefficients, with the summary below. The other pages are Fields / profiles, Signals / spectra and Sensitivity.</figcaption>
+<figcaption>Analysis Tools, POD / DMD page, on the vortex-shedding wake of the Re = 100 cylinder (82 snapshots of the y velocity): the two leading POD modes, the real and imaginary parts of the leading exact-DMD mode, the POD energy spectrum and the phase portrait of the first two coefficients, with the summary below. The other pages are Fields / profiles, Signals / spectra, Sensitivity and Load error bars.</figcaption>
 </figure>
 
 * **Fields / profiles.** See minimum, maximum, mean, standard deviation, RMS, median and the 5th/95th percentiles across the displayed
@@ -324,6 +324,12 @@ four general-purpose pages. The cylinder recipes in the case guide are examples 
   and an optional third input for point color; a reference value can be drawn on the response plot. Sensitivity scripts can place their
   A-sample columns in the summary or save them beside it as `a_sample.csv`. Intervals estimate sampling error in the indices; they do not
   include solver discretization error.
+* **Load error bars.** How much of the drag, lift and moment of a body is the mesh. **Find error bars** takes the finished run in the folder as the
+  finest of three meshes, runs the same case with half and a quarter of the cells along each axis (in 2-D about a seventh of the time of the
+  run itself), and gives each load as value +- bar, or as *not assessable* with the reason. The averages are over the last half of the
+  run unless **Average from t** is set. The run needs a monitor file, numbers of cells that are multiples of 4, and at least 32 cells along
+  the body and 16 across its thickness; the page says how much finer to go when it is too coarse. What the bar means, and how often it is
+  right: [error bars on the loads]({{root}}guide/validation.html#error-bars-on-the-loads-of-a-run-feniceloads).
 
 ## Starting from a template, checking a setup
 

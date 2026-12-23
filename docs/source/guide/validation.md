@@ -66,6 +66,7 @@ accuracy are measured, not estimated.
 | `mms_amr_weno.py` | periodic manufactured solutions on an adaptive mesh with a static refined square (interior level jumps and corners), WENO5-Z and MUSCL; `--full` adds the grid 128 ([page]({{root}}cases/manufactured-solution.html)) |
 | `mms_boundary.py` | order of the manufactured solutions with walls / outflow (Euler and Navier-Stokes) per reconstruction, with `--boundary-order 1` or 2; the tables are committed next to it ([page]({{root}}cases/manufactured-solution.html)) |
 | `mms_amr_boundary.py` | the same solutions on an adaptive mesh with a static refined region (`amr_force_box`) whose seams meet the walls, boundary orders 1 and 2 ([page]({{root}}cases/manufactured-solution.html)); the table is committed next to it |
+| `load_bars.py` | how often the error bar of a load holds the exact load: random double-wedge sections in supersonic flow ([below](#error-bars-on-the-loads-of-a-run-feniceloads)) |
 | `ibm_wedge.py` | Mach 2 flow along a 10 degree wedge against the exact oblique shock (order 3.6), and the curvature variant on a flat wall ([page]({{root}}modules/Physics.html)) |
 | `ibm_vortex.py` | supersonic vortex around a cylinder against its exact solution: the pressure error of the curved wall, plus the cold-start Mach 2 cylinder bow shock ([page]({{root}}modules/Physics.html)) |
 | `cut_wall_order_2d.py` | no-slip cut wall in 2-D: order of a steady flow in a square cavity held by source terms, against its exact solution (aligned with the grid at cut-cell fluid fractions 0.2, 0.45 and 0.8, and turned 30 degrees) ([page]({{root}}ibm/wall.html)) |
@@ -169,6 +170,29 @@ first run.
 * **Post-shock plateau:** the mean density over $0.74 \le x \le 0.82$ reaches the exact 0.26557 (to 5 digits on
   the three finest grids), but the sequence is not monotone, so there is no GCI: a quantity next to discontinuities
   does not give the monotone convergence the index assumes, and none is claimed.
+
+### Error bars on the loads of a run (`fenice.loads`)
+
+```powershell
+python -m fenice.loads results\<case>              # a finished run with an immersed body and a monitor file
+python -m fenice.loads results\<case> --from 20    # average from t = 20 (default: the last half of the run)
+```
+
+The run is the finest of three meshes. The same case runs again with half and a quarter of the cells along each axis (an adaptive run divides its
+base mesh and keeps its levels), and $C_d$, $C_l$ and $C_m$ are averaged over the same time window on every mesh. The bar is the fine-grid index
+described in the next section, with the observed order capped at one, the order at which the loads of the cut-cell wall converge, and $F_s = 3$ always. The
+result is kept in `load_bars/load_bars.json` in the run's folder, and finished meshes are reused. A load is **not assessable**, with the reason, when
+
+* its values go up and down as the mesh is refined, or their changes do not shrink;
+* its changes shrink faster than order 2.5: the last one is small by chance;
+* it has not settled: the averages over the two halves of the window differ by more than half the bar on one of the meshes.
+
+A body with fewer than 8 cells along it or 4 across its thickness on the coarsest mesh is refused before anything runs.
+
+How often the bar is right is measured on double-wedge sections in supersonic flow, whose loads are known exactly (`verification/load_bars.py --full`: 48 random
+sections, three reconstructions, 96, 48 and 24 cells per chord). Of the 144 loads, 41 get a bar and 36 of these bars (88 %) hold
+the exact value; the farthest exact value is 2.8 bars away. So a bar is a measured estimate, not a guarantee: three meshes can look
+converged and not be. It covers the mesh and the time step that follows it, not the size of the domain, the boundary conditions or the physical model.
 
 ### Grid convergence of the benchmarks (`benchmarks/gci.py`)
 

@@ -342,8 +342,67 @@ def test_air():
           f"air at sea level: density {f['density']:.4f} (1.2250), sound speed {f['sound_speed']:.3f} (340.294), speed from Mach number")
 
 
+def test_loads():
+    import math
+    import tempfile
+    from pathlib import Path
+    from fenice import exact, loads
+    e, b = math.radians(0.01), math.sqrt(3.0)   # thin and nearly level: linear theory, Cl = 4 a / b, Cd = 4 (a^2 + e^2) / b
+    cd, cl, cm = exact.diamond_airfoil(2.0, 0.01, 0.01)
+    check(abs(cl * b / (4 * e) - 1) < 1e-5 and abs(cd * b / (8 * e * e) - 1) < 1e-5 and abs(4 * cm / cl + 1) < 1e-3,
+          "double wedge: the thin limit is linear theory (Cl, Cd, Cm about the quarter chord)")
+    front = exact.diamond_airfoil(2.0, 5.0, 0.0)[0]
+    check(0.0170 < front < 0.0185, f"double wedge at Mach 2, 5 degrees: Cd {front:.5f} (linear theory 0.01759)")
+
+    t = np.linspace(0.0, 20.0, 401)
+
+    def table(cd, cl=0.0, swing=0.0, slope=0.0):
+        m = np.zeros(t.size, dtype=[(n, float) for n in ("t", "Fx", "Fy", "Cd", "Cl", "Cm")])
+        m["t"], m["Cd"], m["Cl"] = t, cd + slope * (t - 15.0) + swing * np.sin(2 * np.pi * t / 2.5), cl
+        return m
+
+    def judge(*cd, **kw):
+        return loads.assess([table(c, **kw) for c in cd], (1.0, 2.0, 4.0), 10.0, 20.0)[0]
+    first = judge(1.1, 1.2, 1.4)
+    check(abs(first.bar - 0.3) < 1e-9 and abs(first.order - 1.0) < 1e-6, "loads: first-order series 1 + 0.1 h gets three times its error")
+    second = judge(1.01, 1.04, 1.16)
+    check(abs(second.bar - 0.09) < 1e-9 and abs(second.order - 2.0) < 1e-6, "loads: a second-order series is judged at first order")
+    check(judge(3.5891, 3.6106, 3.5678).bar is None and "up and down" in judge(3.5891, 3.6106, 3.5678).reason,
+          "loads: the sphere at 10, 20, 40 cells per diameter is not assessable")
+    check(judge(1.0, 1.1, 1.15).bar is None and judge(1.0, 1.001, 1.1).bar is None, "loads: growing changes and a lucky last change get no bar")
+    check("not settled" in judge(1.1, 1.2, 1.4, slope=0.1).reason and judge(1.1, 1.2, 1.4, swing=0.2).bar is not None,
+          "loads: a drifting load is not settled, one that swings through whole cycles gets a bar")
+    lift = loads.assess([table(c) for c in (1.1, 1.2, 1.4)], (1.0, 2.0, 4.0), 10.0, 20.0)[1]
+    check(lift.bar is not None and lift.bar < 1e-12, "loads: a lift that is zero on every mesh is zero to rounding, not in doubt")
+
+    with tempfile.TemporaryDirectory() as folder:
+        def record(name, nx=320, radius=0.25, extra=""):
+            d = Path(folder) / name
+            d.mkdir(exist_ok=True)
+            (d / "case.toml").write_text(f'[mesh]\nLx = 4.0\nLy = 2.0\nnx = {nx}\nny = {nx // 2}\n[ibm]\nuse_ibm = true\nibm_shape = "Cylinder"\n'
+                                         f"ibm_radius = {radius}\n{extra}")
+            return d
+
+        def refused(d):
+            try:
+                loads.coarser(d)
+            except ValueError as exc:
+                return str(exc)
+            return ""
+        meshes, across = loads.coarser(record("run_record"))
+        check(meshes == [{"nx": 160, "ny": 80}, {"nx": 80, "ny": 40}] and abs(across["length"] - 40) < 1e-9, "loads: half and a quarter of the cells")
+        adaptive = loads.coarser(record("adaptive", nx=80, extra="[amr]\nuse_amr = true\namr_max_level = 2\n"))
+        check(adaptive[0][1] == {"nx": 20, "ny": 10} and abs(adaptive[1]["length"] - 40) < 1e-9, "loads: an adaptive run divides its base mesh")
+        check("multiples of 4" in refused(record("odd", nx=324)) and "refine the run 1.6 times" in refused(record("coarse", nx=160)),
+              "loads: a mesh that cannot be halved twice or is too coarse is refused, with what to do")
+        record("run_record_from200")
+        record("run_record_from1000")
+        check(loads.last_record(folder).name == "run_record_from1000", "loads: a resumed run is read from its last record")
+
+
 if __name__ == "__main__":
     test_air()
+    test_loads()
     test_uq()
     test_modal()
     test_spectra()

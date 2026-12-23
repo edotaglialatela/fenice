@@ -102,3 +102,60 @@ def cylinder_force_release(t, mass, force, radius, rho, c):
     def Y(s):
         return force / (s ** 3 * (mass + rv * cylinder_added_mass(s, radius, c)))
     return np.array([float(mp.invertlaplace(Y, float(tt), method="talbot")) for tt in np.atleast_1d(t)])
+
+
+def diamond_airfoil(mach, half_angle, alpha, gamma=1.4, pivot=0.25):
+    """(Cd, Cl, Cm) of a symmetric double-wedge section in supersonic inviscid flow, from the oblique-shock and
+    Prandtl-Meyer relations: the pressure is uniform on each of the four faces. `half_angle` (of the nose) and `alpha` in
+    degrees, chord 1, Cm about `pivot` (a fraction of the chord) and positive nose-up. The nose shocks must be attached."""
+    g, eps, a = gamma, np.radians(half_angle), np.radians(alpha)
+
+    def nu(m):   # Prandtl-Meyer angle
+        k, s = np.sqrt((g + 1) / (g - 1)), np.sqrt(m * m - 1)
+        return k * np.arctan(s / k) - np.arctan(s)
+
+    def bisect(f, lo, hi):
+        flo = f(lo)
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if (f(mid) > 0) == (flo > 0):
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+
+    def total(m):   # total over static pressure
+        return (1 + 0.5 * (g - 1) * m * m) ** (g / (g - 1))
+
+    def turn(m, angle):
+        """Mach number behind and pressure ratio over a turn: angle > 0 compresses (weak shock), < 0 expands."""
+        if angle <= 0:
+            m2 = m if angle == 0 else bisect(lambda x: nu(x) - nu(m) + angle, m, 100.0)
+            return m2, total(m) / total(m2)
+
+        def defl(b):
+            return np.arctan(2 / np.tan(b) * (m * m * np.sin(b) ** 2 - 1) / (m * m * (g + np.cos(2 * b)) + 2))
+        bs = np.linspace(np.arcsin(1 / m), 0.5 * np.pi, 20001)[1:-1]
+        peak = bs[int(np.argmax(defl(bs)))]
+        if defl(peak) <= angle:
+            raise ValueError("the shock at the nose is detached")
+        b = bisect(lambda x: defl(x) - angle, np.arcsin(1 / m), peak)
+        mn = m * np.sin(b)
+        mn2 = np.sqrt((1 + 0.5 * (g - 1) * mn * mn) / (g * mn * mn - 0.5 * (g - 1)))
+        return mn2 / np.sin(b - angle), 1 + 2 * g / (g + 1) * (mn * mn - 1)
+
+    q = 0.5 * g * mach * mach   # over the free-stream pressure
+    half = 0.5 * np.tan(eps)
+    nose, top, tail, bottom = np.array([0.0, 0.0]), np.array([0.5, half]), np.array([1.0, 0.0]), np.array([0.5, -half])
+    force, moment = np.zeros(2), 0.0
+    for shoulder, side in ((top, 1.0), (bottom, -1.0)):
+        m1, p1 = turn(mach, eps - side * a)
+        _, r = turn(m1, -2 * eps)
+        for start, end, p in ((nose, shoulder, p1), (shoulder, tail, p1 * r)):
+            d = end - start
+            f = -p * side * np.array([-d[1], d[0]])   # - pressure x outward normal x length
+            arm = 0.5 * (start + end) - np.array([pivot, 0.0])
+            force += f
+            moment += arm[0] * f[1] - arm[1] * f[0]
+    normal, axial = force[1], force[0]
+    return ((axial * np.cos(a) + normal * np.sin(a)) / q, (normal * np.cos(a) - axial * np.sin(a)) / q, -moment / q)

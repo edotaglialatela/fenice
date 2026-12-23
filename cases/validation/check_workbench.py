@@ -570,6 +570,28 @@ QMessageBox.warning = staticmethod(lambda _parent, _title, text, *a: asked.appen
 QMessageBox.critical = staticmethod(lambda _parent, _title, text, *a: asked.append(text))
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    # error bars on the loads: one button from a finished run to a result kept with it
+    import fenice  # noqa: E402
+    from gui.analysis import AnalysisPanel  # noqa: E402
+    fenice.run("IBM Flow over Cylinder", "Lx=2", "Ly=1", "nx=160", "ny=80", "ibm_cx=0.7", "ibm_cy=0.5", "ibm_radius=0.2", "t_end=0.2",
+               "monitor_interval=1", "save_interval=1000000", out_root=folder)
+    body = next(Path(folder).glob("*/run_record")).parent
+    page = AnalysisPanel(str(body))
+    ok(page.bars.btn_run.isEnabled() and not page.bars.btn_stop.isEnabled(), "a results folder can be asked for its error bars")
+    page.bars.btn_run.click()
+    ok(page.bars.running and wait_for(lambda: not page.bars.running), "the two coarser runs end")
+    text = page.bars.report.toPlainText()
+    ok(page.bars.result is not None and [q["name"] for q in page.bars.result["loads"]] == ["Cd", "Cl", "Cm"] and "Cd = " in text
+       and len(page.bars.figure.axes) == 3, "every load is shown with its bar or the reason why it has none")
+    again = AnalysisPanel(str(body))
+    ok(again.bars.result == page.bars.result, "the result is there when the folder is opened again")
+    again.bars.btn_run.click()
+    again.bars.stop()
+    ok(wait_for(lambda: not again.bars.running) and "stopped" in again.bars.report.toPlainText(), "the study stops when asked")
+    for panel in (page, again):
+        panel.shutdown()
+        panel.close()
+
     session = Path(folder) / "app" / "last-session.fenice.json"
     b = Workbench(session_path=session)
     b.resize(1360, 900)

@@ -673,6 +673,7 @@ class AnalysisPanel(QWidget):
     def __init__(self, folder: str | None = None, parent=None):
         super().__init__(parent)
         from gui.analysis_tools import LoadAnalysisTab, ModalAnalysisTab, SensitivityAnalysisTab
+        from gui.load_bars import LoadBarsTab
 
         self.series: Series | None = None
         heading = QLabel("Analysis Tools")
@@ -695,10 +696,11 @@ class AnalysisPanel(QWidget):
         self.field = FieldAnalysisPanel()
         self.field.btn_open.hide()
         self.loads = LoadAnalysisTab()
+        self.bars = LoadBarsTab()
         self.modes = ModalAnalysisTab()
         self.sensitivity = SensitivityAnalysisTab()
         for page, label in ((self.field, "Fields / profiles"), (self.loads, "Signals / spectra"),
-                            (self.modes, "POD / DMD"), (self.sensitivity, "Sensitivity")):
+                            (self.modes, "POD / DMD"), (self.sensitivity, "Sensitivity"), (self.bars, "Load error bars")):
             self.tabs.addTab(page, label)
 
         layout = QVBoxLayout(self)
@@ -723,6 +725,7 @@ class AnalysisPanel(QWidget):
         self.lbl_folder.setText(folder)
         self.lbl_folder.setToolTip(folder)
         self.loads.set_folder(folder)
+        self.bars.set_folder(folder)
         self.modes.set_folder(folder)
         self.series = self.field.series
 
@@ -734,13 +737,14 @@ class AnalysisPanel(QWidget):
         self.series = None
         self.lbl_folder.setText("Waiting for a results folder")
         self.loads.set_folder(None)
+        self.bars.set_folder(None)
         self.modes.set_folder(None)
 
     def save_state(self) -> dict:
         return {
             "tab": self.tabs.currentIndex(), "folder": str(self.series.folder) if self.series is not None else None,
             "field": self.field.save_state(), "loads": self.loads.save_state(), "modes": self.modes.save_state(),
-            "sensitivity": self.sensitivity.save_state(),
+            "sensitivity": self.sensitivity.save_state(), "bars": self.bars.save_state(),
         }
 
     def restore_state(self, state: dict) -> None:
@@ -752,9 +756,11 @@ class AnalysisPanel(QWidget):
         self.loads.restore_state(state.get("loads", {}))
         self.modes.restore_state(state.get("modes", {}))
         self.sensitivity.restore_state(state.get("sensitivity", {}))
+        self.bars.restore_state(state.get("bars", {}))
         self.tabs.setCurrentIndex(max(0, min(int(state.get("tab", 0)), self.tabs.count() - 1)))
 
     def shutdown(self) -> None:
         self.field.shutdown()
         self.loads.shutdown()
+        self.bars.shutdown()
         self.modes.shutdown()
