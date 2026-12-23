@@ -311,7 +311,7 @@ four general-purpose pages. The cylinder recipes in the case guide are examples 
 ## Starting from a template, checking a setup
 
 Below the cases, the test-case list offers the [starter templates]({{root}}guide/writing-cases.html#starter-templates) as
-`template:<name>` (a shock tube, a periodic box, a channel, a body in a stream, a 3-D box). Pick one, change the form, and use
+"Template: ..." (a shock tube, a periodic box, a channel, a body in a stream, a 3-D box). Pick one, change the form, and use
 **Save case…** to keep it as a case of your own.
 
 **Check case** lists what is probably wrong with the form (a `vel_inlet` with no inflow, a body across the domain edge, `cfl` above 1) by

@@ -39,11 +39,11 @@ HERO = (1200, 600)   # landing page, the 4 x 2 domain of the cylinder
 BODY, RIM = "#b64e40", "#f6f6ef"   # a solid body: the terracotta of the site, with a cream outline
 TEAL = LinearSegmentedColormap.from_list("teal", ["#04121a", "#08293a", "#0f4a5e", "#1f7485", "#4ba3ad", "#93cfd0", "#e6f6f2"], 1024)
 EMBER = LinearSegmentedColormap.from_list("ember", ["#07090f", "#1b1830", "#45203f", "#7d2c42", "#b64e40", "#e08a4a", "#f6c97a", "#fff6dd"], 1024)
-GRAY, VIRIDIS, MAGMA, SIGNED = (matplotlib.colormaps[n] for n in ("gray", "viridis", "magma", "coolwarm"))
-# the colour map of each cover: neighbours in the gallery differ, shocks are mostly gray (schlieren)
+GRAY, VIRIDIS, MAGMA, SPECTRAL, SIGNED = (matplotlib.colormaps[n] for n in ("gray", "viridis", "magma", "Spectral_r", "coolwarm"))
+# the colour map of each cover: neighbours in the gallery differ, the schlieren pictures are gray
 MAPS = {
-    "sod": TEAL, "shu-osher": EMBER, "blast-waves": MAGMA, "implosions": TEAL, "riemann-2d": GRAY, "kelvin-helmholtz": EMBER,
-    "taylor-green": SIGNED, "isentropic-vortex": TEAL, "poiseuille": VIRIDIS, "cavity": TEAL, "compressible-hit": MAGMA, "taylor-green-3d": TEAL,
+    "sod": SPECTRAL, "shu-osher": EMBER, "blast-waves": MAGMA, "implosions": TEAL, "riemann-2d": SPECTRAL, "kelvin-helmholtz": EMBER,
+    "taylor-green": SIGNED, "isentropic-vortex": TEAL, "poiseuille": SPECTRAL, "cavity": TEAL, "compressible-hit": SPECTRAL, "taylor-green-3d": TEAL,
     "cylinder": TEAL, "cylinder-supersonic": GRAY.reversed(), "airfoil": VIRIDIS, "airfoil-pitch": EMBER, "sphere": MAGMA, "logo": GRAY,
     "cd-nozzle": VIRIDIS, "manufactured-solution": SIGNED,
 }
@@ -141,7 +141,7 @@ def paint(a, cmap, lo, hi, shade=None):
     get = lambda q: map_coordinates(q, grid, order=1 if s > 1 else 3, mode="nearest")
     rgb = cmap(np.clip((get(a) - lo) / (hi - lo), 0, 1))[..., :3]
     if shade is not None:
-        ground = np.array(cmap(0.0)[:3])
+        ground = 0.25 * np.array(cmap(0.0)[:3])
         k = np.clip(get(shade), 0, 1)[..., None]
         rgb = rgb * k + ground * (1 - k)
     return rgb

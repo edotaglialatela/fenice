@@ -1,5 +1,5 @@
 [case]
-name = "cd_nozzle"
+name = "Converging-Diverging Nozzle"
 description = "Planar converging-diverging nozzle with centerline symmetry"
 
 [mesh]

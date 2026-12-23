@@ -182,7 +182,7 @@ conditions, so adding a case needs no C++ and no recompilation. The shipped case
 | LES Turbulent Channel | LES with a wall model of a turbulent channel against DNS |
 | Unstructured wedge Mach 2 | Oblique shock angle on a mesh file |
 | Unstructured cylinder Mach 3 | Bow shock ahead of a cylinder on a mesh file |
-| cd_nozzle | Converging-diverging nozzle against the quasi-1-D solution and the method of characteristics |
+| Converging-Diverging Nozzle | A nozzle on a file mesh against the quasi-1-D solution and the method of characteristics |
 | Manufactured Solution (and its Euler, 3D, Walls, Outflow, Unsteady, Unsteady Euler and Box variants) | Code verification by manufactured solutions: source terms, observed orders |
 
 <p align="center">

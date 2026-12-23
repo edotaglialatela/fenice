@@ -32,6 +32,7 @@ from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut  # noqa: E402
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,  # noqa: E402
                              QMenu, QMessageBox, QProgressDialog, QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget)
 
+from gui.names import NamedCombo, display_name  # noqa: E402
 from gui.theme import COLORS, apply_theme, brand_icon, mark_invalid  # noqa: E402
 from gui.viewer_data import Frame, Series  # noqa: E402
 
@@ -223,7 +224,7 @@ class FieldView(QWidget):
             self._im.set_clim(lo, hi if hi > lo else lo + 1.0)
             if self._look != (self.name, self.cmap):   # another field or colour map: the picture stays, with its zoom
                 self._im.set_cmap(self._colours())
-                self._bar.set_label(self.name)
+                self._bar.set_label(display_name(self.name))
                 self._look = (self.name, self.cmap)
             self._leaf_outlines(bounds or ext)
         finally:
@@ -255,7 +256,7 @@ class FieldView(QWidget):
         self.ax.set_xlabel(lx)
         self.ax.set_ylabel(ly)
         self._bar = self.fig.colorbar(self._im, cax=self.cax)
-        self._bar.set_label(self.name)
+        self._bar.set_label(display_name(self.name))
         self._look = (self.name, self.cmap)
         self._sig = sig
         self._leaves = None
@@ -304,7 +305,7 @@ class FieldView(QWidget):
             self.readout.setText(" ")
             return
         lx, ly = _AXIS_LABELS[self.axis if f.is_3d else "z"]
-        text = f"{lx} = {event.xdata:.5g}   {ly} = {event.ydata:.5g}   {self.name} = {v:.6g}"
+        text = f"{lx} = {event.xdata:.5g}   {ly} = {event.ydata:.5g}   {display_name(self.name)} = {v:.6g}"
         if f.kind == "amr":
             leaf = f._lookup(np.array([event.xdata]), np.array([event.ydata]))[0]
             text += f"   level {int(f.level[leaf])}"
@@ -320,7 +321,7 @@ class MonitorView(QWidget):
         _style(self.fig)
         self.ax = self.fig.add_subplot(111)
         self.canvas = FigureCanvasQTAgg(self.fig)
-        self.column = QComboBox()
+        self.column = NamedCombo()
         self.column.currentTextChanged.connect(lambda _: self.draw())
         row = QHBoxLayout()
         row.addWidget(QLabel("Column"))
@@ -336,7 +337,7 @@ class MonitorView(QWidget):
     def set_data(self, data, now: float | None) -> None:
         self.data, self.now = data, now
         names = [n for n in (data.dtype.names if data is not None else ()) if n not in ("step", "t")]
-        if names != [self.column.itemText(i) for i in range(self.column.count())]:
+        if names != self.column.values():
             keep = self.column.currentText()
             self.column.blockSignals(True)
             self.column.clear()
@@ -356,7 +357,7 @@ class MonitorView(QWidget):
             if self.now is not None:
                 self.ax.axvline(self.now, color=COLORS["ink_muted"], lw=1.0, ls="--")
             self.ax.set_xlabel("t")
-            self.ax.set_ylabel(c)
+            self.ax.set_ylabel(display_name(c))
             self.ax.grid(alpha=0.3)
         self.canvas.draw_idle()
 
@@ -380,9 +381,9 @@ class ViewerPanel(QWidget):
         self.btn_open = QPushButton("Open folder...")
         self.btn_open.setObjectName("secondaryButton")
         self.btn_open.clicked.connect(self._open_dialog)
-        self.cb_field = QComboBox()
+        self.cb_field = NamedCombo()
         self.cb_field.setMinimumWidth(170)
-        self.cb_cmap = QComboBox()
+        self.cb_cmap = NamedCombo()
         self.cb_cmap.addItems(_COLORMAPS)
         self.cb_cmap.setMinimumWidth(130)
         self.btn_export = QPushButton("Export")
@@ -677,7 +678,7 @@ class ViewerPanel(QWidget):
         if self._play.isActive():   # read ahead while this one is on show
             self.loader.request(s, [q for k, q in enumerate(s.snapshots[i + 1:i + 3], i + 1) if not s.is_loaded(k)])
         names = frame.names()
-        if names != [self.cb_field.itemText(k) for k in range(self.cb_field.count())]:
+        if names != self.cb_field.values():
             keep = self.cb_field.currentText()
             self.cb_field.blockSignals(True)
             self.cb_field.clear()
@@ -888,7 +889,7 @@ def main(argv: list[str] | None = None) -> int:
     pan = win.panel
     w, h = (int(v) for v in args.size.lower().split("x"))
     win.resize(w, h)
-    if args.field and args.field in [pan.cb_field.itemText(i) for i in range(pan.cb_field.count())]:
+    if args.field and args.field in pan.cb_field.values():
         pan.cb_field.setCurrentText(args.field)
     if args.leaves:
         pan.chk_leaves.setChecked(True)

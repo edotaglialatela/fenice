@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
                              QSpinBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from gui.names import RENAMED_CASES, NamedCombo
 from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, available_cases, available_templates,
                         case_defaults, check_run, is_airfoil, save_case)
 from gui.theme import COLORS, brand_icon, mark_invalid
@@ -217,7 +218,7 @@ class SetupDialog(QDialog):
         self.check_ibm.toggled.connect(self._toggle_ibm_inputs)
         
         self.eos_combo.currentTextChanged.connect(self._update_eos_ui)
-        self.combo_testcase.currentTextChanged.connect(self._apply_test_case_defaults)
+        self.combo_testcase.currentTextChanged.connect(lambda _: self._apply_test_case_defaults(self.combo_testcase.currentText()))
 
         self.combo_recon.currentTextChanged.connect(self._reconstruction_changed)
         self.combo_bo.currentTextChanged.connect(self._update_scheme_warning)
@@ -412,7 +413,7 @@ class SetupDialog(QDialog):
         # 0. Test case
         g0 = QGroupBox("Initial problem")
         f0 = QFormLayout()
-        self.combo_testcase = QComboBox()
+        self.combo_testcase = NamedCombo()
         self._fill_case_combo()
         f0.addRow("Test case:", self.combo_testcase)
         g0.setLayout(f0)
@@ -452,14 +453,14 @@ class SetupDialog(QDialog):
         f2b = QFormLayout()
         self.check_viscous = QCheckBox("Enable Viscous Fluxes (Navier-Stokes)")
         self.check_les = QCheckBox("LES (uniform 3-D ideal gas)")
-        self.combo_les = QComboBox()
+        self.combo_les = NamedCombo()
         self.combo_les.addItems(["smagorinsky", "dmm1"])
         self.check_les.toggled.connect(self.combo_les.setEnabled)
         self.combo_les.setEnabled(False)
         self.check_channel_wall = QCheckBox("Equilibrium shear on periodic channel walls")
         self.check_les.toggled.connect(self.check_channel_wall.setEnabled)
         self.check_channel_wall.setEnabled(False)
-        self.combo_wall_model = QComboBox()
+        self.combo_wall_model = NamedCombo()
         self.combo_wall_model.addItems(["resolved", "equilibrium"])
         self.check_les.toggled.connect(self.combo_wall_model.setEnabled)
         self.combo_wall_model.setEnabled(False)
@@ -471,7 +472,7 @@ class SetupDialog(QDialog):
         f2b.addRow(self.label_mu, self.input_mu)
         f2b.addRow(self.label_pr, self.input_pr)
         self.label_gradient = QLabel("Viscous gradients:")
-        self.combo_gradient = QComboBox()
+        self.combo_gradient = NamedCombo()
         self.combo_gradient.addItems(["linear", "quadratic"])
         self.combo_gradient.setPlaceholderText("file meshes only")
         self.combo_gradient.setToolTip("File meshes: linear fits each cell to its face neighbours; quadratic fits two rings, with a "
@@ -563,7 +564,7 @@ class SetupDialog(QDialog):
         self.combo_bo.setToolTip("Faces on a physical boundary (walls, inlets, outlets): first-order ghost state, or reconstructed "
                                  "through ghost layers.")
         self.label_bo = QLabel("Boundary faces:")
-        self.combo_quadrature = QComboBox()
+        self.combo_quadrature = NamedCombo()
         self.combo_quadrature.addItems(["midpoint", "fourth"])
         self.combo_quadrature.setToolTip("Flux of a face: midpoint (the Riemann flux of the face-averaged states) or "
                                          "fourth (WENO5-Z on uniform and adaptive meshes, including MPI, without immersed bodies)")
@@ -1141,6 +1142,7 @@ class SetupDialog(QDialog):
             return
         values = _gui_values(params)
         case = str(values.get("test_case", self.combo_testcase.currentText()))
+        case = RENAMED_CASES.get(case, case)
         if self.combo_testcase.findText(case) >= 0:
             self.combo_testcase.setCurrentText(case)  # load that case's defaults before its saved overrides
 
@@ -1234,6 +1236,7 @@ class SetupDialog(QDialog):
         if not isinstance(controls, dict):
             return
         case = str(controls.get("combo_testcase", ""))
+        case = RENAMED_CASES.get(case, case)
         if self.combo_testcase.findText(case) >= 0:
             self.combo_testcase.setCurrentText(case)
         for name, value in controls.items():

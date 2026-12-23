@@ -12,11 +12,12 @@ from pathlib import Path
 import numpy as np
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
 from gui import ansi
 from gui.modules import ModuleSpec, Port
 from gui.project import IDLE, RUNNING, STOPPING, clock
+from gui.names import NamedCombo, display_name
 from gui.theme import COLORS
 from gui.viewer_data import MonitorFile
 
@@ -67,7 +68,7 @@ class RunPanel(QWidget):
         self.btn_kill.setToolTip("End the solver and everything it started at once, without a checkpoint")
         self.status = QLabel("idle")
         self.status.setObjectName("note")
-        self.cb_quantity = QComboBox()
+        self.cb_quantity = NamedCombo()
         self.cb_quantity.setToolTip("The quantity of the lowest plot: a column of the monitor file, or the number of leaves of an AMR run")
         self.text = QPlainTextEdit()
         self.text.setObjectName("console")
@@ -286,7 +287,7 @@ class RunPanel(QWidget):
             names += [n for n in self.monitor.dtype.names if n not in ("step", "t")]
         if any(row[4] for row in self.project.progress_history):
             names.append("leaves")
-        have = [self.cb_quantity.itemText(i) for i in range(self.cb_quantity.count())]
+        have = self.cb_quantity.values()
         if names != have:
             keep = self.cb_quantity.currentText()
             self.cb_quantity.blockSignals(True)
@@ -357,11 +358,11 @@ class RunPanel(QWidget):
             self._note(self.ax_s, "from the progress lines," + ("\n" if self._wide else " ") + "every save_interval steps")
         self._draw_residuals()
         q = self.cb_quantity.currentText()
-        label, y, tq, log = q or "monitor", None, None, False
+        label, y, tq, log = display_name(q) or "monitor", None, None, False
         if q == "leaves":
             tq = np.array([r[1] for r in hist if r[4]], dtype=float)
             y = np.array([r[4] for r in hist if r[4]], dtype=float)
-            label = "leaves"
+            label = display_name(q)
         elif q and self.monitor is not None and q in self.monitor.dtype.names:
             tq, y = np.asarray(self.monitor["t"], dtype=float), np.asarray(self.monitor[q], dtype=float)
         self._prepare(self.ax_q, label, y[-1] if y is not None and len(y) else None, bottom=True)
