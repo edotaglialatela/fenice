@@ -111,6 +111,8 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
         for (const char* side : {"bc_xmin", "bc_xmax", "bc_ymin", "bc_ymax", "bc_zmin", "bc_zmax"})
             if (lower(run.str(side)) == "vel_inlet" && (three_d || (std::string(side) != "bc_zmin" && std::string(side) != "bc_zmax")))
                 inlet = true;
+        bool massflow = false;
+        for (const char* side : {"bc_xmin", "bc_xmax", "bc_ymin", "bc_ymax"}) massflow = massflow || lower(run.str(side)) == "massflow_inlet";
         const bool tabled = !run.str("u_in_table").empty() || !run.str("v_in_table").empty();
         const double u = number_or_nan(run, "u_in"), v = number_or_nan(run, "v_in");
         if (inlet && !tabled && u == 0.0 && v == 0.0)
@@ -119,7 +121,7 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
         // a start state in other units than the inlet (the values of real air on a case that starts from rho = 1)
         auto apart = [](double a, double b) { return a > 0.0 && b > 0.0 && (a > 10.0 * b || b > 10.0 * a); };
         const double rho = number_or_nan(run, "rho_in"), p = number_or_nan(run, "p_out");
-        if (inlet && (apart(rho, layers.start_rho) || (param_origin(layers, "p_out") != "baseline" && apart(p, layers.start_p)))) {
+        if ((inlet || massflow) && (apart(rho, layers.start_rho) || (param_origin(layers, "p_out") != "baseline" && apart(p, layers.start_p)))) {
             char text[256];
             std::snprintf(text, sizeof(text), "the run starts from rho = %.4g and p = %.4g but the inlet has rho_in = %.4g and p_out = %.4g: "
                           "write the start state of the case with rho_in, u_in and p_out", layers.start_rho, layers.start_p, rho, p);

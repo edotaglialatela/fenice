@@ -299,7 +299,9 @@ AverageSpec average_of(const std::string& file, const toml::node& n, int index) 
 
 class Evaluator {
 public:
-    Evaluator(const Params& run, const Mesh& m) {
+    // start: also names the inlet and outlet values that are expressions of t, by their values at t = 0 (a start state only: a source
+    // term or a boundary value that named one would keep the value of t = 0 for the whole run).
+    Evaluator(const Params& run, const Mesh& m, bool start = false) {
         // Variable storage must not move: te_compile keeps the addresses
         names_.reserve(run.values().size() + 8);
         values_.reserve(run.values().size() + 8);
@@ -320,8 +322,8 @@ public:
             double d;
             if (parse_number(v, d)) add(k, d);
         }
-        // An inlet or outlet value that is an expression of t: its value at t = 0, so that a start state can name it
         for (const char* key : {"p_out", "rho_in", "u_in", "v_in"}) {
+            if (!start) break;
             double d;
             const std::string text = run.str(key);
             if (text.empty() || parse_number(text, d)) continue;
@@ -815,7 +817,7 @@ void save_case_file(const CaseFile& cf, const std::string& path_in) {
 }
 
 Field evaluate_initial(const InitialSpec& spec, const Mesh& m, const EOS& eos, const Params& run, const Field* base) {
-    Evaluator ev(run, m);
+    Evaluator ev(run, m, true);
 
     std::vector<std::pair<int, int>> background;   // (primitive index, item)
     for (const auto& [var, src] : spec.state)

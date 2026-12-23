@@ -248,12 +248,12 @@ output streams there. Ctrl+C reaches the solver, which writes its checkpoint and
 
 **Air in SI units...** in the group *Thermodynamics* asks for an altitude (or a temperature and a pressure), a speed in m/s, km/h or as a Mach
 number, and shows the Mach and Reynolds numbers of the flow. The length is the diameter or chord of the immersed body, taken as metres.
-**Fill in the form** writes density, pressure, speed, viscosity, $\gamma$ and the Prandtl number, and scales the end time so that the run covers as many
-body lengths as before. It says when the flow asks for more than the set-up gives: a low Mach number (many time steps), a boundary layer
+**Fill in the form** writes density, pressure, speed, viscosity, $\gamma$ and the Prandtl number, and scales the times (end, snapshots, largest step) and the
+speeds of a moving body with the flow, so that the run covers as many body lengths as before; mass, inertia, springs and dampers are named and left to you. It says when the flow asks for more than the set-up gives: a low Mach number (many time steps), a boundary layer
 thinner than the cells, a Reynolds number at which the real flow is turbulent.
 
 With an immersed body **Reynolds number** sets the viscosity from the inlet's density and speed instead; 0 uses the viscosity of the form.
-A case whose start state is written in numbers keeps it; with a velocity inlet **Run** then warns that the two are in different units
+A case whose start state is written in numbers keeps it; with an inlet **Run** then warns that the two are in different units
 ([Units]({{root}}guide/parameters.html#units)).
 
 A value that cannot be read gets a red border, and **Run** names it. A setting that differs from the selected case is marked at its left edge

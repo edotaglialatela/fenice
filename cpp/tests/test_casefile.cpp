@@ -422,6 +422,13 @@ TEST(start_state_reads_an_inlet_speed_that_is_an_expression) {
         CHECK_NEAR(W[1], 0.3 * std::sqrt(1.4 * 3.5 / 2.0), 1e-14);
         CHECK_NEAR(W[3], 3.5, 1e-13);
     }
+    // a source term would keep the value of t = 0 for the whole run: refused
+    run.set("source_mx", "u_in");
+    bool refused = false;
+    try {
+        evaluate_source(m, run, 1.0);
+    } catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);
 }
 
 TEST(initial_regions_and_expressions) {

@@ -103,18 +103,19 @@ class AirDialog(QDialog):
     """Asks for a flow of air in everyday units; `flow` holds the answer of `fenice.air.flow` (None while the fields cannot be read)."""
     SPEEDS = {"m/s": 1.0, "km/h": 1.0 / 3.6, "Mach": None}
 
-    def __init__(self, length: float = 0.0, cell: float = 0.0, parent=None):
+    def __init__(self, length: float = 0.0, cell: float = 0.0, parent=None, notes=()):
         super().__init__(parent)
         self.setWindowTitle("Air in SI units")
-        self.flow, self._cell = None, cell
+        self.flow, self._cell, self._notes = None, cell, list(notes)
         self.input_altitude = QLineEdit("0")
         self.input_celsius, self.input_pressure = QLineEdit(), QLineEdit()
         self.input_speed, self.combo_speed = QLineEdit("50"), QComboBox()
         self.combo_speed.addItems(self.SPEEDS)
         self.input_length = QLineEdit(f"{length:.6g}" if length > 0 else "1")
-        self.keep_time = QCheckBox("Scale the end time with the speed")
+        self.keep_time = QCheckBox("Scale the times and the body's speeds with the flow")
         self.keep_time.setChecked(True)
-        self.keep_time.setToolTip("The run then covers as many body lengths of flow as before")
+        self.keep_time.setToolTip("The run then covers as many body lengths of flow as before, and a moving body keeps its speed relative to the "
+                                  "flow (end time, snapshot time, largest time step, body velocities and rotation)")
         speed = QHBoxLayout()
         speed.addWidget(self.input_speed); speed.addWidget(self.combo_speed)
         form = QFormLayout()
@@ -169,7 +170,7 @@ class AirDialog(QDialog):
         else:
             self.label_flow.setText(f"Mach {f['mach']:.3g}, Reynolds {f['reynolds']:.3g}\nDensity {f['density']:.4g} kg/m³, viscosity "
                                     f"{f['viscosity']:.4g} Pa s\nOne body length of flow takes {f['time']:.3g} s")
-            self.label_remarks.setText("\n".join(air.remarks(f, length, self._cell)))
+            self.label_remarks.setText("\n".join(air.remarks(f, length, self._cell) + self._notes))
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(self.flow is not None)
 
 
@@ -1000,21 +1001,43 @@ class SetupDialog(QDialog):
 
     def _set_air(self) -> None:
         """Ask for the flow of air and write it into the form."""
-        dialog = AirDialog(self._body_length(), self._finest_cell(), self)
+        dialog = AirDialog(self._body_length(), self._finest_cell(), self, self._air_notes())
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.flow is not None:
             self.apply_air(dialog.flow, dialog.keep_time.isChecked())
 
+    def _air_notes(self) -> list:
+        """What the air's values leave as it is in this run, as sentences."""
+        out = []
+        sides = [getattr(self, f"bc_{side}").currentText() for side in ("xmin", "xmax", "ymin", "ymax")]
+        if self.file_mesh is None and not {"Velocity Inlet", "Mass Flow Inlet"} & set(sides):
+            out.append("This case has no inlet: its start state keeps the density, pressure and speed of the case file.")
+        kept = [self._body_rows[key][0].text().rstrip(":") for key, *_ in BODY_MOTION_KEYS
+                if key.startswith(("ibm_mass", "ibm_inertia", "ibm_stiff", "ibm_damp")) and self._value_of(self._body_rows[key][1])]
+        if self.check_ibm.isChecked() and kept:
+            out.append(f"Not changed, give them in SI yourself: {', '.join(kept)}.")
+        return out
+
+    @staticmethod
+    def _value_of(field) -> float:
+        """The number in a field, 0 if there is none."""
+        try:
+            return float(field.text())
+        except ValueError:
+            return 0.0
+
     def apply_air(self, flow: dict, keep_time: bool = True) -> None:
-        """Write a flow of `fenice.air.flow` into the form; keep_time: the end time covers as many body lengths as before."""
+        """Write a flow of `fenice.air.flow` into the form. keep_time: times and the body's speeds keep their size relative to the flow
+        (a run covers as many body lengths as before)."""
         params = flow["params"]
-        old = {}
-        for key, field in (("u_in", self.input_u_in), ("t_end", self.input_t_end)):
-            try:
-                old[key] = float(field.text())
-            except ValueError:
-                pass
-        if keep_time and old.get("u_in", 0.0) > 0.0 and "t_end" in old:
-            self.input_t_end.setText(f"{old['t_end'] * old['u_in'] / params['u_in']:.6g}")
+        faster = params["u_in"] / self._value_of(self.input_u_in) if self._value_of(self.input_u_in) > 0.0 else 0.0
+        if keep_time and faster:
+            times = [self.input_t_end, self._optional_rows["dt_max"][1], self._optional_rows["write_interval_time"][1],
+                     self._body_rows["ibm_omega_from"][1], self._body_rows["ibm_omega_until"][1]]
+            speeds = [self._body_rows[key][1] for key in ("ibm_vx", "ibm_vy", "ibm_vz", "ibm_omega", "ibm_omega_x", "ibm_omega_y")]
+            for fields, factor in ((times, 1.0 / faster), (speeds, faster)):
+                for field in fields:
+                    if self._value_of(field):
+                        field.setText(f"{self._value_of(field) * factor:.12g}")
         self.eos_combo.setCurrentText(params["eos_type"])
         for key, field in (("gamma", self.input_gamma), ("pr", self.input_pr), ("rho_in", self.input_rho_in), ("p_out", self.input_p_out),
                            ("u_in", self.input_u_in), ("mu", self.input_mu), ("reynolds", self.input_reynolds)):
