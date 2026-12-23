@@ -18,12 +18,17 @@ built solver (`.\cpp\build.ps1`). Set `FENICE_EXE` to use an executable other th
 python gui\workbench.py
 ```
 
-The workbench opens to an empty canvas with the module palette ready. Select a module and use **Add selected module**, double-click a
-palette item, or drag one onto the canvas. The add and documentation buttons span the full palette width. Each module is a node with
+The empty canvas offers a start: pick a case and press **Build workflow** to get a geometry, a solver, a monitor, the results and the
+analysis, already linked, then *F5* to run it. **Open results...** shows a run made earlier, **Open workflow...** a saved workflow, and
+**Restore last session** the canvas as it was when the workbench was last open.
+
+To build a workflow by hand, select a module and use **Add selected module**, double-click a
+palette item, or drag one onto the canvas. Each module is a node with
 typed ports: drag from an output to a compatible input to link them. A Solver's results output can feed both the Postprocessing and
-Analysis Tools modules. Selecting a node highlights its connected workflow; use **Edit
-selected** to open its editor and **Fit view** to bring every node into view. The wheel zooms the canvas, the middle button pans it,
-and *Delete* removes selected nodes or links. Most editors open in their own window (closing it only hides it). The monitor panel
+Analysis Tools modules. Selecting a node highlights its connected workflow; use **Edit** or a double click
+to open its editor and **Fit view** to bring every node into view. The wheel zooms the canvas, the middle button pans it,
+and *Delete* removes selected nodes or links. A right click on a node opens, renames, duplicates or deletes it, or shows its results
+folder. Most editors open in their own window (closing it only hides it). The monitor panel
 appears when a Monitor is linked, with separate **Plots** and **Console** tabs; its height is set when it first appears and is preserved
 as modules are added. One Geometry node can feed multiple Solvers. Its
 geometry is shared: edits and case-default reloads from any linked Solver update all of them.
@@ -33,9 +38,21 @@ geometry is shared: edits and case-default reloads from any linked Solver update
 <figcaption>The workbench with a full workflow: Geometry feeds a Solver, whose run output feeds a Monitor (plots and console in the bottom half) and whose results feed Postprocessing and Analysis Tools. The solver node carries Run and Stop, the Low-Mach slider and the recording interval.</figcaption>
 </figure>
 
-**Save state...** writes the workflow to a `.fenice.json` file: graph nodes and links, their canvas positions, solver setup, geometry,
-result-folder selections, analysis settings, open editor windows and monitor layout. **Restore state...** rebuilds that view; solver
-processes return idle and are not resumed from a state file. Restoring replaces the current workflow after confirmation and is
+**Find...** (*Ctrl+K*) lists every action, module, case and setting that has the words typed; choosing a setting opens its editor there.
+
+| Keys | Action |
+|---|---|
+| *F5*, *Shift+F5* | Run, stop: the selected solver, the one the selected module is linked to, or the only one |
+| *Enter*, *F2*, *Ctrl+D* | Open, rename, duplicate the selected modules |
+| *Delete*, *Ctrl+Z* | Delete the selection; bring back what was deleted, with its settings and links |
+| *Ctrl+S*, *Ctrl+Shift+S*, *Ctrl+O* | Save the workflow, save it to another file, open one |
+| *Ctrl+Shift+O* | Open a results folder |
+| *Ctrl+A*, *Ctrl+0* | Select every module; fit them in the view |
+| *Ctrl+K*, *F1* | Find; documentation |
+
+**Save** writes the workflow to a `.fenice.json` file: graph nodes and links, their canvas positions, solver setup, geometry,
+result-folder selections, analysis settings, open editor windows and monitor layout. **Open...** rebuilds that view; solver
+processes return idle and are not resumed from a state file. Opening one replaces the current workflow after confirmation and is
 unavailable while a solver is running.
 
 <div style="display:flex; gap:12px; flex-wrap:wrap; margin:1em 0;">
@@ -56,7 +73,7 @@ scrollable control column beside a larger mesh preview.
   placed and rotated as the solver does; the cells whose centre is inside the body are drawn solid, and the *Mesh level* box shows
   the same body on the finer levels of an AMR run (cells across the chord or diameter, solid cells, the finest cell).
 * **What is edited here.** The domain
-  (`Lx`, `Ly`, `nz`, `Lz`), the adaptive mesh (AMR on or off, the finest and the initial levels, density/velocity/pressure indicators, criterion, refine and join thresholds, smoothing and remesh interval), the base mesh (`nx`, `ny`, with *Apply mesh*, *2×* and *½×*: each doubles or halves `nx` and `ny`, four times
+  (`Lx`, `Ly`, `nz`, `Lz`), the adaptive mesh (AMR on or off, the finest and the initial levels, density/velocity/pressure indicators, criterion, refine and join thresholds, smoothing and remesh interval), the base mesh (`nx`, `ny`, typed, or with *2×* and *½×*: each doubles or halves `nx` and `ny`, four times
   or a quarter of the cells in 2-D), the body (shape, radius, centre; chord and angle of attack for an airfoil), its motion and the side conditions.
 * **Body motion.** Prescribed velocities and angular velocity (with the times between which the rotation runs), or a body driven by the
   flow: a mass frees the translation, a moment of inertia the rotation, with springs, dampers and the centre of mass off the pivot
@@ -105,9 +122,15 @@ The Postprocessing viewer draws the cells of the mesh; a volume mesh is shown on
 Input: geometry; outputs: run, results. The setup dialog described below, without the geometry: case, thermodynamics,
 physics, numerical scheme, output, MPI and hot start (the adaptive mesh is the geometry's). It does not run without a linked geometry.
 
+The inlet, moving-wall and outlet values that the sides need are on the page **Inlet and outlet values**, shown when a side needs one.
+The run goes to `results/<case>` unless **Results folder** (under Numerics and output) names another parent folder. Two solvers cannot
+run the same case into the same folder; a duplicated solver gets a folder of its own.
+
 The node itself carries:
 
-* **Run and Stop.** *Stop*
+* **Its state.** The case, then the percentage and the time left during a run, then how the run ended: finished, stopped, or failed with
+  the solver's message (whole in the tool tip).
+* **Run and Stop.** *Run* has the solver check the setup first: an error stops it, a warning is asked about once. *Stop*
   creates a `STOP` file in the output folder: the solver saves its checkpoint and the `.pvd` index, then exits, serial or under MPI.
 * **The Low-Mach slider** (inactive / active; a click moves it): the Riemann solver of the dialog, `HLLC` or `HLLC (Low-Mach Thornber)`; it is
   disabled when another Riemann solver is chosen in the dialog, and leaves that choice alone.
@@ -129,7 +152,8 @@ Input: run. Four panels share the time axis, the residuals being the largest:
 * one more quantity of your choice (a column of the monitor file, or
   the number of leaves of an AMR run).
 
-When a Monitor is present, the lower panel takes about a third of the work area, capped at half.
+When a Monitor is present, the lower panel takes a little more than a third of the work area, capped at half. In a low panel the plots
+stand side by side; in a high one they are stacked.
 
 * **Layout.** The name of each panel is written inside its top-left corner and its latest value inside the
   top-right one, a panel has at most three ticks (two for the small ones), and the vertical range follows the data (a nearly constant quantity is not
@@ -173,8 +197,8 @@ and sample tables. The pages are described [below](#analysis-tools).
 Closing the window with runs going asks whether to stop them (checkpoints saved) or kill them; if the workbench itself is ended (on
 Windows) the solvers and their MPI processes end with it. Modules are files in `gui/modules/`, each defining a `MODULE` record (name,
 title, ports, whether it owns a project, an editor factory, the Python packages it needs); a module whose packages are missing is
-listed as unavailable. The graph and projects live in memory while the workbench is open; **Save state...** and **Restore state...**
-save or rebuild the graph and its editor state. `gui/run.py`, described next, is unchanged.
+listed as unavailable. **Save** and **Open...** keep the graph and its editor state in a file. The last session is also kept, every minute and on closing, in the
+user's application data folder.
 
 ## Run setup
 
@@ -215,6 +239,9 @@ output streams there. Ctrl+C reaches the solver, which writes its checkpoint and
   refine and join thresholds, smoothing iterations, remesh interval and initial levels. AMR can run on MPI ranks
   (the leaves are distributed over them; on one node OpenMP threads are usually faster), and it requires Nz = 1.
 
+A value that cannot be read gets a red border, and **Run** names it. A setting that differs from the selected case is marked at its left edge
+and listed at the bottom; **Back to the case** resets them all.
+
 ## Postprocessing viewer
 
 ```powershell
@@ -234,14 +261,18 @@ the `.vtu` / `.pvtu` snapshots of an adaptive one (also from an MPI run) through
 
 * **Field tab.** Density, pressure, temperature, Mach number, the speed and the velocity components, and for an adaptive mesh the
   refinement level and, for a run on MPI ranks, `MPI_Rank` (the rank that owns each leaf; a uniform-mesh MPI run writes one file and has
-  none); the colour map, an optional locked colour range, pan and zoom (matplotlib's toolbar), and the value under the
+  none); the colour map, the colour range (typed, locked to that of the snapshot on show, or automatic), pan and zoom (matplotlib's toolbar), and the value under the
   pointer (with the leaf level). A 3-D snapshot on a uniform mesh is shown as a slice normal to z, y or x, picked with a slider; a 3-D adaptive snapshot (the sphere) is shown on its mid-plane z = Lz / 2. An adaptive mesh is
   sampled on the pixels of the view, so zooming shows the finest leaves in sight; *Leaf outlines* draws them when fewer than 4000
   are in the view.
 * **Monitor tab.** Any column of the monitor CSV against time, with the time of the snapshot on show marked.
-* **Snapshots.** A slider and *Play*. The folder is rescanned every second, so a run in progress can be followed (*Follow latest*): the
+* **Snapshots.** A slider, *Play* with its speed and *Loop*; *Left*, *Right*, *Home* and *End* step through them and *Ctrl+Space* plays.
+  A snapshot is read in the background, and the last ones stay in memory. The folder is rescanned every second, so a run in progress can be followed (*Follow latest*): the
   snapshots are found from the files, since the `.pvd` index is only written when a run ends. The time of a snapshot comes from the
-  `.pvd` if there is one, else from the monitor CSV at that step.
+  `.pvd` if there is one, else from the monitor CSV at that step. Snapshots older than one of a lower step were left by an earlier run (or
+  copied in another order): they are hidden, and **Show N older snapshots** brings them in.
+* **Export.** The picture (PNG, PDF, SVG), or an animation (WebP, GIF) with the field, the zoom and the colour range on show;
+  of more than 200 snapshots it takes evenly spaced ones.
 
 The viewer is a widget (`gui.viewer.ViewerPanel`), so it can sit in its own window, as here, or in a larger front end, the workbench
 (`python gui/workbench.py`).
@@ -310,6 +341,7 @@ automatically.
 | `python/fenice/geometry.py` | The immersed body for previews (outline, solid cells), shared with the validation scripts |
 | `gui/viewer.py`, `gui/viewer_data.py` | Postprocessing viewer (`ViewerPanel`) and its data reader (`Series`, `Frame`) |
 | `gui/analysis.py`, `gui/analysis_tools.py`, `gui/modules/analysis.py` | Field, load, modal and sensitivity analysis tools |
+| `gui/command_palette.py` | The search box of *Ctrl+K* |
 | `gui/workbench_state.py` | Validated, atomic `.fenice.json` workbench state files |
 | `gui/solver.py` | Bridge to the executable (`available_cases`, `case_defaults`, `write_config`, `save_case`) |
 | `gui/theme.py` | Qt stylesheet and palette shared with the documentation theme |
