@@ -170,13 +170,13 @@ CHECK_CASES = {   # name: (case, overrides)
                                                            "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15",
                                                            "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=2.0", "ibm_omega_x=1.5", "ibm_omega_y=-1.0"]),
     # the cut-cell wall of a body given as triangles (a block about a point that is not its centre) that moves and turns about a tilted axis:
-    # no-slip with a rotation that stops inside the run, slip on strips cut along x, and on the octree
+    # no-slip with a rotation that stops inside the run, slip on strips cut along x (from 3 ranks on: weno5 needs three rows a strip), and on the octree
     "cut3_moving_surface": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.75", "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
                                                        "ibm_vx=2.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=4.0", "ibm_omega_x=3.0", "ibm_omega_y=-2.0",
                                                        "ibm_omega_until=0.03"]),
-    "cut3_moving_surface_xstrips": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.35", "use_viscous=false", "Lx=1.6", "Ly=0.4", "Lz=0.4", "nx=64", "ny=16", "nz=16",
-                                                               "ibm_cx=0.6", "ibm_cy=0.2", "ibm_cz=0.2", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
-                                                               "ibm_vx=2.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=8.0", "ibm_omega_x=6.0", "ibm_omega_y=-4.0"]),
+    "cut3_moving_surface_xstrips": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.18", "use_viscous=false", "Lx=1.6", "Ly=0.2", "Lz=0.4", "nx=64", "ny=8", "nz=16",
+                                                               "ibm_cx=0.6", "ibm_cy=0.1", "ibm_cz=0.2", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
+                                                               "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "ibm_vx=2.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=8.0", "ibm_omega_x=6.0", "ibm_omega_y=-4.0"]),
     # the same block carried by the flow (its translation; the springs and the start give it a path along all three axes)
     "cut3_dynamic_surface": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.7", "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
                                                         "ibm_mass=0.05", "ibm_stiff_x=5", "ibm_vx=2.0", "ibm_vy=0.4", "ibm_vz=0.3"]),
@@ -397,7 +397,7 @@ RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the fir
 # there for (a remesh that changes leaves on both sides of the stop, cells covered and uncovered by the body, the end of a rotation).
 # --part K/3 runs a third of the rows (all three rank counts in each); CI runs the whole table on Linux x64 and one part on each of the
 # other platforms. The comparisons of the adaptive and the uniform mesh (bands, not bits) are weekly only.
-PER_PUSH_RANKS = {"amr_dynamic_pitch_airfoil": 4, "cylinder_weno5_x": 4}   # np 2, 4 and 6 cut its body band
+PER_PUSH_RANKS = {"amr_dynamic_pitch_airfoil": 4, "cylinder_weno5_x": 4, "cut3_moving_surface_xstrips": 4}   # np 2, 4 and 6 cut its body band; strips along x
 PER_PUSH_RESUME_PAIRS = ((None, 3), (2, 4))
 PER_PUSH_SETS = {
     "amr_dynamic_plunge_airfoil": ["max_steps=16"],
@@ -503,7 +503,7 @@ def perturb_body_pose(folder, index, delta):
 
 
 # case: (entry of body_pose, change). A resume that reads a wrong pose must not end where the whole run does.
-NEGATIVE_CONTROL_CASES = {"cut3_dynamic_sphere": (17, 1e-3), "cut3_amr_dynamic_cylinder": (5, 1e-4), "cut_amr_dynamic_cylinder_weno5": (5, 1e-4),
+NEGATIVE_CONTROL_CASES = {"cut3_moving_surface": (15, 1e-3), "cut3_dynamic_sphere": (17, 1e-3), "cut3_amr_dynamic_cylinder": (5, 1e-4), "cut_amr_dynamic_cylinder_weno5": (5, 1e-4),
                           "dynamic_spin_cylinder": (5, 1e-4), "amr_dynamic_spin_cylinder": (5, 1e-4),
                           "amr_moving_slow_cylinder": (0, 0.002), "cut_dynamic_cylinder": (5, 1e-4), "amr_dynamic_cylinder": (5, 1e-4),
                           "cut_dynamic_pitch_airfoil": (11, 1e-3), "cut_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_plunge_airfoil": (11, 1e-3), "amr_dynamic_pitch_airfoil": (11, 1e-3),

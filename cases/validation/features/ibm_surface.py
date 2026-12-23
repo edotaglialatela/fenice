@@ -17,16 +17,20 @@ per unit length, up to t = 0.5.
 * The two spheres carried off by the flow (`ibm_mass`, half the mass of the gas they displace, at the same time step). Band, set before the first
   run: the three components of the path within 0.5 % of its length at every monitor row.
 * The cube translating and turning about a tilted axis: the run must end.
+* The cube on the same path in a closed box of gas at rest (no-slip walls): bands, set before the first run: the mass of the gas constant and its energy
+  changed by the work of the wall, both to 1e-12 of their totals.
 * Every run of a body from a file with 1 thread, 4 threads and 3 ranks: the same final state bit for bit.
 """
 import csv
-import struct
 import os
+import re
+import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import fenice
 from fenice import study
 
 STUDY = "ibm_surface"
@@ -77,6 +81,7 @@ state = { rho = 1.0, u = 1.0, v = 0.0, p = 7.936507936507938, w = 0.0 }
 FORCES = ("Fx", "Fy")
 MOTION = ["ibm_vx=-0.4", "ibm_vy=0.25", "ibm_vz=0.15", "ibm_omega_x=1.0", "ibm_omega_y=-0.8", "ibm_omega=1.2", "dt_max=0.002"]
 FREE = ["ibm_mass=0.26", "ibm_vy=0.25", "ibm_vz=0.15", "dt_max=0.002"]
+CLOSED = [f"bc_{s}=no_slip" for s in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")]
 AMR = ["use_amr=true", "amr_max_level=1", "nx=24", "ny=18", "nz=18", "amr_refine_every=4"]
 
 
@@ -131,6 +136,8 @@ def forces(folder):
 def main():
     args = study.parser(__doc__).parse_args()
     folder = study.write_case(STUDY, "body", CASE)
+    rest = study.write_case(STUDY, "rest", CASE.replace("rho = 1.0, u = 1.0", "rho = 1.0, u = 0.0"))   # the gas at rest, for the closed box
+    write_stl(rest / "cube.stl", cube(0.8))
     write_stl(folder / "ball_mm.stl", 1000.0 * (sphere(0.5, 0.25 / 12) + 0.5))
     write_stl(folder / "ball.stl", sphere(0.5, 0.25 / 12))   # (about its centre: the pivot of its rotation)
     write_stl(folder / "cube.stl", cube(0.8))
@@ -160,6 +167,9 @@ def main():
         runs = {tag: pool.submit(study.run_cached, STUDY, tag, folder, *sets, mpi=ranks, threads=threads, force=args.force)
                 for tag, (sets, ranks, threads) in jobs.items()}
         runs = {tag: r.result() for tag, r in runs.items()}
+        closed = {mesh: pool.submit(fenice.run, rest, *bodies["cube"], *extra, *MOTION, *CLOSED, "monitor_interval=1", threads=2, polite=True,
+                                    out_root=study.study_dir(STUDY) / f"{mesh}_closed_cube") for mesh, extra in (("uniform", []), ("octree", AMR))}
+        closed = {mesh: r.result().stdout for mesh, r in closed.items()}
     ok = True
 
     def path(run):
@@ -198,6 +208,14 @@ def main():
                                                  f"{off:.2e} of its length {length:.3f} (band 0.005)")
         tc, c = drag(runs[f"{mesh}_moving_cube"])
         verdict(tc[-1] > 0.45 and bool(np.isfinite(c).all()), f"{mesh}: the turning cube ran to t = {tc[-1]:.3f}, drag {c[-1]:.6f}")
+        with open(next((study.study_dir(STUDY) / f"{mesh}_closed_cube").glob("*/*_monitor.csv")), newline="") as f:
+            rows = list(csv.DictReader(f))
+        mass, energy = (np.array([float(r[k]) for r in rows]) for k in ("mass", "total_energy"))
+        work = float(re.search(r"work of the moving wall on the fluid in this run (\S+)", closed[mesh])[1])
+        start = (4.0 * 3.0 * 3.0 - 0.8 ** 3) * 7.936507936507938 / 0.4   # the energy of the gas at rest: p / (gamma - 1) times its volume
+        lost, gap = float(np.max(np.abs(mass / mass[0] - 1.0))), abs(energy[-1] / energy[0] - 1.0 - work / start)   # (the monitor writes averages)
+        verdict(lost < 1e-12 and gap < 1e-12 and abs(work) > 1e-6 * start, f"{mesh}: the turning cube in a closed box, {len(rows)} steps: mass changes by "
+                f"{lost:.1e}, energy minus the wall's work ({work:.4e}, {work / start:.1e} of the total) {gap:.1e} (bands 1e-12)")
         for body in ("file", "cube", "moving_cube"):
             ref = np.load(runs[f"{mesh}_{body}"] / "final.npz")
             for tag, what in (("t4", "4 threads"), ("r3", "3 ranks")):

@@ -789,17 +789,24 @@ void Simulation::solve_amr() {
         eng.stage_time = t;
         update_boundary_values(t, boundaries);
         double sums[4] = {0.0, 0.0, 0.0, 0.0};   // mass, kinetic energy, total energy, area
+        // compensated: a plain sum of 1e5 nearly equal leaves is off by up to 1e-12, which reads as a drift of a conserved mass
+        double carry[4] = {0.0, 0.0, 0.0, 0.0};
+        const auto add = [&](int q, double v) {
+            const double y = v - carry[q], z = sums[q] + y;
+            carry[q] = (z - sums[q]) - y;
+            sums[q] = z;
+        };
         for (int l = 0; l <= cm.max_level; ++l)
             for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) {
                 const State& u = cm.U[static_cast<size_t>(c)];
                 const double a = cm.volume(c);   // (the area in 2-D)
-                sums[3] += a;
+                add(3, a);
                 // the cut-cell wall: the inventory it conserves, each leaf weighted by its fluid fraction (the body's leaves count zero)
                 const double af = cut ? a * eng.fluid_fraction(cm, c) : a;
                 if (cut && af == 0.0) continue;
-                sums[0] += u[0] * af;
-                sums[1] += 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] * af;
-                sums[2] += u[3] * af;
+                add(0, u[0] * af);
+                add(1, 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] * af);
+                add(2, u[3] * af);
             }
         std::array<double, 3> loads{};
         ResSums rs{};
