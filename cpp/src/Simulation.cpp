@@ -1188,11 +1188,11 @@ double Simulation::assemble(const Mesh& m, const BoundaryManager& bm, const Imme
         return ns->viscous_residual_rows(*Uc, frame_, m, Rt, &cg, true);
     };
     if (mu && fused && fused_recon(*mu, fourth, fb_active_)) {
-        // reconstruction, Riemann solver and flux balance in one pass over rows of faces: the face fluxes are not stored
+        // reconstruction, Riemann solver and flux balance in one pass over tiles: the face fluxes are not stored
         FaceOverride ov;
         if (cut_) ov = cut_face_override(m, true);
         ProfileScope ps(Section::Flux);
-        S = mu->muscl_residual_2d(riemann, UL_, UR_, *Uc, m, mh, R, cut_ ? &ov : nullptr);
+        S = mu->muscl_residual(riemann, UL_, UR_, *Uc, m, mh, R, cut_ ? &ov : nullptr);
     } else if (fourth && fused) {
         // flux_quadrature = fourth: reconstruction, point values, Riemann solves, correction and balance in one pass over rows
         ProfileScope ps(Section::Flux);
@@ -1949,8 +1949,8 @@ double Simulation::assemble_3d(const Mesh& m, const BoundaryManager& bm, const I
     if (fused_balance) {
         FaceOverride ov;
         if (cut3_) ov = cut3_face_override(m, bm);
-        ProfileScope ps(Section::Flux);   // reconstruction, Riemann solver and flux balance in one pass over planes
-        S = mu->muscl_residual_3d(riemann, UL_, UR_, Uv, m, mh, R, cut3_ ? &ov : nullptr);
+        ProfileScope ps(Section::Flux);   // reconstruction, Riemann solver and flux balance in one pass over tiles
+        S = mu->muscl_residual(riemann, UL_, UR_, Uv, m, mh, R, cut3_ ? &ov : nullptr);
     } else if (fourth && fused_enabled()) {
         ProfileScope ps(Section::Flux);   // flux_quadrature = fourth: the whole step in one pass over tiles
         S = mu->fourth_order_residual_3d(riemann, UL_, UR_, Uv, m, mh, per, R, fourth_box_.on ? &fourth_box_.box : nullptr);

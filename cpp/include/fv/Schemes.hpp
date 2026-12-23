@@ -297,17 +297,15 @@ public:
     double muscl_fluxes(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
                         const Halos& h, Field& F) const;
 
-    // The same for a 2-D mesh (nz = 1), with the flux balance of the cells taken in the same pass: R gets what muscl_fluxes
-    // followed by the divergence of the face fluxes, ((0 - (Fr dy - Fl dy)) - (Ft dx - Fb dx)) / area, gives, but the face
-    // fluxes never go to memory (a row of them at a time). Returns the maximum wave speed. `ov`: the faces whose states are given (they
-    // replace the reconstructed ones) and whose fluxes are kept (the cut-cell wall); the same bits as the two passes with those states.
-    double muscl_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
-                             const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
-
-    // The same for a 3-D mesh (nz > 1): the balance ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume) in the
-    // same pass, a plane of cells at a time (the face fluxes of a plane are kept, not the whole face array). `ov`: as in 2-D.
-    double muscl_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
-                             const Halos& h, Field& R, const FaceOverride* ov = nullptr) const;
+    // The same with the flux balance of the cells taken in the same pass, over tiles of the mesh: a tile keeps the primitive state of its
+    // cells and of the two or three beyond its faces, and the fluxes of a row (3-D: of a plane) of faces, so nothing of the size of the
+    // mesh is stored. R gets what muscl_fluxes and the divergence of the face fluxes give, bit for bit: ((0 - (Fr dy - Fl dy)) -
+    // (Ft dx - Fb dx)) / area in 2-D, (((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) / volume in 3-D. Returns the maximum
+    // wave speed. `ov`: the faces whose states are given (they replace the reconstructed ones) and whose fluxes are kept (the cut-cell
+    // wall); the same bits as the two passes with those states. `tile`: the edge of the tiles in cells (tests; 0: from the mesh and the
+    // number of threads).
+    double muscl_residual(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, const Halos& h,
+                          Field& R, const FaceOverride* ov = nullptr, int tile = 0) const;
 
     // WENO3-Z / WENO5-Z of the CONSERVED cell averages (not the primitives) on the faces with a full stencil of a uniform mesh (2-D when nz = 1): the
     // face-averaged states of the fourth-order flux (flux_quadrature = fourth). The other faces keep what UL / UR hold. Halos as for the other

@@ -626,7 +626,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
                 if (nz > 1) {
                     // 3-D flux balance in the same pass
                     Field R1;
-                    const double s3 = mu.muscl_residual_3d(rs, ULs, URs, U, m, h, R1);
+                    const double s3 = mu.muscl_residual(rs, ULs, URs, U, m, h, R1);
                     CHECK(s3 == s2);
                     const double Ax = m.face_area(0), Ay = m.face_area(1), Az = m.face_area(2), inv_vol = 1.0 / m.cell_volume();
                     bool rsame = R1.size() == U.size();
@@ -644,7 +644,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
                 if (nz == 1) {
                     // flux balance in the same pass
                     Field R1;
-                    const double s3 = mu.muscl_residual_2d(rs, ULs, URs, U, m, h, R1);
+                    const double s3 = mu.muscl_residual(rs, ULs, URs, U, m, h, R1);
                     CHECK(s3 == s2);
                     const double inv_area = 1.0 / m.cell_area();
                     const int nxf = m.num_xfaces();
@@ -683,6 +683,105 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
         }
     }
     std::printf("    %lld face fluxes compared\n", compared);
+}
+
+// The convective residual by tiles gives the two-pass residual bit for bit wherever the seams of the tiles fall: tiles of 4 and 8 cells and the
+// solver's own, sizes that are no multiple of them, axes thinner than a tile or a stencil, any mix of sides with and without cells beyond
+// them (strips, periodic axes, ghost layers), solid cells (WENO5-Z), given face states and kept fluxes (the cut-cell wall), 1, 3, 7 threads.
+TEST(tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall) {
+    const EOS eos = EOS::ideal(1.4);
+    unsigned seed = 777u;
+    const auto rnd = [&]() {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<double>(seed >> 8) / 16777216.0;
+    };
+    const RiemannSolver rs(eos, RiemannType::LowMachHLLC, 0.2);
+    const int sizes[][3] = {{67, 37, 1}, {80, 64, 1}, {3, 41, 1}, {90, 2, 1}, {19, 5, 3}, {33, 18, 13}, {2, 9, 11}, {24, 16, 16}};
+    long long runs = 0;
+    for (const auto& n : sizes) {
+        const bool d3 = n[2] > 1;
+        const Mesh m = d3 ? generate_cartesian_mesh_3d(1.0, 0.8, 0.6, n[0], n[1], n[2]) : generate_cartesian_mesh(1.0, 0.8, n[0], n[1]);
+        const auto state = [&]() { return eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, 0.4 + rnd(), d3 ? rnd() - 0.5 : 0.0}); };
+        const auto field = [&](size_t count) {
+            Field f(count);
+            for (auto& u : f) u = state();
+            return f;
+        };
+        const Field U = field(static_cast<size_t>(m.num_cells()));
+        std::vector<char> solid(U.size(), 0);
+        for (auto& c : solid) c = rnd() < 0.04 ? 1 : 0;
+        BoundaryManager bm(m, eos);
+        bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Transmissive, BCType::Wall);
+        const size_t nf = static_cast<size_t>(m.num_faces());
+        for (const bool weno : {false, true})
+            for (const int sides : {0, 63, 1 + 8 + 16, 2 + 4 + 32})
+                for (const bool wall : {false, true}) {
+                    const MusclReconstruction mu(eos, Limiter::VanLeer, weno ? Reconstruction::Weno5 : Reconstruction::Muscl, 1e-6);
+                    Halos h;
+                    h.depth = weno ? 3 : kHaloDepth;
+                    const size_t D = static_cast<size_t>(h.depth), nx = m.nx, ny = m.ny, nz = m.nz;
+                    const Field l = field(D * ny * nz), r = field(D * ny * nz), b = field(D * nx * nz), t = field(D * nx * nz), f = field(D * nx * ny),
+                                k = field(D * nx * ny);
+                    if (sides & 1) h.l = &l;
+                    if (sides & 2) h.r = &r;
+                    if (sides & 4) h.b = &b;
+                    if (sides & 8) h.t = &t;
+                    if (d3 && (sides & 16)) h.f = &f;
+                    if (d3 && (sides & 32)) h.bk = &k;
+                    if (weno && wall) h.narrow = &solid;
+                    FaceField UL, UR, ULs, URs;
+                    bm.apply_boundary_conditions(U, UL, UR);
+                    bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
+                    if (d3) mu.reconstruct_3d(UL, UR, U, m, h);
+                    else mu.reconstruct(UL, UR, U, m.nx, m.ny, h);
+                    std::vector<unsigned char> bits(nf, 0);
+                    for (size_t c = 0; wall && c < nf; ++c) {
+                        if (rnd() < 0.8) continue;
+                        bits[c] = static_cast<unsigned char>(1 + static_cast<int>(rnd() * 6.99));
+                        if (bits[c] & 1) UL[c] = ULs[c] = state();
+                        if (bits[c] & 2) UR[c] = URs[c] = state();
+                    }
+                    Field F, R;
+                    const double s2 = rs.compute_flux(UL, UR, m, F);
+                    Field want(U.size());
+                    for (int kk = 0; kk < m.nz; ++kk)
+                        for (int j = 0; j < m.ny; ++j)
+                            for (int i = 0; i < m.nx; ++i)
+                                for (int q = 0; q < kNVar; ++q) {
+                                    const double fl = F[m.xface(i, j, kk)][q], fr = F[m.xface(i + 1, j, kk)][q], fb = F[m.yface(i, j, kk)][q],
+                                                 ft = F[m.yface(i, j + 1, kk)][q];
+                                    double& w = want[m.cell(i, j, kk)][q];
+                                    if (!d3) {
+                                        w = ((0.0 - (fr * m.dy - fl * m.dy)) - (ft * m.dx - fb * m.dx)) * (1.0 / m.cell_area());
+                                        continue;
+                                    }
+                                    const double ff = F[m.zface(i, j, kk)][q], fk = F[m.zface(i, j, kk + 1)][q];
+                                    w = (((0.0 - (fr * m.face_area(0) - fl * m.face_area(0))) - (ft * m.face_area(1) - fb * m.face_area(1))) -
+                                         (fk * m.face_area(2) - ff * m.face_area(2))) * (1.0 / m.cell_volume());
+                                }
+                    for (const int threads : {1, 3, 7})
+                        for (const int edge : {4, 8, 0}) {
+#ifdef _OPENMP
+                            omp_set_num_threads(threads);
+#endif
+                            Field kept(nf, State{-1, -1, -1, -1, -1});
+                            const FaceOverride ov{&bits, &kept};
+                            R.assign(U.size(), State{-7, -7, -7, -7, -7});
+                            const double s = mu.muscl_residual(rs, ULs, URs, U, m, h, R, wall ? &ov : nullptr, edge);
+                            CHECK(s == s2);
+                            CHECK(std::memcmp(R.data(), want.data(), R.size() * sizeof(State)) == 0);
+                            bool same = true;
+                            for (size_t c = 0; wall && c < nf; ++c)
+                                if (bits[c] & 4) same = same && std::memcmp(&kept[c], &F[c], sizeof(State)) == 0;
+                            CHECK(same);
+                            ++runs;
+                        }
+                }
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(omp_get_num_procs());
+#endif
+    std::printf("    %lld residuals compared\n", runs);
 }
 
 TEST(fused_weno_fluxes_equal_the_two_pass_fluxes_bit_for_bit) {
@@ -743,7 +842,7 @@ TEST(fused_weno_fluxes_equal_the_two_pass_fluxes_bit_for_bit) {
                     compared += static_cast<long long>(F1.size());
                     // the flux balance in the same pass
                     Field R1;
-                    const double s3 = nz == 1 ? mu.muscl_residual_2d(rs, ULs, URs, U, m, h, R1) : mu.muscl_residual_3d(rs, ULs, URs, U, m, h, R1);
+                    const double s3 = mu.muscl_residual(rs, ULs, URs, U, m, h, R1);
                     CHECK(s3 == s2);
                     const double Ax = m.face_area(0), Ay = m.face_area(1), Az = m.face_area(2), inv_vol = 1.0 / m.cell_volume();
                     bool rsame = R1.size() == U.size();

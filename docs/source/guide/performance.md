@@ -46,10 +46,16 @@ loops.
 face flux stays scalar: its vector version was slower than the scalar loop (1.1 to 1.25 s against 0.88 s), the kernel being dominated
 by scattered loads with three divisions per face.
 
-**Fused passes.** On a uniform mesh the residual is computed in one pass over rows of faces: the reconstruction (MUSCL or
-WENO5-Z, or the cell states, first order), the Riemann solver and the flux balance of the cells run on a row at a time, so the face fluxes
-and the left / right states never go to memory. `FENICE_NO_FUSED=1` takes the
+**Fused passes.** On a uniform mesh the convective residual is computed in one pass: the reconstruction (MUSCL or
+WENO5-Z, or the cell states, first order), the Riemann solver and the flux balance of the cells run on a row of faces at a time, so the face
+fluxes and the left / right states never go to memory. `FENICE_NO_FUSED=1` takes the
 separate passes; the two give the same bits (`fused_residual_passes_equal_the_two_pass_residual_bit_for_bit`).
+
+* With a reconstruction the pass goes over square or cubic tiles of the mesh. A tile converts its own cells, and the two (WENO5-Z: three)
+beyond each of its faces, to primitive variables in a small per-thread block, so the primitive state of the whole mesh is never stored.
+The edge of the tiles is the largest of 64, 32, 16 and 8 cells (32, 16, 8 and 4 in 3-D) that shares out evenly among the threads. A face
+between two tiles is solved by both, with the same bits, so the tiles do not show in the results
+(`tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall`).
 
 * The 2-D viscous
 residual is one sweep over rows as well: the velocity, temperature and their derivatives of a row and of the row above stay in a

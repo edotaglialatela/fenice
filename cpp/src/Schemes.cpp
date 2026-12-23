@@ -3,8 +3,10 @@
 
 #include "SchemesSimd.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -234,6 +236,11 @@ void RiemannSolver::face_flux_batch(const State* UL, const State* UR, const int*
     if (detail::simd_available()) {
         done = n & ~3;
         if (done > 0) detail::riemann_batch_simd(eos_, type_, shock_blend_, UL, UR, axis, done, F, smax);
+        if (done > 0 && done < n) {   // the last faces with a full vector: the ones it repeats get the same bits
+            const int k = n - 4;
+            detail::riemann_batch_simd(eos_, type_, shock_blend_, UL + k, UR + k, axis + k, 4, F + k, smax + k);
+            done = n;
+        }
     }
 #endif
     for (int k = done; k < n; ++k) F[k] = face_flux(UL[k], UR[k], axis[k], smax[k]);
@@ -289,6 +296,11 @@ void RiemannSolver::muscl_line_flux_batch(Limiter lim, const double* W, size_t p
     if (detail::simd_available()) {
         done = n & ~3;
         if (done > 0) detail::muscl_riemann_line_simd(eos_, type_, shock_blend_, lim, W, plane, base, stride, axis, done, F, smax, planar);
+        if (done > 0 && done < n) {   // the last faces with a full vector: the ones it repeats get the same bits
+            const int k = n - 4;
+            detail::muscl_riemann_line_simd(eos_, type_, shock_blend_, lim, W, plane, base + static_cast<size_t>(k), stride, axis, 4, F + k, smax + k, planar);
+            done = n;
+        }
     }
 #endif
     for (int k = done; k < n; ++k) {
@@ -789,7 +801,8 @@ void MusclReconstruction::reconstruct_3d(FaceField& UL, FaceField& UR, const Fie
 
 namespace {
 
-// What the line routine reads: the padded primitive state, the first-order states of the sides, the halos present.
+// What the line routine reads: the padded primitive state, the first-order states of the sides, the halos present. The grid is a tile of
+// the mesh `m` (or all of it): nx, ny, nz are the tile's cells, `o` the mesh indices of its first one, and the padded arrays are the tile's.
 struct FusedGrid {
     const RiemannSolver* riemann;
     const EOS* eos;
@@ -801,7 +814,9 @@ struct FusedGrid {
     const FaceField* UR;
     const Mesh* m;
     int nx, ny, nz, PX, PY, pad, zp;
-    bool halo_lo[3], halo_hi[3];   // a halo on the low / high side of the axis
+    int o[3];
+    bool inner_lo[3];              // the low side of the axis lies inside the mesh (another tile, which keeps the fluxes there)
+    bool halo_lo[3], halo_hi[3];   // cells on the low / high side of the axis: a halo, or the mesh beyond the tile
     int weno;                // 0 MUSCL (or first order), 5 WENO5-Z (the states come from weno_line_states)
     double weno_eps;         // relative regularisation of the WENO smoothness indicators
     const char* solid;       // WENO5-Z with an immersed body: the solid cells on the padded layout (null: none)
@@ -828,6 +843,11 @@ void weno_line_states(const FusedGrid& g, size_t base, size_t stride, int cnt, S
         for (int q = 0; q < kNVar; ++q) pl[q] = g.Wp + q * g.plane;
         done = cnt & ~3;
         if (done > 0) detail::weno5_line_simd(*g.eos, g.weno_eps, pl, base, stride, done, UL, UR);
+        if (done > 0 && done < cnt) {   // the last faces with a full vector: the ones it repeats get the same bits
+            const int k = cnt - 4;
+            detail::weno5_line_simd(*g.eos, g.weno_eps, pl, base + static_cast<size_t>(k), stride, 4, UL + k, UR + k);
+            done = cnt;
+        }
     }
 #endif
     for (int k = 0; k < cnt; ++k) {
@@ -864,7 +884,8 @@ void weno_line_states(const FusedGrid& g, size_t base, size_t stride, int cnt, S
 // trip. Face t along the axis lies between the cells t-1 and t, padded positions t+1 and t+2 (stencil t .. t+3).
 void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, double& local, FusedScratch& s, bool keep = true) {
     const int nx = g.nx, ny = g.ny, nz = g.nz, pad = g.pad, zp = g.zp;
-    const int f0 = axis == 0 ? g.m->xface(0, j, k) : (axis == 1 ? g.m->yface(0, j, k) : g.m->zface(0, j, k));
+    const int mi = g.o[0], mj = g.o[1] + j, mk = g.o[2] + k;   // the mesh indices of the line
+    const int f0 = axis == 0 ? g.m->xface(mi, mj, mk) : (axis == 1 ? g.m->yface(mi, mj, mk) : g.m->zface(mi, mj, mk));
     // the cut-cell wall's states of the faces of a chunk, in place of the computed ones
     const auto given = [&](int i0, int cnt) {
         for (int c = 0; c < cnt; ++c) {
@@ -878,16 +899,7 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
     const int ni = axis == 0 ? nx + 1 : nx;
     const int t_line = axis == 0 ? -1 : (axis == 1 ? j : k);
     int first = 0, last = ni - 1;   // faces of the line that have a full stencil
-    if (g.Wp == nullptr) {
-        // first order: every face between two cells; the faces of the sides come from UL / UR
-        if (axis == 0) {
-            first = 1;
-            last = nx - 1;
-        } else if (!(t_line > 0 && t_line < n_a)) {
-            first = 1;
-            last = 0;
-        }
-    } else if (axis == 0) {
+    if (axis == 0) {
         first = g.halo_lo[0] ? 0 : 1;
         last = g.halo_hi[0] ? nx : nx - 1;
     } else if (!((t_line > 0 && t_line < n_a) || (t_line == 0 && g.halo_lo[axis]) || (t_line == n_a && g.halo_hi[axis]))) {
@@ -898,9 +910,8 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
         const int cnt = std::min(kFusedChunk, last - i0 + 1);
         const Field& Uc = *g.U;
         for (int c = 0; c < cnt; ++c) {
-            const int i = i0 + c;
-            const int cr = axis == 0 ? (k * ny + j) * nx + i : (axis == 1 ? (k * ny + t_line) * nx + i : (t_line * ny + j) * nx + i);
-            const int cl = axis == 0 ? cr - 1 : (axis == 1 ? cr - nx : cr - nx * ny);
+            const int cr = g.m->cell(mi + i0 + c, mj, mk);
+            const int cl = axis == 0 ? cr - 1 : (axis == 1 ? cr - g.m->nx : cr - g.m->nx * g.m->ny);
             s.ul[c] = Uc[cl];
             s.ur[c] = Uc[cr];
             s.ax[c] = axis;
@@ -952,8 +963,8 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
         F_line[i] = g.riemann->face_flux(ul, ur, axis, sp);
         if (sp > local) local = sp;
     }
-    if (g.ovr && keep)   // the fluxes the wall reads
-        for (int i = 0; i < ni; ++i)
+    if (g.ovr && keep)   // the fluxes the wall reads (the first x face of a tile inside the mesh: the tile on its left keeps it)
+        for (int i = axis == 0 && g.inner_lo[0] ? 1 : 0; i < ni; ++i)
             if (g.ovr[f0 + i] & 4) g.Fkeep[f0 + i] = F_line[i];
 }
 
@@ -1015,64 +1026,171 @@ void pad_primitives(const EOS& eos, const Field& U, const Mesh& m, const Halos& 
                 }
 }
 
-// The grid description of a reconstruction `scheme` (the padded primitives are `pad` cells deep: 3 for WENO5-Z, else 2). With WENO5-Z and
-// an immersed body the solid cells go on the padded layout (a cell outside the domain is solid if the cell it replicates or the cell a
-// periodic wrap puts there is), as reconstruct_weno does.
-FusedGrid make_grid(const RiemannSolver& riemann, const EOS& eos, Limiter lim, Reconstruction scheme, double weno_eps,
-                    const std::vector<double>& Wp, std::vector<char>& S_pad, const FaceField& UL, const FaceField& UR, const Mesh& m,
-                    const Halos& h, int PX, int PY, int zp, int pad) {
-    if ((h.l || h.r || h.b || h.t || h.f || h.bk) && h.depth < pad)
-        throw std::logic_error(pad == 3 ? "WENO5-Z needs halos three cells deep" : "the reconstruction needs halos two cells deep");
+// The flag of cell (i, j, k), which may lie outside the mesh, for WENO5-Z with an immersed body (Halos::narrow): a cell outside is solid if
+// the cell it replicates or the cell a periodic wrap puts there is, as reconstruct_weno has it.
+struct SolidCells {
+    const Halos& h;
+    const Mesh& m;
+    SolidCells(const Halos& halos, const Mesh& mesh) : h(halos), m(mesh) {
+        if (h.narrow->size() != static_cast<size_t>(m.num_cells())) throw std::logic_error("WENO5-Z: the solid mask is not that of the mesh");
+    }
+    char operator()(int i, int j, int k) const {
+        const int nx = m.nx, ny = m.ny, nz = m.nz;
+        const std::vector<char>& solid = *h.narrow;
+        if (i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz) return solid[m.cell(i, j, k)] != 0;
+        const int hs = solid_in_halo(h, nx, ny, nz, i, j, k);
+        if (hs >= 0) return static_cast<char>(hs);
+        const auto clampi = [](int c, int n) { return c < 0 ? 0 : (c >= n ? n - 1 : c); };
+        const auto wrapi = [](int c, int n) { return ((c % n) + n) % n; };
+        const bool cut_x = h.narrow_l || h.narrow_r, cut_y = h.narrow_b || h.narrow_t;   // (strips are not wrapped, as in reconstruct_weno)
+        return solid[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
+               solid[m.cell(cut_x ? clampi(i, nx) : wrapi(i, nx), cut_y ? clampi(j, ny) : wrapi(j, ny), wrapi(k, nz))] != 0;
+    }
+};
+
+// The grid of the whole mesh for a reconstruction `scheme` (3 cells of padding for WENO5-Z, else 2), without its padded arrays.
+FusedGrid make_grid(const RiemannSolver& riemann, const EOS& eos, Limiter lim, Reconstruction scheme, double weno_eps, const FaceField& UL,
+                    const FaceField& UR, const Mesh& m, const Halos& h) {
     FusedGrid g{};
     g.weno = scheme == Reconstruction::Weno5 ? 5 : 0;
+    g.pad = g.weno ? 3 : kHaloDepth;
+    if ((h.l || h.r || h.b || h.t || h.f || h.bk) && h.depth < g.pad)
+        throw std::logic_error(g.pad == 3 ? "WENO5-Z needs halos three cells deep" : "the reconstruction needs halos two cells deep");
     g.weno_eps = weno_eps;
-    g.solid = nullptr;
-    if (g.weno == 5 && h.narrow) {
-        const int nx = m.nx, ny = m.ny, nz = m.nz;
-        if (h.narrow->size() != static_cast<size_t>(nx) * ny * nz) throw std::logic_error("WENO5-Z: the solid mask is not that of the mesh");
-        const int PZ = nz + 2 * zp;
-        S_pad.resize(static_cast<size_t>(PZ) * PY * PX);
-        const auto clampi = [](int i, int n) { return i < 0 ? 0 : (i >= n ? n - 1 : i); };
-        const bool cut_x = h.narrow_l || h.narrow_r, cut_y = h.narrow_b || h.narrow_t;   // (strips are not wrapped, as in reconstruct_weno)
-        const auto wrapi = [](int i, int n) { return ((i % n) + n) % n; };
-        for (int kk = 0; kk < PZ; ++kk)
-            for (int jj = 0; jj < PY; ++jj)
-                for (int ii = 0; ii < PX; ++ii) {
-                    const int i = ii - pad, j = jj - pad, k = kk - zp;
-                    const int hs = solid_in_halo(h, nx, ny, nz, i, j, k);
-                    S_pad[(static_cast<size_t>(kk) * PY + jj) * PX + ii] =
-                        hs >= 0 ? static_cast<char>(hs)
-                                : (((*h.narrow)[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
-                                    (*h.narrow)[m.cell(cut_x ? clampi(i, nx) : wrapi(i, nx), cut_y ? clampi(j, ny) : wrapi(j, ny), wrapi(k, nz))] != 0)
-                                       ? 1 : 0);
-                }
-        g.solid = S_pad.data();
-    }
     g.riemann = &riemann;
     g.eos = &eos;
     g.lim = lim;
-    g.Wp = Wp.data();
-    g.plane = Wp.size() / 5;
-    g.U = nullptr;
     g.UL = &UL;
     g.UR = &UR;
     g.m = &m;
     g.nx = m.nx;
     g.ny = m.ny;
     g.nz = m.nz;
-    g.PX = PX;
-    g.PY = PY;
-    g.pad = pad;
-    g.zp = zp;
-    g.halo_lo[0] = h.l != nullptr;
-    g.halo_hi[0] = h.r != nullptr;
-    g.halo_lo[1] = h.b != nullptr;
-    g.halo_hi[1] = h.t != nullptr;
-    g.halo_lo[2] = h.f != nullptr;
-    g.halo_hi[2] = h.bk != nullptr;
+    const bool lo[3] = {h.l != nullptr, h.b != nullptr, h.f != nullptr}, hi[3] = {h.r != nullptr, h.t != nullptr, h.bk != nullptr};
+    std::copy(lo, lo + 3, g.halo_lo);
+    std::copy(hi, hi + 3, g.halo_hi);
     return g;
 }
 
+// A tile of the mesh: the cells [lo, hi) of each axis.
+struct TileBox {
+    int lo[3], hi[3];
+};
+
+// The grid of the tile `b` of the grid `g` of the whole mesh.
+FusedGrid tile_grid(const FusedGrid& g, const TileBox& b) {
+    FusedGrid t = g;
+    const int n[3] = {g.m->nx, g.m->ny, g.m->nz};
+    t.nx = b.hi[0] - b.lo[0];
+    t.ny = b.hi[1] - b.lo[1];
+    t.nz = b.hi[2] - b.lo[2];
+    for (int d = 0; d < 3; ++d) {
+        t.o[d] = b.lo[d];
+        t.inner_lo[d] = b.lo[d] > 0;
+        t.halo_lo[d] = t.inner_lo[d] || g.halo_lo[d];
+        t.halo_hi[d] = b.hi[d] < n[d] || g.halo_hi[d];
+    }
+    return t;
+}
+
+// The primitive state of a tile and of the `pad` cells beyond each of its faces, read from U and the halos; past a side without a halo the
+// last cell is repeated (as pad_primitives does for the whole mesh). The edges and corners of the padding are not set: no line reads them.
+void pad_tile(FusedGrid& g, const Field& U, const Halos& h, const SolidCells* solid, std::vector<double>& Wp, std::vector<char>& Sp) {
+    const Mesh& m = *g.m;
+    const EOS& eos = *g.eos;
+    const int pad = g.pad, nx = m.nx, ny = m.ny, nz = m.nz;
+    g.zp = nz > 1 ? pad : 0;
+    g.PX = g.nx + 2 * pad;
+    g.PY = g.ny + 2 * pad;
+    g.plane = static_cast<size_t>(g.nz + 2 * g.zp) * g.PY * g.PX;
+    Wp.resize(5 * g.plane);
+    if (solid) Sp.resize(g.plane);
+    g.Wp = Wp.data();
+    g.solid = solid ? Sp.data() : nullptr;
+    const auto put = [&](size_t at, const State& u) {
+        const State w = eos.cons_to_prim(u);
+        for (int q = 0; q < kNVar; ++q) Wp[q * g.plane + at] = w[q];
+    };
+    // n cells from `u` on, to the padded positions from `at` on
+    const auto run = [&](const State* u, int n, size_t at) {
+#ifdef FV_SIMD
+        if (n >= 4 && detail::simd_available()) {
+            const auto cells = [&](int first, int count) {
+                double* out[kNVar];
+                for (int q = 0; q < kNVar; ++q) out[q] = Wp.data() + q * g.plane + at + first;
+                detail::cons_to_prim_planes_simd(eos, u + first, count, out);
+            };
+            cells(0, n & ~3);
+            if (n & 3) cells(n - 4, 4);
+            return;
+        }
+#endif
+        for (int c = 0; c < n; ++c) put(at + static_cast<size_t>(c), u[c]);
+    };
+    for (int kt = -g.zp; kt < g.nz + g.zp; ++kt)
+        for (int jt = -pad; jt < g.ny + pad; ++jt) {
+            const bool beside = jt < 0 || jt >= g.ny, over = kt < 0 || kt >= g.nz;
+            if (beside && over) continue;
+            const int j = g.o[1] + jt, k = g.o[2] + kt, ex = beside || over ? 0 : pad;   // (rows beyond the tile: only its own columns are read)
+            const int i0 = g.o[0] - ex, i1 = g.o[0] + g.nx + ex;
+            const size_t row = g.P(pad - ex, jt + pad, kt + g.zp);   // the position of cell i0
+            if (solid)
+                for (int i = i0; i < i1; ++i) Sp[row + static_cast<size_t>(i - i0)] = (*solid)(i, j, k);
+            const State* src;
+            if (j < 0 && h.b) src = &(*h.b)[(static_cast<size_t>(j + pad) * nz + k) * nx];
+            else if (j >= ny && h.t) src = &(*h.t)[(static_cast<size_t>(j - ny) * nz + k) * nx];
+            else if (k < 0 && h.f) src = &(*h.f)[(static_cast<size_t>(k + pad) * ny + j) * nx];
+            else if (k >= nz && h.bk) src = &(*h.bk)[(static_cast<size_t>(k - nz) * ny + j) * nx];
+            else src = &U[m.cell(0, std::min(std::max(j, 0), ny - 1), std::min(std::max(k, 0), nz - 1))];
+            const int a = std::max(i0, 0), b = std::min(i1, nx);
+            for (int i = i0; i < a; ++i) put(row + static_cast<size_t>(i - i0), h.l ? (*h.l)[(static_cast<size_t>(k) * ny + j) * pad + i + pad] : src[0]);
+            run(src + a, b - a, row + static_cast<size_t>(a - i0));
+            for (int i = b; i < i1; ++i) put(row + static_cast<size_t>(i - i0), h.r ? (*h.r)[(static_cast<size_t>(k) * ny + j) * pad + i - nx] : src[nx - 1]);
+        }
+}
+
+// The tiles of a mesh, in the order of its rows. Edge: the largest of 64, 32, 16, 8 cells (3-D: 32, 16, 8, 4) that shares out evenly, the
+// fullest thread at most a tenth above the mean, else the one that comes closest. A remainder of less than half an edge goes to the last
+// tile. `edge` > 0 fixes it (tests).
+std::vector<TileBox> mesh_tiles(const Mesh& m, int threads, int edge) {
+    const int n[3] = {m.nx, m.ny, m.nz};
+    const auto along = [&](int d, int e) { return std::max(1, (n[d] + e / 2) / e); };
+    if (edge <= 0) {
+        double best = 0.0;
+        for (int e = m.is3d() ? 32 : 64, t = 0; t < 4; ++t, e /= 2) {
+            const long long count = static_cast<long long>(along(0, e)) * along(1, e) * along(2, e);
+            const double excess = static_cast<double>((count + threads - 1) / threads * threads) / static_cast<double>(count);
+            if (edge <= 0 || excess < best) {
+                best = excess;
+                edge = e;
+            }
+            if (excess <= 1.1) break;
+        }
+    }
+    const int c[3] = {along(0, edge), along(1, edge), along(2, edge)};
+    std::vector<TileBox> tiles;
+    tiles.reserve(static_cast<size_t>(c[0]) * c[1] * c[2]);
+    for (int k = 0; k < c[2]; ++k)
+        for (int j = 0; j < c[1]; ++j)
+            for (int i = 0; i < c[0]; ++i) {
+                const int at[3] = {i, j, k};
+                TileBox b;
+                for (int d = 0; d < 3; ++d) {
+                    b.lo[d] = at[d] * edge;
+                    b.hi[d] = at[d] + 1 == c[d] ? n[d] : b.lo[d] + edge;
+                }
+                tiles.push_back(b);
+            }
+    return tiles;
+}
+
+int sweep_threads(const Mesh& m) {
+#ifdef _OPENMP
+    if (m.num_cells() >= kOmpMinWork) return omp_get_max_threads();
+#endif
+    (void)m;
+    return 1;
+}
 }   // namespace
 
 double MusclReconstruction::muscl_fluxes(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U,
@@ -1081,10 +1199,22 @@ double MusclReconstruction::muscl_fluxes(const RiemannSolver& riemann, const Fac
     thread_local std::vector<double> W_pad;
     thread_local std::vector<char> S_pad;
     int PX, PY, zp;
-    const int pad = scheme_ == Reconstruction::Weno5 ? 3 : kHaloDepth;
-    pad_primitives(eos_, U, m, h, W_pad, PX, PY, zp, pad);
+    FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, UL, UR, m, h);
+    pad_primitives(eos_, U, m, h, W_pad, PX, PY, zp, g.pad);
     F.resize(m.num_faces());
-    const FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad);
+    g.Wp = W_pad.data();
+    g.plane = W_pad.size() / 5;
+    g.PX = PX;
+    g.PY = PY;
+    g.zp = zp;
+    if (g.weno && h.narrow) {
+        const SolidCells solid(h, m);
+        S_pad.resize(g.plane);
+        for (int kk = 0; kk < nz + 2 * zp; ++kk)
+            for (int jj = 0; jj < PY; ++jj)
+                for (int ii = 0; ii < PX; ++ii) S_pad[g.P(ii, jj, kk)] = solid(ii - g.pad, jj - g.pad, kk - zp);
+        g.solid = S_pad.data();
+    }
     double smax_all = 0.0;
 #pragma omp parallel if (nx * ny * nz >= kOmpMinWork)
     {
@@ -1124,108 +1254,74 @@ void set_override(FusedGrid& g, const FaceOverride* ov, const Mesh& m) {
     g.Fkeep = ov->F->data();
 }
 
-// The row-pipelined residual of a 2-D mesh for a grid description (MUSCL or first order); see MusclReconstruction::muscl_residual_2d.
-double fused_residual_2d(const FusedGrid& g, const Mesh& m, Field& R) {
-    const int nx = m.nx, ny = m.ny;
-    const double inv_area = 1.0 / m.cell_area(), dxl = m.dx, dyl = m.dy;
-    double smax_all = 0.0;
-#pragma omp parallel if (nx * ny >= kOmpMinWork)
-    {
-        double local = 0.0;
-        FusedScratch scratch;
-        int nthreads = 1, tid = 0;
-#ifdef _OPENMP
-        nthreads = omp_get_num_threads();
-        tid = omp_get_thread_num();
-#endif
-        // a block of consecutive rows per thread: the x faces of a row and the y faces above it are solved once and combined at
-        // once, the y faces above a row are the ones below the next (only the first row of a block solves its lower ones)
-        const int j0 = static_cast<int>(static_cast<long long>(ny) * tid / nthreads);
-        const int j1 = static_cast<int>(static_cast<long long>(ny) * (tid + 1) / nthreads);
-        if (j0 < j1) {
-            std::vector<State> fx(nx + 1), below(nx), above(nx);
-            fused_line(g, 1, j0, 0, below.data(), local, scratch, j0 == 0);   // (a seam: the thread below keeps its fluxes)
-            for (int j = j0; j < j1; ++j) {
-                fused_line(g, 0, j, 0, fx.data(), local, scratch);
-                fused_line(g, 1, j + 1, 0, above.data(), local, scratch);
-                for (int i = 0; i < nx; ++i) {
-                    const State &fl = fx[i], &fr = fx[i + 1], &fb = below[i], &ft = above[i];
-                    State& r = R[j * nx + i];
-                    for (int q = 0; q < kNVar; ++q)
-                        r[q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[q] * dxl - fb[q] * dxl)) * inv_area;
-                }
-                below.swap(above);
+// The convective residual of the cells of a tile. The faces between two cells are solved once in the tile: the fluxes of the upper faces of
+// a row (3-D: of a plane too) are the lower ones of the next; a face shared by two tiles is solved by both (the same bits). `local`
+// receives the largest wave speed.
+void fused_tile(const FusedGrid& g, Field& R, double& local, FusedScratch& scratch) {
+    const Mesh& m = *g.m;
+    const int nx = g.nx, ny = g.ny, nz = g.nz;
+    thread_local std::vector<State> fx, below, above, zlow, zhigh;   // kept between calls (every line is written before it is read)
+    fx.resize(static_cast<size_t>(nx) + 1);
+    below.resize(static_cast<size_t>(nx));
+    above.resize(static_cast<size_t>(nx));
+    if (!m.is3d()) {
+        const double inv_area = 1.0 / m.cell_area(), dxl = m.dx, dyl = m.dy;
+        fused_line(g, 1, 0, 0, below.data(), local, scratch, !g.inner_lo[1]);
+        for (int j = 0; j < ny; ++j) {
+            fused_line(g, 0, j, 0, fx.data(), local, scratch);
+            fused_line(g, 1, j + 1, 0, above.data(), local, scratch);
+            State* const row = &R[m.cell(g.o[0], g.o[1] + j, 0)];
+            for (int i = 0; i < nx; ++i) {
+                const State &fl = fx[i], &fr = fx[i + 1], &fb = below[i], &ft = above[i];
+                for (int q = 0; q < kNVar; ++q)
+                    row[i][q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[q] * dxl - fb[q] * dxl)) * inv_area;
             }
+            below.swap(above);
         }
-#pragma omp critical(fv_muscl_residual_max)
-        if (local > smax_all) smax_all = local;
+        return;
     }
-    return smax_all;
-}
-
-}   // namespace
-
-double MusclReconstruction::muscl_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U,
-                                              const Mesh& m, const Halos& h, Field& R, const FaceOverride* ov) const {
-    thread_local std::vector<double> W_pad;
-    thread_local std::vector<char> S_pad;
-    int PX, PY, zp;
-    const int pad = scheme_ == Reconstruction::Weno5 ? 3 : kHaloDepth;
-    pad_primitives(eos_, U, m, h, W_pad, PX, PY, zp, pad);
-    R.resize(U.size());
-    FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad);
-    set_override(g, ov, m);
-    return fused_residual_2d(g, m, R);
-}
-
-namespace {
-
-// The plane-pipelined residual of a 3-D mesh: a thread takes a block of consecutive z planes; for each plane it solves the x faces of
-// every row, the y faces above and below the rows and the z faces below and above the plane (the upper ones are the lower ones of the
-// next plane), and balances the cells at once. The planes at the seam of two blocks are solved by both threads (the same bits).
-double fused_residual_3d(const FusedGrid& g, const Mesh& m, Field& R) {
-    const int nx = m.nx, ny = m.ny, nz = m.nz;
     const double Ax = m.face_area(0), Ay = m.face_area(1), Az = m.face_area(2), inv_vol = 1.0 / m.cell_volume();
+    zlow.resize(static_cast<size_t>(nx) * ny);
+    zhigh.resize(zlow.size());
+    for (int j = 0; j < ny; ++j) fused_line(g, 2, j, 0, &zlow[static_cast<size_t>(j) * nx], local, scratch, !g.inner_lo[2]);
+    for (int k = 0; k < nz; ++k) {
+        for (int j = 0; j < ny; ++j) fused_line(g, 2, j, k + 1, &zhigh[static_cast<size_t>(j) * nx], local, scratch);
+        fused_line(g, 1, 0, k, below.data(), local, scratch, !g.inner_lo[1]);
+        for (int j = 0; j < ny; ++j) {
+            fused_line(g, 0, j, k, fx.data(), local, scratch);
+            fused_line(g, 1, j + 1, k, above.data(), local, scratch);
+            State* const row = &R[m.cell(g.o[0], g.o[1] + j, g.o[2] + k)];
+            const State *front = &zlow[static_cast<size_t>(j) * nx], *back = &zhigh[static_cast<size_t>(j) * nx];
+            for (int i = 0; i < nx; ++i) {
+                const State &fl = fx[i], &fr = fx[i + 1], &fb = below[i], &ft = above[i], &ff = front[i], &fk = back[i];
+                for (int q = 0; q < kNVar; ++q)
+                    row[i][q] = (((0.0 - (fr[q] * Ax - fl[q] * Ax)) - (ft[q] * Ay - fb[q] * Ay)) - (fk[q] * Az - ff[q] * Az)) * inv_vol;
+            }
+            below.swap(above);
+        }
+        zlow.swap(zhigh);
+    }
+}
+
+// The residual of the whole mesh over `tiles`; `h`: the halos of a reconstruction, null for the first-order scheme.
+double fused_residual(const FusedGrid& g, const std::vector<TileBox>& tiles, int threads, const Field& U, const Halos* h, Field& R) {
+    R.resize(U.size());
+    std::unique_ptr<SolidCells> solid;
+    if (h && g.weno && h->narrow) solid = std::make_unique<SolidCells>(*h, *g.m);
     double smax_all = 0.0;
-#pragma omp parallel if (nx * ny * nz >= kOmpMinWork)
+#pragma omp parallel if (threads > 1)
     {
         double local = 0.0;
         FusedScratch scratch;
-        int nthreads = 1, tid = 0;
-#ifdef _OPENMP
-        nthreads = omp_get_num_threads();
-        tid = omp_get_thread_num();
-#endif
-        const int k0 = static_cast<int>(static_cast<long long>(nz) * tid / nthreads);
-        const int k1 = static_cast<int>(static_cast<long long>(nz) * (tid + 1) / nthreads);
-        if (k0 < k1) {
-            // The z-face planes are kept between calls (a plane of a large mesh is past the size the allocator keeps, so every call
-            // mapped fresh pages); every row of them is written (fused_line writes the whole line) before it is read
-            thread_local std::vector<State> zlow, zhigh;
-            zlow.resize(static_cast<size_t>(nx) * ny);
-            zhigh.resize(zlow.size());
-            std::vector<State> fx(nx + 1), below(nx), above(nx);
-            for (int j = 0; j < ny; ++j)   // (a seam: the thread below keeps its fluxes)
-                fused_line(g, 2, j, k0, &zlow[static_cast<size_t>(j) * nx], local, scratch, k0 == 0);
-            for (int k = k0; k < k1; ++k) {
-                for (int j = 0; j < ny; ++j) fused_line(g, 2, j, k + 1, &zhigh[static_cast<size_t>(j) * nx], local, scratch);
-                fused_line(g, 1, 0, k, below.data(), local, scratch);
-                for (int j = 0; j < ny; ++j) {
-                    fused_line(g, 0, j, k, fx.data(), local, scratch);
-                    fused_line(g, 1, j + 1, k, above.data(), local, scratch);
-                    for (int i = 0; i < nx; ++i) {
-                        const State &fl = fx[i], &fr = fx[i + 1], &fb = below[i], &ft = above[i];
-                        const State &ff = zlow[static_cast<size_t>(j) * nx + i], &fk = zhigh[static_cast<size_t>(j) * nx + i];
-                        State& r = R[m.cell(i, j, k)];
-                        for (int q = 0; q < kNVar; ++q)
-                            r[q] = (((0.0 - (fr[q] * Ax - fl[q] * Ax)) - (ft[q] * Ay - fb[q] * Ay)) - (fk[q] * Az - ff[q] * Az)) * inv_vol;
-                    }
-                    below.swap(above);
-                }
-                zlow.swap(zhigh);
-            }
+        thread_local std::vector<double> W;
+        thread_local std::vector<char> S;
+#pragma omp for schedule(static) nowait
+        for (int t = 0; t < static_cast<int>(tiles.size()); ++t) {
+            FusedGrid tile = tile_grid(g, tiles[static_cast<size_t>(t)]);
+            if (h) pad_tile(tile, U, *h, solid.get(), W, S);
+            fused_tile(tile, R, local, scratch);
         }
-#pragma omp critical(fv_muscl_residual3d_max)
+#pragma omp critical(fv_fused_residual_max)
         if (local > smax_all) smax_all = local;
     }
     return smax_all;
@@ -1233,36 +1329,25 @@ double fused_residual_3d(const FusedGrid& g, const Mesh& m, Field& R) {
 
 }   // namespace
 
-double MusclReconstruction::muscl_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U,
-                                              const Mesh& m, const Halos& h, Field& R, const FaceOverride* ov) const {
-    thread_local std::vector<double> W_pad;
-    thread_local std::vector<char> S_pad;
-    int PX, PY, zp;
-    const int pad = scheme_ == Reconstruction::Weno5 ? 3 : kHaloDepth;
-    pad_primitives(eos_, U, m, h, W_pad, PX, PY, zp, pad);
-    R.resize(U.size());
-    FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, W_pad, S_pad, UL, UR, m, h, PX, PY, zp, pad);
+double MusclReconstruction::muscl_residual(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
+                                           const Halos& h, Field& R, const FaceOverride* ov, int tile) const {
+    FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, UL, UR, m, h);
     set_override(g, ov, m);
-    return fused_residual_3d(g, m, R);
+    const int threads = sweep_threads(m);
+    return fused_residual(g, mesh_tiles(m, threads, tile), threads, U, &h, R);
 }
 
 double RiemannSolver::first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
                                               const FaceOverride* ov) const {
-    R.resize(U.size());
-    FusedGrid g{};
-    g.riemann = this;
-    g.eos = &eos_;
+    FusedGrid g = make_grid(*this, eos_, Limiter::Minmod, Reconstruction::Muscl, 0.0, UL, UR, m, Halos{});
     g.U = &U;
-    g.UL = &UL;
-    g.UR = &UR;
-    g.m = &m;
-    g.nx = m.nx;
-    g.ny = m.ny;
-    g.nz = m.nz;
-    g.weno = 0;
-    g.solid = nullptr;
     set_override(g, ov, m);
-    return fused_residual_2d(g, m, R);
+    // no padded state to keep in the caches: a block of whole rows per thread
+    const int threads = sweep_threads(m), blocks = std::min(threads, m.ny);
+    std::vector<TileBox> rows;
+    for (int b = 0; b < blocks; ++b)
+        rows.push_back({{0, static_cast<int>(static_cast<long long>(m.ny) * b / blocks), 0}, {m.nx, static_cast<int>(static_cast<long long>(m.ny) * (b + 1) / blocks), 1}});
+    return fused_residual(g, rows, threads, U, nullptr, R);
 }
 
 namespace {
