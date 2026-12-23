@@ -284,7 +284,7 @@ The header is optional. Rows need finite values and strictly increasing times; v
 linearly interpolated and held constant outside the table range. A relative table path is
 resolved beside `case.toml`, then from the current folder. For each value, use either its
 expression or its table key: an expression and a table for the same value are refused, and a table takes precedence
-over a plain number. `--save-case` and *Save as case…* copy the tables next to the new `case.toml`. `rho_in` and `p_out` must stay positive.
+over a plain number. `--save-case` and *Save as case…* copy the tables, and the files of the body and the mesh, next to the new `case.toml`. `rho_in` and `p_out` must stay positive.
 
 **`[initial]`** sets the initial condition (next section).
 

@@ -179,7 +179,8 @@ def coarser(record) -> tuple[list[dict], dict]:
                          f"that are multiples of 4, such as {near}")
     flat = {k: v for section in case.values() if isinstance(section, dict) for k, v in section.items()}
     if str(ibm.get("ibm_shape", "")).strip().lower() == "surface":
-        length, width = float(ibm.get("ibm_chord", 1.0)), smallest_width(geometry.body_triangles(flat, record).reshape(-1, 3))
+        points = geometry.body_triangles(flat, record).reshape(-1, 3)   # (ibm_chord is only what the coefficients refer to)
+        length, width = float(np.ptp(points, axis=0).max()), smallest_width(points)
     else:
         body = geometry.body_from_params(flat, record)
         length, width = body.chord or 2.0 * body.radius, smallest_width(body.outline)

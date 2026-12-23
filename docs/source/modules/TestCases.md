@@ -36,6 +36,8 @@ overrides those (see [Parameters]({{root}}guide/parameters.html)).
 | `IBM Airfoil`, `IBM Airfoil AMR` | NACA 0012 at 10° incidence, Re = 1000: IBM, non-reflecting outlet, lift and drag | [Airfoil]({{root}}cases/airfoil.html) |
 | `Manufactured Solution`, `... Euler`, `... 3D`, `... Walls`, `... Outflow`, `... Unsteady Euler`, `... Box` | Code verification: source terms, observed orders of accuracy, wall and outflow boundary conditions (generated cases) | [Manufactured solutions]({{root}}cases/manufactured-solution.html) |
 
+The registry also holds the six `Example ...` cases, made to be run and copied rather than to validate something: they have their own page, [Examples]({{root}}guide/examples.html).
+
 The 2-D cases also run on a 3-D mesh (`--set nz=...`). Their initial field is then
 extruded unchanged along z. With periodic (default) front/back sides, every z-layer
 reproduces the 2-D solution, which `fenice_tests` checks.

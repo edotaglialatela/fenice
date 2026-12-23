@@ -1,0 +1,61 @@
+# Example: a shock of Mach 1.5 runs into a cylinder that is free to move, and the gas behind it carries the cylinder away.
+# The gas at rest has rho = 1.4 and p = 1, so its speed of sound is 1. Behind the shock: rho = 2.6069, u = 0.69444, p = 2.4583.
+# The cylinder (diameter 1) is five times as dense as the gas at rest: ibm_mass = 5 x 1.4 x pi / 4 per unit depth.
+[case]
+name = "Example Shock on a Free Cylinder"
+description = "Example: a Mach 1.5 shock sets a cylinder in motion (inviscid, body driven by the flow, adaptive mesh)"
+order = 123
+
+[mesh]
+Lx = 12.0
+Ly = 8.0
+nx = 180
+ny = 120
+
+[physics]
+use_viscous = false
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "transmissive"
+bc_xmax = "transmissive"
+bc_ymin = "transmissive"
+bc_ymax = "transmissive"
+
+[numerics]
+riemann_solver = "HLLC"
+reconstruction = "muscl"
+muscl_limiter = "Van Leer"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+
+[run]
+t_end = 8.0
+save_interval = 50
+monitor_interval = 2
+
+[parallel]
+use_mpi = false
+
+[amr]
+use_amr = true
+amr_max_level = 2
+amr_refine_every = 4
+amr_indicator = "density"
+
+[ibm]
+use_ibm = true
+ibm_shape = "Cylinder"
+ibm_radius = 0.5
+ibm_cx = 4.0
+ibm_cy = 4.0
+ibm_mass = 5.497787143782138  # above zero: the flow moves the body
+
+[initial]
+state = { rho = 1.4, u = 0.0, v = 0.0, p = 1.0 }          # the gas at rest
+
+[[initial.region]]                                        # the gas behind the shock, which starts at x = 3
+shape = "halfspace"
+point = [3.0, 0.0]
+normal = [-1.0, 0.0]
+state = { rho = 2.606896551724138, u = 0.6944444444444444, v = 0.0, p = 2.4583333333333335 }

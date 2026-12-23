@@ -1,0 +1,65 @@
+# Example: a plate from an STL file, free to move and to turn in every direction, let go in a stream that it does not face squarely.
+# One number makes it free: its density. Mass, centre of mass and inertia follow from the shape. Lengths in plate lengths, u_in = 1.
+[case]
+name = "Example Tumbling Body"
+description = "Example: a free plate from an STL file tumbling in a stream, Re = 200 (3-D, motion driven by the flow, adaptive mesh)"
+order = 125
+requires_viscous = true
+requires_3d = true
+
+[mesh]
+Lx = 8.0
+Ly = 4.0
+Lz = 4.0
+nx = 48
+ny = 24
+nz = 24
+
+[physics]
+use_viscous = true
+mu = 0.005
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "vel_inlet"
+bc_xmax = "transmissive"
+bc_ymin = "wall"
+bc_ymax = "wall"
+bc_zmin = "wall"
+bc_zmax = "wall"
+u_in = 1.0
+rho_in = 1.0
+p_out = 7.936507936507938     # Mach 0.3
+
+[numerics]
+riemann_solver = "HLLC (Low-Mach Thornber)"
+reconstruction = "muscl"
+muscl_limiter = "Van Leer"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+
+[run]
+t_end = 8.0
+save_interval = 100
+monitor_interval = 5
+
+[parallel]
+use_mpi = false
+
+[amr]
+use_amr = true
+amr_max_level = 2
+amr_refine_every = 4
+amr_indicator = "velocity"
+
+[ibm]
+use_ibm = true
+ibm_shape = "Surface"
+ibm_file = "plate.stl"        # looked up next to this file
+ibm_cx = 2.0
+ibm_cy = 2.0
+ibm_cz = 2.0
+ibm_density = 10.0            # above zero: the body is free (here ten times as dense as the gas)
+
+[initial]
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # the flow of the inlet

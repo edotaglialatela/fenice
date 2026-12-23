@@ -1,0 +1,68 @@
+# Example: an airfoil on springs, free to move up and down and to pitch. Above a certain speed the flow feeds the motion: flutter.
+# The springs set the reduced velocity U* = u_in / (0.5 w), w = sqrt(ibm_stiff_theta / ibm_inertia): here U* = 2, above the limit.
+# For another U*: ibm_stiff_theta = 2 / U*^2 and ibm_stiff_y = 4 / U*^2.
+[case]
+name = "Example Flutter"
+description = "Example: a sprung NACA 0012 above its flutter speed, Re = 1000 (motion driven by the flow, adaptive mesh)"
+order = 122
+requires_viscous = true
+
+[mesh]
+Lx = 12.0
+Ly = 6.0
+nx = 360
+ny = 180
+
+[physics]
+use_viscous = true
+reynolds = 1000.0             # sets the viscosity from u_in, rho_in and the chord
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "vel_inlet"
+bc_xmax = "nonreflecting"     # lets sound leave the box
+bc_ymin = "wall"
+bc_ymax = "wall"
+u_in = 1.0
+rho_in = 1.0
+p_out = 17.857142857142858    # gives Mach 0.2: p = rho u^2 / (1.4 Ma^2)
+
+[numerics]
+riemann_solver = "HLLC (Low-Mach Thornber)"
+reconstruction = "muscl"
+muscl_limiter = "Van Leer"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+
+[run]
+t_end = 40.0
+save_interval = 200
+monitor_interval = 5
+
+[parallel]
+use_mpi = false
+
+[amr]
+use_amr = true
+amr_max_level = 1
+amr_refine_every = 5
+amr_indicator = "density+velocity"
+
+[ibm]
+use_ibm = true
+ibm_shape = "NACA 0012"
+ibm_cx = 3.0                  # the elastic axis, at the quarter chord
+ibm_cy = 3.0
+ibm_chord = 1.0
+ibm_aoa = 0.0
+ibm_mass = 4.0                # above zero: the flow moves the body
+ibm_inertia = 0.5             # above zero: the flow turns it (about the elastic axis)
+ibm_cm_x = 0.15               # the centre of mass lies behind the axis: this couples the two motions
+ibm_cm_y = 0.0
+ibm_stiff_x = 100.0           # a stiff spring holds it along the stream
+ibm_stiff_y = 1.0
+ibm_stiff_theta = 0.5
+ibm_omega = 0.05              # a small push to start with (for a driven body: the initial spin)
+
+[initial]
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # the flow of the inlet

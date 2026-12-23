@@ -62,12 +62,13 @@ Every picture is a computed flow. Each benchmark, with the command that reproduc
 
 <div class="paths">
 <a href="{{root}}guide/getting-started.html"><strong>Run a first case</strong><span>Install Fenice, run a benchmark, open the result</span></a>
+<a href="{{root}}guide/examples.html"><strong>Start from an example</strong><span>Six cases to run and copy: moving bodies, STL files, SI units</span></a>
 <a href="{{root}}guide/parameters.html"><strong>Change a setting</strong><span>Mesh, scheme, boundaries, time: every parameter</span></a>
 <a href="{{root}}guide/writing-cases.html"><strong>Set up my own problem</strong><span>Write a test case in a text file</span></a>
 <a href="{{root}}guide/gui.html"><strong>Use the graphical front end</strong><span>The workbench and the setup window</span></a>
 <a href="{{root}}guide/performance.html"><strong>Make a run faster</strong><span>Threads, ranks and what a run costs</span></a>
 <a href="{{root}}modules/overview.html"><strong>Understand the methods</strong><span>How Fenice works, and which scheme to choose</span></a>
-<a href="{{root}}cases/index.html"><strong>See worked examples</strong><span>The gallery of test cases, with results</span></a>
+<a href="{{root}}cases/index.html"><strong>See the results</strong><span>The gallery of test cases</span></a>
 <a href="{{root}}guide/validation.html"><strong>Judge the results</strong><span>Validation studies and what they establish</span></a>
 <a href="{{root}}api/index.html"><strong>Read or extend the code</strong><span>The C++ API reference</span></a>
 </div>

@@ -836,6 +836,19 @@ TEST(save_case_copies_boundary_tables) {
     (void)saved;
 }
 
+TEST(save_case_copies_the_file_of_the_body) {
+    const fs::path work = tmp_dir() / "save_body";
+    fs::remove_all(work);
+    fs::create_directories(work);
+    const std::string plate = "Example Tumbling Body";
+    const TestCase& source = get_test_case(plate);
+    Params run = baseline_defaults();
+    run.merge(source.defaults);
+    save_case(source, run, (work / "copy").string(), "Copied plate");
+    CHECK(fs::exists(work / "copy" / "plate.stl"));
+    CHECK(load_case_file((work / "copy").string()).params.str("ibm_file") == "plate.stl");
+}
+
 // A run that does not end in a solution says so, and writes no final state that a later study could take for a good one.
 TEST(run_that_ends_without_a_solution_is_an_error) {
     const auto run = [](const std::string& tag, std::initializer_list<std::pair<const char*, const char*>> sets) {

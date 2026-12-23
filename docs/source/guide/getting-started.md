@@ -53,6 +53,7 @@ Prefer a window? `python gui\run.py` opens a setup dialog and `python gui\workbe
 
 ### Where to go next
 
+* Run and copy a complete case with a moving body, an STL file or SI units: [Examples]({{root}}guide/examples.html).
 * Set up your own problem: [Writing a test case]({{root}}guide/writing-cases.html)
   (`--new-case "My Case" --from "Sod Shock Tube"` copies a case you can edit).
 * Understand the options you just touched: [How Fenice works]({{root}}modules/overview.html).
@@ -82,7 +83,7 @@ build\release\fenice.exe --config run.cfg --threads 8
 | `--check-case` | Report errors, warnings, unused keys and baseline restatements of the resolved run and exit ([Checking a case]({{root}}guide/writing-cases.html#checking-a-case)) |
 | `--list-templates` | List the starter templates; `--new-case NAME --from template:NAME` copies one |
 | `--no-logo` | Do not print the banner (coloured on a terminal; set `NO_COLOR=1` for plain text) |
-| `--new-case NAME --from CASE` | Copy a case to `cases/<name>/case.toml` and exit |
+| `--new-case NAME --from CASE` | Copy a case to `cases/<name>/case.toml`, with the body, mesh and table files it reads, and exit |
 | `--save-case TARGET` | Save the resolved run as a new case and exit (`--case-name` sets its name) |
 
 </details>

@@ -1,0 +1,56 @@
+# Example: a cylinder in a Mach 2 stream. The gas cannot be warned of the body, so a curved shock stands ahead of it.
+# Lengths in metres or any other unit: the flow has no viscosity, so only the Mach number counts. Here the speed of sound of the
+# stream is 1 (p_out = 1 / 1.4, rho_in = 1), so u_in is the Mach number.
+[case]
+name = "Example Bow Shock"
+description = "Example: the shock ahead of a cylinder at Mach 2 (inviscid, adaptive mesh)"
+order = 120
+
+[mesh]                        # the coarse mesh; the adaptive mesh divides its cells by 2, amr_max_level times, where it matters
+Lx = 8.0
+Ly = 12.0
+nx = 160
+ny = 240
+
+[physics]
+use_viscous = false
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "vel_inlet"         # the stream comes in on the left ...
+bc_xmax = "transmissive"      # ... and leaves everywhere else
+bc_ymin = "transmissive"
+bc_ymax = "transmissive"
+u_in = 2.0                    # the Mach number
+rho_in = 1.0
+p_out = 0.7142857142857143
+
+[numerics]
+riemann_solver = "HLLC"
+reconstruction = "muscl"
+muscl_limiter = "Minmod"      # the most careful limiter, for a strong shock
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+
+[run]
+t_end = 8.0
+save_interval = 100
+monitor_interval = 5
+
+[parallel]
+use_mpi = false
+
+[amr]
+use_amr = true
+amr_max_level = 2
+amr_indicator = "density"
+
+[ibm]                         # the body
+use_ibm = true
+ibm_shape = "Cylinder"
+ibm_radius = 0.25
+ibm_cx = 2.0
+ibm_cy = 6.0
+
+[initial]
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # the flow of the inlet

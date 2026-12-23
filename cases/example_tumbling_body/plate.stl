@@ -1,0 +1,86 @@
+solid plate 1 x 0.5 x 0.25, nose down 25 degrees and rolled 20 degrees
+ facet normal -0.906308 -0.000000 0.422618
+  outer loop
+   vertex -0.5389313 -0.1921706 0.0273589
+   vertex -0.4396485 -0.2776757 0.2402716
+   vertex -0.3673765 0.1921706 0.3952594
+  endloop
+ endfacet
+ facet normal -0.906308 -0.000000 0.422618
+  outer loop
+   vertex -0.5389313 -0.1921706 0.0273589
+   vertex -0.3673765 0.1921706 0.3952594
+   vertex -0.4666593 0.2776757 0.1823467
+  endloop
+ endfacet
+ facet normal 0.906308 0.000000 -0.422618
+  outer loop
+   vertex 0.3673765 -0.1921706 -0.3952594
+   vertex 0.4396485 0.2776757 -0.2402716
+   vertex 0.5389313 0.1921706 -0.0273589
+  endloop
+ endfacet
+ facet normal 0.906308 0.000000 -0.422618
+  outer loop
+   vertex 0.3673765 -0.1921706 -0.3952594
+   vertex 0.5389313 0.1921706 -0.0273589
+   vertex 0.4666593 -0.2776757 -0.1823467
+  endloop
+ endfacet
+ facet normal -0.144544 -0.939693 -0.309976
+  outer loop
+   vertex -0.5389313 -0.1921706 0.0273589
+   vertex 0.3673765 -0.1921706 -0.3952594
+   vertex 0.4666593 -0.2776757 -0.1823467
+  endloop
+ endfacet
+ facet normal -0.144544 -0.939693 -0.309976
+  outer loop
+   vertex -0.5389313 -0.1921706 0.0273589
+   vertex 0.4666593 -0.2776757 -0.1823467
+   vertex -0.4396485 -0.2776757 0.2402716
+  endloop
+ endfacet
+ facet normal 0.144544 0.939693 0.309976
+  outer loop
+   vertex -0.4666593 0.2776757 0.1823467
+   vertex -0.3673765 0.1921706 0.3952594
+   vertex 0.5389313 0.1921706 -0.0273589
+  endloop
+ endfacet
+ facet normal 0.144544 0.939693 0.309976
+  outer loop
+   vertex -0.4666593 0.2776757 0.1823467
+   vertex 0.5389313 0.1921706 -0.0273589
+   vertex 0.4396485 0.2776757 -0.2402716
+  endloop
+ endfacet
+ facet normal -0.397131 0.342020 -0.851651
+  outer loop
+   vertex -0.5389313 -0.1921706 0.0273589
+   vertex -0.4666593 0.2776757 0.1823467
+   vertex 0.4396485 0.2776757 -0.2402716
+  endloop
+ endfacet
+ facet normal -0.397131 0.342020 -0.851651
+  outer loop
+   vertex -0.5389313 -0.1921706 0.0273589
+   vertex 0.4396485 0.2776757 -0.2402716
+   vertex 0.3673765 -0.1921706 -0.3952594
+  endloop
+ endfacet
+ facet normal 0.397131 -0.342020 0.851651
+  outer loop
+   vertex -0.4396485 -0.2776757 0.2402716
+   vertex 0.4666593 -0.2776757 -0.1823467
+   vertex 0.5389313 0.1921706 -0.0273589
+  endloop
+ endfacet
+ facet normal 0.397131 -0.342020 0.851651
+  outer loop
+   vertex -0.4396485 -0.2776757 0.2402716
+   vertex 0.5389313 0.1921706 -0.0273589
+   vertex -0.3673765 0.1921706 0.3952594
+  endloop
+ endfacet
+endsolid plate

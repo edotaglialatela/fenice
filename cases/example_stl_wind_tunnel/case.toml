@@ -1,0 +1,65 @@
+# Example: your own shape in a wind tunnel, in SI units. model.stl is a blunt cone, 10 cm across and 11.5 cm long, drawn in millimetres
+# (model.py writes it); put your own closed STL file in its place. The air is that of 10 km of altitude at Mach 2.
+# The friction is left out (use_viscous = false): the drag is that of the pressure.
+[case]
+name = "Example STL Wind Tunnel"
+description = "Example: a body from an STL file at Mach 2, SI units, drag with an error bar (3-D, adaptive mesh)"
+order = 124
+requires_3d = true
+
+[mesh]                        # metres
+Lx = 0.6
+Ly = 0.4
+Lz = 0.4
+nx = 48
+ny = 32
+nz = 32
+
+[physics]
+use_viscous = false
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "vel_inlet"
+bc_xmax = "transmissive"
+bc_ymin = "transmissive"
+bc_ymax = "transmissive"
+bc_zmin = "transmissive"
+bc_zmax = "transmissive"
+u_in = 598.926                # m/s
+rho_in = 0.412706             # kg/m3
+p_out = 26436.2               # Pa
+
+[numerics]
+riemann_solver = "HLLC"
+reconstruction = "muscl"
+muscl_limiter = "Minmod"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+
+[run]
+t_end = 0.0015                # seconds: the air passes the body eight times
+save_interval = 50
+monitor_interval = 2
+
+[parallel]
+use_mpi = false
+
+[amr]
+use_amr = true
+amr_max_level = 2
+amr_indicator = "density"
+
+[ibm]
+use_ibm = true
+ibm_shape = "Surface"
+ibm_file = "model.stl"        # looked up next to this file
+ibm_scale = 0.001             # millimetres to metres
+ibm_cx = 0.15                 # where the origin of the file goes (here: the tip of the nose)
+ibm_cy = 0.2
+ibm_cz = 0.2
+ibm_chord = 0.1               # metres, the length the moment coefficient is divided by
+ibm_area = 0.00785398163      # m2, the frontal area: what the drag coefficient is divided by
+
+[initial]
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # the flow of the inlet
