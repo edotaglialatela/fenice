@@ -3443,3 +3443,47 @@ TEST(cutcell_slivers_have_their_fluid_inside_the_cell) {
     CHECK(worst2 < 0.01);
     CHECK(worst3 < 0.01);
 }
+
+TEST(cutcell_a_body_that_touches_a_grid_line_does_not_cross_it) {
+    // a circle about a grid node, its radius a whole number of cells: its extreme points touch grid lines. It crosses 8 R - 4 cells, whatever the
+    // roundings of its coordinates at that scale and place; and it has the same fluid in a cell and in the cell's mirror
+    for (const int R : {2, 5, 10})
+        for (int s = 1; s <= 40; ++s) {
+            const double h = 0.001 * s + 0.0003 * (s % 7);
+            const int n = 8 * R, ic = 3 * R + s % 5, jc = 4 * R - s % 3;
+            const Mesh m = generate_cartesian_mesh(n * h, n * h, n, n);
+            const Polygon2D circle = circle_polygon(ic * h, jc * h, R * h);
+            const CutGeometry g = build_cut_geometry(m, circle);
+            CHECK(static_cast<int>(g.cut.size()) == 8 * R - 4);
+            double most = 0.0, uneven = 0.0;
+            for (const int c : g.cut) {
+                const int i = c % n, j = c / n;
+                most = std::max(most, g.alpha[static_cast<size_t>(c)]);
+                uneven = std::max(uneven, std::abs(g.alpha[static_cast<size_t>(c)] - g.alpha[static_cast<size_t>(m.cell(i, 2 * jc - 1 - j))]));
+            }
+            CHECK(most < 1.0 - 1e-9);
+            CHECK(uneven < 1e-10);
+            // the window round the body has the same cells
+            int i0 = 0, j0 = 0;
+            const Mesh w = cut_window(m, circle, i0, j0);
+            const CutGeometry gw = build_cut_geometry(w, circle, i0, j0);
+            CHECK(gw.cut.size() == g.cut.size());
+            for (size_t k = 0; k < std::min(gw.cut.size(), g.cut.size()); ++k)
+                CHECK(gw.alpha[static_cast<size_t>(gw.cut[k])] == g.alpha[static_cast<size_t>(g.cut[k])]);
+        }
+    // a square with its sides on grid lines, moved by a rounding either way: the same whole cells
+    const Mesh m = generate_cartesian_mesh(2.1, 2.1, 21, 21);
+    for (const double e : {-2e-16, 0.0, 2e-16}) {
+        const double a = 0.7 + e, b = 1.4 + e;
+        const CutGeometry g = build_cut_geometry(m, Polygon2D{{{a, a}, {b, a}, {b, b}, {a, b}}});
+        int solid = 0;
+        double part = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c) {
+            const double al = g.alpha[static_cast<size_t>(c)];
+            solid += al == 0.0;
+            if (al > 0.0) part = std::max(part, 1.0 - al);
+        }
+        CHECK(solid == 49);
+        CHECK(part == 0.0);
+    }
+}

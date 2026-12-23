@@ -176,11 +176,23 @@ Polygon2D circle_polygon(double cx, double cy, double r) {
     return p;
 }
 
+namespace {
+
+constexpr double kCutRounding = 64.0 * std::numeric_limits<double>::epsilon();   // relative to the largest coordinate; fixed
+
+// The coordinate `x`, or the grid line x0 + k h it differs from by less than the roundings of the mesh's coordinates.
+double on_grid_line(double x, double x0, double L, double h) {
+    const double line = x0 + std::floor((x - x0) / h + 0.5) * h;
+    return std::abs(x - line) <= kCutRounding * std::max(std::abs(x0), std::abs(x0 + L)) ? line : x;
+}
+
+}   // namespace
+
 double cut_min_fraction(const Mesh& m) {
     const auto roundings = [](double x0, double L, double h) { return std::max(std::abs(x0), std::abs(x0 + L)) / h; };
     double r = std::max(roundings(m.x0, m.Lx, m.dx), roundings(m.y0, m.Ly, m.dy));
     if (m.is3d()) r = std::max(r, roundings(m.z0, m.Lz, m.dz));
-    return std::max(kCutMinFraction, 64.0 * std::numeric_limits<double>::epsilon() * r);
+    return std::max(kCutMinFraction, kCutRounding * r);
 }
 
 CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w, int j0w) {
@@ -188,6 +200,12 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
     if (body_in.pts.size() < 3) throw std::invalid_argument("build_cut_geometry: the body needs at least three vertices");
     Polygon2D body = body_in;
     if (signed_area(body.pts) < 0.0) std::reverse(body.pts.begin(), body.pts.end());   // counter-clockwise: the right normal points out
+    // a vertex within the roundings of its coordinates of a grid line lies on it (a circle whose extreme point touches a line, a side on
+    // a line): on which side the roundings leave it would otherwise decide which cells are cut
+    for (P& q : body.pts) {
+        q[0] = on_grid_line(q[0], m.x0, m.Lx, m.dx);
+        q[1] = on_grid_line(q[1], m.y0, m.Ly, m.dy);
+    }
     const std::vector<P>& pts = body.pts;
     const size_t nv = pts.size();
     const int nx = m.nx, ny = m.ny;
@@ -241,12 +259,13 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
         const double ex = b[0] - a[0], ey = b[1] - a[1];
         for (int j = j0; j <= j1; ++j)
             for (int i = i0; i <= i1; ++i) {
-                const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
+                // (a grid line is the same number for the cells on both its sides)
+                const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy, x1 = m.x0 + (i + i0w + 1) * dx, y1 = m.y0 + (j + j0w + 1) * dy;
                 double t0, t1;
-                if (!clip_segment(a, b, x0, x0 + dx, y0, y0 + dy, t0, t1)) continue;
+                if (!clip_segment(a, b, x0, x1, y0, y1, t0, t1)) continue;
                 // an edge on a face of the cell (grid-aligned) is the wall of the cell its outward normal (ey, -ex) points into
-                if (ex == 0.0 && (a[0] == x0 || a[0] == x0 + dx) && (a[0] == x0 ? ey <= 0.0 : ey >= 0.0)) continue;
-                if (ey == 0.0 && (a[1] == y0 || a[1] == y0 + dy) && (a[1] == y0 ? ex >= 0.0 : ex <= 0.0)) continue;
+                if (ex == 0.0 && (a[0] == x0 || a[0] == x1) && (a[0] == x0 ? ey <= 0.0 : ey >= 0.0)) continue;
+                if (ey == 0.0 && (a[1] == y0 || a[1] == y1) && (a[1] == y0 ? ex >= 0.0 : ex <= 0.0)) continue;
                 const size_t c = K(m.cell(i, j));
                 const double s = t1 - t0;
                 // out of the fluid = into the body = minus the outward normal (ey, -ex) of a counter-clockwise edge
@@ -271,7 +290,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
             const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
             if (crossed[kc] && wlen[kc] > 0.0) {
                 double bcx, bcy;
-                const double x1 = x0 + dx, y1 = y0 + dy, box = (x1 - x0) * (y1 - y0);
+                const double x1 = m.x0 + (i + i0w + 1) * dx, y1 = m.y0 + (j + j0w + 1) * dy, box = (x1 - x0) * (y1 - y0);
                 const double solid = area_in_box(pts, x0, x1, y0, y1, bcx, bcy);   // (bcx, bcy from the lower corner)
                 const double a = 1.0 - solid / box;
                 if (a > min_fraction) {
@@ -314,7 +333,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
             bool walled = false;
             // the four faces: (neighbour, axis of the face's segment (1: along y), its lower end, its length, outward normal)
             const int nbs[4] = {i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1};
-            const double fx0[4] = {x0, x0 + dx, x0, x0}, fy0[4] = {y0, y0, y0, y0 + dy};
+            const double fx0[4] = {x0, m.x0 + (i + i0w + 1) * dx, x0, x0}, fy0[4] = {y0, y0, y0, m.y0 + (j + j0w + 1) * dy};
             const double nxo[4] = {-1.0, 1.0, 0.0, 0.0}, nyo[4] = {0.0, 0.0, -1.0, 1.0};
             for (int s = 0; s < 4; ++s) {
                 if (nbs[s] < 0 || !in_box(nbs[s]) || !thin[K(nbs[s])]) continue;

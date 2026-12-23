@@ -86,7 +86,8 @@ vector is defined by closure,
 $$\mathbf L_c = -\sum_{f\in\partial c}\beta_f\,A_f\,\mathbf n_f ,$$
 
 the length of the wall times its normal out of the fluid, so every cut cell closes to one rounding and a gas at rest has a zero residual. The wall
-midpoint $\mathbf x_w$ is the length-weighted midpoint of the clipped body edges. A polygon edge that lies on a grid line belongs to the fluid side.
+midpoint $\mathbf x_w$ is the length-weighted midpoint of the clipped body edges. A polygon edge that lies on a grid line belongs to the fluid side. A vertex
+closer to a grid line than the roundings of a coordinate (64 of them) lies on it, so a body that touches a line does not cross it, at any scale and place.
 
 * **Small cells** ($\alpha < 1/2$) take the full time step through a weighted state redistribution (below); with viscosity their own-cell momentum terms are implicit.
 * **Slivers** ($\alpha < 0.05$: a thin film of fluid under a wall that runs nearly along a grid line) are linked to the neighbour across their most wetted face
