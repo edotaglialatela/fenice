@@ -730,7 +730,7 @@ CaseFile load_case_file(const std::string& path_in) {
     vars.merge(cf.params);
     // The syntax check needs a numeric binding. SimParams resolves the value after all overrides.
     vars.set("shock_blend", "0.2");
-    Evaluator ev(vars, generate_cartesian_mesh(1.0, 1.0, 2, 2));
+    Evaluator ev(vars, generate_cartesian_mesh(1.0, 1.0, 2, 2), true);
     try {
         for (const auto& [var, src] : in.state) ev.compile(src, "initial.state." + var);
         for (size_t i = 0; i < in.regions.size(); ++i) {

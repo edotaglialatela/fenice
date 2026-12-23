@@ -422,6 +422,13 @@ TEST(start_state_reads_an_inlet_speed_that_is_an_expression) {
         CHECK_NEAR(W[1], 0.3 * std::sqrt(1.4 * 3.5 / 2.0), 1e-14);
         CHECK_NEAR(W[3], 3.5, 1e-13);
     }
+    // through the case loader, which checks every formula: the channel template starts from its inlet, at Mach 0.3
+    const TestCase& channel = get_test_case("template:channel");
+    Params resolved = baseline_defaults();
+    resolved.merge(channel.defaults);
+    const State C = eos.cons_to_prim(channel.initialize(m, eos, resolved)[5]);
+    CHECK_NEAR(C[1], 0.3 * std::sqrt(1.4), 1e-14);
+    CHECK_NEAR(C[3], 1.0, 1e-14);
     // a source term would keep the value of t = 0 for the whole run: refused
     run.set("source_mx", "u_in");
     bool refused = false;
