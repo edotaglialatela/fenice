@@ -215,6 +215,104 @@ page3.combo_testcase.setCurrentText("IBM Airfoil AMR")
 pump(0.3)
 ok(page3.input_amr_refine_every.text() == "5" and geo3.amr_fields["amr_refine_every"].text() == "5", "a case that sets its own AMR value keeps it")
 
+# ---- the 3-D view of the geometry node
+import numpy as np  # noqa: E402
+from fenice import geometry  # noqa: E402
+
+
+def body_pixels(view):
+    """The pixels the body covers in the 3-D view, as a mask."""
+    image = view.body_picture()
+    if image is None:
+        return np.zeros((1, 1), bool)
+    bits = image.constBits()
+    bits.setsize(image.sizeInBytes())
+    return np.frombuffer(bits, np.uint8).reshape(image.height(), image.width(), 4)[..., 3] > 0
+
+
+g5 = w.add_node("geometry", QPointF(150, 800))
+geo5 = w.editors[g5.node_id]
+base = dict(case_defaults("IBM Flow over Cylinder"), test_case="IBM Flow over Cylinder")
+geo5.restore_state({"parameters": base})
+ok(geo5.cb_view.currentIndex() == 0 and not geo5.cb_view.isEnabled(), "a 2-D mesh has the section only")
+base.update(nz="24", Lz="1.0", bc_zmin="wall", bc_zmax="wall", ibm_radius="0.3", ibm_cz="0.5")
+view = geo5.view3d
+with tempfile.TemporaryDirectory() as tmp:
+    stl = Path(tmp) / "ball.stl"
+    ball = geometry.sphere((0.0, 0.0, 0.0), 300.0, 12)
+    stl.write_text("".join(f"vertex {x} {y} {z}\n" for x, y, z in ball.reshape(-1, 3).tolist()))
+    seen = {}
+    for name, extra in (("cylinder", {}), ("sphere", {"ibm_shape": "Sphere"}), ("section", {"ibm_shape": "NACA 4412"}),
+                        ("surface", {"ibm_shape": "Surface", "ibm_file": str(stl), "ibm_scale": "0.001"})):
+        geo5.restore_state({"parameters": dict(base, **extra), "view_3d": True})
+        view.resize(640, 420)
+        seen[name] = int(body_pixels(view).sum())
+    ok(geo5.cb_view.currentIndex() == 1 and all(n > 500 for n in seen.values()), f"the 3-D view draws every kind of body ({seen})")
+    ok(abs(seen["surface"] / seen["sphere"] - 1) < 0.03, "a ball from a file in millimetres covers what the built-in sphere covers")
+    view.set_camera([10.0, 40.0, 1.5, 0.0, 0.0, 0.0])
+    held, before = view.camera(), body_pixels(view)
+    geo5._push({"ibm_cx": "1.4"})
+    ok(view.camera() == held and (body_pixels(view) != before).any(), "an edit moves the body and keeps the camera")
+    state = geo5.save_state()
+    view.show_domain()
+    geo5.restore_state(state)
+    ok(view.camera() == held, "the camera is saved with the node")
+    geo5._push({"ibm_shape": "Surface", "ibm_cx": "0.1"})
+    ok("out of the domain" in geo5.warn.text(), "a surface that leaves the domain is reported")
+geo5.restore_state({"parameters": dict(base, ibm_shape="Surface", ibm_file="missing.stl"), "view_3d": True})
+ok(view.body_picture() is None and "missing.stl" in geo5.info.text(), "a missing surface file is named")
+geo5.restore_state({"parameters": dict(base, ibm_shape="Sphere"), "view_3d": True, "touched": True})
+
+
+class LostCard:
+    name = "lost"
+
+    def render(self, *_):
+        raise RuntimeError("the card is gone")
+
+
+view.gpu = LostCard()
+ok(int(body_pixels(view).sum()) > 500, "the processor draws on when the graphics card fails")
+pump(0.1)
+ok(view.gpu is None and not geo5.chk_gpu.isEnabled() and "gone" in geo5.chk_gpu.toolTip(), "the lost card is reported and switched off")
+geo5.chk_gpu.setEnabled(True)
+geo5.chk_gpu.setChecked(True)
+ok(int(body_pixels(view).sum()) > 500, f"the GPU box gives a picture with a graphics card or without ({'card' if view.gpu else 'none here'})")
+geo5.chk_gpu.setChecked(False)
+s5 = w.add_node("solver", QPointF(500, 800))
+page5 = w.editors[s5.node_id]
+page5.combo_testcase.setCurrentText("IBM Flow over Cylinder")
+w.connect_nodes(g5.node_id, "geometry", s5.node_id, "geometry")
+pump(0.2)
+ok(geo5.p["nz"] == "24" and geo5.cb_view.isEnabled(), "a linked 3-D geometry keeps its 3-D view")
+s6 = w.add_node("solver", QPointF(500, 900))
+page6 = w.editors[s6.node_id]
+page6.combo_testcase.setCurrentText("Sod Shock Tube")
+w.connect_nodes(g5.node_id, "geometry", s6.node_id, "geometry")
+with tempfile.TemporaryDirectory() as tmp:
+    pictures = []
+    for name, stretch in (("one.stl", 1.0), ("two.stl", 1.8)):
+        path = Path(tmp) / name
+        points = (geometry.sphere((0.0, 0.0, 0.0), 0.2, 12) * [stretch, 1.0, 1.0]).reshape(-1, 3)
+        path.write_text("".join(f"vertex {x!r} {y!r} {z!r}\n" for x, y, z in points.tolist()))
+        geo5._push({"ibm_shape": "Surface"})
+        geo5.edit_file.setText(str(path))
+        geo5.edit_file.editingFinished.emit()
+        pump(0.1)
+        got = [(q or {}).get("ibm_file") for q in (page5.peek_params(), page6.peek_params())]
+        ok(got == [str(path)] * 2 and not geo5.file_row.isHidden(), f"the body's file chosen in the geometry node reaches both solvers ({name})")
+        pictures.append(int(body_pixels(view).sum()))
+    ok(pictures[1] > 1.4 * pictures[0] > 0, "another file changes the picture")
+page5.input_ibm_file.setText("later.stl")
+geo5.refresh()
+ok("later.stl" in geo5.info.text(), "a file changed on the solver's page is read by the geometry node")
+page5.input_Lz.setText("deep")
+geo5.refresh()
+ok("not a valid number" in geo5.info.text(), "a depth that is no number is reported")
+w._delete([w.items[s6.node_id]], [])
+w._delete([w.items[g5.node_id], w.items[s5.node_id]], [])
+pump(0.1)
+
 # ---- the Mesh file node: an unstructured mesh in place of the Geometry node
 from gui.solver import check_run, solver_exe, write_config  # noqa: E402
 

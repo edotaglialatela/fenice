@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QSpinBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, available_cases, available_templates,
-                        case_defaults, check_run, is_airfoil, save_case)
+                        case_defaults, check_run, save_case, shape_key_shown)
 from gui.theme import COLORS, brand_icon, mark_invalid
 
 _BOOL_KEYS = {"use_viscous", "use_les", "use_channel_wall_model", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
@@ -451,7 +451,7 @@ class SetupDialog(QDialog):
         g2b = QGroupBox("Diffusive physics")
         f2b = QFormLayout()
         self.check_viscous = QCheckBox("Enable Viscous Fluxes (Navier-Stokes)")
-        self.check_les = QCheckBox("LES (uniform 3-D ideal gas)")
+        self.check_les = QCheckBox("LES (3-D ideal gas)")
         self.combo_les = QComboBox()
         self.combo_les.addItems(["smagorinsky", "dmm1"])
         self.check_les.toggled.connect(self.combo_les.setEnabled)
@@ -649,8 +649,8 @@ class SetupDialog(QDialog):
         f_ibm = QFormLayout()
         
         self.check_ibm = QCheckBox("Enable Immersed Boundary Method")
-        self.combo_shape = QComboBox(); self.combo_shape.addItems(["Cylinder", "Sphere", "NACA 0012", "Airfoil"])
-        self.combo_shape.setEditable(True)   # any "NACA dddd"; Airfoil reads the case's ibm_file
+        self.combo_shape = QComboBox(); self.combo_shape.addItems(["Cylinder", "Sphere", "NACA 0012", "Airfoil", "Surface"])
+        self.combo_shape.setEditable(True)   # any "NACA dddd"; Airfoil and Surface read ibm_file
         self.input_radius = QLineEdit("0.1"); self.input_cx = QLineEdit("0.5"); self.input_cy = QLineEdit("0.5")
         self.input_cz = QLineEdit("0.5"); self.l_cz = QLabel("CZ (3-D):")
         
@@ -677,7 +677,7 @@ class SetupDialog(QDialog):
         # the polygon or airfoil file of the shape "Airfoil": a closed polygon, one "x y" per line (parameters.md, ibm_file); a relative name
         # belongs to the case that sets it, so the field is sent only when the user changes it
         self.input_ibm_file = QLineEdit()
-        self.input_ibm_file.setToolTip("Airfoil coordinate file (Selig or Lednicer) or any closed polygon, one x y per line; scaled to the chord")
+        self.input_ibm_file.setToolTip("Airfoil coordinate file (Selig or Lednicer) or any closed polygon, one x y per line, scaled to the chord; Surface (3-D): an STL file, scaled by ibm_scale")
         self.btn_ibm_file = QPushButton("Browse…")
         self.btn_ibm_file.clicked.connect(self._browse_ibm_file)
         self.l_ibm_file = QLabel("Body file:")
@@ -858,13 +858,12 @@ class SetupDialog(QDialog):
         self.label_gz.setVisible(body); self.input_gz.setVisible(body)
         ibm = three_d and self.check_ibm.isChecked()
         self.l_cz.setVisible(ibm); self.input_cz.setVisible(ibm)
-        airfoil = is_airfoil(self.combo_shape.currentText())
-        from_file = self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() == "airfoil"
+        from_file = self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() in ("airfoil", "surface")
         for w in (self.l_ibm_file, self._ibm_file_row):
             w.setVisible(from_file)
         shape_keys = {k for k, *_ in BODY_SHAPE_KEYS}
         for key, _text, _tip, only_3d, _optional in BODY_KEYS:
-            shown = self.check_ibm.isChecked() and (three_d or not only_3d) and (airfoil or key not in shape_keys)
+            shown = self.check_ibm.isChecked() and (three_d or not only_3d) and (key not in shape_keys or shape_key_shown(key, self.combo_shape.currentText()))
             for w in self._body_rows[key]:
                 w.setVisible(shown)
         self._update_bc_inputs()
@@ -985,7 +984,7 @@ class SetupDialog(QDialog):
         self._update_scheme_warning()
 
     def _browse_ibm_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Body file", str(ROOT_DIR), "Coordinate files (*.dat *.txt *.csv);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Body file", str(ROOT_DIR), "Body files (*.dat *.txt *.csv *.stl);;All files (*)")
         if path:
             self.input_ibm_file.setText(path)
 
@@ -1485,7 +1484,7 @@ class SetupDialog(QDialog):
             if self.input_output_root.text().strip():
                 self.sim_params["output_root"] = self.input_output_root.text().strip()
             file_name = self.input_ibm_file.text().strip()
-            if (self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() == "airfoil"
+            if (self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() in ("airfoil", "surface")
                     and file_name and file_name != self._ibm_file_case):
                 self.sim_params['ibm_file'] = file_name
             if self.file_mesh is not None:

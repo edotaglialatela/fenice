@@ -17,14 +17,15 @@ def _make(project=None):
     from matplotlib.collections import LineCollection
     from matplotlib.figure import Figure
     from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-                                 QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                                 QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
     import fenice
     from fenice import geometry
     from gui.setup_dialog import SetupDialog
-    from gui.solver import BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, available_cases, case_defaults, is_airfoil
+    from gui.solver import BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, available_cases, case_defaults, shape_key_shown
     from gui.theme import COLORS
+    from gui.view3d import DomainView
 
     logging.getLogger("matplotlib.axes._base").setLevel(logging.ERROR)   # "ignoring fixed limits" with the equal aspect
 
@@ -50,6 +51,13 @@ def _make(project=None):
             self.chk_grid.setChecked(True)
             self.chk_solid = QCheckBox("Solid cells")
             self.chk_solid.setChecked(True)
+            self.cb_view = QComboBox()
+            self.cb_view.addItems(["Section", "3-D"])
+            self.cb_view.setToolTip("The x-y plane, or the whole domain of a 3-D mesh (drag: turn, right button: move, wheel: zoom, double click: all)")
+            self.chk_gpu = QCheckBox("GPU")
+            self.chk_gpu.setToolTip("Draw the body of the 3-D view on the graphics card (off: on the processor)")
+            self.view3d = DomainView()
+            self.tri = None   # the body's triangles on a 3-D mesh
             self.info = QLabel("")
             self.info.setWordWrap(True)
             self.info.setObjectName("note")
@@ -105,13 +113,26 @@ def _make(project=None):
             self.domain_labels_amr["indicator"] = QLabel("Refine on")
             self.chk_body = QCheckBox("Immersed body")
             self.cb_shape = QComboBox()
-            self.cb_shape.setEditable(True)   # any "NACA dddd"; Airfoil reads the case's ibm_file
-            self.cb_shape.addItems(["Cylinder", "Sphere", "NACA 0012", "Airfoil"])
+            self.cb_shape.setEditable(True)   # any "NACA dddd"; Airfoil and Surface read a file
+            self.cb_shape.addItems(["Cylinder", "Sphere", "NACA 0012", "Airfoil", "Surface"])
             self.cb_shape.setMinimumWidth(150)
             self.cb_shape.setMaximumWidth(240)
             self.chk_body.toggled.connect(lambda on: self._push({"use_ibm": on}))
             self.cb_shape.activated.connect(lambda _: self._push({"ibm_shape": self.cb_shape.currentText()}))
             self.cb_shape.lineEdit().editingFinished.connect(lambda: self._push({"ibm_shape": self.cb_shape.currentText()}))
+            self.edit_file = QLineEdit()
+            self.edit_file.setToolTip("Airfoil: a coordinate file or any closed polygon, one x y per line; Surface: an STL file. "
+                                      "A name without a folder is looked for beside the case")
+            self.edit_file.editingFinished.connect(self._file_typed)
+            self.btn_file = QPushButton("Browse\u2026")
+            self.btn_file.setObjectName("secondaryButton")
+            self.btn_file.clicked.connect(self._browse_file)
+            self.file_row = QWidget()
+            file_layout = QHBoxLayout(self.file_row)
+            file_layout.setContentsMargins(0, 0, 0, 0)
+            file_layout.addWidget(self.edit_file, 1)
+            file_layout.addWidget(self.btn_file)
+            self.label_file = QLabel("File")
             self.domain_labels: dict[str, QLabel] = {}
             domain_form = QFormLayout()
             for key, text in (("Lx", "Width Lx"), ("Ly", "Height Ly"), ("Lz", "Depth Lz"), ("nz", "Cells in z")):
@@ -120,6 +141,7 @@ def _make(project=None):
             body_form = QFormLayout()
             body_form.addRow("", self.chk_body)
             body_form.addRow("Shape", self.cb_shape)
+            body_form.addRow(self.label_file, self.file_row)
             for key, text in (("ibm_radius", "Radius"), ("ibm_cx", "Center x"), ("ibm_cy", "Center y"), ("ibm_cz", "Center z")):
                 self.domain_labels[key] = QLabel(text)
                 body_form.addRow(self.domain_labels[key], self.fields[key])
@@ -199,17 +221,26 @@ def _make(project=None):
             preview_layout.setSpacing(8)
             toolbar_row = QHBoxLayout()
             toolbar_row.addWidget(self.btn_refresh)
+            toolbar_row.addWidget(self.cb_view)
             toolbar_row.addWidget(QLabel("Mesh level"))
             self.cb_level.setMinimumWidth(112)
             toolbar_row.addWidget(self.cb_level)
             toolbar_row.addWidget(self.chk_grid)
             toolbar_row.addWidget(self.chk_solid)
+            toolbar_row.addWidget(self.chk_gpu)
             toolbar_row.addStretch(1)
             toolbar_row.addWidget(self.btn_zoom)
             preview_layout.addLayout(toolbar_row)
             preview_layout.addWidget(self.warn)
-            preview_layout.addWidget(self.toolbar)
-            preview_layout.addWidget(self.canvas, 1)
+            section = QWidget()
+            section_layout = QVBoxLayout(section)
+            section_layout.setContentsMargins(0, 0, 0, 0)
+            section_layout.addWidget(self.toolbar)
+            section_layout.addWidget(self.canvas, 1)
+            self.pages = QStackedWidget()
+            self.pages.addWidget(section)
+            self.pages.addWidget(self.view3d)
+            preview_layout.addWidget(self.pages, 1)
             preview_layout.addWidget(self.info)
 
             splitter = QSplitter()
@@ -249,6 +280,9 @@ def _make(project=None):
             self.cb_level.currentIndexChanged.connect(lambda _: self._draw())
             self.chk_grid.toggled.connect(lambda _: self._draw())
             self.chk_solid.toggled.connect(lambda _: self._draw())
+            self.cb_view.currentIndexChanged.connect(lambda _: self._draw())
+            self.chk_gpu.toggled.connect(self._set_gpu)
+            self.view3d.gpu_failed = self._gpu_failed
             self._grid_view = None
             self.canvas.mpl_connect("draw_event", self._view_changed)   # refresh cell-line density when the axes box changes
             self.canvas.mpl_connect("resize_event", lambda e: self._timer.start())
@@ -306,9 +340,27 @@ def _make(project=None):
             for project in self.projects:
                 if project.editor is not None:
                     try:
-                        project.editor.apply_geometry(values)
+                        project.editor.apply_geometry(dict(values, **self._file_for(project)))
                     except ValueError:
                         pass
+
+        def _file_for(self, project) -> dict:
+            """The body's file for a linked solver. Another case than the one it belongs to gets the whole path: it looks beside its own."""
+            name = str(self.p.get("ibm_file", "")).strip()
+            if not name or project.editor.geometry_values().get("ibm_file", "") == name:
+                return {}
+            path = geometry.find_airfoil_file(name, fenice.ROOT)
+            return {"ibm_file": str(path.resolve()) if path is not None else name}
+
+        def _file_typed(self) -> None:
+            if self.p is not None and self.edit_file.text().strip() != str(self.p.get("ibm_file", "")).strip():
+                self._push({"ibm_file": self.edit_file.text().strip()})
+
+        def _browse_file(self) -> None:
+            kind = "STL files (*.stl)" if self.cb_shape.currentText().strip().lower() == "surface" else "Section files (*.dat *.txt *.csv)"
+            path, _ = QFileDialog.getOpenFileName(self, "Body file", str(fenice.ROOT), kind + ";;All files (*)")
+            if path:
+                self._push({"ibm_file": path})
 
         def _indicator_text(self) -> str:
             return "+".join(k for k, b in self.amr_ind.items() if b.isChecked())
@@ -351,6 +403,7 @@ def _make(project=None):
                 "parameters": dict(self.p or {}), "touched": self._touched,
                 "level": self.cb_level.currentIndex(), "grid": self.chk_grid.isChecked(),
                 "solid": self.chk_solid.isChecked(), "view": [list(self.ax.get_xlim()), list(self.ax.get_ylim())],
+                "view_3d": self.cb_view.currentIndex() == 1, "camera": self.view3d.camera(), "gpu": self.chk_gpu.isChecked(),
             }
 
         def restore_state(self, state: dict) -> None:
@@ -362,6 +415,13 @@ def _make(project=None):
             self.chk_grid.setChecked(bool(state.get("grid", self.chk_grid.isChecked())))
             self.chk_solid.setChecked(bool(state.get("solid", self.chk_solid.isChecked())))
             self.cb_level.setCurrentIndex(max(0, min(int(state.get("level", self.cb_level.currentIndex())), self.cb_level.count() - 1)))
+            self.cb_view.setCurrentIndex(int(bool(state.get("view_3d", self.cb_view.currentIndex() == 1)) and self.cb_view.isEnabled()))
+            if isinstance(state.get("camera"), list):
+                try:
+                    self.view3d.set_camera(state["camera"])
+                except (TypeError, ValueError):
+                    pass
+            self.chk_gpu.setChecked(bool(state.get("gpu", False)))
             view = state.get("view")
             if isinstance(view, list) and len(view) == 2 and all(isinstance(pair, list) and len(pair) == 2 for pair in view):
                 self.ax.set_xlim(*map(float, view[0]))
@@ -381,7 +441,7 @@ def _make(project=None):
             p.update({k: str(v) for k, v in ed.geometry_values().items()})   # the geometry fields as they stand, valid or not
             p["test_case"] = case
             try:
-                float(p["Lx"]), float(p["Ly"]), int(p["nx"]), int(p["ny"]), int(p["nz"])
+                float(p["Lx"]), float(p["Ly"]), float(p["Lz"]), int(p["nx"]), int(p["ny"]), int(p["nz"])
             except (KeyError, ValueError):
                 self.info.setText("A domain or mesh field is not a valid number: correct it above.")
                 return None
@@ -390,13 +450,25 @@ def _make(project=None):
         def _after_load(self, p: dict, reset_view: bool) -> None:
             try:
                 self.body = geometry.body_from_params(p, fenice.ROOT)
-            except (ValueError, OSError) as exc:
+            except (ValueError, OSError):
                 self.body = None
-                self.info.setText(f"The body cannot be drawn: {exc}")
+            self.tri, self._body_error = None, ""
+            solid_3d = int(p["nz"]) > 1
+            if solid_3d:
+                try:
+                    self.tri = self._triangles(p)
+                except (ValueError, OSError) as exc:
+                    self._body_error = str(exc)
             levels = int(p.get("amr_max_level", "0")) if flag(p, "use_amr") else 0
             keep = self.cb_level.currentIndex()
             if (p.get("test_case"), levels) != self._last_case:   # a new case or level count: show the finest mesh, where the body is resolved most
-                keep, self._last_case = levels, (p.get("test_case"), levels)
+                keep = levels
+                if self._last_case is None or self._last_case[0] != p.get("test_case"):   # a 3-D case opens in 3-D
+                    self._select_view(solid_3d)
+                self._last_case = (p.get("test_case"), levels)
+            self.cb_view.setEnabled(solid_3d)
+            if not solid_3d:
+                self._select_view(False)
             nx, ny = int(p["nx"]), int(p["ny"])
             self.cb_level.blockSignals(True)
             self.cb_level.clear()
@@ -412,7 +484,7 @@ def _make(project=None):
             by_name = {v: k for k, v in choices.items()}
             nz = int(p.get("nz", "1"))
             enabled = True
-            self.btn_zoom.setEnabled(self.body is not None)
+            self.btn_zoom.setEnabled(self.body is not None or self.tri is not None)
             for e, key in ((self.edit_nx, "nx"), (self.edit_ny, "ny")):
                 e.setText(str(int(p[key])))
             for key, e in self.fields.items():
@@ -424,8 +496,12 @@ def _make(project=None):
             shape_keys = {k for k, *_ in BODY_SHAPE_KEYS}
             for key, _text, _tip, only_3d, _optional in BODY_KEYS:
                 self.fields[key].setVisible(flag(p, "use_ibm") and (nz > 1 or not only_3d)
-                                            and (key not in shape_keys or is_airfoil(p.get("ibm_shape", ""))))
+                                            and (key not in shape_keys or shape_key_shown(key, p.get("ibm_shape", ""))))
                 self.domain_labels[key].setVisible(self.fields[key].isVisible())
+            if not self.edit_file.hasFocus():
+                self.edit_file.setText(str(p.get("ibm_file", "")))
+            for w in (self.label_file, self.file_row):
+                w.setVisible(flag(p, "use_ibm") and str(p.get("ibm_shape", "")).strip().lower() in ("airfoil", "surface"))
             self.motion_group.setVisible(flag(p, "use_ibm"))
             amr = flag(p, "use_amr")
             self.chk_amr.blockSignals(True)
@@ -477,6 +553,10 @@ def _make(project=None):
                         msgs.append("The join threshold must not exceed the refine threshold.")
                 except (KeyError, ValueError):
                     pass
+            if self.tri is not None and self.body is None:   # (an extruded body meets the z sides, a surface must stay inside)
+                points = self.tri.reshape(-1, 3)
+                if (points.min(0) <= 0.0).any() or (points.max(0) >= [float(p[k]) for k in ("Lx", "Ly", "Lz")]).any():
+                    msgs.append("The body's surface reaches out of the domain: the solver will refuse the run.")
             self.warn.setText("  ".join(msgs))
 
         def _push(self, values: dict) -> None:
@@ -547,9 +627,62 @@ def _make(project=None):
             self._push(values)
 
         # ---- drawing
+        def _triangles(self, p: dict):
+            """The body's triangles; the same object while its parameters stay, so that a mesh edit does not send them again."""
+            keys = ("use_ibm", "ibm_shape", "ibm_file", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz", "ibm_chord", "ibm_aoa", "ibm_scale", "Lz")
+            key = tuple(str(p.get(k, "")) for k in keys)
+            tri = geometry.body_triangles({k: v for k, v in p.items() if str(v).strip()}, fenice.ROOT)
+            held = getattr(self, "_held", None)
+            if held is not None and held[0] == key and tri is not None and held[1].shape == tri.shape and np.array_equal(held[1], tri):
+                return held[1]
+            self._held = (key, tri) if tri is not None else None
+            return tri
+
+        def _select_view(self, on: bool) -> None:
+            self.cb_view.blockSignals(True)
+            self.cb_view.setCurrentIndex(int(on))
+            self.cb_view.blockSignals(False)
+
+        def _set_gpu(self, on: bool) -> None:
+            try:
+                name = self.view3d.set_gpu(on)
+                self.chk_gpu.setToolTip(f"Drawn on {name}" if on else "Draw the body of the 3-D view on the graphics card (off: on the processor)")
+            except Exception as exc:   # noqa: BLE001 - whatever a driver raises, the processor draws
+                self.view3d.set_gpu(False)
+                self._gpu_failed(str(exc))
+
+        def _gpu_failed(self, text: str) -> None:
+            self.chk_gpu.blockSignals(True)
+            self.chk_gpu.setChecked(False)
+            self.chk_gpu.blockSignals(False)
+            self.chk_gpu.setEnabled(False)
+            self.chk_gpu.setToolTip(f"No graphics card to draw with ({text}): the processor draws")
+
+        def _draw_3d(self) -> None:
+            p, level = self.p, max(self.cb_level.currentIndex(), 0)
+            size = [float(p[k]) for k in ("Lx", "Ly", "Lz")]
+            box = None
+            if flag(p, "use_amr"):
+                try:
+                    box = [float(v) for v in str(p.get("amr_force_box", "")).replace(",", " ").split()]
+                except ValueError:
+                    box = []
+                box = box + [0.0, size[2]] if len(box) == 4 else box if len(box) == 6 else None
+            shape = str(p.get("ibm_shape", "")).strip().lower()
+            self.view3d.set_scene(size, [int(p[k]) << level for k in ("nx", "ny", "nz")], {s: p.get(f"bc_{s}", "") for s in OPPOSITE}, self.tri,
+                                  self.body.outline if self.body is not None and shape != "sphere" else None, box, self.chk_grid.isChecked())
+            self._describe(level, "")
+
         def _draw(self, reset_view: bool = False) -> None:
             p = self.p
             if p is None:
+                return
+            in_3d = self.cb_view.currentIndex() == 1
+            self.pages.setCurrentIndex(int(in_3d))
+            self.chk_solid.setVisible(not in_3d)
+            self.chk_gpu.setVisible(in_3d)
+            if in_3d:
+                self._draw_3d()
                 return
             ax = self.ax
             Lx, Ly, nx, ny = float(p["Lx"]), float(p["Ly"]), int(p["nx"]), int(p["ny"])
@@ -679,6 +812,9 @@ def _make(project=None):
             return (self.ax.get_xlim(), self.ax.get_ylim(), self.ax.bbox.bounds)
 
         def _zoom_to_body(self) -> None:
+            if self.cb_view.currentIndex() == 1:
+                self.view3d.show_body()
+                return
             if self.body is None:
                 return
             xs, ys = self.body.outline[:, 0], self.body.outline[:, 1]
@@ -694,16 +830,21 @@ def _make(project=None):
             dx, dy = Lx / nx, Ly / ny
             lines = [f"Domain {Lx:g} x {Ly:g}" + (f" x {float(p['Lz']):g}" if nz > 1 else "") + f", base mesh {nx} x {ny}"
                      + (f" x {nz}" if nz > 1 else "") + f", cells {dx:.5g} x {dy:.5g}."]
-            if nz > 1:
+            if nz > 1 and self.cb_view.currentIndex() == 0:
                 lines.append("3-D: the picture is the x-y plane (an airfoil or cylinder is extruded along z; a sphere is cut through its centre).")
-            if self.body is None:
-                lines.append("The body cannot be drawn." if flag(p, "use_ibm") else "No immersed body.")
+            fine = dx / (1 << level)
+            if self.body is None and self.tri is not None:
+                points = self.tri.reshape(-1, 3)
+                size = np.ptp(points, axis=0)
+                lines.append(f"Body: {len(self.tri):,} triangles, {size[0]:.4g} x {size[1]:.4g} x {size[2]:.4g}, volume {geometry.mesh_volume(self.tri):.4g}; "
+                             f"at mesh level {level} (cells {fine:.5g}) {size.max() / fine:.1f} cells along it, {size.min() / fine:.1f} across.")
+            elif self.body is None:
+                lines.append(f"The body cannot be drawn: {self._body_error or 'check its shape and file'}." if flag(p, "use_ibm") else "No immersed body.")
             else:
-                fine = dx / (1 << level)
                 size = 2.0 * self.body.radius if self.body.kind == "circle" else self.body.chord
                 lines.append(f"Body: {self.body.description}.")
                 lines.append(f"At mesh level {level} (cells {fine:.5g}): {size / fine:.1f} cells across the "
-                             f"{'diameter' if self.body.kind == 'circle' else 'chord'}, {solid} solid cells (cell centre inside the body).")
+                             f"{'diameter' if self.body.kind == 'circle' else 'chord'}" + (f", {solid} solid cells (cell centre inside the body)." if solid else "."))
             if flag(p, "use_amr"):
                 L = int(p.get("amr_max_level", "0"))
                 tail = (f"; the leaves that touch the body and the band the wall reads stay at level {L}."

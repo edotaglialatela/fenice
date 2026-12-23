@@ -1,4 +1,4 @@
-"""The immersed body of a run, for previews: its outline and the solid cells it makes on a mesh.
+"""The immersed body of a run, for previews: its outline, the solid cells it makes on a mesh and its triangles in 3-D.
 
 The same rules as the solver (``Geometry.cpp``, ``ImmersedBoundary`` in ``Physics.cpp``): a cylinder / sphere is the cells whose centre is
 within the radius, an airfoil section (``NACA dddd`` or a Selig / Lednicer file, scaled to the chord, rotated by the angle of attack about
@@ -164,12 +164,103 @@ def body_from_params(p: dict, root: str | Path) -> Body | None:
         chord, aoa = float(p.get("ibm_chord", 1.0)), float(p.get("ibm_aoa", 0.0))
         return Body("polygon", place_airfoil(unit, chord, aoa, cx, cy), (cx, cy), chord=chord,
                     description=f"{label}, chord {chord:g}, {aoa:g} deg, quarter chord at ({cx:g}, {cy:g})")
+    if shape.strip().lower() == "surface":
+        raise ValueError("a triangulated surface has no outline: see the 3-D view")
     if shape.strip().lower() not in ("cylinder", "sphere"):
         raise ValueError(f"unknown immersed-body shape '{shape}'")
     r = float(p.get("ibm_radius", 0.1))
     t = np.linspace(0.0, 2.0 * math.pi, 181)[:-1]
     return Body("circle", np.column_stack([cx + r * np.cos(t), cy + r * np.sin(t)]), (cx, cy), radius=r,
                 description=f"{shape.lower()} of radius {r:g} at ({cx:g}, {cy:g})")
+
+
+def load_stl(path: str | Path) -> np.ndarray:
+    """The triangles (n, 3, 3) of a binary or text STL file, by the solver's rules (``load_stl``): binary if the size is the one the header's
+    count gives; triangles with two equal corners are left out."""
+    data = Path(path).read_bytes()
+    n = int.from_bytes(data[80:84], "little") if len(data) >= 84 else -1
+    if len(data) == 84 + 50 * n:
+        record = np.dtype([("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("extra", "<u2")])
+        tri = np.frombuffer(data, record, n, 84)["corners"].astype(float)
+    else:
+        words = [ln.split() for ln in data.decode("latin-1").splitlines()]
+        try:
+            points = np.array([[float(x) for x in w[1:4]] for w in words if w and w[0] == "vertex"], dtype=float).reshape(-1, 3)
+        except ValueError:
+            raise ValueError(f"{path}: expected 'vertex x y z' lines of three numbers") from None
+        if not len(points) or len(points) % 3:
+            raise ValueError(f"{path} is not a complete STL file")
+        tri = points.reshape(-1, 3, 3)
+    if not np.isfinite(tri).all():
+        raise ValueError(f"{path}: a vertex is not finite")
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    tri = tri[~((a == b).all(1) | (b == c).all(1) | (c == a).all(1))]
+    if not len(tri):
+        raise ValueError(f"{path} has no triangles")
+    return tri
+
+
+def place_surface(tri: np.ndarray, scale: float, aoa_deg: float, at) -> np.ndarray:
+    """Triangles scaled, turned nose up by `aoa_deg` about the file's z axis and moved so that the file's origin sits at `at` (``place_surface``)."""
+    a = aoa_deg * math.pi / 180.0
+    ca, sa = math.cos(a), math.sin(a)
+    x, y, z = scale * tri[..., 0], scale * tri[..., 1], scale * tri[..., 2]
+    return np.stack([at[0] + x * ca + y * sa, at[1] - x * sa + y * ca, at[2] + z], -1)
+
+
+def mesh_volume(tri: np.ndarray) -> float:
+    """The volume inside closed triangles, positive when their corners turn counter-clockwise seen from outside."""
+    o = tri - tri.reshape(-1, 3).mean(0)
+    return float(np.einsum("ij,ij->i", o[:, 0], np.cross(o[:, 1], o[:, 2])).sum() / 6.0)
+
+
+def extruded(outline: np.ndarray, z0: float, z1: float) -> np.ndarray:
+    """The side of the prism of a closed contour between two z planes, facing outward (its ends lie on the domain's sides: left open)."""
+    p = np.asarray(outline, dtype=float)
+    q = np.roll(p, -1, 0)
+    if ((p[:, 0] * q[:, 1] - q[:, 0] * p[:, 1]).sum()) < 0.0:
+        p, q = q, p
+    a, b = np.column_stack([p, np.full(len(p), z0)]), np.column_stack([q, np.full(len(p), z0)])
+    c, d = b + [0.0, 0.0, z1 - z0], a + [0.0, 0.0, z1 - z0]
+    return np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+
+
+def sphere(centre, radius: float, n: int = 32) -> np.ndarray:
+    """The closed triangles of a sphere, `n` bands from pole to pole and 2 n round."""
+    th, ph = np.linspace(0.0, math.pi, n + 1), np.linspace(0.0, 2.0 * math.pi, 2 * n + 1)
+    t, f = np.meshgrid(th, ph, indexing="ij")
+    p = np.stack([np.sin(t) * np.cos(f), np.sin(t) * np.sin(f), np.cos(t)], -1) * radius + np.asarray(centre, dtype=float)
+    p[:, -1] = p[:, 0]             # (closed to the last bit, at the seam and the poles)
+    p[0], p[-1] = p[0, 0], p[-1, 0]
+    a, b, c, d = p[:-1, :-1], p[1:, :-1], p[1:, 1:], p[:-1, 1:]
+    return np.concatenate([np.stack([a, b, c], 2)[:-1].reshape(-1, 3, 3), np.stack([a, c, d], 2)[1:].reshape(-1, 3, 3)])
+
+
+_stl_cache: dict = {}   # the last STL file read: {(path, time of change, size): triangles}
+
+
+def body_triangles(p: dict, root: str | Path) -> np.ndarray | None:
+    """The surface of a run's body in 3-D as triangles (n, 3, 3), None if there is no body. A cylinder or a section spans the domain's
+    depth; the triangles of a file are placed as the run places them, turned outward."""
+    if str(p.get("use_ibm", False)).strip().lower() not in ("1", "true", "yes", "on"):
+        return None
+    shape = str(p.get("ibm_shape", "Cylinder")).strip().lower()
+    cx, cy, cz = (float(p.get(k, 0.5)) for k in ("ibm_cx", "ibm_cy", "ibm_cz"))
+    if shape == "sphere":
+        return sphere((cx, cy, cz), float(p.get("ibm_radius", 0.1)))
+    if shape != "surface":
+        return extruded(body_from_params(p, root).outline, 0.0, float(p.get("Lz", 1.0)))
+    name = str(p.get("ibm_file", "")).strip()
+    path = find_airfoil_file(name, root) if name else None
+    if path is None or not path.is_file():
+        raise FileNotFoundError(f"surface file '{name}' not found in the case folders or the current folder")
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _stl_cache:
+        tri = load_stl(path)
+        _stl_cache.clear()
+        _stl_cache[key] = tri[:, ::-1] if mesh_volume(tri) < 0.0 else tri
+    return place_surface(_stl_cache[key], float(p.get("ibm_scale", 1.0)), float(p.get("ibm_aoa", 0.0)), (cx, cy, cz))
 
 
 def solid_window(body: Body, Lx: float, Ly: float, nx: int, ny: int):

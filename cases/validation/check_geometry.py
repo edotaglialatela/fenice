@@ -1,7 +1,8 @@
 """check_geometry.py -- the immersed-body preview (fenice.geometry) against the solver.
 
 For every case with an immersed body: the number of solid cells of the preview's mask on the case's mesh must equal the one the solver
-prints at setup (``[IBM] ... -> N solid cells``), for the case as it is and at a coarser and a finer mesh. Exit code 0 if all agree.
+prints at setup (``[IBM] ... -> N solid cells``), for the case as it is and at a coarser and a finer mesh. A body from an STL file (text and
+binary, scaled, turned and moved): its triangles, extent and volume. Exit code 0 if all agree.
 
     python cases/validation/check_geometry.py
 """
@@ -13,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
+import numpy as np  # noqa: E402
+
 import fenice  # noqa: E402
 from fenice import geometry  # noqa: E402
 
@@ -63,6 +66,34 @@ def airfoil_file_checks() -> tuple[int, int]:
     return ok_count, 2
 
 
+def surface_file_checks() -> tuple[int, int]:
+    """A text and a binary STL file, scaled, turned and moved: the triangles, extent and volume of the preview against the solver's."""
+    unit = geometry.sphere((0.3, 0.0, 0.0), 1.0, 12) * [2.0, 1.0, 0.7]   # (an egg off its origin, so that the angle and the scale both show)
+    line = re.compile(r"\[IBM\] .*: (\d+) triangles, x (\S+) to (\S+), y (\S+) to (\S+), z (\S+) to (\S+), volume (\S+)")
+    good = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        text, binary = Path(tmp) / "text.stl", Path(tmp) / "binary.stl"
+        text.write_text("solid egg\n" + "".join("facet normal 0 0 0\nouter loop\n" + "".join(f"vertex {x!r} {y!r} {z!r}\n" for x, y, z in t.tolist())
+                                                + "endloop\nendfacet\n" for t in unit) + "endsolid egg\n")
+        rec = np.zeros(len(unit), np.dtype([("n", "<f4", 3), ("c", "<f4", (3, 3)), ("e", "<u2")]))
+        rec["c"] = unit
+        binary.write_bytes(b"solid (a binary file may start with this word)".ljust(80) + len(unit).to_bytes(4, "little") + rec.tobytes())
+        for path in (text, binary):
+            q = {"use_ibm": "true", "ibm_shape": "Surface", "ibm_file": str(path), "ibm_cx": "1.0", "ibm_cy": "0.9", "ibm_cz": "0.5", "ibm_scale": "0.2",
+                 "ibm_aoa": "25", "ibm_chord": "0.4", "nx": "80", "ny": "40", "nz": "20", "Lx": "4", "Ly": "2", "Lz": "1", "use_amr": "false"}
+            tri = geometry.body_triangles(q, ROOT)
+            points = tri.reshape(-1, 3)
+            mine = [len(tri), *np.column_stack([points.min(0), points.max(0)]).ravel(), geometry.mesh_volume(tri)]
+            cmd = [str(fenice.exe()), "--case", "IBM Flow over Cylinder", "--no-logo", "--set", "max_steps=1", "--set", f"output_root={tmp}"]
+            r = subprocess.run(cmd + [a for k, v in q.items() for a in ("--set", f"{k}={v}")], capture_output=True, text=True, cwd=ROOT)
+            m = line.search(r.stdout)
+            theirs = [float(v) for v in m.groups()] if m else []
+            ok = bool(m) and np.allclose(mine, theirs, rtol=1e-5, atol=1e-5)   # (six printed digits)
+            good += ok
+            print(f"[{'OK' if ok else 'FAIL'}] surface file {path.name:12s} {len(tri)} triangles, volume {mine[-1]:.6g}  solver {theirs[-1] if theirs else r.stderr[-300:]}")
+    return good, 2
+
+
 def main() -> int:
     cases = subprocess.run([str(fenice.exe()), "--list-cases"], capture_output=True, text=True, cwd=ROOT).stdout.split(chr(10))
     bad, n = 0, 0
@@ -80,8 +111,9 @@ def main() -> int:
             n += 1
             bad += not ok
             print(f"[{'OK' if ok else 'FAIL'}] {case:34s} {nx:5d} x {ny:<5d} preview {mine:7d}  solver {theirs}")
-    good, m = airfoil_file_checks()
-    n, bad = n + m, bad + (m - good)
+    for check in (airfoil_file_checks, surface_file_checks):
+        good, m = check()
+        n, bad = n + m, bad + (m - good)
     print(f"{n - bad}/{n} agree")
     return 1 if bad or n == 0 else 0
 

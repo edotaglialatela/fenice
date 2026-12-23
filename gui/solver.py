@@ -87,8 +87,10 @@ def case_defaults(name: str) -> dict[str, str]:
 # The immersed body's keys beyond its shape, centre and radius, as the setup forms show them: (key, label, tooltip, 3-D only,
 # may be empty). Empty fields are not sent: the solver's default applies (parameters.md has the full description of each key).
 BODY_SHAPE_KEYS = (
-    ("ibm_chord", "Chord", "Airfoil chord [m] (NACA and Airfoil shapes)", False, False),
-    ("ibm_aoa", "Angle of attack [deg]", "Nose up for a flow along +x, about the quarter chord (NACA and Airfoil shapes)", False, False),
+    ("ibm_chord", "Chord", "Airfoil chord [m] (NACA and Airfoil shapes); Surface: the reference length", False, False),
+    ("ibm_aoa", "Angle of attack [deg]", "Nose up for a flow along +x, about the quarter chord (NACA and Airfoil shapes) or the origin of a surface's file", False, False),
+    ("ibm_scale", "Metres per file unit", "Surface: metres per unit of the STL file (0.001 for millimetres)", True, False),
+    ("ibm_area", "Reference area", "Surface: reference area of the coefficients [m^2] (0: the chord squared)", True, False),
 )
 BODY_MOTION_KEYS = (
     ("ibm_vx", "Velocity x", "Prescribed velocity of the body [m/s] (with a mass: its initial velocity)", False, False),
@@ -130,8 +132,13 @@ OPTIONAL_KEYS = (
 
 
 def is_airfoil(shape: str) -> bool:
-    """True for the shapes that read ibm_chord and ibm_aoa (a NACA section or an airfoil file), not a cylinder or a sphere."""
+    """True for the shapes that read ibm_chord and ibm_aoa (a NACA section, an airfoil file or a surface), not a cylinder or a sphere."""
     return str(shape).strip().lower() not in ("cylinder", "sphere", "")
+
+
+def shape_key_shown(key: str, shape: str) -> bool:
+    """Whether the body's shape `shape` reads `key` of BODY_SHAPE_KEYS."""
+    return str(shape).strip().lower() == "surface" if key in ("ibm_scale", "ibm_area") else is_airfoil(shape)
 
 
 def write_config(params: dict, path: str) -> None:
