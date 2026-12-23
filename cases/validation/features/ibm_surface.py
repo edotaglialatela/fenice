@@ -11,7 +11,11 @@ per unit length, up to t = 0.5.
 * The same two spheres with a slip wall (`use_viscous = false`), whose pressure takes the wall's curvature: 1 / r for the built-in sphere, the turning
   of the normal for the file. Band, set before the first run: 1 %.
 * A cube turned about two axes: the run must end, with a positive drag (sharp edges in every direction).
-* Every run with 1 thread, 4 threads and 3 ranks: the same final state bit for bit.
+* The two spheres translating obliquely and spinning about a tilted axis (three cells on the way; the built-in sphere's spin only moves its wall
+  along itself, the sphere of the file turns its facets through the cells), at the same time step. Bands, set before the first run: Fx and
+  Fy within 0.5 % of the largest drag with the no-slip wall and 1 % with the slip wall, at every monitor row after a tenth of the run.
+* The cube translating and turning about a tilted axis: the run must end.
+* Every run of a body from a file with 1 thread, 4 threads and 3 ranks: the same final state bit for bit.
 """
 import csv
 import struct
@@ -68,6 +72,8 @@ ibm_cz = 1.5
 [initial]
 state = { rho = 1.0, u = 1.0, v = 0.0, p = 7.936507936507938, w = 0.0 }
 """
+FORCES = ("Fx", "Fy")
+MOTION = ["ibm_vx=-0.4", "ibm_vy=0.25", "ibm_vz=0.15", "ibm_omega_x=1.0", "ibm_omega_y=-0.8", "ibm_omega=1.2", "dt_max=0.002"]
 AMR = ["use_amr=true", "amr_max_level=1", "nx=24", "ny=18", "nz=18", "amr_refine_every=4"]
 
 
@@ -113,10 +119,17 @@ def drag(folder):
     return np.array([float(r["t"]) for r in rows]), np.array([float(r["Fx"]) for r in rows])
 
 
+def forces(folder):
+    with open(next(folder.glob("*/*_monitor.csv")), newline="") as f:
+        rows = list(csv.DictReader(f))
+    return np.array([float(r["t"]) for r in rows]), np.array([[float(r[k]) for k in FORCES] for r in rows])
+
+
 def main():
     args = study.parser(__doc__).parse_args()
     folder = study.write_case(STUDY, "body", CASE)
     write_stl(folder / "ball_mm.stl", 1000.0 * (sphere(0.5, 0.25 / 12) + 0.5))
+    write_stl(folder / "ball.stl", sphere(0.5, 0.25 / 12))   # (about its centre: the pivot of its rotation)
     write_stl(folder / "cube.stl", cube(0.8))
     ball = ["ibm_shape=Surface", "ibm_file=ball_mm.stl", "ibm_scale=0.001", "ibm_cx=1.0", "ibm_cy=1.0", "ibm_cz=1.0", "ibm_area=0.7853981633974483"]
     bodies = {"sphere": ["ibm_shape=Sphere", "ibm_radius=0.5"], "file": ball, "cube": ["ibm_shape=Surface", "ibm_file=cube.stl"]}
@@ -129,6 +142,14 @@ def main():
                 jobs[f"{mesh}_{body}_r3"] = (sets + extra + ["use_mpi=true"], 3, 1)
         for body in ("sphere", "file"):
             jobs[f"{mesh}_{body}_slip"] = (bodies[body] + extra + ["use_viscous=false"], 0, 1)
+        moving = {"sphere": bodies["sphere"], "file": ["ibm_shape=Surface", "ibm_file=ball.stl"], "cube": bodies["cube"]}
+        for body, sets in moving.items():
+            jobs[f"{mesh}_moving_{body}"] = (sets + extra + MOTION, 0, 1)
+            if body == "cube":
+                jobs[f"{mesh}_moving_{body}_t4"] = (sets + extra + MOTION, 0, 4)
+                jobs[f"{mesh}_moving_{body}_r3"] = (sets + extra + MOTION + ["use_mpi=true"], 3, 1)
+            else:
+                jobs[f"{mesh}_moving_{body}_slip"] = (sets + extra + MOTION + ["use_viscous=false"], 0, 1)
     os.environ.setdefault("FENICE_NO_PIN", "1")   # the runs go side by side: pinned, all of them would sit on the first cores
     with ThreadPoolExecutor(3) as pool:   # (at most a dozen threads at once)
         runs = {tag: pool.submit(study.run_cached, STUDY, tag, folder, *sets, mpi=ranks, threads=threads, force=args.force)
@@ -152,7 +173,16 @@ def main():
                                 f"(band {band:g}), at the end {b[-1]:.6f} / {a[-1]:.6f}")
         tc, c = drag(runs[f"{mesh}_cube"])
         verdict(tc[-1] > 0.45 and c[-1] > 0.0 and bool(np.isfinite(c).all()), f"{mesh}: the turned cube ran to t = {tc[-1]:.3f}, drag {c[-1]:.6f}")
-        for body in ("file", "cube"):
+        for wall, name, band in (("", "no-slip", 5e-3), ("_slip", "slip", 1e-2)):
+            t, a = forces(runs[f"{mesh}_moving_sphere{wall}"])
+            tb, b = forces(runs[f"{mesh}_moving_file{wall}"])
+            same_times = len(t) == len(tb) and np.allclose(t, tb, rtol=0.0, atol=1e-12)
+            off = float(np.max(np.abs(b - a)[t > 0.05]) / np.max(np.abs(a[t > 0.05]))) if same_times else float("inf")
+            verdict(off < band, f"{mesh}, {name}: Fx and Fy of the moving, spinning sphere from the file against the built-in one, largest "
+                                f"difference {off:.2e} of the largest force (band {band:g}), at the end {b[-1]} / {a[-1]}")
+        tc, c = drag(runs[f"{mesh}_moving_cube"])
+        verdict(tc[-1] > 0.45 and bool(np.isfinite(c).all()), f"{mesh}: the turning cube ran to t = {tc[-1]:.3f}, drag {c[-1]:.6f}")
+        for body in ("file", "cube", "moving_cube"):
             ref = np.load(runs[f"{mesh}_{body}"] / "final.npz")
             for tag, what in (("t4", "4 threads"), ("r3", "3 ranks")):
                 other = np.load(runs[f"{mesh}_{body}_{tag}"] / "final.npz")

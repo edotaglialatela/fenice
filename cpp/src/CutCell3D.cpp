@@ -195,6 +195,31 @@ std::vector<std::vector<P2>> slice(const TriMesh& b, const std::vector<int>& tri
     return loops;
 }
 
+// The part of minus the integral of clamp(v, v0, v1) - v0 du over u0 <= u <= u1 that the side a -> c of a slice contributes (its solid on the
+// left): summed over the sides it is the solid area inside the box [u0, u1] x [v0, v1], as a vertical line meets the loops in pairs
+double strip_area(const P2& a, const P2& c, double u0, double u1, double v0, double v1) {
+    if (a[0] == c[0]) return 0.0;
+    const double lo = std::max(std::min(a[0], c[0]), u0), hi = std::min(std::max(a[0], c[0]), u1);
+    if (!(hi > lo)) return 0.0;
+    const double k = (c[1] - a[1]) / (c[0] - a[0]);
+    const auto v_at = [&](double u) { return a[1] + k * (u - a[0]); };
+    const auto f = [&](double u) { return std::min(std::max(v_at(u), v0), v1) - v0; };
+    double cuts[4] = {lo, 0.0, 0.0, hi};   // the pieces between the crossings of v = v0 and v = v1 (f linear on each)
+    int nc = 1;
+    if (k != 0.0)
+        for (const double vl : {v0, v1}) {
+            const double uc = a[0] + (vl - a[1]) / k;
+            if (uc > lo && uc < hi) cuts[nc++] = uc;
+        }
+    cuts[nc++] = hi;
+    // at most four values: an insertion sort (the order std::sort gives; the compiler cannot bound std::sort's range here)
+    for (int a1 = 1; a1 < nc; ++a1)
+        for (int b1 = a1; b1 > 0 && cuts[b1] < cuts[b1 - 1]; --b1) std::swap(cuts[b1], cuts[b1 - 1]);
+    double in = 0.0;
+    for (int q = 0; q + 1 < nc; ++q) in += 0.5 * (cuts[q + 1] - cuts[q]) * (f(cuts[q]) + f(cuts[q + 1]));
+    return c[0] > a[0] ? -in : in;
+}
+
 }  // namespace
 
 namespace {
@@ -811,28 +836,6 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
             // loops, the solid area inside the face is -sum over the segments of the integral of clamp(v, v0, v1) - v0 du over the face's
             // column u0 <= u <= u1 (a vertical line through the column meets the loops in pairs), so only the triangles that reach the
             // column take part
-            const auto seg = [&](const P2& a, const P2& c, double u0, double u1, double v0, double v1) {
-                if (a[0] == c[0]) return 0.0;
-                const double lo = std::max(std::min(a[0], c[0]), u0), hi = std::min(std::max(a[0], c[0]), u1);
-                if (!(hi > lo)) return 0.0;
-                const double k = (c[1] - a[1]) / (c[0] - a[0]);
-                const auto v_at = [&](double u) { return a[1] + k * (u - a[0]); };
-                const auto f = [&](double u) { return std::min(std::max(v_at(u), v0), v1) - v0; };
-                double cuts[4] = {lo, 0.0, 0.0, hi};   // the pieces between the crossings of v = v0 and v = v1 (f linear on each)
-                int nc = 1;
-                if (k != 0.0)
-                    for (const double vl : {v0, v1}) {
-                        const double uc = a[0] + (vl - a[1]) / k;
-                        if (uc > lo && uc < hi) cuts[nc++] = uc;
-                    }
-                cuts[nc++] = hi;
-                // at most four values: an insertion sort (the order std::sort gives; the compiler cannot bound std::sort's range here)
-                for (int a1 = 1; a1 < nc; ++a1)
-                    for (int b1 = a1; b1 > 0 && cuts[b1] < cuts[b1 - 1]; --b1) std::swap(cuts[b1], cuts[b1 - 1]);
-                double in = 0.0;
-                for (int q = 0; q + 1 < nc; ++q) in += 0.5 * (cuts[q + 1] - cuts[q]) * (f(cuts[q]) + f(cuts[q + 1]));
-                return c[0] > a[0] ? -in : in;
-            };
             const auto open_at = [&](double s, const std::vector<int>& col, double u0, double v0) {
                 const double Xs = X - s * td, u1 = u0 + h3[du], v1 = v0 + h3[dv];
                 double a = 0.0;
@@ -852,7 +855,7 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
                                        p0[static_cast<size_t>(dv)] + w * (p1[static_cast<size_t>(dv)] - p0[static_cast<size_t>(dv)]) + s * tv};
                         (up[e] ? from : to) = pt;
                     }
-                    a += seg(from, to, u0, u1, v0, v1);
+                    a += strip_area(from, to, u0, u1, v0, v1);
                 }
                 return std::min(std::max(1.0 - a / A, 0.0), 1.0);
             };
@@ -899,11 +902,9 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
                     for (int e = 0; e < 3; ++e) {
                         const V3& P = body.v[static_cast<size_t>(tri[static_cast<size_t>(e)])];
                         const V3& Q = body.v[static_cast<size_t>(tri[static_cast<size_t>((e + 1) % 3)])];
-                        // a vertex crosses the moving plane (the slice changes its corners)
-                        if (td != 0.0) {
-                            const double sv = (X - P[static_cast<size_t>(d)]) / td;
-                            if (inside(P[static_cast<size_t>(du)] + sv * tu, P[static_cast<size_t>(dv)] + sv * tv)) keep(sv);
-                        }
+                        // a vertex crosses the moving plane (the slice changes its corners), also outside the face: an edge or a side of the
+                        // body parallel to the plane crosses it at once, over its whole length
+                        if (td != 0.0) keep((X - P[static_cast<size_t>(d)]) / td);
                         // a corner of the slice (the crossing of edge PQ) crosses a line of the face's sides
                         const double ed = Q[static_cast<size_t>(d)] - P[static_cast<size_t>(d)];
                         if (ed == 0.0) continue;
@@ -945,17 +946,16 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
                 }
                 std::sort(ev.begin(), ev.end());
                 ev.erase(std::unique(ev.begin(), ev.end()), ev.end());
-                // Simpson's rule on each interval (exact for the quadratic pieces); the ends too from the body's slices (the geometries'
-                // values to roundoff, and the body's own where a crossed cell below kCutMinFraction was made solid and its faces closed;
-                // the moves pass the body of either pose)
-                double s0 = 0.0, b0 = open_at(0.0, col, u0, v0), sum = 0.0;
-                const double b1 = open_at(1.0, col, u0, v0);
+                // two Gauss points on each interval (exact for the quadratic pieces, and never at an event, where the open fraction jumps when
+                // a side of the body parallel to the plane crosses it); the fractions are the body's own, also where a crossed cell below
+                // kCutMinFraction was made solid and its faces closed
+                const double gauss = 0.5 / std::sqrt(3.0);
+                double s0 = 0.0, sum = 0.0;
                 ev.push_back(1.0);
                 for (const double sv : ev) {
-                    const double bs = sv == 1.0 ? b1 : open_at(sv, col, u0, v0), bm = open_at(0.5 * (s0 + sv), col, u0, v0);
-                    sum += (sv - s0) * (b0 + 4.0 * bm + bs) / 6.0;
+                    const double mid = 0.5 * (s0 + sv), off2 = gauss * (sv - s0);
+                    sum += 0.5 * (sv - s0) * (open_at(mid - off2, col, u0, v0) + open_at(mid + off2, col, u0, v0));
                     s0 = sv;
-                    b0 = bs;
                 }
                 inner[fi] = sum;
             }
@@ -968,6 +968,110 @@ std::vector<double> swept_apertures3(const Mesh& m, const TriMesh& body, const s
     std::vector<double> out(faces.size(), std::numeric_limits<double>::quiet_NaN());
     for (const auto& pl : planes)
         for (const size_t fi : *pl.second) out[fi] = inner[fi];
+    return out;
+}
+
+double swept_face_velocity(const Mesh& m, const CutGeometry3& a, const CutGeometry3& b, int lo, int d, const double* ub, const double* om,
+                           const double* pivot) {
+    if (om[0] == 0.0 && om[1] == 0.0 && om[2] == 0.0) return ub[d];
+    const int stride[3] = {1, m.nx, m.nx * m.ny}, idx[3] = {a.i0 + lo % m.nx, a.j0 + (lo / m.nx) % m.ny, a.k0 + lo / (m.nx * m.ny)};
+    const double o[3] = {m.x0, m.y0, m.z0}, h[3] = {m.dx, m.dy, m.dz};
+    const int e[2] = {d == 0 ? 1 : 0, d == 2 ? 1 : 2};   // the face's two axes, ascending
+    double mid[2] = {0.0, 0.0};                          // the centroid in cells; a closed face has none: the other geometry's counts alone
+    int open = 0;
+    for (const CutGeometry3* g : {&a, &b}) {
+        if (!(g->face_beta(m, lo, 2 * d + 1) > 0.0)) continue;
+        const int kl = g->cut_index(lo), kh = kl < 0 ? g->cut_index(lo + stride[d]) : -1;
+        ++open;
+        for (size_t t = 0; t < 2; ++t) {
+            const double f = kl >= 0 ? g->face_mid[static_cast<size_t>(kl)][static_cast<size_t>(2 * (2 * d + 1)) + t]
+                             : kh >= 0 ? g->face_mid[static_cast<size_t>(kh)][static_cast<size_t>(2 * (2 * d)) + t] : 0.5;
+            mid[t] += std::min(std::max(f, 0.0), 1.0);   // (a face closed to rounding: its centroid is rounding too)
+        }
+    }
+    double r[3] = {0.0, 0.0, 0.0};   // the point from the pivot (its component along d is not read)
+    for (int t = 0; t < 2; ++t) r[e[t]] = o[e[t]] + (idx[e[t]] + (open > 0 ? mid[t] / open : 0.5)) * h[e[t]] - pivot[e[t]];
+    return ub[d] + (d == 0 ? om[1] * r[2] - om[2] * r[1] : d == 1 ? om[2] * r[0] - om[0] * r[2] : om[0] * r[1] - om[1] * r[0]);
+}
+
+std::vector<double> swept_apertures3(const Mesh& m, const std::function<TriMesh(double)>& body_at, const std::vector<SweptFace>& faces, int i0, int j0,
+                                     int k0, int part, int parts) {
+    const double o3[3] = {m.x0, m.y0, m.z0}, h3[3] = {m.dx, m.dy, m.dz};
+    const int off[3] = {i0, j0, k0};
+    // this part's planes, ascending (axis, plane index of the whole mesh), each with its faces by column (the index along u = axis + 1)
+    std::map<std::pair<int, int>, std::map<int, std::vector<size_t>>> by_plane;
+    for (size_t fi = 0; fi < faces.size(); ++fi) {
+        const int idx[3] = {off[0] + faces[fi].i, off[1] + faces[fi].j, off[2] + faces[fi].k}, d = faces[fi].axis;
+        by_plane[{d, idx[d]}][idx[(d + 1) % 3]].push_back(fi);
+    }
+    struct Plane {
+        int d, p;
+        const std::map<int, std::vector<size_t>>* columns;
+        std::vector<int> tris;   // the triangles that cross it (ascending)
+    };
+    std::vector<Plane> planes;
+    int number = 0;
+    for (const auto& e : by_plane)
+        if (number++ % parts == part) planes.push_back({e.first.first, e.first.second, &e.second, {}});
+    const int np = static_cast<int>(planes.size());
+    std::vector<double> out(faces.size(), std::numeric_limits<double>::quiet_NaN());
+    for (const Plane& pl : planes)
+        for (const auto& col : *pl.columns)
+            for (const size_t fi : col.second) out[fi] = 0.0;
+    std::vector<double> solid(faces.size());
+    for (int q = 0; q <= kCutSweepSamples; ++q) {
+        const TriMesh b = body_at(static_cast<double>(q) / kCutSweepSamples);
+        const double weight = (q == 0 || q == kCutSweepSamples ? 0.5 : 1.0) / kCutSweepSamples;
+        // the triangles of each plane X: a vertex below it and one not below it (the predicate of slice); the planes of an axis ascend
+        for (Plane& pl : planes) pl.tris.clear();
+        for (int d = 0; d < 3; ++d) {
+            const auto begin = std::lower_bound(planes.begin(), planes.end(), d, [](const Plane& pl, int dd) { return pl.d < dd; });
+            const auto end = std::upper_bound(planes.begin(), planes.end(), d, [](int dd, const Plane& pl) { return dd < pl.d; });
+            if (begin == end) continue;
+            const auto X = [&](const Plane& pl) { return o3[d] + pl.p * h3[d]; };
+            for (size_t ti = 0; ti < b.t.size(); ++ti) {
+                const double x[3] = {b.v[static_cast<size_t>(b.t[ti][0])][static_cast<size_t>(d)], b.v[static_cast<size_t>(b.t[ti][1])][static_cast<size_t>(d)],
+                                     b.v[static_cast<size_t>(b.t[ti][2])][static_cast<size_t>(d)]};
+                const double lo = std::min({x[0], x[1], x[2]}), hi = std::max({x[0], x[1], x[2]});
+                for (auto it = std::upper_bound(begin, end, lo, [&](double v, const Plane& pl) { return v < X(pl); }); it != end && X(*it) <= hi; ++it)
+                    it->tris.push_back(static_cast<int>(ti));
+            }
+        }
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int task = 0; task < np; ++task) {   // (a plane writes only its own faces)
+            const Plane& pl = planes[static_cast<size_t>(task)];
+            const size_t d = static_cast<size_t>(pl.d), du = (d + 1) % 3, dv = (d + 2) % 3;
+            const double X = o3[d] + pl.p * h3[d], A = h3[du] * h3[dv];
+            for (const auto& col : *pl.columns)
+                for (const size_t fi : col.second) solid[fi] = 0.0;
+            for (const int ti : pl.tris) {
+                const auto& tri = b.t[static_cast<size_t>(ti)];
+                bool up[3];
+                for (size_t e = 0; e < 3; ++e) up[e] = b.v[static_cast<size_t>(tri[e])][d] >= X;
+                P2 from{}, to{};   // as slice(): from the edge where + turns -, to the edge where - turns +, round the triangle
+                for (size_t e = 0; e < 3; ++e) {
+                    const size_t f = (e + 1) % 3;
+                    if (up[e] == up[f]) continue;
+                    const V3& p0 = b.v[static_cast<size_t>(std::min(tri[e], tri[f]))];
+                    const V3& p1 = b.v[static_cast<size_t>(std::max(tri[e], tri[f]))];
+                    const double w = (X - p0[d]) / (p1[d] - p0[d]);
+                    (up[e] ? from : to) = {p0[du] + w * (p1[du] - p0[du]), p0[dv] + w * (p1[dv] - p0[dv])};
+                }
+                const int c0 = static_cast<int>(std::floor((std::min(from[0], to[0]) - o3[du]) / h3[du])) - 1;   // (one more on each side: rounding)
+                const int c1 = static_cast<int>(std::floor((std::max(from[0], to[0]) - o3[du]) / h3[du])) + 1;
+                for (auto col = pl.columns->lower_bound(c0); col != pl.columns->end() && col->first <= c1; ++col) {
+                    const double u0 = o3[du] + col->first * h3[du];
+                    for (const size_t fi : col->second) {
+                        const int idx[3] = {off[0] + faces[fi].i, off[1] + faces[fi].j, off[2] + faces[fi].k};
+                        const double v0 = o3[dv] + idx[dv] * h3[dv];
+                        solid[fi] += strip_area(from, to, u0, u0 + h3[du], v0, v0 + h3[dv]);
+                    }
+                }
+            }
+            for (const auto& col : *pl.columns)
+                for (const size_t fi : col.second) out[fi] += weight * std::min(std::max(1.0 - solid[fi] / A, 0.0), 1.0);
+        }
+    }
     return out;
 }
 

@@ -487,12 +487,25 @@ std::vector<double> swept_apertures(const Mesh& m, const Polygon2D& body, double
         } else {
             for (int k = 1; k < kCutSweepSamples; ++k) ss.push_back(static_cast<double>(k) / kCutSweepSamples);
         }
-        // the trapezoid rule from s = 0 to 1 through the inner points (exact for a translation: linear between its events). A face the
+        Polygon2D q;
+        double mid = 0.5;
+        if (turn == 0.0) {   // linear between the events: the middle of each interval, never an event itself (the aperture jumps when a side of
+                             // the body parallel to the face crosses its line)
+            double from = 0.0, sum = 0.0;
+            ss.push_back(1.0);
+            for (const double s : ss) {
+                placed(0.5 * (from + s), q);
+                sum += (s - from) * outside_length(q, along, x, y, len, mid);
+                from = s;
+            }
+            out[static_cast<size_t>(fi)] = sum;
+            continue;
+        }
+        // a turn: the trapezoid rule from s = 0 to 1 through the inner points. A face the
         // geometry closed takes the body's own aperture at that end: a crossed cell with less than kCutMinFraction fluid is solid there and
         // its faces closed, while the fluid cell beyond keeps its whole fluid fraction (with the closed value its swept volume would miss
         // the face's share of the step's sweep)
-        Polygon2D q;
-        double s0 = 0.0, b0 = f.b0, sum = 0.0, mid = 0.5;
+        double s0 = 0.0, b0 = f.b0, sum = 0.0;
         if (b0 == 0.0) {
             placed(0.0, q);
             b0 = outside_length(q, along, x, y, len, mid);

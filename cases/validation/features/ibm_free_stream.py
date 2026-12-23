@@ -13,7 +13,8 @@ What it detects: a wrong wall or solid velocity or state on a moving body (a sig
 a reference state that is not applied). What it cannot detect: a fresh cell that is not filled or is filled from the wrong
 cells, and a wrong halo index, because every solid and fluid cell already holds the stream state; those are covered by the
 dynamic cases of ibm_wall.py --check (bit for bit against serial) and by the added-mass studies.
-Runs: slip and no-slip wall, uniform mesh and adaptive mesh (two levels, the body band at the finest one), 2-D and 3-D.
+Runs: slip and no-slip wall, uniform mesh and adaptive mesh (two levels, the body band at the finest one), 2-D and 3-D; in 3-D also a tilted
+block given as triangles (an STL file).
 
 Measured: the largest deviation of rho, u, v, (w), p from the uniform state over ALL cells (leaves) at the end.
 
@@ -26,6 +27,7 @@ import numpy as np
 
 import fenice
 from fenice import study
+from ibm_surface import cube, write_stl
 
 STUDY = "ibm_free_stream"
 TOL, CONTROL, MOVED = 1e-10, 1e-2, 0.8
@@ -61,6 +63,8 @@ def run(tag, dim, sets, args, moving=True):
     if not moving:
         motion = []
     case = study.write_case(STUDY, f"free_stream_{dim}d", case_text(dim))
+    if dim == 3:
+        write_stl(case / "block.stl", cube(0.42))
     if args.mpi > 1:
         sets = [*sets, "use_mpi=true", f"n_cpus={args.mpi}"]
         tag = f"{tag}_np{args.mpi}"
@@ -81,6 +85,8 @@ def main():
             ("2d_amr_slip", 2, amr), ("2d_amr_noslip", 2, [*amr, "use_viscous=true"]),
             ("3d_slip", 3, []), ("3d_noslip", 3, ["use_viscous=true"]),
             ("3d_amr_slip", 3, amr3), ("3d_amr_noslip", 3, [*amr3, "use_viscous=true"])]
+    block = ["ibm_shape=Surface", "ibm_file=block.stl"]
+    runs += [(tag.replace("3d", "3d_block"), dim, [*sets, *block]) for tag, dim, sets in runs if dim == 3]
     rows = ["| run | largest deviation | variable | distance travelled / (u t) | band | |", "|---|---:|---|---:|---|---|"]
     ok = True
     for tag, dim, sets in runs:

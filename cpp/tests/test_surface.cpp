@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <fstream>
+#include <map>
 
 namespace {
 
@@ -258,4 +259,251 @@ TEST(surface_body_keeps_a_gas_at_rest_uniform_and_octree) {
             std::printf("    %s, %s: worst residual at rest %.2e\n", visc[0] == 't' ? "no-slip" : "slip", ad ? "octree" : "uniform", worst);
             CHECK(worst < 1e-9);
         }
+}
+
+namespace {
+
+// v turned by the vector w (its length the angle, its direction the axis; the formula of the rotation about an axis)
+V3 turned(const V3& v, const V3& w) {
+    const double a = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    if (a == 0.0) return v;
+    const V3 e = {w[0] / a, w[1] / a, w[2] / a};
+    const V3 x = {e[1] * v[2] - e[2] * v[1], e[2] * v[0] - e[0] * v[2], e[0] * v[1] - e[1] * v[0]};
+    const double dot = e[0] * v[0] + e[1] * v[1] + e[2] * v[2], c = std::cos(a), s = std::sin(a);
+    return {c * v[0] + s * x[0] + (1.0 - c) * dot * e[0], c * v[1] + s * x[1] + (1.0 - c) * dot * e[1], c * v[2] + s * x[2] + (1.0 - c) * dot * e[2]};
+}
+
+// every face of the cut cells of a or b (lower cell, axis), and as swept_apertures3 takes them
+void faces_of(const Mesh& m, const CutGeometry3& a, const CutGeometry3& b, std::vector<std::array<int, 2>>& at, std::vector<SweptFace>& sf) {
+    const int stride[3] = {1, m.nx, m.nx * m.ny}, nd[3] = {m.nx, m.ny, m.nz};
+    for (const CutGeometry3* g : {&a, &b})
+        for (const int c : g->cut) {
+            const int idx[3] = {c % m.nx, (c / m.nx) % m.ny, c / (m.nx * m.ny)};
+            for (int d = 0; d < 3; ++d) {
+                if (idx[d] > 0) at.push_back({c - stride[d], d});
+                if (idx[d] < nd[d] - 1) at.push_back({c, d});
+            }
+        }
+    std::sort(at.begin(), at.end());
+    at.erase(std::unique(at.begin(), at.end()), at.end());
+    for (const auto& [lo, d] : at) {
+        const int idx[3] = {lo % m.nx, (lo / m.nx) % m.ny, lo / (m.nx * m.ny)};
+        sf.push_back({d, idx[0] + (d == 0 ? 1 : 0), idx[1] + (d == 1 ? 1 : 0), idx[2] + (d == 2 ? 1 : 0), a.face_beta(m, lo, 2 * d + 1), b.face_beta(m, lo, 2 * d + 1)});
+    }
+}
+
+}  // namespace
+
+TEST(surface_body_at_a_pose_equals_the_surface_built_there) {
+    // a body moving and turning about a tilted axis through a point that is not its centre: the inside test, the closest wall point, the
+    // curvature and the wall's velocity at a pose are those of a surface built from the vertices carried there by the formula of the rotation
+    const std::string file = (tmp_dir() / "posed_box.stl").string();
+    write_stl_text(file, box_mesh({-0.27, -0.2, -0.18}, {0.21, 0.24, 0.23}));
+    SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_shape", "Surface"}, {"ibm_file", file.c_str()}, {"ibm_cx", "1.01"}, {"ibm_cy", "0.98"}, {"ibm_cz", "0.97"},
+                                                         {"ibm_vx", "0.3"}, {"ibm_vy", "-0.2"}, {"ibm_vz", "0.15"}, {"ibm_omega_x", "0.9"}, {"ibm_omega_y", "-0.6"},
+                                                         {"ibm_omega", "1.3"}, {"Lx", "2"}, {"Ly", "2"}, {"Lz", "2"}, {"nx", "24"}, {"ny", "24"}, {"nz", "24"},
+                                                         {"use_viscous", "false"}, {"use_mpi", "false"}});
+    sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = sp.bc_zmin = sp.bc_zmax = "wall";
+    Simulation s;
+    s.setup(sp, false);
+    const TriMesh start = s.ibm->surface()->mesh();
+    V3 lo = start.v[0], hi = lo;
+    for (const V3& v : start.v)
+        for (size_t d = 0; d < 3; ++d) {
+            lo[d] = std::min(lo[d], v[d]);
+            hi[d] = std::max(hi[d], v[d]);
+        }
+    const V3 pivot = {1.01, 0.98, 0.97}, om = {0.9, -0.6, 1.3}, vel = {0.3, -0.2, 0.15};
+    const double t = 0.7;
+    const auto carried = [&](double tt) {
+        TriMesh b = start;
+        for (V3& v : b.v) {
+            v = turned({v[0] - pivot[0], v[1] - pivot[1], v[2] - pivot[2]}, {om[0] * tt, om[1] * tt, om[2] * tt});
+            for (size_t d = 0; d < 3; ++d) v[d] += pivot[d] + vel[d] * tt;
+        }
+        return b;
+    };
+    const Surface ref(carried(t));
+    s.ibm->set_pose(s.mesh, s.prescribed_pose(t));
+    double verts = 0.0, speed = 0.0, half = 0.0, wall = 0.0, bend = 0.0;
+    const TriMesh now = s.ibm->surface_mesh(s.prescribed_pose(t)), back = carried(t - 1e-4), on = carried(t + 1e-4), mid = carried(0.35);
+    const TriMesh between = s.ibm->surface_mesh(ImmersedBoundary::between(s.prescribed_pose(0.2), s.prescribed_pose(0.5), 0.5));
+    double fastest = 0.0;
+    for (size_t k = 0; k < now.v.size(); ++k) {
+        double u, v, w;
+        s.ibm->rigid_velocity(now.v[k][0], now.v[k][1], now.v[k][2], u, v, w);
+        const V3 b = {u, v, w};
+        double spin2 = 0.0;
+        for (size_t d = 0; d < 3; ++d) {
+            verts = std::max(verts, std::abs(now.v[k][d] - ref.mesh().v[k][d]));
+            half = std::max(half, std::abs(between.v[k][d] - mid.v[k][d]));
+            speed = std::max(speed, std::abs(b[d] - (on.v[k][d] - back.v[k][d]) / 2e-4));
+            spin2 += (b[d] - vel[d]) * (b[d] - vel[d]);
+        }
+        fastest = std::max(fastest, std::sqrt(spin2));
+    }
+    unsigned seed = 11;
+    int wrong = 0, inside = 0, flat = 0, compared = 0;
+    for (int k = 0; k < 4000; ++k) {
+        const V3 p = {0.6 + 1.2 * uniform(seed), 0.4 + 1.2 * uniform(seed), 0.5 + 1.2 * uniform(seed)};
+        V3 w, n, wr, nr;
+        s.ibm->closest_wall_point3(p[0], p[1], p[2], w[0], w[1], w[2], n[0], n[1], n[2]);
+        ref.closest(p, wr, nr);
+        const auto far = [&](const V3& q) { return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])); };
+        wall = std::max(wall, std::abs(far(w) - far(wr)));   // (two walls at the same distance: either point)
+        const bool in = ref.contains(p[0], p[1], p[2]);
+        inside += in;
+        if (s.ibm->solid_at(p[0], p[1], p[2]) != in) ++wrong;
+        if (std::max({std::abs(w[0] - wr[0]), std::abs(w[1] - wr[1]), std::abs(w[2] - wr[2])}) > 1e-10) continue;
+        // the curvature tensor of the start body at the point carried back, along three directions that turn with the body
+        // (Surface::curvature picks its two tangents by the axes, so at an edge a surface built at the pose may see other neighbours)
+        double K[6], K0[6];
+        s.ibm->surface_curvature(w, n, 0.1, K);
+        const V3 wt = {-om[0] * t, -om[1] * t, -om[2] * t};
+        V3 w0 = turned({w[0] - pivot[0] - vel[0] * t, w[1] - pivot[1] - vel[1] * t, w[2] - pivot[2] - vel[2] * t}, wt);
+        int sides = 0;   // (a point on an edge: a probe along the edge meets the normal of either face, by rounding)
+        for (size_t d = 0; d < 3; ++d) {
+            w0[d] += pivot[d];
+            sides += std::min(std::abs(w0[d] - lo[d]), std::abs(w0[d] - hi[d])) < 1e-9;
+        }
+        if (sides > 1) continue;
+        ++compared;
+        s.ibm->surface()->curvature(w0, turned(n, wt), 0.1, K0);
+        const auto along = [](const double (&T)[6], const V3& a) {
+            return T[0] * a[0] * a[0] + T[3] * a[1] * a[1] + T[5] * a[2] * a[2] + 2.0 * (T[1] * a[0] * a[1] + T[2] * a[0] * a[2] + T[4] * a[1] * a[2]);
+        };
+        for (const V3& a : {V3{1.0, 0.0, 0.0}, V3{0.3, 0.8, -0.5}, V3{-0.4, 0.1, 0.9}})
+            bend = std::max(bend, std::abs(along(K, a) - along(K0, turned(a, wt))) * 0.1);
+        flat += std::abs(K[0]) + std::abs(K[3]) + std::abs(K[5]) < 1e-9;
+    }
+    std::printf("    vertices %.1e, wall distance %.1e, curvature %.1e of 1 / 0.1, half-way pose %.1e, wall velocity %.1e; %d of 4000 points inside, %d wrong\n", verts,
+                wall, bend, half, speed, inside, wrong);
+    CHECK(verts < 1e-13);
+    CHECK(half < 1e-13);
+    CHECK(wall < 1e-12);
+    CHECK(bend < 1e-8);
+    CHECK(compared > 1000 && flat < compared - 100);   // (points near an edge, where the tensor is not zero, take part)
+    CHECK(speed < 1e-6);   // (the difference quotient's own error)
+    CHECK_NEAR(s.ibm->spin_speed(s.prescribed_pose(t)), fastest, 1e-12);
+    CHECK(inside > 100 && wrong == 0);
+}
+
+TEST(surface_turning_sweep_equals_the_2d_one_and_does_not_prefer_an_axis) {
+    // A prism turning about its axis while it moves across it: the x and y faces of its middle layers sweep what the faces of its 2-D section
+    // do. The same motion with the axes relabelled gives the same numbers on the relabelled faces, for a motion in space too.
+    const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 24, 24, 24), m2 = generate_cartesian_mesh(1.0, 1.0, 24, 24);
+    const double h = m.dx;
+    const V3 lo = {0.28, 0.36, 0.2}, hi = {0.71, 0.63, 0.8}, pivot = {0.45, 0.52, 0.5};
+    const TriMesh prism = box_mesh(lo, hi);
+    const auto at = [&](const TriMesh& b0, const V3& T, const V3& w, const V3& c, double s) {
+        TriMesh b = b0;
+        for (V3& v : b.v) {
+            v = turned({v[0] - c[0], v[1] - c[1], v[2] - c[2]}, {s * w[0], s * w[1], s * w[2]});
+            for (size_t d = 0; d < 3; ++d) v[d] += c[d] + s * T[d];
+        }
+        return b;
+    };
+    const auto axes = [](const V3& v, int r) { return V3{v[static_cast<size_t>((3 - r) % 3)], v[static_cast<size_t>((4 - r) % 3)], v[static_cast<size_t>((5 - r) % 3)]}; };   // (component d goes to d + r)
+    const V3 turn0 = {0.0, 0.0, 0.3};   // (the first pose is already turned: no side along a grid line)
+    struct Motion {
+        const char* name;
+        V3 T, w;
+    };
+    const Motion motions[] = {{"about z", {0.2 * h, -0.15 * h, 0.0}, {0.0, 0.0, 0.05}}, {"in space", {0.1 * h, -0.1 * h, 0.12 * h}, {0.03, -0.025, 0.035}}};
+    for (const Motion& mo : motions) {
+        const bool plane = mo.w[0] == 0.0;
+        const TriMesh first = at(prism, {0, 0, 0}, plane ? turn0 : V3{0.2, 0.25, 0.3}, pivot, 1.0);
+        std::vector<double> ref;
+        std::vector<std::array<int, 2>> ref_at;
+        for (int r = 0; r < 3; ++r) {   // the axes relabelled: x -> y -> z -> x, r times
+            TriMesh b0 = first;
+            for (V3& v : b0.v) v = axes(v, r);
+            const V3 T = axes(mo.T, r), w = axes(mo.w, r), c = axes(pivot, r);
+            const CutGeometry3 a = build_cut_geometry3(m, b0), b = build_cut_geometry3(m, at(b0, T, w, c, 1.0));
+            std::vector<std::array<int, 2>> fa;
+            std::vector<SweptFace> sf;
+            faces_of(m, a, b, fa, sf);
+            const std::vector<double> avg = swept_apertures3(m, [&](double s) { return at(b0, T, w, c, s); }, sf);
+            // three ranks' parts give the same bits
+            bool parts = true;
+            std::vector<double> joined3(sf.size(), std::nan(""));
+            for (int part = 0; part < 3; ++part) {
+                const std::vector<double> q = swept_apertures3(m, [&](double s) { return at(b0, T, w, c, s); }, sf, 0, 0, 0, part, 3);
+                for (size_t k = 0; k < q.size(); ++k)
+                    if (!std::isnan(q[k])) {
+                        parts = parts && std::isnan(joined3[k]);
+                        joined3[k] = q[k];
+                    }
+            }
+            parts = parts && joined3 == avg;
+            CHECK(parts);
+            if (r == 0) {
+                ref = avg;
+                ref_at = fa;
+                if (plane) {   // against the 2-D sweep of the section
+                    Polygon2D sec;
+                    for (const V3& q : {V3{lo[0], lo[1], 0.5}, V3{hi[0], lo[1], 0.5}, V3{hi[0], hi[1], 0.5}, V3{lo[0], hi[1], 0.5}}) {
+                        const V3 p = turned({q[0] - pivot[0], q[1] - pivot[1], 0.0}, turn0);
+                        sec.pts.push_back({p[0] + pivot[0], p[1] + pivot[1]});
+                    }
+                    std::vector<SweptFace> s2;
+                    std::vector<double> got;
+                    for (size_t k = 0; k < sf.size(); ++k)
+                        if (sf[k].axis < 2 && sf[k].k == 12) {
+                            s2.push_back({sf[k].axis, sf[k].i, sf[k].j, 0, sf[k].b0, sf[k].b1});
+                            got.push_back(avg[k]);
+                        }
+                    const std::vector<double> two = swept_apertures(m2, sec, T[0], T[1], w[2], c[0], c[1], s2);
+                    double worst = 0.0;
+                    for (size_t k = 0; k < two.size(); ++k) worst = std::max(worst, std::abs(two[k] - got[k]));
+                    std::printf("    %zu faces of a middle layer against the 2-D sweep: %.1e\n", two.size(), worst);
+                    CHECK(two.size() > 40);
+                    CHECK(worst < 1e-12);
+                }
+                continue;
+            }
+            std::map<std::array<int, 2>, double> here;
+            for (size_t k = 0; k < fa.size(); ++k) here[fa[k]] = avg[k];
+            double worst = 0.0;
+            int missing = 0;
+            for (size_t k = 0; k < ref_at.size(); ++k) {
+                const int l = ref_at[k][0], i0[3] = {l % 24, (l / 24) % 24, l / 576};
+                int i1[3];
+                for (int d = 0; d < 3; ++d) i1[(d + r) % 3] = i0[d];
+                const auto it = here.find({(i1[2] * 24 + i1[1]) * 24 + i1[0], (ref_at[k][1] + r) % 3});
+                if (it == here.end())
+                    ++missing;
+                else
+                    worst = std::max(worst, std::abs(it->second - ref[k]));
+            }
+            std::printf("    %s, axes relabelled %d times: %zu faces, %d missing, %.1e\n", mo.name, r, ref_at.size(), missing, worst);
+            CHECK(missing == 0);
+            CHECK(worst < 1e-12);
+        }
+        // the volume every cell gains is what its faces sweep, to the second order of the step (exact for a translation only)
+        double defect[2];
+        for (int half = 0; half < 2; ++half) {
+            const double f = half ? 0.5 : 1.0;
+            const V3 T = {f * mo.T[0], f * mo.T[1], f * mo.T[2]}, w = {f * mo.w[0], f * mo.w[1], f * mo.w[2]};
+            const CutGeometry3 a = build_cut_geometry3(m, first), b = build_cut_geometry3(m, at(first, T, w, pivot, 1.0));
+            std::vector<std::array<int, 2>> fa;
+            std::vector<SweptFace> sf;
+            faces_of(m, a, b, fa, sf);
+            const std::vector<double> avg = swept_apertures3(m, [&](double s) { return at(first, T, w, pivot, s); }, sf);
+            std::vector<double> gain(static_cast<size_t>(m.num_cells()));
+            for (int q = 0; q < m.num_cells(); ++q) gain[static_cast<size_t>(q)] = b.alpha_of(q) - a.alpha_of(q);
+            const int stride[3] = {1, m.nx, m.nx * m.ny};
+            for (size_t k = 0; k < fa.size(); ++k) {
+                const double flow = avg[k] * swept_face_velocity(m, a, b, fa[k][0], fa[k][1], T.data(), w.data(), pivot.data()) / h;
+                gain[static_cast<size_t>(fa[k][0])] += flow;
+                gain[static_cast<size_t>(fa[k][0] + stride[fa[k][1]])] -= flow;
+            }
+            defect[half] = 0.0;
+            for (size_t q = 0; q < gain.size(); ++q)
+                if (a.cut_index(static_cast<int>(q)) >= 0 && b.cut_index(static_cast<int>(q)) >= 0) defect[half] = std::max(defect[half], std::abs(gain[q]));
+        }
+        std::printf("    %s: largest volume defect of a cell %.2e, %.2e with half the step\n", mo.name, defect[0], defect[1]);
+        CHECK(defect[0] < 0.02);
+        CHECK(defect[1] < 0.5 * defect[0]);
+    }
 }

@@ -223,7 +223,7 @@ ImmersedBoundary::BodyPose Simulation::prescribed_pose(double t) const {
     pose.y = p.ibm_vy * t;
     pose.z = p.ibm_vz * t;
     pose.w = p.ibm_vz;
-    pose.angle = p.ibm_omega * t;
+    double turning = t;   // for how long the body has turned
     pose.u = p.ibm_vx;
     pose.v = p.ibm_vy;
     pose.omega = p.ibm_omega;
@@ -231,12 +231,14 @@ ImmersedBoundary::BodyPose Simulation::prescribed_pose(double t) const {
     pose.omega_y = p.ibm_omega_y;
     if (p.ibm_omega_from > 0.0 || p.ibm_omega_until > 0.0) {   // the rotation runs between two times and the angle is held outside (the pose is fixed during a step)
         const double t_off = p.ibm_omega_until > 0.0 ? p.ibm_omega_until : t;
-        pose.angle = p.ibm_omega * (std::min(std::max(t, p.ibm_omega_from), std::max(t_off, p.ibm_omega_from)) - p.ibm_omega_from);
+        turning = std::min(std::max(t, p.ibm_omega_from), std::max(t_off, p.ibm_omega_from)) - p.ibm_omega_from;
         const bool on = t >= p.ibm_omega_from && (p.ibm_omega_until <= 0.0 || t < p.ibm_omega_until);
         pose.omega = on ? p.ibm_omega : 0.0;
         pose.omega_x = on ? p.ibm_omega_x : 0.0;
         pose.omega_y = on ? p.ibm_omega_y : 0.0;
     }
+    pose.angle = p.ibm_omega * turning;
+    if (p.ibm_surface()) pose.q = rotation_by({p.ibm_omega_x * turning, p.ibm_omega_y * turning, p.ibm_omega * turning});
     return pose;
 }
 
@@ -941,7 +943,7 @@ void Simulation::solve_amr() {
         if (moving) {
             const std::array<double, 3> w = body_velocity();
             double travel = dt * std::max(std::max(std::abs(w[0]), std::abs(w[1])), octree ? std::abs(w[2]) : 0.0);
-            if (cut_moving && !body_3d()) travel += dt * std::abs(amr_body_->geo.omega) * ibm->rotation_reach();   // (its band allows one finest cell of either; a sphere's spin moves no geometry)
+            if (cut_moving) travel += dt * ibm->spin_speed(amr_body_->geo);   // (its band allows one finest cell of either; a sphere's spin moves no geometry)
             if (travel > h_fine) throw std::runtime_error("the moving body travelled more than one finest cell in a step (lower the CFL number)");
         }
         if (p.use_ibm) {

@@ -385,7 +385,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             std::printf("[WARNING] %d ghost cells have no fluid around their image point (a part of the body thinner than the "
                         "stencil): they take the nearest fluid cell, first order there\n", ibm->ghost_fallback_count());
         if (p.ibm_moving()) {
-            ibm->enable_motion(p.ibm_cx, p.ibm_cy);
+            ibm->enable_motion(p.ibm_cx, p.ibm_cy, p.ibm_cz);
             if (p.use_amr) {   // the adaptive mesh builds the body again at the pose of the moment (CellFluxEngine::body_changed)
                 amr_body_ = std::make_shared<MovingBodyState>();
                 amr_body_->px = p.ibm_cx;
@@ -399,7 +399,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 amr_body_->pz = p.ibm_cz;
                 ibm_factory = [base = ibm_factory, st = amr_body_](const Mesh& m) {
                     ImmersedBoundary b = base(m);
-                    b.enable_motion(st->px, st->py);
+                    b.enable_motion(st->px, st->py, st->pz);
                     b.set_pose(m, st->geo);
                     return b;
                 };
@@ -431,8 +431,12 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 std::printf("[IBM] Body driven by the flow: mass %g, springs (%g, %g), dampers (%g, %g), initial velocity (%g, %g)\n", p.ibm_mass,
                             p.ibm_stiff_x, p.ibm_stiff_y, p.ibm_damp_x, p.ibm_damp_y, p.ibm_vx, p.ibm_vy);
             else if (verbose)
-                std::printf("[IBM] Prescribed motion: v = (%g, %g), omega = %g about (%g, %g)\n", p.ibm_vx, p.ibm_vy, p.ibm_omega,
-                            p.ibm_cx, p.ibm_cy);
+                if (p.ibm_surface())
+                    std::printf("[IBM] Prescribed motion: v = (%g, %g, %g), omega = (%g, %g, %g) about (%g, %g, %g)\n", p.ibm_vx, p.ibm_vy, p.ibm_vz,
+                                p.ibm_omega_x, p.ibm_omega_y, p.ibm_omega, p.ibm_cx, p.ibm_cy, p.ibm_cz);
+                else
+                    std::printf("[IBM] Prescribed motion: v = (%g, %g), omega = %g about (%g, %g)\n", p.ibm_vx, p.ibm_vy, p.ibm_omega,
+                                p.ibm_cx, p.ibm_cy);
         }
         if (verbose && p.reynolds > 0.0) std::printf("[PHYSICS] Re = %g -> mu = %g\n", p.reynolds, p.mu);
     }

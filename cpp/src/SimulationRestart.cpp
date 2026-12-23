@@ -89,6 +89,7 @@ std::vector<double> Simulation::body_checkpoint() const {
         v.insert(v.end(), {body_.th, body_.om, body_.aom});
         if (p.nz > 1) v.insert(v.end(), {body_.omx, body_.omy, body_.aomx, body_.aomy});
     }
+    if (p.ibm_surface()) v.insert(v.end(), g.q.begin(), g.q.end());   // a triangulated surface: the turn of the geometry
     return v;
 }
 
@@ -97,9 +98,13 @@ void Simulation::restore_body_from_checkpoint() {
     if (!fs::exists(path)) return;   // load_checkpoint says so and starts from zero
     const NpzFile file(path);
     if (!file.has("body_pose")) throw std::runtime_error("The checkpoint " + path + " has no pose of the moving body: it is from a static run");
-    const std::vector<double> b = file.read("body_pose").as_doubles();
-    if (b.size() != (p.nz > 1 ? 14u : 10u) + (p.ibm_drives_rotation() ? (p.nz > 1 ? 7u : 3u) : 0u)) throw std::runtime_error("The checkpoint " + path + " has a malformed body pose (a 2-D file with a 3-D run, or the reverse, or a run whose rotation is driven with a file that has no angular state)");
+    std::vector<double> b = file.read("body_pose").as_doubles();
     ImmersedBoundary::BodyPose g;
+    if (p.ibm_surface() && b.size() > g.q.size()) {   // (the last entries)
+        std::copy(b.end() - static_cast<std::ptrdiff_t>(g.q.size()), b.end(), g.q.begin());
+        b.resize(b.size() - g.q.size());
+    }
+    if (b.size() != (p.nz > 1 ? 14u : 10u) + (p.ibm_drives_rotation() ? (p.nz > 1 ? 7u : 3u) : 0u)) throw std::runtime_error("The checkpoint " + path + " has a malformed body pose (a 2-D file with a 3-D run, or the reverse, or a run whose rotation is driven with a file that has no angular state)");
     g.x = b[0];
     g.y = b[1];
     g.angle = b[2];

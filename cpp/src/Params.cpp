@@ -565,10 +565,10 @@ SimParams SimParams::from(const Params& input) {
         if (s.ibm_file.empty()) throw std::invalid_argument("ibm_shape = Surface needs ibm_file (an STL file)");
         if (s.nz <= 1) throw std::invalid_argument("ibm_shape = Surface needs a 3-D mesh (nz > 1)");
         if (!(s.ibm_scale > 0.0) || !(s.ibm_area >= 0.0)) throw std::invalid_argument("ibm_scale must be positive and ibm_area >= 0 (0: ibm_chord squared)");
-        if (s.ibm_moving()) throw std::invalid_argument("ibm_shape = Surface: the body does not move (no ibm_vx, ibm_omega, ibm_mass, ibm_inertia ...)");
+        if (s.ibm_dynamic()) throw std::invalid_argument("ibm_shape = Surface: a prescribed motion only (no ibm_mass, ibm_inertia)");
     }
     if (s.use_ibm) {   // the cut-cell wall (slip, or no-slip adiabatic with use_viscous)
-        if (s.ibm_moving() && s.nz > 1 && shape != "sphere" && (s.ibm_vz != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
+        if (s.ibm_moving() && s.nz > 1 && shape != "sphere" && !surface && (s.ibm_vz != 0.0 || s.ibm_omega_x != 0.0 || s.ibm_omega_y != 0.0))
             throw std::invalid_argument("a moving body extruded along z moves in x and y and turns about z: ibm_vz, ibm_omega_x and "
                                         "ibm_omega_y must be 0");
         if (s.fourth_flux()) throw std::invalid_argument("an immersed body needs flux_quadrature = midpoint (for now)");

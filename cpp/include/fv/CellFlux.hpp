@@ -601,8 +601,8 @@ private:
     void cut3_pass(const CellMesh& m, const double* u_target, double& s);
     void cut3_post_stage(Field& Ul, int b);
     void cut3_link_states(Field& U);
-    CutWall3::Options cut3_wall_options(const CellMesh& m) const;   // the options, with a moving sphere's pose
-    Mesh cut3_move_window(const CellMesh& m, const double* c, std::array<int, 6>& win) const;   // the window of a pose, with the slack
+    CutWall3::Options cut3_wall_options(const CellMesh& m) const;   // the options, with a moving body's pose
+    Mesh cut3_move_window(const CellMesh& m, const double* lo, const double* hi, std::array<int, 6>& win) const;   // the window of the body's box, with the slack
     void cut3_classify(const CellMesh& m);
     void cut3_ghost_table(const CellMesh& m);
     void cut3_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights);

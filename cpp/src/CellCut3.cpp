@@ -16,6 +16,19 @@
 
 namespace fv {
 
+namespace {
+// The corners of the bounding box of a triangulated body.
+void corners(const TriMesh& b, double* lo, double* hi) {
+    for (size_t d = 0; d < 3; ++d) {
+        lo[d] = hi[d] = b.v.front()[d];
+        for (const auto& v : b.v) {
+            lo[d] = std::min(lo[d], v[d]);
+            hi[d] = std::max(hi[d], v[d]);
+        }
+    }
+}
+}   // namespace
+
 void CellFluxEngine::cut3_setup(const CellMesh& m) {
     const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M), NZ = m.nz_at(M);
     if (static_cast<long long>(NX) * NY * NZ > 2147483647LL)
@@ -28,14 +41,21 @@ void CellFluxEngine::cut3_setup(const CellMesh& m) {
     if (cut_moving() && o.sphere) {   // a moving sphere: the window of its pose with the slack, the centre where the uniform solver's move puts it
         const ImmersedBoundary::BodyPose& po = cut_body_->built_pose();
         const CutWall3::Options& b = phys_.cut_options3;
-        const double c[3] = {b.cx + po.x, b.cy + po.y, phys_.cut_cz + po.z};
-        w = cut3_move_window(m, c, win);
+        const double c[3] = {b.cx + po.x, b.cy + po.y, phys_.cut_cz + po.z}, r = o.radius;
+        const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
+        w = cut3_move_window(m, lo, hi, win);
         g = build_cut_geometry3(fine, sphere_tri_mesh(c[0], c[1], c[2], o.radius, 0.25 * std::min({fine.dx, fine.dy, fine.dz})), &win);
     } else if (o.sphere) {   // a triangulated surface clipped to the cells (edges at most a quarter of a finest cell), as on the uniform mesh
         const double c[3] = {o.cx, o.cy, phys_.cut_cz}, r = o.radius;
         const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
         w = cut_window3(fine, lo, hi, false, win);
         g = build_cut_geometry3(fine, sphere_tri_mesh(c[0], c[1], c[2], r, 0.25 * std::min({fine.dx, fine.dy, fine.dz})), &win);
+    } else if (cut_moving() && o.surface) {
+        const TriMesh b = cut_body_->surface_mesh(cut_body_->built_pose());
+        double lo[3], hi[3];
+        corners(b, lo, hi);
+        w = cut3_move_window(m, lo, hi, win);
+        g = build_cut_geometry3(fine, b, &win);
     } else if (o.surface) {
         const Surface& b = *cut_body_->surface();
         w = cut_window3(fine, b.lo().data(), b.hi().data(), false, win);
@@ -66,7 +86,7 @@ CutWall3::Options CellFluxEngine::cut3_wall_options(const CellMesh& m) const {
     o.domain[0] = m.nx_at(M);
     o.domain[1] = m.ny_at(M);
     o.domain[2] = m.nz_at(M);
-    if (cut_moving()) {   // a moving sphere: its loads about its centre where it is now, the wall's velocity from the pose (as the uniform solver's)
+    if (cut_moving()) {   // its loads about its centre or pivot where it is now, the wall's velocity from the pose (as the uniform solver's)
         const ImmersedBoundary::BodyPose& po = cut_body_->built_pose();
         o.moving = true;
         o.cx += po.x;
@@ -77,11 +97,9 @@ CutWall3::Options CellFluxEngine::cut3_wall_options(const CellMesh& m) const {
     return o;
 }
 
-Mesh CellFluxEngine::cut3_move_window(const CellMesh& m, const double* c, std::array<int, 6>& win) const {
+Mesh CellFluxEngine::cut3_move_window(const CellMesh& m, const double* lo, const double* hi, std::array<int, 6>& win) const {
     const int M = m.max_level;
     const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, m.nx_at(M), m.ny_at(M), m.nz_at(M), m.x0, m.y0, m.z0);
-    const double r = phys_.cut_options3.radius;
-    const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
     Mesh w = cut_window3(fine, lo, hi, false, win);
     // kCutMoveSlack cells more on every side (inside the mesh; along z the whole axis once it reaches a side, cut_window3's rule): the wall's
     // geometry does not depend on its window, so the window is taken again only when the body has moved on that far
@@ -171,10 +189,12 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     const ImmersedBoundary& now = moving_geometry(m);
     const ImmersedBoundary::BodyPose& po = old_body->built_pose();
     const ImmersedBoundary::BodyPose& pn = now.built_pose();
-    const bool sphere = phys_.cut_options3.sphere, round = phys_.cut_options3.round;   // (an extruded section turns about z; a circle's turn moves nothing)
-    const double travel = sphere ? std::max({std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy, std::abs(pn.z - po.z) / hz})
-                                 : std::max(std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy) +
-                                       (round ? 0.0 : std::abs(pn.angle - po.angle) * old_body->rotation_reach() / std::min(hx, hy));
+    // (a surface turns about any axis, an extruded section about z; the turn of a circle or a sphere moves nothing)
+    const bool sphere = phys_.cut_options3.sphere, surface = phys_.cut_options3.surface, closed = sphere || surface, round = phys_.cut_options3.round;
+    const double travel = surface ? old_body->surface_travel(po, pn, hx, hy, hz)
+                          : sphere ? std::max({std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy, std::abs(pn.z - po.z) / hz})
+                                   : std::max(std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy) +
+                                         (round ? 0.0 : std::abs(pn.angle - po.angle) * old_body->rotation_reach() / std::min(hx, hy));
     if (travel == 0.0) {   // the geometry stays: the wall's velocity, the amounts back (every rank to the copies it holds)
         for (const auto& e : given) {
             const int l = leaf_of(e.first);
@@ -193,16 +213,22 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     }
     if (travel > 0.5) throw std::runtime_error("the cut-cell wall: the moving body travelled more than half a finest cell in a substep (lower the CFL number)");
     const double ub[3] = {old_body->pose().u, old_body->pose().v, old_body->pose().w};   // the translation during the substep that ends here
-    // an extruded section: the rigid motion of the substep about the pivot of the old pose (as the 2-D cut_move)
+    // a body that turns: the rigid motion of the substep about the pivot of the old pose (as the 2-D cut_move)
     const double om = round ? 0.0 : old_body->pose().omega, px = phys_.cut_options3.cx + po.x, py = phys_.cut_options3.cy + po.y;
+    const double om3[3] = {surface ? old_body->pose().omega_x : 0.0, surface ? old_body->pose().omega_y : 0.0, om}, pivot[3] = {px, py, phys_.cut_cz + po.z};
     // the window: kept while the new pose's window lies in it, else the window of the new pose (the old geometry built again on it)
     const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);
     const CutWall3::Options& b0 = phys_.cut_options3;
     const double r = b0.radius, edge = 0.25 * std::min({fine.dx, fine.dy, fine.dz});
     const double cn[3] = {b0.cx + pn.x, b0.cy + pn.y, phys_.cut_cz + pn.z}, co[3] = {b0.cx + po.x, b0.cy + po.y, phys_.cut_cz + po.z};
-    const auto box_of = [&](const double* c, std::array<int, 6>& wb) {
-        const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
-        cut_window3(fine, lo, hi, false, wb);
+    // the triangulated body of a pose, and the corners of its box (a sphere's from its radius)
+    const auto body_of = [&](const ImmersedBoundary::BodyPose& at, const double* c) { return surface ? now.surface_mesh(at) : sphere_tri_mesh(c[0], c[1], c[2], r, edge); };
+    const auto box_of = [&](const TriMesh& b, const double* c, double* lo, double* hi) {
+        if (surface) return corners(b, lo, hi);
+        for (int d = 0; d < 3; ++d) {
+            lo[d] = c[d] - r;
+            hi[d] = c[d] + r;
+        }
     };
     const auto inside = [](const std::array<int, 6>& a, const std::array<int, 6>& b) {
         for (size_t d = 0; d < 3; ++d)
@@ -215,18 +241,24 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     const CutGeometry3* from = &og;
     // an extruded section: its 2-D window and the layer's geometries of the two poses (lw: the window of a layer; a2 old, g2 new)
     const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, NX, NY, m.x0, m.y0);
-    const Polygon2D old_poly = sphere ? Polygon2D{} : old_body->boundary_polygon();
-    const Polygon2D poly = sphere ? Polygon2D{} : now.boundary_polygon();
+    const Polygon2D old_poly = closed ? Polygon2D{} : old_body->boundary_polygon();
+    const Polygon2D poly = closed ? Polygon2D{} : now.boundary_polygon();
     std::shared_ptr<const CutGeometry> a2 = cut3_layer_, g2;
     Mesh lw;
-    if (sphere) {
-        box_of(cn, need);
+    TriMesh body;
+    if (closed) {
+        double lo[3], hi[3];
+        body = body_of(pn, cn);
+        box_of(body, cn, lo, hi);
+        cut_window3(fine, lo, hi, false, need);
         if (!inside(need, win)) {
-            wm = cut3_move_window(m, cn, win);
+            wm = cut3_move_window(m, lo, hi, win);
+            const TriMesh old_mesh = body_of(po, co);
             std::array<int, 6> old_need{};
-            box_of(co, old_need);
+            box_of(old_mesh, co, lo, hi);
+            cut_window3(fine, lo, hi, false, old_need);
             if (!inside(old_need, win)) throw std::logic_error("cut-cell wall: the new window does not hold the old pose");
-            rebuilt = build_cut_geometry3(fine, sphere_tri_mesh(co[0], co[1], co[2], r, edge), &win);
+            rebuilt = build_cut_geometry3(fine, old_mesh, &win);
             from = &rebuilt;
         }
     } else {   // (the window spans every layer: only x and y change)
@@ -254,10 +286,8 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     }
     const CutGeometry3& a = *from;
     cut_body_ = std::make_shared<ImmersedBoundary>(now);   // (the old body stays alive with the old wall until the end)
-    TriMesh body;
     CutGeometry3 ngeo;
-    if (sphere) {
-        body = sphere_tri_mesh(cn[0], cn[1], cn[2], r, edge);
+    if (closed) {
         const bool share_build = cut_allgather && cut_ranks > 1;   // (several ranks: they share the sums of the build)
         const CutGather gather_fn = cut_allgather;
         ngeo = build_cut_geometry3(fine, body, &win, share_build ? &gather_fn : nullptr, cut_rank, cut_ranks);
@@ -281,12 +311,12 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     for (const int c : g.cut) add_faces(c);
     std::sort(faces.begin(), faces.end());
     faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
-    // their apertures averaged over the substep (a sphere: swept_apertures3, from the new pose back to the old one, the same samples; an extruded
-    // section: the 2-D swept_apertures of the layer's window for every layer's x and y faces, computed by every rank, and its z faces exchange
-    // nothing, the body having no z velocity)
+    // their apertures averaged over the substep (a sphere or a surface: swept_apertures3, as the uniform solver's; an extruded section: the 2-D
+    // swept_apertures of the layer's window for every layer's x and y faces, computed by every rank, and its z faces exchange nothing, the body
+    // having no z velocity)
     std::vector<double> bbar;
     std::vector<int> face2;   // an extruded section: per face its face in the layer's window (-1: a z face)
-    if (!sphere) {
+    if (!closed) {
         std::vector<int> slot(static_cast<size_t>(lw.num_faces()), -1);
         std::vector<SweptFace> sf;
         bbar.resize(faces.size());
@@ -317,8 +347,11 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
                           g.face_beta(wm, lo, 2 * d + 1)});
         }
         const bool share = cut_allgather && cut_ranks > 1;
-        bbar = swept_apertures3(fine, body, {co[0] - cn[0], co[1] - cn[1], co[2] - cn[2]}, sf, win[0], win[1], win[2], share ? cut_rank : 0,
-                                share ? cut_ranks : 1);
+        const int part = share ? cut_rank : 0, parts = share ? cut_ranks : 1;
+        if (surface && pn.q != po.q)
+            bbar = swept_apertures3(fine, [&](double s) { return cut_body_->surface_mesh(ImmersedBoundary::between(po, pn, s)); }, sf, win[0], win[1], win[2], part, parts);
+        else
+            bbar = swept_apertures3(fine, body, {co[0] - cn[0], co[1] - cn[1], co[2] - cn[2]}, sf, win[0], win[1], win[2], part, parts);
         if (share) {   // each rank computed a share of the planes: (face, value) of every rank
             std::vector<double> mine, all;
             for (size_t fi = 0; fi < bbar.size(); ++fi)
@@ -394,8 +427,8 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
         const double db = bbar[fi] - a.face_beta(wm, lo, 2 * d + 1);
         if (db == 0.0) continue;
         double un = 0.0;   // the wall's velocity normal to the face
-        if (sphere) {
-            un = ub[d];
+        if (closed) {
+            un = swept_face_velocity(wm, a, g, lo, d, ub, om3, pivot);
         } else {   // the rigid velocity at the face's wetted midpoint averaged over the two poses (as in 2-D); a z face: none
             if (d == 2) continue;
             const size_t f2 = static_cast<size_t>(face2[fi]);
@@ -420,7 +453,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     cut_remap3(wm, a, g, Uw, &extra, &orphans);
     cut_wall3_ = wall;
     cut_implicit();   // (the wall of the new pose: its small cells' diagonals; the zone's states are given back)
-    if (!sphere) cut3_layer_ = g2;
+    if (!closed) cut3_layer_ = g2;
     {   // the remapped states: a sliver's control volume one state, the small cells redistributed
         const std::vector<int>& zone = wall->zone();
         Field& Uz = wall->states();

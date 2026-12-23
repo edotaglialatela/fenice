@@ -1044,7 +1044,11 @@ ImmersedBoundary::ImmersedBoundary(const Mesh& mesh, std::shared_ptr<const Surfa
 
 bool ImmersedBoundary::solid_at(double x, double y, double z) const {
     switch (shape_) {
-    case Shape::Surface: return surface_->contains(x, y, z);
+    case Shape::Surface: {
+        if (!moving_) return surface_->contains(x, y, z);
+        const std::array<double, 3> r = to_reference(x, y, z);
+        return surface_->contains(r[0], r[1], r[2]);
+    }
     case Shape::Ball: {
         const double dxc = x - cx_, dyc = y - cy_;
         const double r2 = dxc * dxc + dyc * dyc + (z - cz_) * (z - cz_);
@@ -1229,7 +1233,14 @@ void ImmersedBoundary::closest_wall_point3(double x, double y, double z, double&
     }
     if (shape_ == Shape::Surface) {
         std::array<double, 3> w, n;
-        surface_->closest({x, y, z}, w, n);
+        if (moving_) {
+            surface_->closest(to_reference(x, y, z), w, n);
+            w = rot_.turn({w[0] - pivot_x_, w[1] - pivot_y_, w[2] - ref_cz_});
+            w = {pivot_x_ + built_.x + w[0], pivot_y_ + built_.y + w[1], ref_cz_ + built_.z + w[2]};
+            n = rot_.turn(n);
+        } else {
+            surface_->closest({x, y, z}, w, n);
+        }
         wx = w[0];
         wy = w[1];
         wz = w[2];
@@ -1323,7 +1334,7 @@ void ImmersedBoundary::body_velocity(double x, double y, double z, double& bu, d
     bu = pose_.u - pose_.omega * (y - py);
     bv = pose_.v + pose_.omega * (x - px);
     bw = pose_.w;
-    if (pose_.omega_x != 0.0 || pose_.omega_y != 0.0) {   // a sphere spinning about x or y: the velocity of the rigid rotation about its centre
+    if (pose_.omega_x != 0.0 || pose_.omega_y != 0.0) {   // a sphere or a surface turning about x or y: the rigid rotation about its centre or pivot
         const double pz = ref_cz_ + built_.z, rx = x - px, ry = y - py, rz = z - pz;
         bu += pose_.omega_y * rz;
         bv -= pose_.omega_x * rz;
@@ -1335,15 +1346,14 @@ void ImmersedBoundary::refresh_wall_velocity() {
     for (Ghost& g : ghost_) body_velocity(g.wx, g.wy, g.wz, g.wu, g.wv, g.ww);
 }
 
-void ImmersedBoundary::enable_motion(double px, double py) {
+void ImmersedBoundary::enable_motion(double px, double py, double pz) {
     if (sparse_) throw std::logic_error("ImmersedBoundary::enable_motion: needs the dense ghost table");
     if (shape_ == Shape::None) throw std::invalid_argument("a moving body is built from its geometry");
-    if (shape_ == Shape::Surface) throw std::invalid_argument("a body given by its surface does not move");
     if (curvature_) throw std::invalid_argument("the curved-wall ghost values are not available for a moving body");
     moving_ = true;
     ref_cx_ = cx_;
     ref_cy_ = cy_;
-    ref_cz_ = cz_;
+    ref_cz_ = shape_ == Shape::Surface ? pz : cz_;
     ref_poly_ = poly_;
     pivot_x_ = px;
     pivot_y_ = py;
@@ -1351,6 +1361,74 @@ void ImmersedBoundary::enable_motion(double px, double py) {
     built_ = BodyPose{};
     reach_ = 0.0;
     for (const auto& q : ref_poly_.pts) reach_ = std::max(reach_, std::hypot(q[0] - px, q[1] - py));
+    rot_ = RotationMatrix();
+    if (shape_ == Shape::Surface)
+        for (const auto& v : surface_->mesh().v) reach_ = std::max(reach_, std::hypot(v[0] - px, v[1] - py, v[2] - pz));
+}
+
+std::array<double, 3> ImmersedBoundary::to_reference(double x, double y, double z) const {
+    const std::array<double, 3> r = rot_.back({x - (pivot_x_ + built_.x), y - (pivot_y_ + built_.y), z - (ref_cz_ + built_.z)});
+    return {pivot_x_ + r[0], pivot_y_ + r[1], ref_cz_ + r[2]};
+}
+
+TriMesh ImmersedBoundary::surface_mesh(const BodyPose& pose) const {
+    if (shape_ != Shape::Surface || !moving_) throw std::logic_error("ImmersedBoundary::surface_mesh: a moving body given by its surface");
+    const RotationMatrix rot(pose.q);
+    TriMesh b = surface_->mesh();
+    for (std::array<double, 3>& v : b.v) {
+        const std::array<double, 3> r = rot.turn({v[0] - pivot_x_, v[1] - pivot_y_, v[2] - ref_cz_});
+        v = {pivot_x_ + pose.x + r[0], pivot_y_ + pose.y + r[1], ref_cz_ + pose.z + r[2]};
+    }
+    return b;
+}
+
+double ImmersedBoundary::surface_travel(const BodyPose& from, const BodyPose& to, double hx, double hy, double hz) const {
+    const TriMesh a = surface_mesh(from), b = surface_mesh(to);
+    double t = 0.0;
+    for (size_t k = 0; k < a.v.size(); ++k)
+        t = std::max({t, std::abs(b.v[k][0] - a.v[k][0]) / hx, std::abs(b.v[k][1] - a.v[k][1]) / hy, std::abs(b.v[k][2] - a.v[k][2]) / hz});
+    return t;
+}
+
+ImmersedBoundary::BodyPose ImmersedBoundary::between(const BodyPose& from, const BodyPose& to, double s) {
+    if (s == 1.0) return to;
+    BodyPose p = from;
+    p.x += s * (to.x - from.x);
+    p.y += s * (to.y - from.y);
+    p.z += s * (to.z - from.z);
+    std::array<double, 3> v = rotation_vector(compose(to.q, inverse(from.q)));
+    for (double& a : v) a *= s;
+    p.q = compose(rotation_by(v), from.q);
+    return p;
+}
+
+double ImmersedBoundary::spin_speed(const BodyPose& pose) const {
+    if (shape_ != Shape::Surface) return std::abs(pose.omega) * reach_;
+    const std::array<double, 3> w = RotationMatrix(pose.q).back({pose.omega_x, pose.omega_y, pose.omega});   // (seen by the reference body)
+    if (w[0] == 0.0 && w[1] == 0.0 && w[2] == 0.0) return 0.0;
+    double s = 0.0;
+    for (const auto& v : surface_->mesh().v) {
+        const double rx = v[0] - pivot_x_, ry = v[1] - pivot_y_, rz = v[2] - ref_cz_;
+        s = std::max(s, std::hypot(w[1] * rz - w[2] * ry, w[2] * rx - w[0] * rz, w[0] * ry - w[1] * rx));
+    }
+    return s;
+}
+
+void ImmersedBoundary::surface_curvature(const std::array<double, 3>& w, const std::array<double, 3>& n, double s, double (&K)[6]) const {
+    if (!moving_) {
+        surface_->curvature(w, n, s, K);
+        return;
+    }
+    double R[6];
+    surface_->curvature(to_reference(w[0], w[1], w[2]), rot_.back(n), s, R);
+    // K = rot R rot^T
+    const double S[3][3] = {{R[0], R[1], R[2]}, {R[1], R[3], R[4]}, {R[2], R[4], R[5]}};
+    const int ia[6] = {0, 0, 0, 1, 1, 2}, ib[6] = {0, 1, 2, 1, 2, 2};
+    for (int q = 0; q < 6; ++q) {
+        K[q] = 0.0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) K[q] += rot_.m[ia[q]][a] * S[a][b] * rot_.m[ib[q]][b];
+    }
 }
 
 void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose, bool mask) {
@@ -1378,6 +1456,24 @@ void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose, bool 
                 if (!solid_at(m.xc(i), m.yc(j), 0.0)) continue;
                 for (int k = 0; k < nz_; ++k) mask_[m.cell(i, j, k)] = 1;
             }
+    } else if (shape_ == Shape::Surface) {
+        rot_ = RotationMatrix(pose.q);
+        const TriMesh b = surface_mesh(pose);
+        std::array<double, 3> lo = b.v.front(), hi = lo;
+        for (const auto& v : b.v)
+            for (size_t d = 0; d < 3; ++d) {
+                lo[d] = std::min(lo[d], v[d]);
+                hi[d] = std::max(hi[d], v[d]);
+            }
+        if (!(lo[0] > m.x0 && lo[1] > m.y0 && lo[2] > m.z0 && hi[0] < m.x0 + m.Lx && hi[1] < m.y0 + m.Ly && hi[2] < m.z0 + m.Lz))
+            throw std::runtime_error("the moving body's surface has reached a side of the domain");
+        if (!mask) return;
+        const int n = m.num_cells();
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+        for (int c = 0; c < n; ++c) {
+            const double x = m.xc(c % nx_), y = m.yc((c / nx_) % ny_), z = m.zc(c / (nx_ * ny_));
+            mask_[static_cast<size_t>(c)] = x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2] && solid_at(x, y, z);
+        }
     } else {   // a circle is its centre; rotation does not move it
         cx_ = ref_cx_ + pose.x;
         cy_ = ref_cy_ + pose.y;

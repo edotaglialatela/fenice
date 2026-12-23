@@ -12,12 +12,14 @@
 
 #include "fv/Core.hpp"
 #include "fv/Geometry.hpp"
+#include "fv/Rotation.hpp"
 
 namespace fv {
 
 class CellMesh;
 class MPIDecomposition;
 class Surface;
+struct TriMesh;
 namespace detail {
 struct DynamicLES;
 }
@@ -188,7 +190,7 @@ public:
     // Body bounded by a closed polygon in the x-y plane (an airfoil section): a cell is solid
     // when its centre is inside. 3-D: the section extruded along z (a wing of infinite span).
     ImmersedBoundary(const Mesh& mesh, const Polygon2D& section, double rho_ref, double p_ref);
-    // Body bounded by a closed triangulated surface (3-D meshes; it does not move).
+    // Body bounded by a closed triangulated surface (3-D meshes).
     ImmersedBoundary(const Mesh& mesh, std::shared_ptr<const Surface> surface, double rho_ref, double p_ref);
     // From a precomputed mask (an MPI strip cut from the global mask): the solid cells only, for the loads; no wall.
     ImmersedBoundary(int nx, int ny, std::vector<char> mask, double rho_ref, double p_ref, int nz = 1)
@@ -280,7 +282,7 @@ public:
     double wall_curvature(double wx, double wy, double nx, double ny, double w) const;
     // The same in 3-D: a sphere, a triangulated surface, or a cylinder / section extruded along z (then wz = z and the normal has no z-component).
     void closest_wall_point3(double x, double y, double z, double& wx, double& wy, double& wz, double& nx, double& ny, double& nz) const;
-    // The triangulated surface of the body, null for the other shapes.
+    // The triangulated surface of the body where it was placed (a moving one: at its reference pose), null for the other shapes.
     const Surface* surface() const { return surface_.get(); }
     // True for a body built from its geometry (a shape, a polygon or a surface), false for a mask-only one.
     bool has_geometry() const { return shape_ != Shape::None; }
@@ -292,18 +294,20 @@ public:
 
     // Pose of a moving body relative to the geometry it was built with: translation (x, y, z), rotation `angle` [rad, counter-clockwise
     // in the x-y plane] about the pivot given to enable_motion, and the velocities of the pivot (u, v, w) and the angular velocity omega (about z).
-    // A sphere in 3-D may also spin about x and y: omega_x, omega_y (its geometry does not change, only the wall velocity omega x r about its centre).
+    // A sphere in 3-D may also spin about x and y: omega_x, omega_y (its geometry does not change, only the wall velocity omega x r about its centre),
+    // and a triangulated surface turns about any axis through the pivot (its geometry with it).
     struct BodyPose {
         double x = 0.0, y = 0.0, z = 0.0;
         double angle = 0.0;
         double u = 0.0, v = 0.0, w = 0.0;
         double omega = 0.0;
         double omega_x = 0.0, omega_y = 0.0;
+        Quaternion q{1.0, 0.0, 0.0, 0.0};   // a triangulated surface: its turn about the pivot, in any direction (`angle` is not used)
     };
-    // Switch the wall to a moving one (after enable_ghost_cells; uniform meshes, geometry bodies, 2-D or a sphere). The geometry at
-    // this moment is the reference; (px, py) is the pivot of the rotation. Until this call nothing changes: a static body runs the
-    // static code and its bits are unchanged.
-    void enable_motion(double px, double py);
+    // Switch the wall to a moving one (after enable_ghost_cells; uniform meshes, geometry bodies). The geometry at this moment is the
+    // reference; (px, py, pz) is the pivot of the rotation (pz: read for a triangulated surface; a sphere turns about its centre). Until
+    // this call nothing changes: a static body runs the static code and its bits are unchanged.
+    void enable_motion(double px, double py, double pz = 0.0);
     // True after enable_motion.
     bool moving() const { return moving_; }
     // Change the translational velocity of the pose without moving the geometry: the wall velocities of the ghost table follow (a body driven by the
@@ -332,6 +336,15 @@ public:
     void rigid_velocity(double x, double y, double z, double& u, double& v, double& w) const { body_velocity(x, y, z, u, v, w); }
     // Largest distance of the body from its pivot (a rotation by an angle moves the body by at most angle times this; 0 for a circle).
     double rotation_reach() const { return reach_; }
+    // Largest speed the rotation of a pose gives a point of the body (0 for a circle or a sphere: their turn moves the wall along itself).
+    double spin_speed(const BodyPose& pose) const;
+    // A triangulated surface: its triangles at a pose, the largest move of a vertex between two poses along an axis in cells of size (hx, hy,
+    // hz), and the pose at the fraction s of the way between two poses (the pivot on a line, the turn at a constant rate).
+    TriMesh surface_mesh(const BodyPose& pose) const;
+    double surface_travel(const BodyPose& from, const BodyPose& to, double hx, double hy, double hz) const;
+    static BodyPose between(const BodyPose& from, const BodyPose& to, double s);
+    // A triangulated surface: Surface::curvature of the body where it is now.
+    void surface_curvature(const std::array<double, 3>& w, const std::array<double, 3>& n, double s, double (&K)[6]) const;
     // The test the mask is made of: whether a cell centred at (x, y, z) is solid (z is read by the sphere only); the mask of
     // any mesh is this test at its cell centres (the adaptive mesh classifies its leaves with it). Throws for a mask-only body.
     bool solid_at(double x, double y, double z) const;
@@ -378,7 +391,11 @@ private:
     void place_geometry(const Mesh& m, const BodyPose& pose, bool mask = true);   // the shape and (with mask) the mask at the pose
     // motion (enable_motion, set_pose): the reference geometry, the pivot, the current pose and the mesh of the last placement
     bool moving_ = false;
-    double ref_cx_ = 0.0, ref_cy_ = 0.0, ref_cz_ = 0.0, pivot_x_ = 0.0, pivot_y_ = 0.0;
+    double ref_cx_ = 0.0, ref_cy_ = 0.0, ref_cz_ = 0.0, pivot_x_ = 0.0, pivot_y_ = 0.0;   // (ref_cz_: a surface's pivot along z)
+    // a moving surface: surface_ stays the reference and a point is carried back to it (the tree is built once, and a pose never depends on the
+    // poses before it)
+    RotationMatrix rot_;
+    std::array<double, 3> to_reference(double x, double y, double z) const;
     Polygon2D ref_poly_;
     BodyPose pose_;
     Mesh mesh_;

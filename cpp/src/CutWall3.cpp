@@ -354,8 +354,8 @@ void CutWall3::setup() {
         const auto& wm = g.wall_mid[static_cast<size_t>(k)];
         std::array<double, 3> w, nw;
         double K[6];
-        body_.surface()->closest(wm, w, nw);
-        body_.surface()->curvature(w, nw, 1.5 * h, K);
+        body_.closest_wall_point3(wm[0], wm[1], wm[2], w[0], w[1], w[2], nw[0], nw[1], nw[2]);
+        body_.surface_curvature(w, nw, 1.5 * h, K);
         std::copy(K, K + 6, bend[static_cast<size_t>(k)].begin());
     }
     // the fit of each band cell (one cell per task: it writes only its own entry, the same bits whatever the thread count)
