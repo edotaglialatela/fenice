@@ -16,7 +16,7 @@ def _make(project=None):
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
     from matplotlib.collections import LineCollection
     from matplotlib.figure import Figure
-    from PyQt6.QtCore import QTimer
+    from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                  QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
 
@@ -60,6 +60,7 @@ def _make(project=None):
             for e in (self.edit_nx, self.edit_ny):
                 e.setMinimumWidth(86)
                 e.setMaximumWidth(120)
+                e.editingFinished.connect(self._mesh_typed)
             self.btn_apply = QPushButton("Apply mesh")
             self.btn_apply.setToolTip("Set nx and ny of the base mesh in Setup")
             self.btn_half = QPushButton("\u00bd\u00d7")
@@ -186,9 +187,11 @@ def _make(project=None):
             controls_layout.addStretch(1)
             controls_scroll = QScrollArea()
             controls_scroll.setWidgetResizable(True)
-            controls_scroll.setMinimumWidth(270)
-            controls_scroll.setMaximumWidth(400)
+            controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             controls_scroll.setWidget(controls)
+            width = controls.sizeHint().width() + controls_scroll.verticalScrollBar().sizeHint().width() + 8   # nothing cut at the side
+            controls_scroll.setMinimumWidth(width)
+            controls_scroll.setMaximumWidth(width + 80)
 
             preview = QWidget()
             preview_layout = QVBoxLayout(preview)
@@ -517,6 +520,12 @@ def _make(project=None):
             self._push({"nx": nx, "ny": ny})
             self._warn_mpi(nx, ny)
 
+        def _mesh_typed(self) -> None:
+            """nx or ny typed and left without the button: a run must not go on with the old mesh."""
+            typed = (self.edit_nx.text().strip(), self.edit_ny.text().strip())
+            if self.p is not None and typed != (str(self.p["nx"]), str(self.p["ny"])):
+                self._set_mesh(*typed)
+
         def _scale_mesh(self, factor: float) -> None:
             if self.p is None:
                 return
@@ -612,11 +621,15 @@ def _make(project=None):
             p, ax = self.p, self.ax
             Lx, Ly = float(p["Lx"]), float(p["Ly"])
             (xa, xb), (ya, yb) = ax.get_xlim(), ax.get_ylim()
-            for side, (x, y, rot, ha, va) in {"xmin": (0.0, Ly / 2, 90, "right", "center"), "xmax": (Lx, Ly / 2, 90, "left", "center"),
-                                              "ymin": (Lx / 2, 0.0, 0, "center", "top"), "ymax": (Lx / 2, Ly, 0, "center", "bottom")}.items():
+            # inside the edge, a few points off it: outside, the numbers of the axes are in the way
+            for side, (x, y, rot, ha, va, off) in {"xmin": (0.0, Ly / 2, 90, "left", "center", (5, 0)),
+                                                   "xmax": (Lx, Ly / 2, 90, "right", "center", (-5, 0)),
+                                                   "ymin": (Lx / 2, 0.0, 0, "center", "bottom", (0, 5)),
+                                                   "ymax": (Lx / 2, Ly, 0, "center", "top", (0, -5))}.items():
                 if xa <= x <= xb and ya <= y <= yb:
-                    self._bc_texts.append(ax.text(x, y, p.get(f"bc_{side}", ""), rotation=rot, ha=ha, va=va, fontsize=9,
-                                                  color=COLORS["ink_soft"], zorder=4))
+                    self._bc_texts.append(ax.annotate(p.get(f"bc_{side}", ""), (x, y), xytext=off, textcoords="offset points", rotation=rot,
+                                                      ha=ha, va=va, fontsize=9, color=COLORS["ink_soft"], zorder=4,
+                                                      bbox={"boxstyle": "round,pad=0.2", "fc": COLORS["bg_surface"], "ec": "none", "alpha": 0.85}))
 
         # ---- the view: wheel zooms about the pointer, a drag pans (when the toolbar has no tool on), a double click shows the domain
         def _on_scroll(self, event) -> None:
@@ -707,4 +720,5 @@ _GEOMETRY_KEYS = ("Lx", "Ly", "Lz", "nx", "ny", "nz", "use_ibm", "ibm_shape", "i
 
 MODULE = ModuleSpec("geometry", "Geometry", _make, order=10, standalone=True, requires=("PyQt6", "matplotlib", "numpy"),
                     outputs=(Port("geometry", "geometry", multi=True, label="geometry"),),
+                    summary="Domain, body, mesh and sides",
                     description="The domain, the immersed body, the Cartesian mesh and the solid cells it makes, as set up.")

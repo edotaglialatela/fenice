@@ -16,8 +16,9 @@ from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPro
 
 from gui import ansi
 from gui.modules import ModuleSpec, Port
-from gui.project import IDLE, RUNNING, STOPPING
+from gui.project import IDLE, RUNNING, STOPPING, clock
 from gui.theme import COLORS
+from gui.viewer_data import MonitorFile
 
 import matplotlib
 
@@ -25,62 +26,6 @@ matplotlib.rcParams["mathtext.fontset"] = "cm"   # the math of the labels in the
 
 _MAX_LINES = 20000
 _CONSOLE_BG, _CONSOLE_FG, _CONSOLE_DIM = COLORS["console_bg"], COLORS["console_ink"], COLORS["console_dim"]
-
-
-class _MonitorTail:
-    """The monitor CSV, read incrementally: each call parses only the bytes the solver has added since the previous one."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
-        self.reset()
-
-    def reset(self) -> None:
-        self.pos, self.rest, self.names, self.data = 0, b"", None, None
-
-    def update(self) -> bool:
-        """True if rows were added."""
-        try:
-            size = self.path.stat().st_size
-            if size < self.pos:   # the file was rewritten: start again
-                self.reset()
-            if size == self.pos:
-                return False
-            with open(self.path, "rb") as f:
-                f.seek(self.pos)
-                chunk = f.read()
-        except OSError:
-            return False
-        self.pos += len(chunk)
-        chunk = self.rest + chunk
-        end = chunk.rfind(b"\n")
-        if end < 0:   # not a whole line yet
-            self.rest = chunk
-            return False
-        lines, self.rest = chunk[:end + 1].decode(errors="replace").splitlines(), chunk[end + 1:]
-        if self.names is None:
-            self.names = [n.strip() for n in lines.pop(0).split(",")]
-        rows = []
-        for line in lines:
-            try:
-                row = [float(x) for x in line.split(",")]
-            except ValueError:
-                continue
-            if len(row) == len(self.names):
-                rows.append(row)
-        if not rows:
-            return False
-        new = np.array(rows)
-        self.data = new if self.data is None else np.vstack((self.data, new))
-        return True
-
-    def table(self):
-        """The rows as a structured array (None below two rows); the last row repeats the final time once, which is dropped."""
-        d = self.data
-        if d is None or len(d) < 2 or "t" not in self.names:
-            return None
-        if d[-1, self.names.index("t")] == d[-2, self.names.index("t")]:
-            d = d[:-1]
-        return np.rec.fromarrays(list(d.T), names=self.names)
 
 
 def _thin(x, y, n: int = 1500):
@@ -110,11 +55,6 @@ def _tick_format(v, _pos=None) -> str:
         text = (f"{mant}\\times" if float(mant) != 1 else "") + f"10^{{{int(exp)}}}"
         return f"${text}$"
     return text
-
-
-def _clock(seconds: float) -> str:
-    s = int(seconds)
-    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
 class RunPanel(QWidget):
@@ -147,7 +87,8 @@ class RunPanel(QWidget):
         self.canvas = FigureCanvasQTAgg(self.fig)
         # the residuals are what a run is judged by: the largest panel; the time step and the wave speed the smallest
         self.ax_dt, self.ax_s, self.ax_r, self.ax_q = self.fig.subplots(4, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1, 2.4, 1.4]})
-        self.fig.subplots_adjust(left=0.065, right=0.985, top=0.985, bottom=0.085, hspace=0.07)
+        self._wide = False
+        self.canvas.mpl_connect("resize_event", lambda _event: self._arrange())
         self.console = self.text   # shown in the Console tab of this monitor's workbench page
 
         self.progress = QProgressBar()
@@ -158,7 +99,7 @@ class RunPanel(QWidget):
         row = QHBoxLayout()
         for w in (self.btn_stop, self.btn_kill):
             row.addWidget(w)
-        row.addWidget(QLabel("Lowest plot"))
+        row.addWidget(QLabel("Quantity"))
         row.addWidget(self.cb_quantity)
         row.addWidget(self.status, 1)
         lay = QVBoxLayout(self)
@@ -189,6 +130,25 @@ class RunPanel(QWidget):
         self._state(project.state)
         self._replay()
 
+    def _arrange(self) -> None:
+        """The panels one above the other or, in a short window, in three columns: the residuals, the chosen quantity, and the time
+        step over the wave speed. The margins are in pixels, so that no label is cut."""
+        k = self.fig.dpi / 100.0
+        w, h = max(self.fig.bbox.width / k, 200.0), max(self.fig.bbox.height / k, 80.0)
+        wide = h < 330 and w > 640
+        if wide != self._wide:
+            self._wide = wide
+            if wide:
+                grid = self.fig.add_gridspec(2, 3, width_ratios=[1.5, 1.2, 1])
+                cells = (grid[0, 2], grid[1, 2], grid[:, 0], grid[:, 1])
+            else:
+                grid = self.fig.add_gridspec(4, 1, height_ratios=[1, 1, 2.4, 1.4])
+                cells = tuple(grid[i, 0] for i in range(4))
+            for ax, cell in zip((self.ax_dt, self.ax_s, self.ax_r, self.ax_q), cells):
+                ax.set_subplotspec(cell)
+            self._redraw()
+        self.fig.subplots_adjust(left=58 / w, right=1 - 14 / w, top=1 - 8 / h, bottom=38 / h, hspace=0.09, wspace=0.17 if wide else None)
+
     # ---- from the history of the project: also what a monitor linked in the middle of a run missed
     def _replay(self) -> None:
         """Fill the console and the plots with what the run has shown so far."""
@@ -212,6 +172,7 @@ class RunPanel(QWidget):
         self._shown = 0
         self.monitor = None
         self._series = None
+        self.progress.setValue(0)
         self.cb_quantity.blockSignals(True)
         self.cb_quantity.clear()
         self.cb_quantity.blockSignals(False)
@@ -267,11 +228,10 @@ class RunPanel(QWidget):
             bits.append(f"step {step}")
         bits.append(f"t = {pr.t_now:.6g}" + (f" / {pr.t_end:g} s" if pr.t_end > 0 else ""))
         if pr.t_end > 0 and pr.t_now > 0:
-            f = min(pr.t_now / pr.t_end, 1.0)
-            bits.append(f"{100 * f:.0f} %")
-            elapsed = time.monotonic() - pr.t_started
-            if 0 < f < 1 and pr.running:
-                bits.append(f"about {_clock(elapsed * (1 - f) / f)} left")
+            bits.append(f"{100 * pr.fraction:.0f} %")
+            left = pr.time_left()
+            if left is not None:
+                bits.append(f"about {clock(left)} left")
         if pr.progress_history:
             bits.append(f"dt = {dt:.3g}   S_max = {smax:.4g}")
             if leaves:
@@ -292,7 +252,7 @@ class RunPanel(QWidget):
                 path = next(Path(d).glob("*_monitor.csv"), None)
                 if path is None:
                     return
-                self._series = tail = _MonitorTail(path)
+                self._series = tail = MonitorFile(path)
             if not tail.update() and self.monitor is not None:
                 return   # nothing new
             m = tail.table()
@@ -384,17 +344,17 @@ class RunPanel(QWidget):
         mark = "." if len(t) < 60 else None
         mark_dt = "." if len(t_dt) < 60 else None
         self._prepare(self.ax_dt, r"$\Delta t$  [s]", dt[-1] if len(dt) else None, nbins=2)
-        self._prepare(self.ax_s, r"$S_{\max}$  [m/s]", smax[-1] if len(smax) else None, nbins=2)
+        self._prepare(self.ax_s, r"$S_{\max}$  [m/s]", smax[-1] if len(smax) else None, nbins=2, bottom=self._wide)
         if len(t_dt):
             self.ax_dt.plot(*_thin(t_dt, dt), color=c["route_run"], lw=1.2, marker=mark_dt, ms=3)
             self._fit(self.ax_dt, dt)
         else:
-            self._note(self.ax_dt, "the time step comes from the monitor file or the progress lines")
+            self._note(self.ax_dt, "from the monitor file or the progress lines")
         if len(t):
             self.ax_s.plot(t, smax, color=c["route_run"], lw=1.2, marker=mark, ms=3)
             self._fit(self.ax_s, smax)
         else:
-            self._note(self.ax_s, "the wave speed comes from the progress lines (every save_interval steps)")
+            self._note(self.ax_s, "from the progress lines," + ("\n" if self._wide else " ") + "every save_interval steps")
         self._draw_residuals()
         q = self.cb_quantity.currentText()
         label, y, tq, log = q or "monitor", None, None, False
@@ -408,7 +368,8 @@ class RunPanel(QWidget):
         if y is not None and len(y):
             self.ax_q.plot(*_thin(tq, y), color=c["route_run"], lw=1.2)
             self._fit(self.ax_q, y)
-        self.ax_q.set_xlabel(r"$t$  [s]", fontsize=8, labelpad=1)
+        for ax in (self.ax_q, self.ax_s, self.ax_r) if self._wide else (self.ax_q,):
+            ax.set_xlabel(r"$t$  [s]", fontsize=8, labelpad=1)
         if pr.t_end > 0:
             self.ax_q.set_xlim(0, pr.t_end)
         self.canvas.draw_idle()
@@ -429,10 +390,10 @@ class RunPanel(QWidget):
                 if ref > 0:
                     curves.append((np.where(y > 0, y / ref, np.nan), colour, label))
         last = curves[0][0][np.isfinite(curves[0][0])][-1] if curves and np.isfinite(curves[0][0]).any() else None
-        self._prepare(self.ax_r, r"$R\,/\,R_0$", last)
+        self._prepare(self.ax_r, r"$R\,/\,R_0$", last, bottom=self._wide)
         ax = self.ax_r
         if not curves:
-            self._note(ax, "residuals appear once the monitor file has rows (set 'Record every' on the solver)")
+            self._note(ax, "residuals appear once the monitor file\nhas rows (set 'Record every' on the solver)")
             return
         for y, colour, label in curves:
             ax.plot(*_thin(m["t"], y), color=colour, lw=1.3, label=label)
@@ -459,12 +420,16 @@ class RunPanel(QWidget):
 
     def _finished(self, code: int, stopped: bool) -> None:
         self._flush()
-        how = "stopped" if stopped else "finished"
+        how = self.project.outcome or ("stopped" if stopped else "finished")
         note = "   (the solver did not exit cleanly: the last periodic checkpoint is the one kept)" if stopped and code else ""
         self._read_monitor()
         self._fill_choices()
         self._redraw()
-        self.status.setText(f"{how} (exit code {code}){note}")
+        why = f": {self.project.error}" if self.project.error else ""
+        self.status.setText(f"{how} (exit code {code}){why}{note}")
+        self.status.setToolTip(why[2:])
+        if how == "finished" and self.project.t_end > 0:
+            self.progress.setValue(self.progress.maximum())   # the last progress line comes a little before the end
         self._timer.stop()
 
     def shutdown(self) -> None:
@@ -473,4 +438,5 @@ class RunPanel(QWidget):
 
 MODULE = ModuleSpec("monitor", "Monitor", RunPanel, order=30, requires=("PyQt6", "matplotlib", "numpy"),
                     inputs=(Port("run", "run"),),
+                    summary="Live plots and console",
                     description="Live plots of the run (time step, wave speed, residuals, monitor quantities) and the solver's console.")

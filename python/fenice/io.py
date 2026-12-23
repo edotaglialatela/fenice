@@ -18,7 +18,7 @@ def vtk_array(node, header="<u4"):
     ``header``: dtype of that byte count (``"<u8"`` for files with ``header_type="UInt64"``).
     """
     if node.get("format", "ascii") == "binary":
-        raw = base64.b64decode("".join(node.text.split()))
+        raw = base64.b64decode(node.text)   # white space is skipped by the decoder
         hsize = np.dtype(header).itemsize
         nbytes = int(np.frombuffer(raw[:hsize], dtype=header)[0])
         data = np.frombuffer(raw[hsize:hsize + nbytes], dtype=_DTYPES[node.get("type", "Float32")])

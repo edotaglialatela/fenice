@@ -11,6 +11,7 @@ solver in the terminal) is unchanged.
 """
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -19,16 +20,18 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from PyQt6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, QTimer, QUrl  # noqa: E402
-from PyQt6.QtGui import QDesktopServices, QTransform  # noqa: E402
-from PyQt6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                             QPushButton, QSizePolicy, QSplashScreen, QSplitter, QStackedLayout, QStackedWidget, QTabWidget,
-                             QVBoxLayout, QWidget)  # noqa: E402
+from PyQt6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl  # noqa: E402
+from PyQt6.QtGui import QAction, QDesktopServices, QKeySequence, QTransform  # noqa: E402
+from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QGraphicsProxyWidget, QHBoxLayout, QInputDialog, QLabel, QListWidgetItem,
+                             QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplashScreen, QSplitter,
+                             QStackedWidget, QTabWidget, QVBoxLayout, QWidget)  # noqa: E402
 
 from gui.canvas import NODE_W, GraphScene, GraphView, LinkItem, NodeItem, Palette  # noqa: E402
+from gui.command_palette import CommandPalette, settings_of  # noqa: E402
 from gui.graph import Graph, Link  # noqa: E402
 from gui.modules import ModuleSpec, discover  # noqa: E402
-from gui.project import IDLE, Project  # noqa: E402
+from gui.project import FAILED, IDLE, RUNNING, Project, clock  # noqa: E402
+from gui.setup_dialog import show_field  # noqa: E402
 from gui.solver import SolverNotFound, available_cases  # noqa: E402
 from gui.theme import apply_theme, brand_icon, brand_pixmap  # noqa: E402
 from gui.workbench_state import new_state, read_state, write_state  # noqa: E402
@@ -63,8 +66,14 @@ class _SubWindow(QWidget):
 
 
 class Workbench(QMainWindow):
-    def __init__(self, default_graph: bool = False):
+    def __init__(self, default_graph: bool = False, session_path: Path | None = None):
+        """`session_path`: where the last session is kept; None: it is not."""
         super().__init__()
+        self.session_path = Path(session_path) if session_path is not None else None
+        self._session_saved: dict | None = None
+        self.state_path: Path | None = None   # the file the workflow was opened from or saved to
+        self._deleted: list[tuple[list[dict], list[tuple]]] = []   # what each delete took away: node records, links
+        self._viewers: list[QWidget] = []     # result viewers opened on their own
         self.setWindowTitle("Fenice")
         screen = QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() is not None else None
         self.resize(min(1600, screen.width() - 40) if screen else 1600, min(980, screen.height() - 40) if screen else 980)
@@ -87,7 +96,7 @@ class Workbench(QMainWindow):
         self.palette.setSpacing(3)
         self.palette.setWordWrap(True)
         for spec in sorted(self.specs.values(), key=lambda s: (s.order, s.name)):
-            summary = spec.description.split(".", 1)[0].strip()
+            summary = spec.summary or spec.description.split(".", 1)[0].strip()
             item = QListWidgetItem(f"{spec.title}\n{summary}")
             item.setSizeHint(QSize(0, 58))
             item.setData(Qt.ItemDataRole.UserRole, spec.name)
@@ -188,57 +197,42 @@ class Workbench(QMainWindow):
         header_text.addWidget(workflow_title)
         header_text.addWidget(workflow_hint)
         header_layout.addLayout(header_text, 1)
-        self.edit_button = QPushButton("Edit selected")
+        find_button = QPushButton("Find...  Ctrl+K")
+        find_button.setObjectName("secondaryButton")
+        find_button.setToolTip("Find an action, a case, a module or a setting by typing a part of its name")
+        find_button.clicked.connect(self.open_palette)
+        header_layout.addWidget(find_button)
+        self.edit_button = QPushButton("Edit")
         self.edit_button.setObjectName("secondaryButton")
         self.edit_button.setEnabled(False)
-        self.edit_button.setToolTip("Open the selected module's editor")
+        self.edit_button.setToolTip("Open the selected module's editor (Enter, or a double click)")
         self.edit_button.clicked.connect(self._edit_selected)
         header_layout.addWidget(self.edit_button)
-        self.save_state_button = QPushButton("Save state...")
+        self.save_state_button = QPushButton("Save")
         self.save_state_button.setObjectName("secondaryButton")
-        self.save_state_button.setToolTip("Save the workflow, setup and analysis views to a state file")
-        self.save_state_button.clicked.connect(self._save_state_dialog)
+        self.save_state_button.setToolTip("Save the workflow, setup and analysis views to a file (Ctrl+S; Ctrl+Shift+S: another file)")
+        self.save_state_button.clicked.connect(self.save_state)
         header_layout.addWidget(self.save_state_button)
-        self.restore_state_button = QPushButton("Restore state...")
+        self.restore_state_button = QPushButton("Open...")
         self.restore_state_button.setObjectName("secondaryButton")
-        self.restore_state_button.setToolTip("Replace this workbench with a saved workflow state")
+        self.restore_state_button.setToolTip("Replace this workbench with a saved workflow (Ctrl+O)")
         self.restore_state_button.clicked.connect(self._restore_state_dialog)
         header_layout.addWidget(self.restore_state_button)
         fit_button = QPushButton("Fit view")
         fit_button.setObjectName("secondaryButton")
-        fit_button.setToolTip("Show every module in the workflow")
+        fit_button.setToolTip("Show every module in the workflow (Ctrl+0)")
         fit_button.clicked.connect(self.fit_graph)
         header_layout.addWidget(fit_button)
         canvas_layout.addWidget(canvas_header)
 
         self.canvas_stage = QWidget()
-        stage_layout = QStackedLayout(self.canvas_stage)
-        stage_layout.setStackingMode(QStackedLayout.StackingMode.StackAll)
-        self.stage_layout = stage_layout
+        stage_layout = QVBoxLayout(self.canvas_stage)
+        stage_layout.setContentsMargins(0, 0, 0, 0)
         stage_layout.addWidget(self.view)
-        self.empty_overlay = QWidget()
-        self.empty_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.empty_overlay.setObjectName("emptyCanvasState")
-        empty_layout = QVBoxLayout(self.empty_overlay)
-        empty_layout.setContentsMargins(40, 40, 40, 40)
-        empty_layout.addStretch(1)
-        empty_title = QLabel("Start with a Geometry module")
-        empty_title.setObjectName("emptyStateTitle")
-        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_body = QLabel("Add Geometry and one or more Solvers, then connect matching ports.\nOne Geometry can feed several Solvers.")
-        empty_body.setObjectName("emptyStateBody")
-        empty_body.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_body.setWordWrap(True)
-        empty_route = QLabel("Geometry  →  Solver  →  Monitor / Postprocessing / Analysis Tools")
-        empty_route.setObjectName("subsectionTitle")
-        empty_route.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_layout.addWidget(empty_title)
-        empty_layout.addSpacing(8)
-        empty_layout.addWidget(empty_body)
-        empty_layout.addSpacing(12)
-        empty_layout.addWidget(empty_route)
-        empty_layout.addStretch(1)
-        stage_layout.addWidget(self.empty_overlay)
+        self.empty_overlay = self._start_card()
+        self.view.viewport().installEventFilter(self)   # the card stays in the middle, also when the canvas scrolls under it
+        for bar in (self.view.horizontalScrollBar(), self.view.verticalScrollBar()):
+            bar.valueChanged.connect(lambda _: self._centre_card())
         canvas_layout.addWidget(self.canvas_stage, 1)
 
         self.split = QSplitter(Qt.Orientation.Vertical)
@@ -258,7 +252,13 @@ class Workbench(QMainWindow):
         workspace_layout.addWidget(self.split, 1)
         self.setCentralWidget(outer)
         self.scene.selectionChanged.connect(self._selection_changed)
+        self._make_actions()
         self._sync_empty_state()
+        self._session_timer = QTimer(self)
+        self._session_timer.setInterval(60_000)
+        self._session_timer.timeout.connect(self._save_session)
+        if self.session_path is not None:
+            self._session_timer.start()
 
         self._timer = QTimer(self)   # the status line of every node
         self._timer.setInterval(500)
@@ -278,16 +278,16 @@ class Workbench(QMainWindow):
     def _layout_once(self) -> None:
         h = self.split.height()
         if self.tabs.count():
-            bottom = min(max(int(h * 0.34), 220), h // 2)
+            bottom = min(max(int(h * 0.38), 220), h // 2)
             self.split.setSizes([h - bottom, bottom])
         else:
             self.split.setSizes([h, 0])
         self.fit_graph()
 
     def _sync_empty_state(self) -> None:
-        is_empty = not self.items
-        self.empty_overlay.setVisible(is_empty)
-        self.stage_layout.setCurrentWidget(self.empty_overlay if is_empty else self.view)
+        self.empty_overlay.setVisible(not self.items)
+        self.session_button.setVisible(self.session_path is not None and self.session_path.is_file())
+        self._centre_card()
 
     def _selection_changed(self) -> None:
         selected = [item.node_id for item in self.scene.selectedItems() if isinstance(item, NodeItem)]
@@ -343,47 +343,316 @@ class Workbench(QMainWindow):
             self.view.resetTransform()
             self.view.centerOn(rect.center())
 
-    # ---- workbench state files
-    def _capture_state(self) -> dict:
-        node_records = []
-        monitor_views = {}
-        subwindows = {}
-        for node_id, item in self.items.items():
-            node = self.graph.nodes[node_id]
-            editor = self.editors.get(node_id)
-            record = {"id": node_id, "module": node.spec.name, "title": node.title,
-                      "position": [float(item.pos().x()), float(item.pos().y())], "editor": {}}
-            if node.spec.owns_project:
-                project = self.projects[node_id]
-                params = project.current_params()
-                if params is None:
-                    params = dict(project.params)
-                record["project"] = {
-                    "params": params or {}, "monitor_every": project.monitor_every,
-                    "results_dir": str(project.results_dir) if project.results_dir is not None else None,
-                    "log_history": list(project.log_history), "progress_history": project.progress_history,
-                    "t_now": project.t_now, "t_end": project.t_end,
-                }
-                if editor is not None:
-                    record["editor"] = {"setup_tab": editor.tabs.currentIndex(),
-                                         "config_tab": editor.config_sections.currentIndex(),
-                                         "setup_controls": editor.save_ui_state()}
-            elif node.spec.name in ("geometry", "mesh") and editor is not None and hasattr(editor, "save_state"):
-                record["editor"] = editor.save_state()
-            elif node.spec.name in ("results", "analysis") and editor is not None and hasattr(editor, "save_state"):
-                record["editor"] = editor.save_state()
-            elif node.spec.name == "monitor" and editor is not None:
-                if hasattr(editor, "cb_quantity"):
-                    record["editor"] = {"quantity": editor.cb_quantity.currentText()}
-                page = self.monitor_pages.get(node_id)
-                if page is not None:
-                    monitor_views[str(node_id)] = page.currentIndex()
+    # ---- the start card and the ready-made workflow
+    def _start_card(self) -> QWidget:
+        """What the empty canvas offers. It takes no drops, so a module dropped on it lands on the canvas below."""
+        card = QFrame(self.view.viewport())
+        card.setObjectName("startCard")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(28, 24, 28, 24)
+        lay.setSpacing(10)
+        title = QLabel("Start a simulation")
+        title.setObjectName("emptyStateTitle")
+        note = QLabel("Pick a case to get a complete workflow: geometry, solver, monitor, results and analysis, already linked.")
+        note.setObjectName("emptyStateBody")
+        note.setWordWrap(True)
+        self.start_case = QComboBox()
+        self.start_case.addItems(self._cases())
+        self.start_case.setAccessibleName("Case")
+        self.start_button = QPushButton("Build workflow")
+        self.start_button.setObjectName("actionButton")
+        self.start_button.clicked.connect(lambda: self.build_workflow(self.start_case.currentText()))
+        self.start_button.setEnabled(self.start_case.count() > 0)
+        row = QHBoxLayout()
+        row.addWidget(self.start_case, 1)
+        row.addWidget(self.start_button)
+        self.session_button = QPushButton("Restore last session")
+        self.session_button.setToolTip("The workflow as it was when the workbench was last open")
+        self.session_button.clicked.connect(self.restore_session)
+        results = QPushButton("Open results...")
+        results.setToolTip("Look at the snapshots of a run made earlier")
+        results.clicked.connect(lambda: self.open_results())
+        opened = QPushButton("Open workflow...")
+        opened.clicked.connect(self._restore_state_dialog)
+        more = QHBoxLayout()
+        for button in (self.session_button, results, opened):
+            button.setObjectName("secondaryButton")
+            more.addWidget(button, 1)
+        hint = QLabel("Or drag modules from the left and link matching ports. Ctrl+K finds any action, case or setting.")
+        hint.setObjectName("note")
+        hint.setWordWrap(True)
+        for w in (title, note):
+            lay.addWidget(w)
+        lay.addSpacing(4)
+        lay.addLayout(row)
+        lay.addLayout(more)
+        lay.addSpacing(4)
+        lay.addWidget(hint)
+        card.setFixedWidth(560)
+        return card
 
-            if node.spec.name != "monitor" and node_id in self.windows:
-                win = self.windows[node_id]
-                subwindows[str(node_id)] = {"geometry": bytes(win.saveGeometry().toBase64()).decode("ascii"),
-                                            "visible": win.isVisible()}
-            node_records.append(record)
+    @staticmethod
+    def _cases() -> list[str]:
+        """The solver's cases; none if it is not built."""
+        try:
+            return list(available_cases())
+        except (SolverNotFound, RuntimeError, OSError):
+            return []
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.view.viewport() and event.type() == QEvent.Type.Resize:
+            self._centre_card()
+        return super().eventFilter(watched, event)
+
+    def _centre_card(self) -> None:
+        self.empty_overlay.adjustSize()
+        area = self.view.viewport().rect()
+        self.empty_overlay.move(max(0, (area.width() - self.empty_overlay.width()) // 2),
+                                max(0, (area.height() - self.empty_overlay.height()) // 2))
+
+    def build_workflow(self, case: str) -> dict[str, int]:
+        """A geometry, a solver on `case`, a monitor, the results and the analysis, linked; below what is on the canvas already.
+        Returns the node of each module."""
+        top = max((item.sceneBoundingRect().bottom() for item in self.items.values()), default=-240.0) + 60.0
+        places = {"geometry": (-420, 40), "solver": (-100, 0), "monitor": (220, -40), "results": (220, 90), "analysis": (220, 220)}
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ids = {name: self.add_node(name, QPointF(x, top + 40 + y)).node_id for name, (x, y) in places.items()
+                   if self.specs[name].factory is not None and not self.specs[name].missing()}
+            page = self.editors[ids["solver"]]
+            if page.combo_testcase.findText(case) >= 0:
+                page.combo_testcase.setCurrentText(case)
+            for src, port, dst in (("geometry", "geometry", "solver"), ("solver", "run", "monitor"),
+                                   ("solver", "results", "results"), ("solver", "results", "analysis")):
+                if src in ids and dst in ids:   # the two ports of a link have the same name
+                    self.connect_nodes(ids[src], port, ids[dst], port)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._select([ids["solver"]])
+        QTimer.singleShot(0, self.fit_graph)   # after the monitor's panel has taken its height
+        self.statusBar().showMessage(f"{page.combo_testcase.currentText()}: press F5 to run it, or double-click a module to change its settings.", 12000)
+        return ids
+
+    def open_results(self, folder: str | None = None) -> None:
+        """The results of any run, in a viewer window of their own."""
+        from gui.viewer import ViewerWindow
+
+        if folder is None:
+            start = os.path.join(ROOT_DIR, "results")
+            folder = QFileDialog.getExistingDirectory(self, "Results folder", start if os.path.isdir(start) else ROOT_DIR)
+        if folder:
+            self._viewers = [win for win in self._viewers if win.isVisible()]
+            win = ViewerWindow(folder)
+            self._viewers.append(win)
+            win.show()
+
+    def _select(self, node_ids) -> None:
+        self.scene.clearSelection()
+        for node_id in node_ids:
+            if node_id in self.items:
+                self.items[node_id].setSelected(True)
+
+    def _selected_nodes(self) -> list[int]:
+        return [item.node_id for item in self.scene.selectedItems() if isinstance(item, NodeItem)]
+
+    # ---- actions: shortcuts and the command palette
+    def _make_actions(self) -> None:
+        self.commands: list[tuple[str, str, object, str]] = []
+        for text, keys, slot in (
+                ("Run the solver", "F5", self.run_solver), ("Stop the solver", "Shift+F5", self.stop_solver),
+                ("Open the selected module", "Return", self._enter_pressed), ("Rename the selected module", "F2", self.rename_selected),
+                ("Duplicate the selected module", "Ctrl+D", self.duplicate_selected), ("Undo delete", "Ctrl+Z", self.undo_delete),
+                ("Select every module", "Ctrl+A", lambda: self._select(list(self.items))), ("Fit view", "Ctrl+0", self.fit_graph),
+                ("Save workflow", "Ctrl+S", self.save_state), ("Save workflow as...", "Ctrl+Shift+S", self._save_state_dialog),
+                ("Open workflow...", "Ctrl+O", self._restore_state_dialog), ("Open results...", "Ctrl+Shift+O", self.open_results),
+                ("Documentation", "F1", self.docs_btn.click), ("Find an action, case or setting", "Ctrl+K", self.open_palette)):
+            action = QAction(text, self)
+            action.setShortcut(QKeySequence(keys))
+            # the keys of a run, of the file and of the search also work from the window of an editor
+            action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut if keys in ("F5", "Shift+F5", "Ctrl+S", "Ctrl+K")
+                                      else Qt.ShortcutContext.WindowShortcut)
+            action.triggered.connect(lambda _=False, run=slot: run())
+            self.addAction(action)
+            if keys == "Return":   # only on the canvas: Enter in a field belongs to the field
+                self.removeAction(action)
+                action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+                self.view.addAction(action)
+            if keys != "Ctrl+K":
+                self.commands.append((text, action.shortcut().toString(QKeySequence.SequenceFormat.NativeText), slot, ""))
+
+    def palette_entries(self) -> list:
+        """What Ctrl+K offers: the actions, the modules to add and to open, the settings of the editors, and the cases."""
+        entries = list(self.commands)
+        for spec in sorted(self.specs.values(), key=lambda s: (s.order, s.name)):
+            if spec.factory is not None and not spec.missing():
+                entries.append((f"Add {spec.title}", spec.summary, lambda n=spec.name: self._add_by_name(n), ""))
+        for node_id, node in self.graph.nodes.items():
+            entries.append((f"Open {node.title}", "Module on the canvas", lambda n=node_id: self.open_editor(n), ""))
+        for node_id, node in self.graph.nodes.items():
+            if node.spec.owns_project or node.spec.name == "geometry":
+                entries += settings_of(self.editors[node_id], node.title, lambda field, n=node_id: self._show_setting(n, field))
+        for case in self._cases():
+            entries.append((case, "New workflow on this case", lambda c=case: self.build_workflow(c), ""))
+        return entries
+
+    def open_palette(self) -> None:
+        dialog = CommandPalette(self.palette_entries(), self)
+        corner = self.mapToGlobal(QPoint((self.width() - dialog.width()) // 2, 90))
+        dialog.move(corner)
+        dialog.edit.setFocus()
+        dialog.exec()
+
+    def _show_setting(self, node_id: int, field: QWidget) -> None:
+        self.open_editor(node_id)
+        show_field(field, self.editors[node_id])
+
+    def _add_by_name(self, name: str) -> None:
+        for index in range(self.palette.count()):
+            if self.palette.item(index).data(Qt.ItemDataRole.UserRole) == name:
+                self._palette_add(self.palette.item(index))
+
+    def _enter_pressed(self) -> None:
+        if not isinstance(self.scene.focusItem(), QGraphicsProxyWidget):   # Enter typed in a node's own box is that box's
+            self._edit_selected()
+
+    def _solver_in_hand(self) -> int | None:
+        """The solver the run keys act on: that of the editor window in front, the selected one, the one a selected module is linked
+        to, or the only one there is."""
+        front = [node_id for node_id, win in self.windows.items() if win.isActiveWindow()]
+        for node_id in front + self._selected_nodes():
+            if node_id in self.projects:
+                return node_id
+            solver = self.graph.solver_of(node_id)
+            if solver is not None:
+                return solver.id
+        if len(self.projects) == 1:
+            return next(iter(self.projects))
+        self.statusBar().showMessage("Select the solver to act on." if self.projects else "There is no solver on the canvas.", 5000)
+        return None
+
+    @staticmethod
+    def _finish_typing() -> None:
+        """A key pressed in a field leaves the focus there: what has been typed must reach the solver first."""
+        field = QApplication.focusWidget()
+        if field is not None:
+            field.clearFocus()
+
+    def run_solver(self) -> None:
+        self._finish_typing()
+        node_id = self._solver_in_hand()
+        if node_id is None:
+            return
+        if self.projects[node_id].running:
+            self.statusBar().showMessage(f"{self.graph.nodes[node_id].title} is running.", 5000)
+            return
+        self.editors[node_id].validate_and_accept()
+
+    def stop_solver(self) -> None:
+        node_id = self._solver_in_hand()
+        if node_id is not None:
+            self.projects[node_id].stop()
+
+    def rename_selected(self) -> None:
+        for node_id in self._selected_nodes()[:1]:
+            title, done = QInputDialog.getText(self, "Rename", "Name of the module:", text=self.graph.nodes[node_id].title)
+            if done and title.strip():
+                self.rename_node(node_id, title.strip())
+
+    def rename_node(self, node_id: int, title: str) -> None:
+        self.graph.nodes[node_id].title = title
+        self.items[node_id].set_title(title)
+        if node_id in self.windows:
+            self.windows[node_id].setWindowTitle(title)
+        if node_id in self.monitor_pages:
+            self.tabs.setTabText(self.tabs.indexOf(self.monitor_pages[node_id]), title)
+
+    def duplicate_selected(self) -> list[int]:
+        """Copies of the selected modules with their settings, linked to the same inputs. A copied solver writes into a results folder
+        of its own, so that its run does not replace the one it is compared with."""
+        chosen = self._selected_nodes()
+        records = [self._node_record(node_id) for node_id in chosen]
+        links = [link for link in self.graph.links if link.dst in chosen]
+        for record in records:
+            record["position"] = [record["position"][0] + 40, record["position"][1] + self.items[record["id"]].height() + 40]
+            record.get("project", {}).update(results_dir=None, log_history=[], progress_history=[], t_now=0.0, outcome="")
+        id_map = self._add_records(records, keep_titles=False)
+        self._add_links([(id_map.get(link.src, link.src), link.src_port, id_map[link.dst], link.dst_port) for link in links])
+        self._finish_records(records, id_map)
+        for node_id in id_map.values():
+            if node_id in self.projects:
+                name = "".join(c if c.isalnum() else "_" for c in self.graph.nodes[node_id].title.lower())
+                self.editors[node_id].input_output_root.setText(f"results/{name}")
+        self._select(id_map.values())
+        self._refresh_status()
+        return list(id_map.values())
+
+    def undo_delete(self) -> None:
+        """Bring back what the last delete took away: the modules with their settings, and the links."""
+        if not self._deleted:
+            self.statusBar().showMessage("Nothing to bring back.", 4000)
+            return
+        records, links = self._deleted.pop()
+        id_map = self._add_records(records)
+        for older_records, older_links in self._deleted:   # what was deleted before may be linked to what has just come back
+            older_links[:] = [(id_map.get(src, src), src_port, id_map.get(dst, dst), dst_port) for src, src_port, dst, dst_port in older_links]
+        self._add_links([(id_map.get(src, src), src_port, id_map.get(dst, dst), dst_port) for src, src_port, dst, dst_port in links])
+        self._finish_records(records, id_map)
+        self._select(id_map.values())
+        self._refresh_status()
+
+    # ---- the last session: written every minute and at the end, offered on the empty canvas
+    def _save_session(self) -> None:
+        if self.session_path is None or not self.items:
+            return   # an empty canvas does not replace the last workflow
+        try:
+            state = self._capture_state()
+            for record in state["nodes"]:   # the console's tail is enough
+                if "log_history" in record.get("project", {}):
+                    record["project"]["log_history"] = record["project"]["log_history"][-500:]
+            now = {key: value for key, value in state.items() if key != "saved_at"}
+            if now != self._session_saved:
+                write_state(self.session_path, state)
+                self._session_saved = now
+        except Exception as exc:   # noqa: BLE001 - it runs on a timer: a full disk must not end the workbench
+            self.statusBar().showMessage(f"The session could not be saved: {exc}", 5000)
+
+    def restore_session(self) -> None:
+        if self.session_path is not None and self.session_path.is_file():
+            self._open_state(self.session_path, remember=False)
+
+    # ---- workbench state files
+    def _node_record(self, node_id: int) -> dict:
+        """A node with its settings, as a state file holds it."""
+        node, item, editor = self.graph.nodes[node_id], self.items[node_id], self.editors.get(node_id)
+        record = {"id": node_id, "module": node.spec.name, "title": node.title,
+                  "position": [float(item.pos().x()), float(item.pos().y())], "editor": {}}
+        if node.spec.owns_project:
+            project = self.projects[node_id]
+            params = project.current_params()
+            if params is None:
+                params = dict(project.params)
+            record["project"] = {
+                "params": params or {}, "monitor_every": project.monitor_every,
+                "results_dir": str(project.results_dir) if project.results_dir is not None else None,
+                "log_history": list(project.log_history), "progress_history": list(project.progress_history),
+                "t_now": project.t_now, "t_end": project.t_end,
+                "outcome": project.outcome, "error": project.error, "duration": project.duration,
+            }
+            if editor is not None:
+                record["editor"] = {"setup_tab": editor.tabs.currentIndex(), "config_tab": editor.config_sections.currentIndex(),
+                                    "setup_controls": editor.save_ui_state()}
+        elif node.spec.name == "monitor":
+            if hasattr(editor, "cb_quantity"):
+                record["editor"] = {"quantity": editor.cb_quantity.currentText()}
+        elif hasattr(editor, "save_state"):
+            record["editor"] = editor.save_state()
+        return record
+
+    def _capture_state(self) -> dict:
+        node_records = [self._node_record(node_id) for node_id in self.items]
+        monitor_views = {str(node_id): page.currentIndex() for node_id, page in self.monitor_pages.items()}
+        subwindows = {str(node_id): {"geometry": bytes(win.saveGeometry().toBase64()).decode("ascii"), "visible": win.isVisible()}
+                      for node_id, win in self.windows.items() if self.graph.nodes[node_id].spec.name != "monitor"}
 
         transform = self.view.transform()
         center = self.view.mapToScene(self.view.viewport().rect().center())
@@ -399,61 +668,69 @@ class Workbench(QMainWindow):
         links = [{"src": link.src, "src_port": link.src_port, "dst": link.dst, "dst_port": link.dst_port} for link in self.graph.links]
         return new_state(node_records, links, workspace)
 
+    def save_state(self) -> None:
+        """Save to the file the workflow came from; the first time, ask for one."""
+        self._finish_typing()
+        if self.state_path is None:
+            self._save_state_dialog()
+        else:
+            self._save_state(self.state_path)
+
     def _save_state_dialog(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save workbench state", "fenice-workbench.fenice.json",
+        path, _ = QFileDialog.getSaveFileName(self, "Save workflow", str(self.state_path or "fenice-workbench.fenice.json"),
                                               "Fenice workbench state (*.fenice.json);;JSON files (*.json)")
-        if not path:
-            return
-        if not os.path.splitext(path)[1]:
-            path += ".fenice.json"
+        if path:
+            self._save_state(path if os.path.splitext(path)[1] else path + ".fenice.json")
+
+    def _save_state(self, path) -> None:
         try:
-            saved = write_state(path, self._capture_state())
-            self.statusBar().showMessage(f"Workbench state saved to {saved}", 7000)
+            self._remember_file(write_state(path, self._capture_state()))
+            self.statusBar().showMessage(f"Workflow saved to {self.state_path}", 7000)
         except (OSError, TypeError, ValueError) as exc:
-            QMessageBox.critical(self, "Could not save workbench state", f"{type(exc).__name__}: {exc}")
+            QMessageBox.critical(self, "Could not save the workflow", f"{type(exc).__name__}: {exc}")
+
+    def _remember_file(self, path: Path | None) -> None:
+        self.state_path = path
+        self.setWindowTitle(f"Fenice \u2013 {path.name.removesuffix('.json').removesuffix('.fenice')}" if path is not None else "Fenice")
 
     def _restore_state_dialog(self) -> None:
-        if any(project.running for project in self.projects.values()):
-            QMessageBox.information(self, "Run in progress", "Stop all solver runs before restoring a workbench state.")
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Restore workbench state", "",
+        path, _ = QFileDialog.getOpenFileName(self, "Open workflow", str(self.state_path.parent) if self.state_path else "",
                                               "Fenice workbench state (*.fenice.json *.json);;JSON files (*.json)")
-        if not path:
+        if path:
+            self._open_state(Path(path))
+
+    def _open_state(self, path: Path, remember: bool = True) -> None:
+        if any(project.running for project in self.projects.values()):
+            QMessageBox.information(self, "Run in progress", "Stop all solver runs before opening a workflow.")
             return
         try:
             state = read_state(path, self.specs)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.critical(self, "Could not restore workbench state", f"{type(exc).__name__}: {exc}")
+            QMessageBox.critical(self, "Could not open the workflow", f"{type(exc).__name__}: {exc}")
             return
         if self.graph.nodes:
             answer = QMessageBox.question(self, "Replace current workbench?",
-                                          "Restoring this file will replace the current workflow and its editor state.",
+                                          "Opening this file will replace the current workflow and its editor state.",
                                           QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                                           QMessageBox.StandardButton.Cancel)
             if answer != QMessageBox.StandardButton.Yes:
                 return
         try:
             self._apply_state(state)
-            self.statusBar().showMessage(f"Workbench state restored from {path}", 7000)
+            self._remember_file(path if remember else None)
+            self.statusBar().showMessage(f"Workflow opened from {path}" if remember else "Last session restored", 7000)
         except Exception as exc:  # noqa: BLE001 - report state-file or editor errors in the shell
-            QMessageBox.critical(self, "Could not restore workbench state", f"{type(exc).__name__}: {exc}")
+            QMessageBox.critical(self, "Could not open the workflow", f"{type(exc).__name__}: {exc}")
 
-    def _apply_state(self, state: dict) -> None:
-        self._delete(list(self.items.values()), [])
+    def _add_records(self, records: list[dict], keep_titles: bool = True) -> dict[int, int]:
+        """New nodes from their records, not linked yet; returns {id in the record: id on the canvas}."""
         id_map: dict[int, int] = {}
-        records = {record["id"]: record for record in state["nodes"]}
-        for record in state["nodes"]:
+        for record in records:
             item = self.add_node(record["module"], QPointF(*record["position"]))
             id_map[record["id"]] = item.node_id
             node = self.graph.nodes[item.node_id]
-            node.title = record["title"]
-            item.title = record["title"]
-            item.update()
-            if item.node_id in self.windows:
-                self.windows[item.node_id].setWindowTitle(record["title"])
-            if item.node_id in self.monitor_pages:
-                self.tabs.setTabText(self.tabs.indexOf(self.monitor_pages[item.node_id]), record["title"])
-
+            if keep_titles:
+                self.rename_node(item.node_id, record["title"])
             if node.spec.owns_project:
                 project = self.projects[item.node_id]
                 saved_project = record.get("project", {})
@@ -465,6 +742,9 @@ class Workbench(QMainWindow):
                 setup_state = record.get("editor", {})
                 editor.restore_ui_state(setup_state.get("setup_controls", {}))
                 project.monitor_every = int(saved_project.get("monitor_every", project.monitor_every))
+                spin = item.face.widget().findChild(QSpinBox) if item.face is not None else None
+                if spin is not None:
+                    spin.setValue(project.monitor_every)
                 results_dir = saved_project.get("results_dir")
                 project.results_dir = Path(results_dir) if results_dir else None
                 project.log_history.clear()
@@ -472,6 +752,9 @@ class Workbench(QMainWindow):
                 project.progress_history = [tuple(row) for row in saved_project.get("progress_history", [])]
                 project.t_now = float(saved_project.get("t_now", 0.0))
                 project.t_end = float(saved_project.get("t_end", 0.0))
+                project.outcome = str(saved_project.get("outcome", ""))
+                project.error = str(saved_project.get("error", ""))
+                project.duration = float(saved_project.get("duration", 0.0))
                 editor.tabs.setCurrentIndex(max(0, min(int(setup_state.get("setup_tab", 0)), editor.tabs.count() - 1)))
                 editor.config_sections.setCurrentIndex(max(0, min(int(setup_state.get("config_tab", 0)),
                                                                     editor.config_sections.count() - 1)))
@@ -479,27 +762,37 @@ class Workbench(QMainWindow):
                 editor = self.editors[item.node_id]
                 if hasattr(editor, "restore_state"):
                     editor.restore_state(record.get("editor", {}))
+        return id_map
 
-        for link in state["links"]:
-            self.connect_nodes(id_map[link["src"]], link["src_port"], id_map[link["dst"]], link["dst_port"])
+    def _add_links(self, links) -> None:
+        """Links given as (src, src_port, dst, dst_port); those that can no longer be made are left out."""
+        for src, src_port, dst, dst_port in links:
+            if src in self.items and dst in self.items and self.graph.check(src, src_port, dst, dst_port) is None:
+                self.connect_nodes(src, src_port, dst, dst_port)
 
-        for old_id, record in records.items():
-            node_id = id_map[old_id]
-            node = self.graph.nodes[node_id]
-            editor = self.editors.get(node_id)
-            saved_editor = record.get("editor", {})
-            if node.spec.name in ("geometry", "mesh") and editor is not None and hasattr(editor, "restore_state"):
-                editor.restore_state(saved_editor)  # linking can adopt a solver's initial view; apply the saved view last
-            elif node.spec.name in ("results", "analysis") and editor is not None and hasattr(editor, "restore_state"):
-                editor.restore_state(saved_editor)
-            elif node.spec.name == "monitor" and editor is not None:
+    def _finish_records(self, records: list[dict], id_map: dict[int, int]) -> None:
+        """The views of the restored editors, once their links are made: linking builds an editor, or loads it from the solver."""
+        for record in records:
+            node_id = id_map[record["id"]]
+            name, editor, saved_editor = record["module"], self.editors.get(node_id), record.get("editor", {})
+            if name == "monitor":
                 quantity = str(saved_editor.get("quantity", ""))
                 if hasattr(editor, "cb_quantity") and editor.cb_quantity.findText(quantity) >= 0:
                     editor.cb_quantity.setCurrentText(quantity)
-                page = self.monitor_pages.get(node_id)
-                if page is not None:
-                    page.setCurrentIndex(max(0, min(int(state["workspace"].get("monitor_views", {}).get(str(old_id), 0)),
-                                                    page.count() - 1)))
+            elif hasattr(editor, "restore_state"):
+                editor.restore_state(saved_editor)
+
+    def _apply_state(self, state: dict) -> None:
+        self._delete(list(self.items.values()), [])
+        self._deleted.clear()
+        id_map = self._add_records(state["nodes"])
+        for link in state["links"]:
+            self.connect_nodes(id_map[link["src"]], link["src_port"], id_map[link["dst"]], link["dst_port"])
+        self._finish_records(state["nodes"], id_map)
+        for old_id, node_id in id_map.items():
+            page = self.monitor_pages.get(node_id)
+            if page is not None:
+                page.setCurrentIndex(max(0, min(int(state["workspace"].get("monitor_views", {}).get(str(old_id), 0)), page.count() - 1)))
 
         self._sync_empty_state()
         self._sync_bottom()
@@ -566,7 +859,7 @@ class Workbench(QMainWindow):
             if spec.face is not None:
                 item.set_face(spec.face(project, editor))
             project.started.connect(lambda nid=node.id: self._started(nid))
-            project.finished.connect(lambda *_: self._refresh_status())
+            project.finished.connect(lambda *_, nid=node.id: self._run_ended(nid))
         elif spec.standalone:
             self.editors[node.id] = spec.factory(None)
             if hasattr(self.editors[node.id], "changed"):   # a node that reads a file: its status follows it
@@ -606,15 +899,29 @@ class Workbench(QMainWindow):
     def _context_menu(self, pos) -> None:
         menu = QMenu(self)
         at = self.view.mapToScene(pos)
+        item = self.scene.itemAt(at, self.view.transform())
+        while item is not None and not isinstance(item, (NodeItem, LinkItem)):   # a port or the face of a node
+            item = item.parentItem()
+        if isinstance(item, NodeItem):
+            if not item.isSelected():
+                self._select([item.node_id])
+            menu.addAction("Open").triggered.connect(lambda: self.open_editor(item.node_id))
+            menu.addAction("Rename...").triggered.connect(self.rename_selected)
+            menu.addAction("Duplicate").triggered.connect(self.duplicate_selected)
+            solver = self.graph.solver_of(item.node_id)
+            folder = self.projects[solver.id].results_dir if solver is not None else None
+            show = menu.addAction("Show the results folder")
+            show.setEnabled(folder is not None and folder.is_dir())
+            show.triggered.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        if item is not None:
+            menu.addAction("Delete").triggered.connect(
+                lambda: self._delete([i for i in self.scene.selectedItems() if isinstance(i, NodeItem)] if isinstance(item, NodeItem) else [],
+                                     [item] if isinstance(item, LinkItem) else []))
+            menu.addSeparator()
         for spec in sorted(self.specs.values(), key=lambda s: (s.order, s.name)):
             act = menu.addAction(f"Add {spec.title}")
             act.setEnabled(not spec.missing() and spec.factory is not None)
             act.triggered.connect(lambda _=False, n=spec.name: self.add_node(n, at))
-        item = self.scene.itemAt(at, self.view.transform())
-        if isinstance(item, (NodeItem, LinkItem)):
-            menu.addSeparator()
-            menu.addAction("Delete").triggered.connect(
-                lambda: self._delete([item] if isinstance(item, NodeItem) else [], [item] if isinstance(item, LinkItem) else []))
         menu.exec(self.view.viewport().mapToGlobal(pos))
 
     # ---- links
@@ -645,6 +952,8 @@ class Workbench(QMainWindow):
 
     def _delete(self, nodes, link_items) -> None:
         refused = []
+        before = list(self.graph.links)
+        records = {item.node_id: self._node_record(item.node_id) for item in nodes}
         for li in link_items:
             link = next((l for l, it in self.links.items() if it is li), None)
             if link is not None:
@@ -671,8 +980,14 @@ class Workbench(QMainWindow):
             self.graph.remove(item.node_id)
             self.items.pop(item.node_id)
             self.scene.removeItem(item)
+        gone = [(l.src, l.src_port, l.dst, l.dst_port) for l in before if l not in self.graph.links]
+        records = [record for node_id, record in records.items() if node_id not in self.graph.nodes]
+        if gone or records:
+            self._deleted = self._deleted[-19:] + [(records, gone)]
         if refused:
             self.statusBar().showMessage(" ".join(refused), 8000)
+        elif gone or records:
+            self.statusBar().showMessage("Deleted. Ctrl+Z brings it back.", 5000)
         self._sync_empty_state()
         self._selection_changed()
 
@@ -740,7 +1055,7 @@ class Workbench(QMainWindow):
         self.bottom.setVisible(has_monitors)
         if has_monitors and was_hidden and self.isVisible() and self.split.height() > 0:
             h = self.split.height()
-            bottom = min(max(int(h * 0.34), 220), h // 2)
+            bottom = min(max(int(h * 0.38), 220), h // 2)
             self.split.setSizes([h - bottom, bottom])
 
     def _drop_editor(self, nid: int) -> None:
@@ -788,18 +1103,36 @@ class Workbench(QMainWindow):
         if not any(l.dst == solver_id and l.dst_port == "geometry" for l in self.graph.links):
             return "Link a Geometry or Mesh file node to the solver first: the geometry is not part of the solver's setup."
         mine = params if params is not None else (self.projects[solver_id].current_params() or {})
-        key = (mine.get("test_case"), str(mine.get("use_amr")), str(mine.get("output_root", "")))
+
+        def place(params: dict) -> tuple:
+            return (params.get("test_case"), str(params.get("use_amr")),
+                    os.path.normcase(os.path.abspath(os.path.join(ROOT_DIR, str(params.get("output_root") or "results")))))
+
         for other_id, other in self.projects.items():
-            if other_id != solver_id and other.running and (other.params.get("test_case"), str(other.params.get("use_amr")),
-                                                              str(other.params.get("output_root", ""))) == key:
+            if other_id != solver_id and other.running and place(other.params) == place(mine):
                 return (f"{self.graph.nodes[other_id].title} is running the same case into the same results folder: "
-                        "stop it, or run another case.")
+                        "stop it, or give one of them its own Results folder (Numerics and output).")
         return None
 
     def _started(self, solver_id: int) -> None:
         for node in self.graph.downstream(solver_id):
             if node.spec.name == "monitor":
                 self.open_editor(node.id)
+
+    def _run_ended(self, solver_id: int) -> None:
+        self._refresh_status()
+        if solver_id in self.projects:
+            self.statusBar().showMessage(f"{self.graph.nodes[solver_id].title}: {self._outcome(self.projects[solver_id])}", 15000)
+        if QApplication.activeWindow() is None:
+            QApplication.alert(self)   # the task bar says so while another program is in front
+
+    @staticmethod
+    def _outcome(project: Project) -> str:
+        """How the last run ended, in a few words."""
+        if project.outcome == FAILED:
+            return f"failed: {project.error}" if project.error else f"failed (exit code {project.exit_code})"
+        at = f" at {100 * project.fraction:.0f} %" if project.outcome != "finished" and project.fraction > 0 else ""
+        return f"{project.outcome}{at} \u00b7 {clock(project.duration)}"
 
     def _refresh_status(self) -> None:
         for nid, item in self.items.items():
@@ -808,11 +1141,15 @@ class Workbench(QMainWindow):
             project = self.projects.get(self.graph.solver_of(nid).id) if self.graph.solver_of(nid) else None
             if name == "solver":
                 if project.state != IDLE:
-                    pct = f"  {min(100 * project.t_now / project.t_end, 100):.0f} %" if project.t_end > 0 and project.t_now > 0 else ""
-                    item.set_status(project.state + pct)
+                    pct = f"  {100 * project.fraction:.0f} %" if project.fraction > 0 else ""
+                    left = project.time_left() if project.state == RUNNING else None
+                    item.set_status(project.state + pct + (f" \u00b7 {clock(left)} left" if left is not None else ""), "run", project.fraction)
+                elif not any(l.dst == nid and l.dst_port == "geometry" for l in self.graph.links):
+                    item.set_status("idle – link a geometry")
+                elif project.outcome:
+                    item.set_status(self._outcome(project), {"failed": "bad", "finished": "ok"}.get(project.outcome, ""))
                 else:
-                    ok = self._gate(nid) is None
-                    item.set_status("idle" if ok else "idle – link a geometry")
+                    item.set_status("ready \u00b7 " + self.editors[nid].combo_testcase.currentText())
             elif name == "mesh":
                 editor = self.editors.get(nid)
                 feeds = any(link.src == nid for link in self.graph.links)
@@ -863,6 +1200,10 @@ class Workbench(QMainWindow):
                 event.ignore()
                 return
         self._timer.stop()
+        self._session_timer.stop()
+        self._save_session()
+        for win in self._viewers:
+            win.close()
         for editor in list(self.editors.values()):
             if hasattr(editor, "shutdown"):
                 editor.shutdown()
@@ -873,9 +1214,18 @@ class Workbench(QMainWindow):
         super().closeEvent(event)
 
 
+def _load_plotting() -> None:
+    """Import the plotting package while nothing else is going on: ready before the first editor needs it."""
+    try:
+        importlib.import_module("matplotlib.backends.backend_qtagg")
+    except ImportError:
+        pass   # the modules that need it are listed as unavailable
+
+
 def main() -> int:
     app = QApplication(sys.argv[:1])
     apply_theme(app)
+    app.setApplicationName("Fenice")
     app.setWindowIcon(brand_icon())
     splash = None
     picture = brand_pixmap("fenice-splash@2x.png", 640)
@@ -890,8 +1240,10 @@ def main() -> int:
             splash.close()
         QMessageBox.critical(None, "Fenice", str(exc))
         return 1
-    win = Workbench()
+    folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+    win = Workbench(session_path=Path(folder) / "last-session.fenice.json" if folder else None)
     win.show()
+    QTimer.singleShot(400, _load_plotting)
     if splash is not None:
         splash.finish(win)
     return app.exec()

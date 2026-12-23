@@ -7,8 +7,10 @@ of its cells. All reading goes through ``fenice.io``.
 """
 from __future__ import annotations
 
-import io
+import os
 import re
+import threading
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,115 +36,207 @@ class Snapshot:
     stamp: tuple = ()    # (modification time, size) of the file: a snapshot a rerun overwrote is another snapshot
 
 
-def _newest_prefix_files(folder: Path) -> list[tuple[int, Path, tuple]]:
-    """(step, file, stamp) of the snapshots of the case written last in `folder`; a .pvtu wins over a .vtu of the same step.
-    The snapshots a previous run left beyond the point the current one has reached (older than a lower step) are not listed."""
+def _newest_prefix_files(entries) -> tuple[list[tuple[int, Path, tuple]], list[tuple[int, Path, tuple]]]:
+    """(step, file, stamp) of the snapshots of the case written last among the directory `entries`; a .pvtu wins over a .vtu of the
+    same step. The second list holds those that look like a previous run's: older than a snapshot of a lower step."""
     by_prefix: dict[str, dict[int, tuple[Path, tuple]]] = {}
     newest: dict[str, int] = {}
-    try:
-        entries = list(folder.iterdir())
-    except OSError:
-        return []
-    for p in entries:
-        m = _SNAPSHOT.match(p.name)
+    for entry in entries:
+        m = _SNAPSHOT.match(entry.name)
         if not m:
             continue
         try:
-            st = p.stat()
+            st = entry.stat()   # on Windows it comes with the listing: the file itself is not opened
         except OSError:
             continue   # renamed or removed since the listing
         pre, step = m["prefix"], int(m["step"])
         slot = by_prefix.setdefault(pre, {})
-        if step not in slot or (m["ext"] == "pvtu" and slot[step][0].suffix != ".pvtu"):
-            slot[step] = (p, (st.st_mtime_ns, st.st_size))
+        if step not in slot or (m["ext"] == "pvtu" and not slot[step][0].endswith(".pvtu")):
+            slot[step] = (entry.path, (st.st_mtime_ns, st.st_size))
         newest[pre] = max(newest.get(pre, 0), st.st_mtime_ns)
     if not by_prefix:
-        return []
+        return [], []
     best = max(newest, key=newest.get)
-    out, latest = [], 0
+    out, older, latest = [], [], 0
     for step, (p, stamp) in sorted(by_prefix[best].items()):
-        if stamp[0] >= latest:   # else a lower step is newer: this one belongs to an earlier run
-            out.append((step, p, stamp))
+        (out if stamp[0] >= latest else older).append((step, Path(p), stamp))
         latest = max(latest, stamp[0])
-    return out
+    return out, older
+
+
+class MonitorFile:
+    """The monitor CSV of a run, read incrementally: each call parses only the bytes the solver has added since the previous one."""
+
+    _MARK = 256   # bytes kept from the end of what was read: if they changed, another run has rewritten the file
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.reset()
+
+    def reset(self) -> None:
+        self.pos, self.rest, self.names, self.data, self._mark, self._table = 0, b"", None, None, b"", None
+
+    def update(self) -> bool:
+        """True if rows were added."""
+        try:
+            size = self.path.stat().st_size
+            if size == self.pos and size > 0 and self._stamp == self.path.stat().st_mtime_ns:
+                return False
+            with open(self.path, "rb") as f:
+                if self.pos:
+                    f.seek(self.pos - len(self._mark))
+                    if size < self.pos or f.read(len(self._mark)) != self._mark:   # the file was rewritten: start again
+                        self.reset()
+                        f.seek(0)
+                self._stamp = self.path.stat().st_mtime_ns
+                chunk = f.read()
+        except OSError:
+            return False
+        if not chunk:
+            return False
+        self.pos += len(chunk)
+        self._mark = (self._mark + chunk)[-self._MARK:]
+        *lines, self.rest = (self.rest + chunk).split(b"\n")   # the last line may be half written: it waits for the next call
+        lines = [text for text in (line.decode("ascii", "replace").strip() for line in lines) if text]
+        if lines and self.names is None:
+            self.names = [n.strip() for n in lines.pop(0).split(",")]
+        if not lines:
+            return False
+        try:
+            new = np.loadtxt(lines, delimiter=",", ndmin=2)
+            if new.shape[1] != len(self.names):
+                raise ValueError("columns")
+        except ValueError:   # a damaged row: keep the good ones
+            new = self._good_rows(lines)
+            if new is None:
+                return False
+        self.data = new if self.data is None else np.vstack((self.data, new))
+        self._table = None
+        return True
+
+    _stamp = 0
+
+    def _good_rows(self, lines):
+        rows = []
+        for line in lines:
+            try:
+                row = [float(x) for x in line.split(",")]
+            except ValueError:
+                continue
+            if len(row) == len(self.names):
+                rows.append(row)
+        return np.array(rows) if rows else None
+
+    def table(self):
+        """The rows as a structured array, one per distinct time as in `fenice.read_monitor`; None below two rows."""
+        if self._table is None and self.data is not None and len(self.data) > 1 and "t" in self.names:
+            _, keep = np.unique(self.data[:, self.names.index("t")], return_index=True)   # the last row may repeat the final time
+            self._table = np.rec.fromarrays(list(self.data[np.sort(keep)].T), names=self.names)
+        return self._table
 
 
 class Series:
     """The snapshots of one results folder, refreshed from disk while a run is going."""
 
+    CACHE_BYTES = 1 << 30   # snapshots kept in memory, up to this size (never fewer than three)
+
     def __init__(self, folder: str | Path):
         self.folder = Path(folder)
         self.snapshots: list[Snapshot] = []
-        self._monitor = None
+        self.show_older = False   # list also the snapshots that look like an earlier run's
+        self.n_older = 0          # how many there are of them
+        self._monitor_file: MonitorFile | None = None
         self._cache: OrderedDict[tuple, Frame] = OrderedDict()
+        self._lock = threading.Lock()   # the cache is also filled by the viewer's loading thread
         self._pvd_stamp: tuple | None = None
         self._pvd_times: dict[str, float] = {}
+        self._seen: tuple | None = None
         self.refresh()
 
     def refresh(self) -> bool:
         """Rescan the folder; True if the list of snapshots changed."""
-        files = _newest_prefix_files(self.folder)
-        pvd = self._pvd()
-        self._monitor = self._read_monitor()
+        try:
+            with os.scandir(self.folder) as listing:
+                entries = list(listing)
+        except OSError:
+            entries = []
+        files, older = _newest_prefix_files(entries)
+        self.n_older = len(older)
+        if self.show_older and older:
+            files = sorted(files + older)
+        pvd = self._pvd(next((e.path for e in entries if e.name.endswith(".pvd")), None))
+        rows = self._read_monitor(next((e.path for e in entries if e.name.endswith("_monitor.csv")), None))
+        seen = (files, self._pvd_stamp)
+        if seen == self._seen and not (rows and any(s.time is None for s in self.snapshots)):
+            return False   # nothing new: the times need no second look
+        self._seen = seen
         snaps = [Snapshot(step, p, self._time_of(step, p.name, pvd), stamp) for step, p, stamp in files]
-        changed = [(s.step, s.path, s.stamp, s.time) for s in snaps] != [(s.step, s.path, s.stamp, s.time) for s in self.snapshots]
+        changed = snaps != self.snapshots
         self.snapshots = snaps
         return changed
 
-    def _read_monitor(self):
-        """The monitor CSV; while a run is writing it the last row may be half there, and is then left out."""
-        try:
-            return fenice.read_monitor(self.folder)
-        except StopIteration:
-            return None   # no monitor file (yet)
-        except (OSError, ValueError, IndexError):
-            pass
-        try:
-            path = next(self.folder.glob("*_monitor.csv"))
-            lines = path.read_text().splitlines()[:-1]
-            d = np.genfromtxt(io.StringIO(chr(10).join(lines)), delimiter=",", names=True)
-            return d if d.ndim == 1 and d.size > 1 else None
-        except (StopIteration, OSError, ValueError, IndexError):
-            return None
+    def _read_monitor(self, path: str | None) -> bool:
+        """Read what the monitor CSV has gained; True if it has new rows."""
+        if path is None:
+            self._monitor_file = None
+            return False
+        if self._monitor_file is None or self._monitor_file.path != Path(path):
+            self._monitor_file = MonitorFile(path)
+        return self._monitor_file.update()
 
-    def _pvd(self) -> dict[str, float]:
+    def _pvd(self, path: str | None) -> dict[str, float]:
         """The times of the .pvd index, read again only when the file changed (a file another process has open cannot be
         replaced on Windows, so it is not opened every second)."""
         try:
-            path = next(self.folder.glob("*.pvd"))
-            st = path.stat()
-        except (StopIteration, OSError):
+            st = os.stat(path) if path is not None else None
+        except OSError:
+            st = None
+        if st is None:
             self._pvd_stamp, self._pvd_times = None, {}
-            return self._pvd_times
-        if (st.st_mtime_ns, st.st_size) != self._pvd_stamp:
+        elif (st.st_mtime_ns, st.st_size) != self._pvd_stamp:
             try:
                 self._pvd_times = {Path(f).name: t for t, f in fenice.read_pvd(path)}
                 self._pvd_stamp = (st.st_mtime_ns, st.st_size)
-            except (OSError, ValueError):
+            except (OSError, ValueError, SyntaxError):   # SyntaxError: a half-written XML file
                 pass
         return self._pvd_times
 
     def _time_of(self, step: int, name: str, pvd: dict) -> float | None:
         if name in pvd:
             return pvd[name]
-        m = self._monitor
+        m = self.monitor()
         if m is not None and m.size > 1 and "step" in m.dtype.names and m["step"][0] <= step <= m["step"][-1]:
             return float(np.interp(step, m["step"], m["t"]))
         return None
 
     def monitor(self):
         """The monitor CSV as a structured array, or None."""
-        return self._monitor
+        return self._monitor_file.table() if self._monitor_file is not None else None
+
+    def is_loaded(self, index: int) -> bool:
+        """True if the snapshot is in memory: `frame` returns it at once."""
+        snap = self.snapshots[index]
+        with self._lock:
+            return (snap.path, snap.stamp) in self._cache
 
     def frame(self, index: int) -> "Frame":
-        snap = self.snapshots[index]
+        return self.load(self.snapshots[index])
+
+    def load(self, snap: Snapshot) -> "Frame":
+        """The snapshot, read from its file unless it is in memory (from any thread)."""
         key = (snap.path, snap.stamp)
-        if key not in self._cache:
-            self._cache[key] = Frame(snap.path)
-            while len(self._cache) > 3:
-                self._cache.popitem(last=False)
-        self._cache.move_to_end(key)
-        return self._cache[key]
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+            like = next(reversed(self._cache.values()), None)
+        frame = Frame(snap.path, like)
+        with self._lock:
+            self._cache[key] = frame
+            total = sum(f.nbytes for f in self._cache.values())
+            while len(self._cache) > 3 and total > self.CACHE_BYTES:
+                total -= self._cache.popitem(last=False)[1].nbytes
+        return frame
 
 
 def _polygons(raw: dict) -> tuple[list, np.ndarray, float | None]:
@@ -176,9 +270,10 @@ def _polygons(raw: dict) -> tuple[list, np.ndarray, float | None]:
 
 class Frame:
     """One snapshot. `kind` is "grid" (uniform mesh; 2-D or 3-D), "cells" (file mesh) or "amr" (leaf list). A 3-D adaptive snapshot (an octree) is shown
-    on its mid-plane z = Lz / 2: the leaves that the plane cuts, drawn like those of a 2-D mesh (`n_total` counts all of them)."""
+    on its mid-plane z = Lz / 2: the leaves that the plane cuts, drawn like those of a 2-D mesh (`n_total` counts all of them).
+    `like`: another snapshot, whose polygons are used again if it is on the same file mesh."""
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, like: "Frame | None" = None):
         self.path = Path(path)
         self.kind = "grid" if self.path.suffix == ".vtr" else "amr"
         raw = fenice.read_vtr(self.path) if self.kind == "grid" else fenice.read_vtu(self.path, ranks=True)
@@ -188,12 +283,17 @@ class Frame:
         self.mid_plane_z: float | None = None
         if self.kind == "cells":
             self.n_total = int(len(raw["offsets"]))
-            self.polygons, shown, self.mid_plane_z = _polygons(raw)
-            self.volume = self.mid_plane_z is not None
-            corners = np.concatenate(self.polygons)
-            self._bounds = (np.array([p.min(axis=0) for p in self.polygons]), np.array([p.max(axis=0) for p in self.polygons]))
-            self._extent = (float(corners[:, 0].min()), float(corners[:, 0].max()),
-                            float(corners[:, 1].min()), float(corners[:, 1].max()))
+            self._mesh = tuple(raw[k] for k in ("points", "connectivity", "offsets", "types"))
+            if like is not None and like.kind == "cells" and all(np.array_equal(a, b) for a, b in zip(self._mesh, like._mesh)):
+                for name in ("_mesh", "polygons", "_shown", "mid_plane_z", "_bounds", "_extent"):   # the same mesh: shared
+                    setattr(self, name, getattr(like, name))
+            else:
+                self.polygons, self._shown, self.mid_plane_z = _polygons(raw)
+                corners = np.concatenate(self.polygons)
+                self._bounds = (np.array([p.min(axis=0) for p in self.polygons]), np.array([p.max(axis=0) for p in self.polygons]))
+                self._extent = (float(corners[:, 0].min()), float(corners[:, 0].max()),
+                                float(corners[:, 1].min()), float(corners[:, 1].max()))
+            self.volume, shown = self.mid_plane_z is not None, self._shown
             raw = {k: raw[k][shown] for k in ("Density", "Pressure", "Temperature_nondim", "Mach", "Velocity") if k in raw}
         if self.kind == "amr" and "z0" in raw:
             self.mid_plane_z = zc = 0.5 * (float(raw["z0"].min()) + float(raw["z1"].max()))
@@ -222,6 +322,9 @@ class Frame:
             self.x0, self.x1, self.y0, self.y1 = raw["x0"], raw["x1"], raw["y0"], raw["y1"]
             self.level = raw["level"]
             self._levels: dict[int, tuple[np.ndarray, np.ndarray, float, float]] | None = None
+        self.nbytes = sum(v.nbytes for v in self.fields.values())   # what the cache counts
+        if self.kind == "amr":
+            self.nbytes += sum(v.nbytes for v in (self.x0, self.x1, self.y0, self.y1, self.level))
 
     # ---- what there is to show
     def names(self) -> list[str]:
@@ -311,14 +414,27 @@ class Frame:
         an image [height, width], row 0 at ymin, NaN where no leaf is."""
         w, h = size
         xmin, xmax, ymin, ymax = bounds
-        xc = xmin + (np.arange(w) + 0.5) * (xmax - xmin) / w
-        yc = ymin + (np.arange(h) + 0.5) * (ymax - ymin) / h
-        gx, gy = np.meshgrid(xc, yc)
-        leaf = self._lookup(gx.ravel(), gy.ravel())
+        key = (tuple(float(b) for b in bounds), (w, h))
+        last = Frame._last_lookup
+        if last is not None and last[0]() is self and last[1] == key:   # another field of the same view: the same leaves
+            leaf = last[2]
+        else:
+            leaf = self._leaves_of_pixels(bounds, size)
+            Frame._last_lookup = (weakref.ref(self), key, leaf)
         img = np.full(leaf.shape, np.nan)
         ok = leaf >= 0
         img[ok] = self.fields[name][leaf[ok]]
         return img.reshape(h, w)
+
+    _last_lookup: tuple | None = None   # (frame, view, leaf of each pixel) of the last picture, for all frames together
+
+    def _leaves_of_pixels(self, bounds, size) -> np.ndarray:
+        w, h = size
+        xmin, xmax, ymin, ymax = bounds
+        xc = xmin + (np.arange(w) + 0.5) * (xmax - xmin) / w
+        yc = ymin + (np.arange(h) + 0.5) * (ymax - ymin) / h
+        gx, gy = np.meshgrid(xc, yc)
+        return self._lookup(gx.ravel(), gy.ravel())
 
     def leaves_in(self, bounds, limit: int = 5000):
         """The leaf rectangles (x0, x1, y0, y1) that intersect `bounds`, or None if there are more than `limit`."""

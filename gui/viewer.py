@@ -14,7 +14,9 @@ import copy
 import functools
 import os
 import sys
+import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
@@ -25,11 +27,12 @@ from matplotlib import colormaps  # noqa: E402
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT  # noqa: E402
 from matplotlib.collections import PolyCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal  # noqa: E402
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow,  # noqa: E402
-                             QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal  # noqa: E402
+from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut  # noqa: E402
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,  # noqa: E402
+                             QMenu, QMessageBox, QProgressDialog, QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget)
 
-from gui.theme import COLORS, apply_theme, brand_icon  # noqa: E402
+from gui.theme import COLORS, apply_theme, brand_icon, mark_invalid  # noqa: E402
 from gui.viewer_data import Frame, Series  # noqa: E402
 
 _COLORMAPS = ("viridis", "turbo", "coolwarm", "magma", "gray", "Spectral_r")
@@ -58,6 +61,54 @@ def _guarded(method):
     return run
 
 
+MAX_PICTURES = 200   # of an animation: they are in memory until it is written
+
+
+class FrameLoader(QObject):
+    """Reads snapshots in a thread of its own, so a large file does not stop the window. The last request wins: what an earlier one
+    asked for and is not read yet is dropped."""
+
+    loaded = pyqtSignal(object, str)   # the snapshot, and why it could not be read ("" if it was)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="snapshot")
+        self._lock = threading.Lock()
+        self._jobs: list = []
+        self._busy = self._closed = False
+
+    def request(self, series: Series, snapshots) -> None:
+        """Load these snapshots, the first one first."""
+        with self._lock:
+            self._jobs = [(series, snap) for snap in snapshots]
+            if self._busy or self._closed or not self._jobs:
+                return
+            self._busy = True
+        self._pool.submit(self._work)
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if self._closed or not self._jobs:
+                    self._busy = False
+                    return
+                series, snap = self._jobs.pop(0)
+            why = ""
+            try:
+                series.load(snap)
+            except Exception as exc:   # noqa: BLE001 - a file being replaced: the panel says so and tries again
+                why = f"{type(exc).__name__}: {exc}"
+            try:
+                self.loaded.emit(snap, why)
+            except RuntimeError:
+                return   # the panel is gone
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed, self._jobs = True, []
+        self._pool.shutdown(wait=False)
+
+
 class FieldView(QWidget):
     """The picture of one field of one snapshot, with pan / zoom."""
 
@@ -65,9 +116,10 @@ class FieldView(QWidget):
         super().__init__(parent)
         self.fig = Figure(figsize=(8, 5))
         _style(self.fig)
-        grid = self.fig.add_gridspec(1, 2, width_ratios=[40, 1], wspace=0.04, left=0.07, right=0.95, top=0.95, bottom=0.1)
-        self.ax = self.fig.add_subplot(grid[0])
-        self.cax = self.fig.add_subplot(grid[1])
+        self._grid = self.fig.add_gridspec(1, 2, width_ratios=[40, 1], wspace=0.04)
+        self.ax = self.fig.add_subplot(self._grid[0])
+        self.cax = self.fig.add_subplot(self._grid[1])
+        self._bar = None
         self.canvas = FigureCanvasQTAgg(self.fig)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
         self.readout = QLabel(" ")
@@ -80,8 +132,10 @@ class FieldView(QWidget):
         self.frame: Frame | None = None
         self.name, self.cmap, self.axis, self.index = "Density", "viridis", "z", 0
         self.lock, self.show_leaves = False, False
+        self.limits: tuple[float | None, float | None] = (None, None)   # ends of the colour range set by hand
         self._im = None
         self._sig = None
+        self._look: tuple[str, str] | None = None   # field and colour map of the picture on show
         self._clim: tuple[float, float] | None = None
         self._leaves = None
         self._busy = False
@@ -91,12 +145,25 @@ class FieldView(QWidget):
         self._timer.timeout.connect(self._resample)
         self.ax.callbacks.connect("xlim_changed", self._view_changed)
         self.ax.callbacks.connect("ylim_changed", self._view_changed)
-        self.canvas.mpl_connect("resize_event", lambda e: self._timer.start())
+        self.canvas.mpl_connect("resize_event", self._resized)
         self.canvas.mpl_connect("motion_notify_event", self._hover)
+        self._margins()
+
+    def _margins(self) -> None:
+        """Room for the tick labels and the colour bar's label in pixels, so that neither is cut in a small window."""
+        w, h = max(self.fig.bbox.width, 320.0), max(self.fig.bbox.height, 240.0)
+        k = self.fig.dpi / 100.0
+        self._grid.update(left=68 * k / w, right=1 - 104 * k / w, bottom=52 * k / h, top=1 - 18 * k / h)
+
+    def _resized(self, _event) -> None:
+        self._margins()
+        self._timer.start()
 
     # ---- drawing
-    def show_frame(self, frame: Frame, name: str, cmap: str, axis: str, index: int, lock: bool, leaves: bool) -> None:
+    def show_frame(self, frame: Frame, name: str, cmap: str, axis: str, index: int, lock: bool, leaves: bool,
+                   limits: tuple[float | None, float | None] = (None, None)) -> None:
         self.frame, self.cmap, self.axis, self.index, self.lock, self.show_leaves = frame, cmap, axis, index, lock, leaves
+        self.limits = limits
         if name != self.name:
             self._clim = None   # a new field has its own range
         self.name = name
@@ -105,7 +172,7 @@ class FieldView(QWidget):
     def clear(self, message: str) -> None:
         """Replace an old field with a clear waiting or empty state."""
         self.frame = None
-        self._im = self._sig = self._leaves = None
+        self._im = self._sig = self._leaves = self._bar = None
         self._clim = None
         self.ax.clear()
         self.cax.clear()
@@ -117,8 +184,8 @@ class FieldView(QWidget):
 
     def _signature(self):
         f = self.frame
-        cells = (f.n_total, len(f.polygons)) if f.kind == "cells" else None   # another file mesh is another picture
-        return (f.kind, f.extent(), self.axis if f.is_3d else "z", self.name, self.cmap, cells)
+        cells = id(f.polygons) if f.kind == "cells" else None   # another file mesh is another picture
+        return (f.kind, f.extent(), self.axis if f.is_3d else "z", cells)
 
     def _pixels(self) -> tuple[int, int]:
         bb = self.ax.bbox
@@ -152,11 +219,21 @@ class FieldView(QWidget):
             else:
                 self._im.set_data(img)
                 self._im.set_extent(ext)
-            self._im.set_clim(*self._clim)
+            lo, hi = (own if hand is None else hand for own, hand in zip(self._clim, self.limits))
+            self._im.set_clim(lo, hi if hi > lo else lo + 1.0)
+            if self._look != (self.name, self.cmap):   # another field or colour map: the picture stays, with its zoom
+                self._im.set_cmap(self._colours())
+                self._bar.set_label(self.name)
+                self._look = (self.name, self.cmap)
             self._leaf_outlines(bounds or ext)
         finally:
             self._busy = False
         self.canvas.draw_idle()
+
+    def _colours(self):
+        cmap = copy.copy(colormaps[self.cmap])
+        cmap.set_bad(COLORS["bg_panel"])
+        return cmap
 
     def _rebuild(self, img, ext, sig) -> None:
         f = self.frame
@@ -164,8 +241,7 @@ class FieldView(QWidget):
         self.cax.clear()
         self.ax.set_axis_on()
         self.cax.set_axis_on()
-        cmap = copy.copy(colormaps[self.cmap])
-        cmap.set_bad(COLORS["bg_panel"])
+        cmap = self._colours()
         if f.kind == "cells":
             self._im = self.ax.add_collection(PolyCollection(f.polygons, array=img, cmap=cmap, edgecolors="face", linewidths=0.3))
             self.ax.set_aspect("equal")
@@ -178,7 +254,9 @@ class FieldView(QWidget):
         lx, ly = _AXIS_LABELS[self.axis if f.is_3d else "z"]
         self.ax.set_xlabel(lx)
         self.ax.set_ylabel(ly)
-        self.fig.colorbar(self._im, cax=self.cax).set_label(self.name)
+        self._bar = self.fig.colorbar(self._im, cax=self.cax)
+        self._bar.set_label(self.name)
+        self._look = (self.name, self.cmap)
         self._sig = sig
         self._leaves = None
         self.toolbar.update()   # "home" is the whole domain
@@ -293,6 +371,9 @@ class ViewerPanel(QWidget):
         super().__init__(parent)
         self.series: Series | None = None
         self._retry = False
+        self._stale = False   # something changed while the panel was hidden: drawn when it comes back
+        self.loader = FrameLoader(self)
+        self.loader.loaded.connect(self._frame_loaded)
         self.field = FieldView()
         self.monitor = MonitorView()
 
@@ -304,7 +385,27 @@ class ViewerPanel(QWidget):
         self.cb_cmap = QComboBox()
         self.cb_cmap.addItems(_COLORMAPS)
         self.cb_cmap.setMinimumWidth(130)
+        self.btn_export = QPushButton("Export")
+        self.btn_export.setObjectName("secondaryButton")
+        menu = QMenu(self.btn_export)
+        menu.addAction("Picture...").triggered.connect(lambda: self._export_picture())
+        menu.addAction("Animation...").triggered.connect(lambda: self._export_animation_dialog())
+        menu.addSeparator()
+        menu.addAction("Show the results folder").triggered.connect(self._show_folder)
+        self.btn_export.setMenu(menu)
         self.chk_lock = QCheckBox("Lock range")
+        self.chk_lock.setToolTip("Keep the colour range of the snapshot on show while others are shown")
+        self.edit_min, self.edit_max = QLineEdit(), QLineEdit()
+        for edit, end in ((self.edit_min, "smallest"), (self.edit_max, "largest")):
+            edit.setPlaceholderText("auto")
+            edit.setFixedWidth(92)
+            edit.setToolTip(f"The {end} value of the colour range; empty: that of the snapshot")
+            edit.editingFinished.connect(self._limits_edited)
+        self._limits_shown = ("", "")
+        self.chk_older = QCheckBox("")
+        self.chk_older.setToolTip("These snapshots are older than one of a lower step: left by an earlier run, or copied in another order")
+        self.chk_older.toggled.connect(self._older_toggled)
+        self.chk_older.hide()
         self.chk_leaves = QCheckBox("Leaf outlines")
         self.cb_axis = QComboBox()
         self.cb_axis.addItems(["z", "y", "x"])
@@ -316,6 +417,12 @@ class ViewerPanel(QWidget):
         self.sl_step = QSlider(Qt.Orientation.Horizontal)
         self.lbl_step = QLabel("no snapshots")
         self.lbl_step.setMinimumWidth(190)
+        self.cb_speed = QComboBox()
+        for fps in (2, 5, 10, 20):
+            self.cb_speed.addItem(f"{fps} / s", fps)
+        self.cb_speed.setCurrentIndex(2)
+        self.cb_speed.setToolTip("Snapshots per second when playing (fewer if they take longer to read)")
+        self.chk_loop = QCheckBox("Loop")
         self.chk_follow = QCheckBox("Follow latest")
         self.chk_follow.setChecked(True)
 
@@ -326,10 +433,16 @@ class ViewerPanel(QWidget):
         top.addWidget(self.cb_field, 1)
         top.addWidget(QLabel("Colour map"))
         top.addWidget(self.cb_cmap)
+        top.addWidget(self.btn_export)
         options = QHBoxLayout()
+        options.addWidget(QLabel("Range"))
+        options.addWidget(self.edit_min)
+        options.addWidget(QLabel("to"))
+        options.addWidget(self.edit_max)
         options.addWidget(self.chk_lock)
         options.addWidget(self.chk_leaves)
         options.addStretch(1)
+        options.addWidget(self.chk_older)
         self.slice_row = QWidget()
         self.slice_row.setObjectName("viewerToolbar")
         sr = QHBoxLayout(self.slice_row)
@@ -341,7 +454,8 @@ class ViewerPanel(QWidget):
         sr.addWidget(self.lbl_slice)
         sr.addStretch(1)
         bottom = QHBoxLayout()
-        for w, stretch in ((self.btn_play, 0), (self.sl_step, 1), (self.lbl_step, 0), (self.chk_follow, 0)):
+        for w, stretch in ((self.btn_play, 0), (self.cb_speed, 0), (self.chk_loop, 0), (self.sl_step, 1), (self.lbl_step, 0),
+                          (self.chk_follow, 0)):
             bottom.addWidget(w, stretch)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.field, "Field")
@@ -360,10 +474,16 @@ class ViewerPanel(QWidget):
         for chk in (self.chk_lock, self.chk_leaves):
             chk.toggled.connect(lambda _: self._show())
         self.sl_slice.valueChanged.connect(lambda _: self._show())
-        self.sl_step.valueChanged.connect(lambda _: self._show())
+        self.sl_step.valueChanged.connect(lambda _: self._show(wait=False))
+        for keys, slot in (("Left", lambda: self._step_by(-1)), ("Right", lambda: self._step_by(1)),
+                           ("Home", lambda: self.sl_step.setValue(0)), ("End", lambda: self.sl_step.setValue(self.sl_step.maximum())),
+                           ("Ctrl+Space", self.btn_play.toggle)):
+            QShortcut(QKeySequence(keys), self, activated=slot, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.sl_step.setToolTip("Snapshot (Left and Right arrows, Home, End; Ctrl+Space plays)")
         self.btn_play.toggled.connect(self._play_toggled)
         self._play = QTimer(self)
-        self._play.setInterval(250)
+        self._play.setInterval(1000 // self.cb_speed.currentData())
+        self.cb_speed.currentIndexChanged.connect(lambda _: self._play.setInterval(1000 // self.cb_speed.currentData()))
         self._play.timeout.connect(self._advance)
         self._live = QTimer(self)
         self._live.setInterval(1000)
@@ -385,6 +505,9 @@ class ViewerPanel(QWidget):
         p = os.path.abspath(path)
         folder = p if os.path.isdir(p) else os.path.dirname(p)
         self.series = Series(folder)
+        self.chk_older.blockSignals(True)
+        self.chk_older.setChecked(False)
+        self.chk_older.blockSignals(False)
         self.title_changed.emit(f"Fenice viewer - {os.path.basename(folder)}")
         n = len(self.series.snapshots)
         self.sl_step.blockSignals(True)
@@ -399,6 +522,23 @@ class ViewerPanel(QWidget):
         self.field._im = None
         self._show()
 
+    def follow(self, folder: str) -> None:
+        """Open the folder of a run that is about to write into it; while the panel is hidden nothing is read but the list."""
+        if self.isVisible():
+            self.open_path(folder)
+            return
+        self.series = Series(folder)
+        self.title_changed.emit(f"Fenice viewer - {os.path.basename(os.path.abspath(folder))}")
+        self._stale = True
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._stale:
+            self._stale = False
+            if self.series is not None and self.chk_follow.isChecked():
+                self._set_range(to_last=True)
+            self._show()
+
     def save_state(self) -> dict:
         """The current results selection and display options."""
         step = None
@@ -408,6 +548,8 @@ class ViewerPanel(QWidget):
             "folder": str(self.series.folder) if self.series is not None else None, "step": step,
             "field": self.cb_field.currentText(), "colour_map": self.cb_cmap.currentText(),
             "lock_range": self.chk_lock.isChecked(), "leaf_outlines": self.chk_leaves.isChecked(),
+            "range_min": self.edit_min.text(), "range_max": self.edit_max.text(),
+            "older": self.chk_older.isChecked(), "speed": self.cb_speed.currentIndex(), "loop": self.chk_loop.isChecked(),
             "axis": self.cb_axis.currentText(), "slice": self.sl_slice.value(), "follow_latest": self.chk_follow.isChecked(),
             "tab": self.tabs.currentIndex(),
         }
@@ -416,13 +558,22 @@ class ViewerPanel(QWidget):
         if not isinstance(state, dict):
             return
         folder = state.get("folder")
+        step = None if state.get("follow_latest", True) else state.get("step")
         if folder:
-            self.open_path(str(folder), None if state.get("follow_latest", True) else state.get("step"))
+            self.open_path(str(folder), step)
         if self.series is None:
             return
         for key, combo in (("field", self.cb_field), ("colour_map", self.cb_cmap), ("axis", self.cb_axis)):
             if combo.findText(str(state.get(key, ""))) >= 0:
                 combo.setCurrentText(str(state[key]))
+        if state.get("older") and self.series.n_older:
+            self.chk_older.setChecked(True)
+            self._go_to(step)
+        self.edit_min.setText(str(state.get("range_min", "")))
+        self.edit_max.setText(str(state.get("range_max", "")))
+        self._limits_shown = (self.edit_min.text(), self.edit_max.text())
+        self.cb_speed.setCurrentIndex(max(0, min(int(state.get("speed", self.cb_speed.currentIndex())), self.cb_speed.count() - 1)))
+        self.chk_loop.setChecked(bool(state.get("loop", False)))
         self.chk_lock.setChecked(bool(state.get("lock_range", self.chk_lock.isChecked())))
         self.chk_leaves.setChecked(bool(state.get("leaf_outlines", self.chk_leaves.isChecked())))
         self.sl_slice.setValue(int(state.get("slice", self.sl_slice.value())))
@@ -435,10 +586,70 @@ class ViewerPanel(QWidget):
         self.lbl_step.setText(f"cannot read the snapshot yet ({message})")
 
     # ---- state -> picture
+    def _limits(self) -> tuple[float | None, float | None]:
+        """The ends of the colour range set by hand (None: the snapshot's own); a text that is not a number is marked."""
+        out = []
+        for edit in (self.edit_min, self.edit_max):
+            try:
+                value = float(edit.text()) if edit.text().strip() else None
+                good = value is None or np.isfinite(value)
+            except ValueError:
+                value, good = None, False
+            mark_invalid(edit, not good)
+            out.append(value if good else None)
+        return out[0], out[1]
+
+    def _limits_edited(self) -> None:
+        now = (self.edit_min.text(), self.edit_max.text())
+        if now != self._limits_shown:   # leaving the field without a change draws nothing
+            self._limits_shown = now
+            self._show()
+
+    def _older_toggled(self, on: bool) -> None:
+        if self.series is None:
+            return
+        step = self.series.snapshots[self.sl_step.value()].step if self.series.snapshots else None
+        self.series.show_older = on
+        self.series.refresh()
+        self._go_to(step)
+        self._show()
+
+    def _go_to(self, step: int | None) -> None:
+        """Set the slider to the snapshots there are now, at the one nearest to `step` (None: the last)."""
+        self._set_range(to_last=step is None)
+        if step is not None and self.series.snapshots:
+            snaps = self.series.snapshots
+            self.sl_step.blockSignals(True)
+            self.sl_step.setValue(min(range(len(snaps)), key=lambda i: abs(snaps[i].step - step)))
+            self.sl_step.blockSignals(False)
+
+    def _set_range(self, to_last: bool) -> None:
+        last = max(len(self.series.snapshots) - 1, 0)
+        self.sl_step.blockSignals(True)
+        self.sl_step.setRange(0, last)
+        if to_last:
+            self.sl_step.setValue(last)
+        self.sl_step.blockSignals(False)
+
     @_guarded
-    def _show(self) -> None:
+    def _frame_loaded(self, snap, why: str) -> None:
+        s = self.series
+        if s is None or not s.snapshots or s.snapshots[min(self.sl_step.value(), len(s.snapshots) - 1)] != snap:
+            return   # read ahead, or no longer wanted
+        if why:
+            self._failed(why)
+        else:
+            self._show(wait=False)
+
+    @_guarded
+    def _show(self, wait: bool = True) -> None:
+        """Draw the snapshot under the slider. With `wait` false one that is not in memory is read in the background: the picture on
+        show stays until it is there."""
         self._retry = False
         s = self.series
+        older = s.n_older if s is not None else 0
+        self.chk_older.setVisible(older > 0)
+        self.chk_older.setText(f"Show {older} older snapshot{'s' if older != 1 else ''}")
         if s is None or not s.snapshots:
             message = "No snapshots in this folder yet" if s is not None else "Waiting for the solver to create a results folder"
             self.lbl_step.setText(message)
@@ -458,7 +669,13 @@ class ViewerPanel(QWidget):
             return
         i = min(self.sl_step.value(), len(s.snapshots) - 1)
         snap = s.snapshots[i]
+        if not wait and not s.is_loaded(i):
+            self.loader.request(s, [snap])
+            self.lbl_step.setText(f"snapshot {i + 1}/{len(s.snapshots)}   step {snap.step}   reading...")
+            return
         frame = s.frame(i)
+        if self._play.isActive():   # read ahead while this one is on show
+            self.loader.request(s, [q for k, q in enumerate(s.snapshots[i + 1:i + 3], i + 1) if not s.is_loaded(k)])
         names = frame.names()
         if names != [self.cb_field.itemText(k) for k in range(self.cb_field.count())]:
             keep = self.cb_field.currentText()
@@ -485,7 +702,7 @@ class ViewerPanel(QWidget):
         index = self.sl_slice.value()
         self.lbl_slice.setText(f"{axis} cell {index + 1} / {count}")
         self.field.show_frame(frame, self.cb_field.currentText(), self.cb_cmap.currentText(), axis, index,
-                              self.chk_lock.isChecked(), self.chk_leaves.isChecked())
+                              self.chk_lock.isChecked(), self.chk_leaves.isChecked(), self._limits())
         when = f"t = {snap.time:.6g}" if snap.time is not None else "t unknown"
         extra = f"{frame.n_leaves():,} {'leaves' if frame.kind == 'amr' else 'cells'}" if frame.kind != "grid" else f"{frame.nx} x {frame.ny}" + (f" x {frame.nz}" if frame.nz > 1 else "")
         if frame.mid_plane_z is not None:
@@ -514,30 +731,127 @@ class ViewerPanel(QWidget):
     @_guarded
     def _advance(self) -> None:
         v = self.sl_step.value()
-        if v >= self.sl_step.maximum():
-            self.btn_play.setChecked(False)
-        else:
+        if self.series is None or not self.series.snapshots or not self.series.is_loaded(min(v, len(self.series.snapshots) - 1)):
+            return   # still reading the one before: the next tick tries again
+        if v < self.sl_step.maximum():
             self.sl_step.setValue(v + 1)
+        elif self.chk_loop.isChecked():
+            self.sl_step.setValue(0)
+        else:
+            self.btn_play.setChecked(False)
+
+    def _step_by(self, n: int) -> None:
+        if self.sl_step.isEnabled():
+            self.chk_follow.setChecked(False)
+            self.sl_step.setValue(self.sl_step.value() + n)
 
     @_guarded
     def _refresh(self) -> None:
         if self.series is None:
             return
-        if self.series.refresh():
-            last = len(self.series.snapshots) - 1
-            self.sl_step.blockSignals(True)
-            self.sl_step.setRange(0, max(last, 0))
-            if self.chk_follow.isChecked():
-                self.sl_step.setValue(max(last, 0))
-            self.sl_step.blockSignals(False)
+        rows = self.series.monitor()
+        changed = self.series.refresh()
+        if not self.isVisible():   # the list is kept (the node on the canvas counts it); nothing is read or drawn
+            self._stale = self._stale or changed
+            return
+        if changed:
+            self._set_range(to_last=self.chk_follow.isChecked())
+            self._show(wait=False)
+        elif self._retry:
+            self._show(wait=False)
+        elif self.tabs.currentWidget() is self.monitor and self.series.monitor() is not rows and self.series.snapshots:
+            self.monitor.set_data(self.series.monitor(), self.monitor.now)
+
+    # ---- export
+    def _export_picture(self) -> None:
+        if self.series is None or self.field.frame is None:
+            return
+        name = "".join(c if c.isalnum() else "_" for c in self.cb_field.currentText()).strip("_")
+        path, _ = QFileDialog.getSaveFileName(self, "Export the picture", str(self.series.folder / f"{name}.png"),
+                                              "PNG (*.png);;PDF (*.pdf);;SVG (*.svg)")
+        if path:
+            try:
+                self.field.fig.savefig(path, dpi=200)
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(self, "Export", str(exc))
+
+    def _export_animation_dialog(self) -> None:
+        if self.series is None or len(self.series.snapshots) < 2:
+            QMessageBox.information(self, "Export", "An animation needs at least two snapshots.")
+            return
+        name = "".join(c if c.isalnum() else "_" for c in self.cb_field.currentText()).strip("_")
+        path, _ = QFileDialog.getSaveFileName(self, "Export an animation", str(self.series.folder / f"{name}.webp"),
+                                              "WebP animation (*.webp);;GIF animation (*.gif)")
+        if not path:
+            return
+        chosen = self.animation_steps()
+        some = f" (one in {chosen[1] - chosen[0]} of {len(self.series.snapshots)})" if len(chosen) < len(self.series.snapshots) else ""
+        progress = QProgressDialog(f"Drawing {len(chosen)} snapshots{some}...", "Cancel", 0, len(chosen), self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+
+        def step(i: int) -> bool:
+            progress.setValue(i)
+            QApplication.processEvents()
+            return not progress.wasCanceled()
+
+        try:
+            self.export_animation(path, step)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export", str(exc))
+        finally:
+            progress.close()
+
+    def animation_steps(self) -> list[int]:
+        """The snapshots an animation shows: all of them, or evenly spaced ones if there are more than MAX_PICTURES."""
+        n = len(self.series.snapshots)
+        return list(range(0, n, -(-n // MAX_PICTURES))) if n else []
+
+    def export_animation(self, path: str, step=lambda i: True) -> bool:
+        """Write the snapshots of `animation_steps`, drawn as the one on show (field, zoom, colour range), to a .webp or .gif file at the playback speed.
+        `step(i)` is called before each one; if it returns False nothing is written."""
+        from PIL import Image
+
+        self.btn_play.setChecked(False)
+        back, locked, follow = self.sl_step.value(), self.chk_lock.isChecked(), self.chk_follow.isChecked()
+        live = self._live.isActive()
+        self._live.stop()   # the list of snapshots must not change under the loop
+        gif = str(path).lower().endswith(".gif")
+        pictures = []
+        self.chk_lock.setChecked(True)   # one colour range for all of them: that of the snapshot on show
+        try:
+            for done, i in enumerate(self.animation_steps()):
+                if not step(done):
+                    return False
+                self.sl_step.blockSignals(True)
+                self.sl_step.setValue(i)
+                self.sl_step.blockSignals(False)
+                self._show()
+                if self._retry:
+                    raise OSError(f"snapshot {i + 1}: {self.lbl_step.text()}")
+                self.field.canvas.draw()
+                picture = Image.fromarray(np.asarray(self.field.canvas.buffer_rgba())).convert("RGB")
+                pictures.append(picture.quantize(256) if gif else picture)
+            options = {} if gif else {"quality": 85}
+            pictures[0].save(path, save_all=True, append_images=pictures[1:], duration=1000 // self.cb_speed.currentData(), loop=0, **options)
+        finally:
+            self.chk_lock.setChecked(locked)
+            self.chk_follow.setChecked(follow)
+            self.sl_step.setValue(back)
             self._show()
-        elif self._retry or self.tabs.currentWidget() is self.monitor:
-            self._show()
+            if live:
+                self._live.start()
+        return True
+
+    def _show_folder(self) -> None:
+        if self.series is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.series.folder)))
 
     def shutdown(self) -> None:
         """Stop the timers (the host calls this before it drops the panel)."""
         self._play.stop()
         self._live.stop()
+        self.loader.close()
 
 
 class ViewerWindow(QMainWindow):

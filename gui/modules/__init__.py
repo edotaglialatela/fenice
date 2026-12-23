@@ -30,7 +30,8 @@ class ModuleSpec:
     factory: Callable               # factory(project) -> QWidget (the editor)
     order: int = 100                # position in the palette
     requires: tuple[str, ...] = field(default_factory=tuple)   # Python packages the module imports
-    description: str = ""
+    description: str = ""           # the tool tip in the palette
+    summary: str = ""               # a few words under the name in the palette
     inputs: tuple[Port, ...] = field(default_factory=tuple)
     outputs: tuple[Port, ...] = field(default_factory=tuple)
     owns_project: bool = False      # the solver: makes its own Project; the other nodes use the one of the solver they are linked to

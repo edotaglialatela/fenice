@@ -9,12 +9,13 @@ def _make(project):
 
     panel = ViewerPanel()
     project.started.connect(panel.wait_for_results)
-    project.results_changed.connect(panel.open_path)
+    project.results_changed.connect(panel.follow)
     if project.results_dir is not None:   # linked after the run (or in the middle of it): open what the solver has reported
-        panel.open_path(str(project.results_dir))
+        panel.follow(str(project.results_dir))
     return panel
 
 
 MODULE = ModuleSpec("results", "Postprocessing", _make, order=40, requires=("PyQt6", "matplotlib", "numpy"),
                     inputs=(Port("results", "results"),),
+                    summary="Fields, slices, animations",
                     description="Browse result fields, slices, adaptive meshes and monitor curves as snapshots are written.")

@@ -266,4 +266,5 @@ def _make(project):
 
 MODULE = ModuleSpec("mesh", "Mesh file", _make, order=11, standalone=True, requires=("PyQt6", "matplotlib", "numpy"),
                     outputs=(Port("geometry", "geometry", multi=True, label="mesh"),),
+                    summary="Unstructured mesh, Gmsh",
                     description="An unstructured mesh file and the condition of each named boundary; opens Gmsh.")

@@ -97,7 +97,7 @@ def read_state(path: str | Path, specs: dict) -> dict:
             raise ValueError(f"Node {old_id} editor and project state must be objects.")
         if "params" in project and not isinstance(project["params"], dict):
             raise ValueError(f"Node {old_id} has invalid solver parameters.")
-        for key in ("t_now", "t_end"):
+        for key in ("t_now", "t_end", "duration"):
             value = project.get(key, 0.0)
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
                 raise ValueError(f"Node {old_id} has an invalid {key} value.")

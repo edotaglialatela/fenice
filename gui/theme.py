@@ -104,6 +104,9 @@ QLabel#canvasSubtitle { color: $ink_muted; font-size: 12px; }
 QLabel#emptyStateTitle { color: $ink; font-size: 20px; font-weight: 650; }
 QLabel#emptyStateBody { color: $ink_muted; font-size: 13px; }
 
+QFrame#startCard { background-color: $bg_surface; border: 1px solid $border_strong; border-radius: 10px; }
+QDialog#commandPalette { border: 1px solid $border_strong; }
+
 /* ---- Header ------------------------------------------------------------ */
 QWidget#appHeader { background: transparent; }
 QLabel#appTitle {
@@ -171,6 +174,12 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border: 2px solid $primary;
     padding: 4px 8px;            /* compensate the +1px border to avoid reflow */
 }
+QLineEdit[changed="true"], QComboBox[changed="true"], QSpinBox[changed="true"] {   /* not the case's value */
+    border-left: 3px solid $route_run;
+    padding-left: 7px;
+}
+QCheckBox[changed="true"] { color: $route_run; font-weight: 600; }
+QLineEdit[invalid="true"] { border: 2px solid $error; padding: 4px 8px; }
 QLineEdit[readOnly="true"] {
     background-color: $bg_panel;
     color: $ink_muted;
@@ -200,7 +209,16 @@ QComboBox QAbstractItemView {
     selection-color: $ink;
 }
 
-/* ---- Check boxes (filled-square checked; zero-asset, unambiguous) ------ */
+QComboBox::down-arrow { image: url("$icons/down.svg"); width: 10px; height: 10px; }
+QComboBox::down-arrow:disabled { image: url("$icons/down-off.svg"); }
+
+/* ---- Spin boxes -------------------------------------------------------- */
+QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 18px; border: none; }
+QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 18px; border: none; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("$icons/up.svg"); width: 8px; height: 8px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("$icons/down.svg"); width: 8px; height: 8px; }
+
+/* ---- Check boxes ------------------------------------------------------- */
 QCheckBox { spacing: 9px; background: transparent; font-weight: 400; }
 QCheckBox::indicator {
     width: 16px; height: 16px;
@@ -212,12 +230,14 @@ QCheckBox::indicator:hover { border-color: $primary_hover; }
 QCheckBox::indicator:checked {
     background-color: $primary;
     border-color: $primary;
+    image: url("$icons/check.svg");
 }
 QCheckBox::indicator:checked:hover { background-color: $primary_hover; }
 QCheckBox::indicator:disabled {
     border-color: $border;
     background-color: $disabled_bg;
 }
+QCheckBox::indicator:checked:disabled { background-color: $border_strong; }
 
 /* ---- Tabs -------------------------------------------------------------- */
 QTabWidget::pane {
@@ -388,7 +408,7 @@ QMenu::item:selected { background: $primary_tint; color: $ink; }
 
 def build_stylesheet(colors=COLORS):
     """Return the full QSS string with *colors* substituted in."""
-    return _QSS.substitute(colors)
+    return _QSS.substitute(colors, icons=os.path.join(BRAND_DIR, "icons").replace(os.sep, "/"))
 
 
 def apply_theme(app, colors=COLORS):
@@ -420,6 +440,14 @@ def apply_theme(app, colors=COLORS):
     app.setFont(font)
 
     app.setStyleSheet(build_stylesheet(colors))
+
+
+def mark_invalid(widget, bad: bool) -> None:
+    """Draw an input with the error border (or without it): its text cannot be used."""
+    if bool(widget.property("invalid")) != bad:
+        widget.setProperty("invalid", bad)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
 
 def brand_icon() -> QIcon:

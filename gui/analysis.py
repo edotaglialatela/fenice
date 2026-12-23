@@ -32,6 +32,7 @@ class FieldAnalysisPanel(QWidget):
         self._plot_kind = "profile"
         self._has_profile = False
         self._updating = False
+        self._stale = False   # the list of snapshots changed while the page was hidden
 
         heading = QLabel("Field analysis")
         heading.setObjectName("sectionTitle")
@@ -564,11 +565,17 @@ class FieldAnalysisPanel(QWidget):
             value.setText("—")
         self._show_plot_hint("No snapshot is available yet. Start a run or open a results folder.")
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh()
+
     def _refresh(self) -> None:
         if self.series is None:
             return
         try:
-            if self.series.refresh():
+            self._stale = self.series.refresh() or self._stale
+            if self._stale and self.isVisible():   # hidden, only the list is kept: the node on the canvas counts it
+                self._stale = False
                 step = self._current_step()
                 self._populate_snapshots(preferred=step, prefer_latest=self.chk_latest.isChecked())
         except Exception as exc:  # noqa: BLE001

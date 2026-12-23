@@ -241,7 +241,13 @@ class LoadAnalysisTab(QWidget):
                           color=COLORS["ink_soft"], transform=self.axes[0].transAxes)
         self.canvas.draw_idle()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh()
+
     def _refresh(self, force: bool = False) -> None:
+        if not (force or self.isVisible()):
+            return
         data = _monitor_data(self.series)
         names = _signal_names(data)
         old = self.cb_signal.currentText()

@@ -61,7 +61,6 @@ class Switch(QSlider):
 
 def _make(project):
     from gui.setup_dialog import SetupDialog
-    from gui.solver import check_run
 
     class EmbeddedSetup(SetupDialog):
         """The dialog as a page: Run Simulation hands the validated parameters to the project instead of closing."""
@@ -77,10 +76,16 @@ def _make(project):
             self._hide_geometry()
             self.combo_testcase.currentTextChanged.connect(lambda _: project.setup_changed.emit())   # after the defaults are applied
 
+        def _follows_case(self, name: str) -> bool:
+            """The geometry is the geometry node's: only this page's own settings are compared with the case and reset to it."""
+            return (super()._follows_case(name) and not name.startswith(("bc_", "input_amr_", "input_ibm_"))
+                    and name not in ("input_Lx", "input_Ly", "input_Lz", "input_nx", "input_ny", "input_nz", "input_radius", "input_cx",
+                                     "input_cy", "input_cz", "combo_shape", "check_ibm", "check_amr"))
+
         def _hide_geometry(self) -> None:
             """The domain, the body and the sides are the geometry node's: hidden here, but still the fields that hold the values."""
             self.group_domain.hide()
-            self.config_sections.setTabVisible(self.geometry_section_index, False)
+            self._show_side_values()
             self.tabs.setTabVisible(self.tabs.indexOf(self.ibm_tab), False)
             self.tabs.setTabVisible(self.tabs.indexOf(self.amr_tab), False)   # the refinement is the geometry node's too
             self._side_widgets = [self.bc_xmin, self.bc_xmax, self.bc_ymin, self.bc_ymax, self.bc_zmin, self.bc_zmax]
@@ -95,6 +100,16 @@ def _make(project):
             super()._update_dim_inputs(*args)
             for w in getattr(self, "_side_widgets", []):
                 w.setVisible(False)
+
+        def _update_bc_inputs(self, *args):
+            """The sides are chosen on the geometry node; the values they need (inlet, moving wall, outlet) are set here."""
+            super()._update_bc_inputs(*args)
+            self._show_side_values()
+
+        def _show_side_values(self) -> None:
+            fields = (self.input_u_in, self.input_rho_in, self.input_p_out, self.input_p0_in, self.input_T0_in)
+            self.config_sections.setTabText(self.geometry_section_index, "Inlet and outlet values")
+            self.config_sections.setTabVisible(self.geometry_section_index, any(not field.isHidden() for field in fields))
 
         def _geometry_problem(self) -> str | None:
             """The first geometry field (held here, edited in the geometry node) that is not a number, as a message."""
@@ -114,12 +129,7 @@ def _make(project):
             if problem:
                 QMessageBox.information(self, "Fenice", problem)
                 return
-            if self._collect_params():
-                if self.file_mesh is not None:   # the solver reads the mesh: ask it before starting
-                    errors = [message for level, message in check_run(self.sim_params) if level == "error"]
-                    if errors:
-                        QMessageBox.information(self, "Fenice", "\n".join(errors))
-                        return
+            if self._check_case():   # the fields, then the solver's own look at the run
                 try:
                     project.start_run(self.sim_params)
                 except RuntimeError as exc:
@@ -216,4 +226,5 @@ def _face(project, page):
 MODULE = ModuleSpec("solver", "Solver", _make, order=20, requires=("PyQt6",), owns_project=True, face=_face,
                     inputs=(Port("geometry", "geometry", label="geometry"),),
                     outputs=(Port("run", "run", multi=True, label="run"), Port("results", "results", multi=True, label="results")),
+                    summary="Case, physics and numerics",
                     description="Case, physics, numerics, AMR, output and MPI; Run, Stop and the Low-Mach switch. Needs a linked geometry.")

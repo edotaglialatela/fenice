@@ -1,5 +1,6 @@
 """Checks of the workbench canvas, driven with the mouse (QTest, offscreen): dragging a node, linking ports, refused links, the Delete key,
-the editors bound to a solver, the Low-Mach switch and the geometry edits reaching the solver's fields. No solver is run.
+the editors bound to a solver, the Low-Mach switch, the geometry edits reaching the solver's fields, the ready-made workflow, the viewer,
+undo, the last session and short runs that finish, are stopped and fail.
 
     python cases/validation/check_workbench.py        # exit 0 if every check passes; needs PyQt6, matplotlib and a built solver
 """
@@ -395,5 +396,265 @@ sp = ansi.colorize("Step 00500 | t = 2.32 s | dt = 4.6e-03 s | S_max = 6.7 m/s |
 ok(len({st.get("color") for _, st in sp} - {None}) >= 4 and "".join(t for t, _ in sp).startswith("Step 00500"), "a step line gets several colours and keeps its text")
 ok(any(st.get("color") == "#ff6b6b" for _, st in ansi.colorize("ERROR: negative pressure")), "an error line is red")
 w.close()
+
+# ---- the ready-made workflow, the run and how it ended (short runs into a temporary folder)
+from PyQt6.QtWidgets import QMessageBox  # noqa: E402
+
+from gui import setup_dialog  # noqa: E402
+from gui.command_palette import CommandPalette, match  # noqa: E402
+from gui.viewer import ViewerPanel  # noqa: E402
+from gui.viewer_data import MonitorFile, Series  # noqa: E402
+
+
+def wait_for(condition, seconds=60):
+    t = time.time()
+    while not condition() and time.time() - t < seconds:
+        pump(0.05)
+    return bool(condition())
+
+
+asked = []
+QMessageBox.information = staticmethod(lambda _parent, _title, text, *a: asked.append(text))
+QMessageBox.warning = staticmethod(lambda _parent, _title, text, *a: asked.append(text))
+QMessageBox.critical = staticmethod(lambda _parent, _title, text, *a: asked.append(text))
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    session = Path(folder) / "app" / "last-session.fenice.json"
+    b = Workbench(session_path=session)
+    b.resize(1360, 900)
+    b.show()
+    pump(0.2)
+    middle = b.empty_overlay.geometry().center() - b.view.viewport().rect().center()
+    ok(b.empty_overlay.isVisible() and middle.manhattanLength() < 4, "the start card is in the middle of the empty canvas")
+    ok(not b.session_button.isVisible(), "no last session: no button for it")
+    ids = b.build_workflow("Sod Shock Tube")
+    pump(0.2)
+    ok({(l.src, l.dst) for l in b.graph.links} == {(ids["geometry"], ids["solver"]), (ids["solver"], ids["monitor"]),
+                                                  (ids["solver"], ids["results"]), (ids["solver"], ids["analysis"])}
+       and not b.empty_overlay.isVisible(), "the start card builds a linked workflow")
+    sid = ids["solver"]
+    form, project, node = b.editors[sid], b.projects[sid], b.items[sid]
+    ok(node.status.endswith("Sod Shock Tube"), "the solver node names its case")
+
+    # settings: errors by name, changes from the case, reset
+    ok(form.changes() == {} and form.btn_reset.isHidden(), "a freshly chosen case has no changes")
+    cfl = form.input_cfl.text()
+    form.input_cfl.setText("fast")
+    pump(0.05)
+    ok(form.input_cfl.property("invalid") is True and [t for _, t in form.invalid_fields()] == ["CFL number: 'fast' is not a number"],
+       "a value that cannot be read is marked and named")
+    form.validate_and_accept()
+    ok(bool(asked) and "CFL number" in asked[-1] and not project.running, "a run with such a value does not start and says why")
+    form.input_cfl.setText("0.25")
+    pump(0.05)
+    ok(set(form.changes()) == {"input_cfl"} and form.input_cfl.property("changed") is True and "CFL number" in form.label_changes.text(),
+       "a setting that differs from the case is marked")
+    form.reset_changes()
+    ok(form.input_cfl.text() == cfl and form.changes() == {} and not form.input_cfl.property("invalid"), "the settings go back to the case")
+
+    # the values of the sides can be reached
+    sections = form.config_sections
+    ok(not sections.isTabVisible(form.geometry_section_index), "walls and open sides alone need no inlet or outlet values")
+    form.combo_testcase.setCurrentText("Lid Driven Cavity")
+    pump(0.05)
+    ok(sections.isTabVisible(form.geometry_section_index) and not form.input_u_in.isHidden(),
+       "the speed of the moving wall can be set on the solver page")
+    form.combo_testcase.setCurrentText("Sod Shock Tube")
+    pump(0.05)
+
+    # finished
+    form.input_output_root.setText(folder)
+    form.input_nx.setText("200")
+    form.input_save_interval.setText("20")
+    b.run_solver()
+    ok(wait_for(lambda: project.outcome != ""), "the run ends")
+    ok(project.outcome == "finished" and node.tone == "ok" and node.status.startswith("finished"), "a finished run is shown on its node")
+    results = project.results_dir
+    ok(results is not None and Path(folder).resolve() in results.resolve().parents, "the results go to the folder of the form")
+
+    # the postprocessing page: the hidden page keeps the list only; the open one draws
+    panel = b.editors[ids["results"]]
+    panel._refresh()
+    ok(len(panel.series.snapshots) >= 3 and panel.field.frame is None, "a hidden results page lists the snapshots and draws none")
+    b.open_editor(ids["results"])
+    ok(wait_for(lambda: panel.field.frame is not None and panel.field._im is not None, 10), "opened, it draws the last one")
+    image = panel.field._im
+    panel.cb_field.setCurrentIndex(1)
+    panel.cb_cmap.setCurrentIndex((panel.cb_cmap.currentIndex() + 1) % panel.cb_cmap.count())
+    pump(0.1)
+    ok(panel.field._im is image and panel.field.cax.get_ylabel() == panel.cb_field.currentText(),
+       "another field or colour map is drawn into the same picture")
+    panel.edit_min.setText("-1")
+    panel.edit_max.setText("2.5")
+    panel._limits_edited()
+    ok(image.get_clim() == (-1.0, 2.5), "the colour range can be set by hand")
+    panel.edit_max.setText("x")
+    panel._limits_edited()
+    ok(panel.edit_max.property("invalid") is True and image.get_clim()[0] == -1.0, "an end that is not a number is marked and not used")
+    panel.edit_min.clear()
+    panel.edit_max.clear()
+    panel._limits_edited()
+    fresh = ViewerPanel(str(results))
+    fresh.show()
+    fresh.sl_step.setValue(0)   # not in memory: read in the background
+    ok(wait_for(lambda: fresh.series.is_loaded(0) and "reading" not in fresh.lbl_step.text(), 10)
+       and "snapshot 1/" in fresh.lbl_step.text(), "a snapshot read in the background is shown when it is there")
+    fresh._step_by(1)
+    ok(fresh.sl_step.value() == 1 and not fresh.chk_follow.isChecked(), "the step keys move by one snapshot and stop following")
+    from PIL import Image  # noqa: E402
+    for name in ("a.gif", "a.webp"):
+        done = fresh.export_animation(str(Path(folder) / name))
+        with Image.open(Path(folder) / name) as animation:
+            ok(done and animation.n_frames == len(fresh.series.snapshots), f"an animation has every snapshot ({name[2:]})")
+    ok(not fresh.export_animation(str(Path(folder) / "b.gif"), lambda i: i < 1) and not (Path(folder) / "b.gif").exists()
+       and fresh.sl_step.value() == 1, "a cancelled animation writes nothing and the view comes back")
+    fresh.shutdown()
+    fresh.close()
+
+    import gui.viewer as viewer_module  # noqa: E402
+    viewer_module.MAX_PICTURES = 2
+    steps = fresh.animation_steps()
+    viewer_module.MAX_PICTURES = 200
+    ok(len(steps) == 2 and len(fresh.animation_steps()) == len(fresh.series.snapshots), "a long animation takes evenly spaced snapshots")
+
+    # the viewer's monitor curves grow between two snapshots
+    panel.tabs.setCurrentWidget(panel.monitor)
+    pump(0.1)
+    curve = len(panel.monitor.data)
+    rows = next(results.glob("*_monitor.csv"))
+    last = rows.read_text().strip().splitlines()[-1].split(",")
+    with open(rows, "a") as f:
+        f.write(",".join([str(int(float(last[0])) + 10), str(float(last[1]) + 0.01)] + last[2:]) + "\n")
+    panel._refresh()
+    ok(len(panel.monitor.data) == curve + 1, "the viewer's monitor curves grow without a new snapshot")
+    panel.tabs.setCurrentIndex(0)
+
+    # snapshots an earlier run left behind
+    names = sorted(results.glob("*.vtr"), key=lambda p: int("".join(c for c in p.stem.rsplit("_", 1)[-1] if c.isdigit()) or 0))
+    now = time.time()
+    for i, path in enumerate(names):
+        os.utime(path, (now - 100 + i, now - 100 + i))
+    os.utime(names[-1], (now - 1000, now - 1000))
+    series = Series(str(results))
+    hidden = series.n_older
+    series.show_older = True
+    series.refresh()
+    ok(hidden == 1 and len(series.snapshots) == len(names), "snapshots of an older run are counted and can be shown")
+
+    # the monitor file is read as it grows
+    csv = Path(folder) / "m.csv"
+    csv.write_text("step,t,mass\n1,0.1,1\n2,0.2,1\n")
+    tail = MonitorFile(csv)
+    tail.update()
+    with open(csv, "a") as f:
+        f.write("3,0.3,1\n4,0.")   # the last line is being written
+    tail.update()
+    part = len(tail.table())
+    with open(csv, "a") as f:
+        f.write("4,1\n")
+    tail.update()
+    ok(part == 3 and list(tail.table()["t"]) == [0.1, 0.2, 0.3, 0.4], "the monitor file is read line by line as it grows")
+    csv.write_text("step,t,mass\n1,0.5,2\n2,0.6,2\n")
+    tail.update()
+    ok(list(tail.table()["t"]) == [0.5, 0.6], "a monitor file written anew is read anew")
+
+    # typed, and run by key while the cursor is still in the field
+    b.open_editor(ids["geometry"])
+    geometry = b.editors[ids["geometry"]]
+    b.windows[ids["geometry"]].activateWindow()
+    pump(0.1)
+    for field, text in ((geometry.fields["Lx"], "1.5"), (geometry.edit_nx, "150")):
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, text)
+        b.run_solver()
+        wait_for(lambda: not project.running and project.outcome != "")
+    ok(float(project.params["Lx"]) == 1.5 and str(project.params["nx"]) == "150", "a run by key uses what is still being typed")
+    geometry._set_mesh("200", geometry.edit_ny.text())
+    pump(0.1)
+
+    # stopped, and two runs side by side
+    b._select([sid])
+    copy = b.duplicate_selected()[0]
+    ok(b.editors[copy].input_nx.text() == "200" and any(l.dst == copy and l.dst_port == "geometry" for l in b.graph.links)
+       and b.editors[copy].input_output_root.text() != form.input_output_root.text(),
+       "a copied solver has the settings, the geometry and a results folder of its own")
+    form.input_nx.setText("20000")
+    b._select([sid])
+    b.run_solver()
+    ok(wait_for(lambda: project.t_now > 0 or project.outcome != "", 60) and project.running, "a long run is going")
+    params = dict(project.params)
+    ok(b._gate(copy, params) is not None and b._gate(copy, {**params, "output_root": folder + "/other"}) is None,
+       "a second run of the case needs a folder of its own")
+    b.stop_solver()
+    ok(wait_for(lambda: project.outcome != "") and project.outcome == "stopped" and node.status.startswith("stopped"),
+       "a stopped run is shown on its node")
+
+    project.start_run(dict(params))
+    pump(0.3)
+    project.kill()
+    ok(wait_for(lambda: project.outcome != "") and project.outcome == "stopped" and node.tone != "bad", "a killed run is not shown as a failure")
+
+    # failed; the solver's own look at a run before it starts
+    project.start_run({**params, "nx": "50", "reconstruction": "nonsense"})
+    ok(wait_for(lambda: project.outcome != "") and project.outcome == "failed" and node.tone == "bad" and project.error in node.status
+       and project.error != "", "a failed run shows the solver's message on its node")
+    real_check, seen = setup_dialog.check_run, []
+    setup_dialog.check_run = lambda params: [("error", "not like this")]
+    form.validate_and_accept()
+    ok(not project.running and asked[-1] == "not like this", "an error found by the solver's check stops the run before it starts")
+    setup_dialog.check_run = lambda params: [("warning", "are you sure")]
+    form._accepted_findings = [("warning", "are you sure")]
+    form.input_nx.setText("50")
+    form.validate_and_accept()
+    ok(project.running or project.outcome == "finished", "a warning accepted once is not asked about again")
+    setup_dialog.check_run = real_check
+    wait_for(lambda: not project.running)
+
+    # delete, undo
+    form.input_cfl.setText("0.31")
+    b.rename_node(sid, "Reference")
+    n_nodes, n_links = len(b.graph.nodes), len(b.graph.links)
+    b._delete([b.items[sid]], [])
+    fewer = len(b.graph.nodes) == n_nodes - 1 and len(b.graph.links) < n_links
+    b.undo_delete()
+    back = next((i for i, n in b.graph.nodes.items() if n.title == "Reference"), None)
+    ok(fewer and back is not None and b.editors[back].input_cfl.text() == "0.31" and len(b.graph.links) == n_links,
+       "a deleted module comes back with its name, settings and links")
+
+    # the command palette
+    entries = b.palette_entries()
+    ok(any(e[0] == "CFL number" for e in match(entries, "cfl")) and match(entries, "fit view")[0][0] == "Fit view"
+       and any(e[0] == "Riemann solver" for e in match(entries, "low-mach"))
+       and any(e[0] == "Lid Driven Cavity" for e in match(entries, "cavity lid")), "actions, cases and settings are found by a part of the name")
+    palette = CommandPalette(entries, b)
+    palette.edit.setText("CFL number")
+    palette.run_current()
+    pump(0.1)
+    ok(any(win.isVisible() for win in b.windows.values()), "a setting found in the palette opens its editor")
+
+    # without a solver
+    import gui.workbench as shell  # noqa: E402
+
+    def missing():
+        raise shell.SolverNotFound("not built")
+    real_cases, shell.available_cases = shell.available_cases, missing
+    ok(any(e[0] == "Fit view" for e in b.palette_entries()), "the palette opens when the solver is not built")
+    shell.available_cases = real_cases
+
+    # the last session
+    b.close()
+    ok(session.is_file(), "closing keeps the session")
+    c = Workbench(session_path=session)
+    c.show()
+    pump(0.1)
+    ok(c.session_button.isVisible(), "the start card offers the last session")
+    c.restore_session()
+    ok(len(c.graph.nodes) == n_nodes and len(c.graph.links) == n_links and any(n.title == "Reference" for n in c.graph.nodes.values()),
+       "the last session comes back")
+    c._delete(list(c.items.values()), [])
+    c.close()
+    ok(len(read_state(session, c.specs)["nodes"]) == n_nodes, "an empty canvas does not replace the last session")
+
 print("ALL PASSED" if not failures else f"{len(failures)} FAILED")
 sys.exit(1 if failures else 0)

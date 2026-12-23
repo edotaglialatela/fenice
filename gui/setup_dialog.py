@@ -16,15 +16,15 @@ The test-case list and each case's defaults come from the solver itself
 import os
 
 import numpy as np
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
                              QInputDialog,
                              QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
-                             QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                             QSpinBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, available_cases, available_templates,
                         case_defaults, check_run, is_airfoil, save_case)
-from gui.theme import COLORS, brand_icon
+from gui.theme import COLORS, brand_icon, mark_invalid
 
 _BOOL_KEYS = {"use_viscous", "use_les", "use_channel_wall_model", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
 
@@ -52,6 +52,20 @@ def _number_or_expression(text):
         if text:
             return text
         raise
+
+
+def show_field(widget, editor) -> None:
+    """Bring a field of an editor to the front: its tabs, its place in the scroll area, the keyboard focus."""
+    up = widget.parentWidget()
+    while up is not None and up is not editor:
+        tabs = up.parentWidget().parentWidget() if isinstance(up.parentWidget(), QStackedWidget) else None
+        if isinstance(tabs, QTabWidget):
+            tabs.setCurrentWidget(up)
+        if isinstance(up, QScrollArea):
+            QTimer.singleShot(0, lambda area=up: area.ensureWidgetVisible(widget, 0, 60))
+        up = up.parentWidget()
+    widget.setFocus()
+
 
 class IndicatorBox(QWidget):
     """The variables of the AMR indicator as check boxes; text() / setText() use the solver's string ('density+velocity', in this order)."""
@@ -142,6 +156,17 @@ class SetupDialog(QDialog):
         main_right_layout.setSpacing(12)
         main_right_layout.addWidget(self._build_header())
         main_right_layout.addWidget(self.tabs, stretch=1)
+        self.label_changes = QLabel("")   # what differs from the case, with a way back
+        self.label_changes.setObjectName("note")
+        self.label_changes.setWordWrap(True)
+        self.btn_reset = QPushButton("Back to the case")
+        self.btn_reset.setObjectName("secondaryButton")
+        self.btn_reset.setToolTip("Give every marked setting the value of the selected case")
+        self.btn_reset.clicked.connect(self.reset_changes)
+        changes_row = QHBoxLayout()
+        changes_row.addWidget(self.label_changes, 1)
+        changes_row.addWidget(self.btn_reset)
+        main_right_layout.addLayout(changes_row)
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -165,6 +190,13 @@ class SetupDialog(QDialog):
         master_layout.addLayout(main_right_layout, stretch=1)
 
         self.sim_params = {}
+        self._accepted_findings: list = []
+        self._case_values: dict = {}   # attribute name -> value of the selected case (changes())
+        self._case_follows_recon = False
+        self._review_timer = QTimer(self)   # marks invalid and changed fields once the signals of an edit are through
+        self._review_timer.setSingleShot(True)
+        self._review_timer.setInterval(0)
+        self._review_timer.timeout.connect(self._review)
         self.file_mesh: dict | None = None   # an unstructured mesh in place of the Cartesian one (set_file_mesh)
         self._case_has_blend = True   # the loaded case leaves the shock-face dissipation on
         self._mesh_saved: list = []   # (restore function) of each setting a file mesh changed or greyed
@@ -206,6 +238,126 @@ class SetupDialog(QDialog):
         self.check_amr.toggled.connect(self._toggle_amr_inputs)
 
         self._apply_initial_defaults()
+        for widget in vars(self).values():
+            if isinstance(widget, QLineEdit):
+                widget.textChanged.connect(lambda _: self._review_timer.start())
+            elif isinstance(widget, QCheckBox):
+                widget.toggled.connect(lambda _: self._review_timer.start())
+            elif isinstance(widget, QComboBox):
+                widget.currentTextChanged.connect(lambda _: self._review_timer.start())
+            elif isinstance(widget, QSpinBox):
+                widget.valueChanged.connect(lambda _: self._review_timer.start())
+        self._review()
+
+    # ---- marks: what cannot be read, and what is not the case's
+    def _number_fields(self):
+        """(field, whole number, may be empty) of every number the run needs as the form stands."""
+        for name in ("Lx", "Ly", "Lz", "gx", "gy", "gz", "gamma", "mu", "pr", "rho_in", "p_out", "cfl", "t_end", "radius", "cx", "cy", "cz",
+                     "amr_criterion", "amr_refine_thr", "amr_derefine_thr"):
+            yield getattr(self, f"input_{name}"), False, False
+        for name in ("nx", "ny", "nz", "save_interval", "amr_max_level", "amr_refine_every", "amr_init_levels", "amr_diffusion"):
+            yield getattr(self, f"input_{name}"), True, False
+        yield self.input_p_inf, False, self.eos_combo.currentText() != "Stiffened Gas"
+        reservoir = "total_inlet" in ((self.file_mesh or {}).get("patches") or {}).values()
+        for field in (self.input_p0_in, self.input_T0_in):
+            yield field, False, not reservoir
+        for field in (self.input_src_nx, self.input_src_ny):
+            yield field, True, True
+        for rows in (self._body_rows, self._optional_rows):
+            for _label, field in rows.values():
+                yield field, False, True
+
+    def invalid_fields(self) -> list:
+        """[(field, what is wrong)] of the inputs that cannot be read as they stand."""
+        bad = []
+        for field, whole, optional in self._number_fields():
+            text = field.text().strip()
+            if not text and optional:
+                continue
+            try:
+                (int if whole else float)(text)
+            except ValueError:
+                what = "is empty" if not text else f"'{text}' is not a {'whole ' if whole else ''}number"
+                bad.append((field, f"{self.label_of(field)}: {what}"))
+        if not self.input_u_in.text().strip():   # a number or an expression
+            bad.append((self.input_u_in, f"{self.label_of(self.input_u_in)}: is empty"))
+        return bad
+
+    def label_of(self, widget) -> str:
+        """The text beside a field of the form."""
+        if isinstance(widget, QCheckBox):
+            return widget.text()
+        for form in self.findChildren(QFormLayout):
+            label = form.labelForField(widget)
+            if label is not None and hasattr(label, "text") and label.text():
+                return label.text().rstrip(":")
+        return "A field"
+
+    def _follows_case(self, name: str) -> bool:
+        """True for the settings that are compared with the case (the case list, the hot start and the folder are not the case's)."""
+        return not name.startswith(("combo_testcase", "check_hot", "input_hot", "input_src", "input_output"))
+
+    def _setting(self, widget):
+        """The value of a setting for comparisons and for `_put`; None if the widget is not one."""
+        if isinstance(widget, (QLineEdit, IndicatorBox)):
+            return widget.text()
+        if isinstance(widget, QCheckBox):
+            return widget.isChecked()
+        if isinstance(widget, QComboBox):
+            return widget.currentText()
+        return widget.value() if isinstance(widget, QSpinBox) else None
+
+    def _remember_case(self) -> None:
+        """The form has just loaded a case: what it shows is the case's."""
+        self._case_values = {name: self._setting(w) for name, w in vars(self).items()
+                             if self._setting(w) is not None and self._follows_case(name)}
+        self._case_follows_recon = self._time_follows_recon
+        self._review_timer.start()
+
+    def changes(self) -> dict:
+        """{attribute name: value of the case} of the settings that differ from the selected case (greyed ones are not counted)."""
+        def same(a, b):
+            try:
+                return a == b or float(a) == float(b)
+            except (TypeError, ValueError):
+                return False
+        return {name: old for name, old in self._case_values.items()
+                if getattr(self, name).isEnabled() and not same(self._setting(getattr(self, name)), old)}
+
+    def reset_changes(self) -> None:
+        """Every changed setting back to the value of the case."""
+        for _ in range(2):   # a choice can enable or change another one
+            for name, old in self.changes().items():
+                widget = getattr(self, name)
+                if isinstance(widget, (QLineEdit, IndicatorBox)):
+                    widget.setText(old)
+                elif isinstance(widget, QCheckBox):
+                    widget.setChecked(old)
+                elif isinstance(widget, QSpinBox):
+                    widget.setValue(old)
+                elif widget.findText(old) >= 0:
+                    widget.setCurrentIndex(widget.findText(old))
+                elif widget.isEditable():
+                    widget.setEditText(old)
+        self._time_follows_recon = self._case_follows_recon
+        self._review()
+
+    def _review(self) -> None:
+        bad = {id(field) for field, _ in self.invalid_fields()}
+        for field, *_ in self._number_fields():
+            mark_invalid(field, id(field) in bad)
+        mark_invalid(self.input_u_in, id(self.input_u_in) in bad)
+        changes = self.changes()
+        for name in self._case_values:
+            widget = getattr(self, name)
+            if bool(widget.property("changed")) != (name in changes):
+                widget.setProperty("changed", name in changes)
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
+        names = [self.label_of(getattr(self, name)) for name in changes]
+        more = f" and {len(names) - 6} more" if len(names) > 6 else ""
+        self.label_changes.setText(f"Changed from the case: {', '.join(names[:6])}{more}" if names else "")
+        self.btn_reset.setVisible(bool(names))
 
     def _fill_case_combo(self):
         """The cases, then the starter templates (written as ``template:<name>``) below a separator."""
@@ -451,10 +603,21 @@ class SetupDialog(QDialog):
         g5 = QGroupBox("Simulation && output")
         f5 = QFormLayout()
         self.input_t_end = QLineEdit("0.005"); self.input_save_interval = QLineEdit("1")
+        self.input_output_root = QLineEdit()
+        self.input_output_root.setPlaceholderText("results")
+        self.input_output_root.setToolTip("Parent of the run's folder (output_root), which is named after the case. Empty: results/ of the "
+                                          "repository, where a new run of a case replaces its last one. A relative path starts there too.")
+        self.btn_output_root = QPushButton("...")
+        self.btn_output_root.setToolTip("Choose the folder")
+        self.btn_output_root.clicked.connect(self._browse_output_root)
         self.check_resume = QCheckBox("Resume from Checkpoint (.npz)")
         f5.addRow("End time [s]:", self.input_t_end)
         f5.addRow("Save every N steps:", self.input_save_interval)
         f5.addRow(*self._optional_rows["write_interval_time"])
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(self.input_output_root, 1)
+        folder_row.addWidget(self.btn_output_root)
+        f5.addRow("Results folder:", folder_row)
         f5.addRow("", self.check_resume)
         g5.setLayout(f5)
         add_group("Numerics and output", g5)
@@ -826,6 +989,11 @@ class SetupDialog(QDialog):
         if path:
             self.input_ibm_file.setText(path)
 
+    def _browse_output_root(self):
+        path = QFileDialog.getExistingDirectory(self, "Results folder", self.input_output_root.text() or os.path.join(ROOT_DIR, "results"))
+        if path:
+            self.input_output_root.setText(path)
+
     def _toggle_hot_start_inputs(self, checked):
         for w in self._hot_start_sub_widgets:
             w.setEnabled(checked)
@@ -949,6 +1117,7 @@ class SetupDialog(QDialog):
         if str(defaults.get("time_scheme", "")).lower() == "auto":
             self._time_follows_recon = True
             self.combo_time.setCurrentText(self._TIME_FOR[self._recon_value()])
+        self._remember_case()
         self._limit_to_file_mesh()
 
     def _apply_initial_defaults(self):
@@ -1030,6 +1199,8 @@ class SetupDialog(QDialog):
             self.check_positivity.setChecked(value.strip().lower() in ("1", "true", "yes", "on") if isinstance(value, str) else bool(value))
         if "amr_indicator" in values:
             self.input_amr_indicator.setText(str(values["amr_indicator"]))
+        if values.get("output_root"):
+            self.input_output_root.setText(str(values["output_root"]))
         if "n_cpus" in values:
             self.spin_ncpus.setValue(int(values["n_cpus"]))
         self._toggle_viscous_inputs(self.check_viscous.isChecked())
@@ -1311,6 +1482,8 @@ class SetupDialog(QDialog):
                 text = self._optional_rows[key][1].text().strip()
                 if text and not (key == "weno_epsilon" and self._recon_value() != "weno5"):
                     self.sim_params[key] = float(text)
+            if self.input_output_root.text().strip():
+                self.sim_params["output_root"] = self.input_output_root.text().strip()
             file_name = self.input_ibm_file.text().strip()
             if (self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() == "airfoil"
                     and file_name and file_name != self._ibm_file_case):
@@ -1362,15 +1535,23 @@ class SetupDialog(QDialog):
                         return False
             return True
         except ValueError:
-            self._error( "Input Error", "Please check all fields.")
+            bad = self.invalid_fields()
+            self._error("Input Error", "\n".join(text for _, text in bad) or "Please check all fields.")
+            if bad and not getattr(self, "_quiet", False):
+                show_field(bad[0][0], self)
             return False
 
+
     def _check_case(self, report_ok=False):
-        """Run ``fenice --check-case`` on the form. Returns False if the user stops at the findings."""
+        """Run ``fenice --check-case`` on the form: an error stops it, warnings are asked about once. Returns False if the user stops at the findings."""
         if not self._collect_params():
             return False
         found = check_run(self.sim_params)
-        if not found:
+        errors = [message for level, message in found if level == "error"]
+        if errors and not report_ok:   # the solver would refuse it
+            QMessageBox.information(self, "Fenice", "\n".join(errors))
+            return False
+        if not found or (not report_ok and found == self._accepted_findings):
             if report_ok:
                 QMessageBox.information(self, "Check case", "Nothing found.")
             return True
@@ -1381,7 +1562,10 @@ class SetupDialog(QDialog):
         box = QMessageBox(QMessageBox.Icon.Warning, "Check case", text + "\n\nRun anyway?", parent=self)
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        return box.exec() == QMessageBox.StandardButton.Yes
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return False
+        self._accepted_findings = found   # the same ones are not asked about again
+        return True
 
     def validate_and_accept(self):
         if self._collect_params() and self._check_case():
