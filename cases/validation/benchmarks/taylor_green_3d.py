@@ -147,7 +147,7 @@ def pick_snapshot(shots, ts, om):
             shots[target] = (ts, np.linalg.norm(om, axis=-1))
 
 
-def cube_faces(ax, field, vmax, title):
+def cube_faces(ax, field, vmax):
     """Paint the three visible faces of the periodic box (x = 2pi, y = 0, z = 2pi) with |omega|."""
     n = field.shape[0]
     g = np.linspace(0, L, n)
@@ -155,15 +155,36 @@ def cube_faces(ax, field, vmax, title):
     import matplotlib.pyplot as plt
     cmap, norm = plt.cm.magma, plt.Normalize(0, vmax)
     face = lambda f: cmap(norm(f))
-    # field[k, j, i]
-    ax.plot_surface(np.full_like(A, L), A, B, facecolors=face(field[:, :, -1].T), shade=False, rstride=1, cstride=1)
-    ax.plot_surface(A, np.zeros_like(A), B, facecolors=face(field[:, 0, :].T), shade=False, rstride=1, cstride=1)
-    ax.plot_surface(A, B, np.full_like(A, L), facecolors=face(field[-1, :, :].T), shade=False, rstride=1, cstride=1)
-    ax.set_box_aspect((1, 1, 1))
+    # field[k, j, i]; rasterized: thousands of small tiles, with hairlines between them and megabytes of paths as vectors
+    flat = dict(shade=False, rstride=1, cstride=1, linewidth=0, antialiased=False, rasterized=True)
+    ax.plot_surface(np.full_like(A, L), A, B, facecolors=face(field[:, :, -1].T), **flat)
+    ax.plot_surface(A, np.zeros_like(A), B, facecolors=face(field[:, 0, :].T), **flat)
+    ax.plot_surface(A, B, np.full_like(A, L), facecolors=face(field[-1, :, :].T), **flat)
+    ax.set_box_aspect((1, 1, 1), zoom=1.17)
     ax.view_init(elev=24, azim=-58)
-    ax.set_xticks([]); ax.set_yticks([]); ax.set_zticks([])
-    ax.set_xlabel("$x$", labelpad=-12); ax.set_ylabel("$y$", labelpad=-12); ax.set_zlabel("$z$", labelpad=-12)
-    ax.set_title(title, pad=0)
+    ax.set_axis_off()
+
+
+def vorticity_figure(plt, shots):
+    """|omega| at the four times of SNAP_TIMES: the box above, the plane x = 0 below, one colour bar beside them."""
+    vmax = max(np.percentile(f, 99.5) for _, f in shots.values())
+    fig = plt.figure(figsize=(study.FULL, 3.25), layout="none")
+    left, width, gap = 0.065, 0.193, 0.018
+    for c, target in enumerate(SNAP_TIMES):
+        ts, f = shots[target]
+        x = left + c * (width + gap)
+        cube_faces(fig.add_axes([x, 0.52, width, 0.40], projection="3d"), f, vmax)
+        fig.text(x + width / 2, 0.945, f"$t = {ts:.1f}$", ha="center")
+        ax = fig.add_axes([x, 0.125, width, width * study.FULL / 3.25])
+        im = ax.imshow(f[:, :, 0], origin="lower", extent=(0, L, 0, L), cmap="magma", vmin=0, vmax=vmax, interpolation="bilinear")
+        ax.grid(False)
+        ax.set_xticks([0, L / 2, L], ["0", r"$\pi$", r"$2\pi$" if c == 3 else ""])
+        ax.set_yticks([0, L / 2, L], ["0", r"$\pi$", r"$2\pi$"] if c == 0 else [])
+        ax.set_xlabel("$y$", labelpad=1)
+        if c == 0:
+            ax.set_ylabel("$z$", labelpad=0)
+    fig.colorbar(im, cax=fig.add_axes([left + 4 * width + 3 * gap + 0.02, 0.125, 0.014, 0.76]), label=r"$|\omega|$")
+    return fig
 
 
 def main():
@@ -211,20 +232,7 @@ def main():
     fig = validation_figure(plt, energy, dissipation, resolved)
     study.save(fig, STUDY, "taylor_green_3d_validation.png", args.docs)
 
-    vmax = max(np.percentile(f, 99.5) for _, f in shots.values())
-    fig = plt.figure(figsize=(study.FULL, 2.99))
-    fig.suptitle(rf"3-D Taylor-Green vortex, {nv}$^3$: vorticity magnitude $|\omega|$")
-    for c, target in enumerate(SNAP_TIMES):
-        ts, f = shots[target]
-        cube_faces(fig.add_subplot(2, 4, c + 1, projection="3d"), f, vmax, f"$t = {ts:.1f}$")
-        ax = fig.add_subplot(2, 4, c + 5)
-        ax.imshow(f[:, :, 0], origin="lower", extent=(0, L, 0, L), cmap="magma", vmin=0, vmax=vmax,
-                  interpolation="bilinear")
-        ax.set_xlabel("$y$"); ax.set_ylabel("$z$")
-        ax.set_title(f"plane $x = 0$, $t = {ts:.1f}$")
-    sm = plt.cm.ScalarMappable(cmap="magma", norm=plt.Normalize(0, vmax))
-    fig.subplots_adjust(left=0.04, right=0.88, top=0.9, bottom=0.07, hspace=0.12, wspace=0.18)
-    fig.colorbar(sm, cax=fig.add_axes([0.9, 0.2, 0.012, 0.6]), label=r"$|\omega|$")
+    fig = vorticity_figure(plt, shots)
     study.save(fig, STUDY, "taylor_green_3d_vorticity.png", args.docs)
 
     if args.q_animation:

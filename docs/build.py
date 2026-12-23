@@ -423,11 +423,10 @@ HEAD = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>{title}</title>
 <meta name="description" content="{description}">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#10242c">
+<meta name="theme-color" content="#ffffff">
 <link rel="icon" href="{root}img/brand/fenice.ico" sizes="any">
 <link rel="icon" href="{root}img/brand/fenice-icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{root}img/brand/fenice-icon-256.png">
@@ -445,7 +444,7 @@ HEAD = """<!doctype html>
 TOPBAR = """<a class="skip" href="#content">Skip to content</a>
 <header class="topbar">
   {menu}
-  <a class="brand" href="{root}index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="{root}img/brand/fenice-logo-on-dark.svg"><img src="{root}img/brand/fenice-logo.svg" alt="Fenice" width="96" height="28"></picture></a>
+  <a class="brand" href="{root}index.html"><img src="{root}img/brand/fenice-logo.svg" alt="Fenice" width="96" height="28"></a>
   <nav class="tabs" aria-label="Sections">{tabs}</nav>
   <div class="search" role="search">
     <input type="search" id="fv-search" placeholder="Search" aria-label="Search the documentation" autocomplete="off" aria-controls="fv-results" aria-expanded="false">
@@ -493,7 +492,7 @@ HOME = """<body class="home" data-root="{root}">
 <div class="hero-flow" aria-hidden="true"><img src="{root}img/covers/hero.webp" data-loop="{root}img/covers/hero-loop.webp" alt="" width="1200" height="600" fetchpriority="high"></div>
 <div class="hero-inner">
 <div class="hero-text">
-<h1 class="hero-title"><img src="{root}img/brand/fenice-logo-on-dark.svg" alt="Fenice" width="328" height="96"></h1>
+<h1 class="hero-title"><img src="{root}img/brand/fenice-logo.svg" alt="Fenice" width="328" height="96"></h1>
 <p class="hero-tagline">{tagline}</p>
 <p class="hero-actions"><a class="btn btn-primary" href="{root}guide/getting-started.html">Get started</a>
 <a class="btn btn-quiet" href="{root}cases/index.html">Browse the gallery</a>

@@ -69,7 +69,8 @@ def main():
     ax[0].set_xlabel("OpenMP threads")
     ax[0].set_ylabel("wall time, same simulated time [s]")
     ax[0].set_title("Airfoil, Re 1000: time to the same finest-grid solution")
-    ax[0].legend()
+    ax[0].set_ylim(top=30 * uni[1]["wall"])   # room for the legend above the curves
+    ax[0].legend(loc="upper right")
     ax[0].grid(True, which="both", ls="--", alpha=0.4)
     r16 = uni[16]["wall"] / amr[16]["wall"]
     ax[0].text(11.5, (uni[16]["wall"] * amr[16]["wall"]) ** 0.5, f"{r16:.0f}x faster\non 16 threads", ha="center", va="center",

@@ -106,9 +106,9 @@ Reading the curves:
 
 <figure>
 <img src="{{root}}img/taylor_green_3d_schemes.svg">
-<figcaption>Left: dissipation rate −dE<sub>k</sub>/dt of the two reconstructions at 32³ (dashed) and 64³ (solid), and the DNS peak.
-Middle: shell spectrum E(k) of the velocity at the peak of the dissipation at 64³, log-log up to the Nyquist shell k = 32 (dotted),
-with the k<sup>−5/3</sup> slope as a guide. Right: decay of the spectrum of the WENO5-Z run, from the peak to t = 20
+<figcaption>(a) Dissipation rate −dE<sub>k</sub>/dt of the two reconstructions at 32³ (dashed) and 64³ (solid), and the DNS peak.
+(b) Shell spectrum E(k) of the velocity at the peak of the dissipation at 64³, log-log up to the Nyquist shell k = 32 (dotted),
+with the k<sup>−5/3</sup> slope as a guide. (c) Decay of the spectrum of the WENO5-Z run, from the peak to t = 20
 (<code>benchmarks/taylor_green_3d_schemes.py</code>).</figcaption>
 </figure>
 

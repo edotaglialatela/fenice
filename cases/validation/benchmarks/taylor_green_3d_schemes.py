@@ -1,15 +1,15 @@
 """3-D Taylor-Green vortex (Re = 1600): MUSCL against WENO5-Z, spectra to the Nyquist wavenumber.
 
-    python cases/validation/benchmarks/taylor_green_3d_schemes.py            # 32^3 and 64^3, three schemes
+    python cases/validation/benchmarks/taylor_green_3d_schemes.py            # 32^3 and 64^3, two schemes
     python cases/validation/benchmarks/taylor_green_3d_schemes.py --docs     # also docs/img/
 
 Runs the "Taylor-Green Vortex 3D" case to t = 20 into results/validation/taylor_green_3d/<scheme>_n<N>/ (cached):
 `muscl` (the case default: Van Leer, SSP-RK2) and `weno5` (SSP-RK3, which the WENO schemes need), with the monitor and
 snapshots. Figures:
 
-* taylor_green_3d_schemes.png: dissipation rate -dE_k/dt of the three schemes at 32^3 and 64^3 against the DNS peak
+* taylor_green_3d_schemes.png: dissipation rate -dE_k/dt of the two schemes at 32^3 and 64^3 against the DNS peak
   (van Rees et al. 2011), the shell spectrum E(k) of the velocity at the peak of the dissipation (log-log, up to the Nyquist
-  shell n/2), and the decay of E(k) of the WENO5 run at six times;
+  shell n/2), and the decay of E(k) of the WENO5-Z run at five times;
 * taylor_green_3d_vorticity_weno5.png: |omega| on the box faces and on the plane x = 0 at four times, WENO5-Z.
 
 The peak values, the time of the peak and the share of the dissipation added by the scheme go to the output
@@ -24,8 +24,7 @@ import fenice
 from fenice import spectra, study
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from taylor_green_3d import (CASE, DNS_PEAK, L, NU, SNAP_TIMES, cube_faces, pick_snapshot, read_vtr,  # noqa: E402
-                             vorticity)
+from taylor_green_3d import CASE, DNS_PEAK, L, NU, pick_snapshot, read_vtr, vorticity, vorticity_figure  # noqa: E402
 
 STUDY = "taylor_green_3d"
 SCHEMES = {   # label: (sets, colour)
@@ -84,74 +83,61 @@ def main():
               f"numerical share {100 * share:.0f} %")
     fenice.write_summary("taylor_green_3d_schemes", {"rows": rows, "dns_peak": list(DNS_PEAK)})
 
-    fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.2))
+    from matplotlib.lines import Line2D
+    fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.75))
     ls = {32: "--", 64: "-"} if len(grids) == 2 else {n: "-" for n in grids}
     for sc, (label, _, c) in SCHEMES.items():
         for n in grids:
             r = runs[sc, n]
-            axs[0].plot(r["t"], r["eps"], ls[n], color=c, lw=2 if n == nbig else 1.4, label=f"{label}, {n}$^3$")
-    axs[0].plot(*DNS_PEAK, "*", color="#2c3e50", ms=15, mec="white", label="DNS peak", zorder=5)
+            axs[0].plot(r["t"], r["eps"], ls[n], color=c)
+    axs[0].plot(*DNS_PEAK, "*", color="#2c3e50", ms=10, mec="white", zorder=5)
     axs[0].set_xlim(0, 20)
-    axs[0].set_ylim(0, 0.0205)
+    axs[0].set_ylim(0, 0.0145)
     axs[0].set_xlabel("$t$")
-    axs[0].set_ylabel(r"$\varepsilon = -dE_k/dt$")
-    axs[0].set_title("Dissipation rate")
-    axs[0].legend(ncol=2, loc="upper right")
-    axs[0].grid(True, ls="--", alpha=0.5)
+    axs[0].set_title(r"(a) dissipation rate $-dE_k/dt$")
+
+    def spectra_axes(ax, ymin, title):
+        ax.loglog([3.0, 20.0], [0.35 * k ** (-5 / 3) for k in (3.0, 20.0)], "k--", lw=1)
+        ax.axvline(nbig // 2, color="0.4", ls=":", lw=1)
+        ax.set_ylim(ymin / 3, 0.5)
+        ax.set_xlim(1.7, 1.15 * nbig // 2)
+        ax.set_xticks([2, 5, 10, 20], ["2", "5", "10", "20"])
+        ax.minorticks_off()
+        ax.set_xlabel("shell $k$")
+        ax.set_title(title)
 
     ymin = np.inf
     for sc, (label, _, c) in SCHEMES.items():
         k, E = peak[sc, nbig]["spec"]
-        m = (k >= 1) & (k <= nbig // 2) & (E > 0)
-        axs[1].loglog(k[m], E[m], "o-", ms=3, color=c, label=label)
+        m = (k >= 2) & (k <= nbig // 2) & (E > 0)
+        axs[1].loglog(k[m], E[m], "o-", ms=2.5, color=c)
         ymin = min(ymin, E[m & (k >= 2)].min())
-    kk = np.array([3.0, 20.0])
-    axs[1].loglog(kk, 0.35 * kk ** (-5 / 3), "k--", lw=1, label="$k^{-5/3}$ (guide)")
-    axs[1].axvline(nbig // 2, color="0.4", ls=":", lw=1)
-    axs[1].text(nbig // 2 * 0.93, 0.25, "Nyquist", rotation=90, ha="right", va="top", fontsize=8, color="0.35")
-    axs[1].set_ylim(ymin / 3, 0.3)
-    axs[1].set_xlabel("shell $k$")
-    axs[1].set_ylabel("$E(k)$")
-    axs[1].set_title(f"Spectrum at the dissipation peak, {nbig}$^3$")
-    axs[1].legend()
+    spectra_axes(axs[1], ymin, "(b) $E(k)$ at the peak")
 
     series = fenice.read_pvd(runs["weno5", nbig]["case"])
-    cmap = plt.cm.viridis
+    times = []
     ymin = np.inf
     for i, td in enumerate(DECAY_TIMES):
         ts, s = spectrum_at(series, td)
         k, E = s["k"], s["E"]
-        m = (k >= 1) & (k <= nbig // 2) & (E > 0)
-        axs[2].loglog(k[m], E[m], "o-", ms=3, color=cmap(i / (len(DECAY_TIMES) - 1) * 0.9), label=f"$t$ = {ts:.1f}")
+        m = (k >= 2) & (k <= nbig // 2) & (E > 0)
+        times += axs[2].loglog(k[m], E[m], "o-", ms=2.5, color=plt.cm.viridis(i / (len(DECAY_TIMES) - 1) * 0.9), label=f"{ts:.0f}")
         ymin = min(ymin, E[m & (k >= 2)].min())
-    axs[2].loglog(kk, 0.35 * kk ** (-5 / 3), "k--", lw=1, label="$k^{-5/3}$ (guide)")
-    axs[2].axvline(nbig // 2, color="0.4", ls=":", lw=1)
-    axs[2].set_ylim(ymin / 3, 0.3)
-    axs[2].set_xlabel("shell $k$")
-    axs[2].set_ylabel("$E(k)$")
-    axs[2].set_title(f"Decay of the spectrum, WENO5-Z, {nbig}$^3$")
-    axs[2].legend()
-    fig.suptitle(r"3-D Taylor-Green vortex ($Re = 1600$): the three reconstructions")
+    spectra_axes(axs[2], ymin, "(c) $E(k)$ in time, WENO5-Z")
+    axs[2].legend(handles=times, title="$t$", loc="lower left", fontsize=7.5, title_fontsize=7.5, handlelength=1.4, labelspacing=0.2, borderpad=0.3)
+
+    keys = [Line2D([], [], color=c, lw=2, label=label) for label, _, c in SCHEMES.values()]
+    keys += [Line2D([], [], color="0.25", ls=ls[n], label=f"{n}$^3$") for n in grids]
+    keys += [Line2D([], [], color="#2c3e50", marker="*", ms=9, mec="white", ls="", label="DNS peak"),
+             Line2D([], [], color="k", ls="--", lw=1, label="slope $-5/3$"), Line2D([], [], color="0.4", ls=":", lw=1, label="Nyquist shell")]
+    fig.legend(handles=keys, loc="outside lower center", ncol=4, frameon=False)
     study.save(fig, STUDY, "taylor_green_3d_schemes.png", args.docs, dpi=200)
 
     # box images of the WENO5 run
     shots = {}
     for ts, path in fenice.read_pvd(runs["weno5", nbig]["case"]):
         pick_snapshot(shots, ts, vorticity(read_vtr(path)[1]))
-    vmax = max(np.percentile(f, 99.5) for _, f in shots.values())
-    fig = plt.figure(figsize=(study.FULL, 2.99))
-    fig.suptitle(rf"3-D Taylor-Green vortex, WENO5-Z, {nbig}$^3$: vorticity magnitude $|\omega|$")
-    for c, target in enumerate(SNAP_TIMES):
-        ts, f = shots[target]
-        cube_faces(fig.add_subplot(2, 4, c + 1, projection="3d"), f, vmax, f"$t = {ts:.1f}$")
-        ax = fig.add_subplot(2, 4, c + 5)
-        ax.imshow(f[:, :, 0], origin="lower", extent=(0, L, 0, L), cmap="magma", vmin=0, vmax=vmax, interpolation="bilinear")
-        ax.set_xlabel("$y$")
-        ax.set_ylabel("$z$")
-        ax.set_title(f"plane $x = 0$, $t = {ts:.1f}$")
-    sm = plt.cm.ScalarMappable(cmap="magma", norm=plt.Normalize(0, vmax))
-    fig.subplots_adjust(left=0.04, right=0.88, top=0.9, bottom=0.07, hspace=0.12, wspace=0.18)
-    fig.colorbar(sm, cax=fig.add_axes([0.9, 0.2, 0.012, 0.6]), label=r"$|\omega|$")
+    fig = vorticity_figure(plt, shots)
     study.save(fig, STUDY, "taylor_green_3d_vorticity_weno5.png", args.docs)
 
 

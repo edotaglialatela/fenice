@@ -417,8 +417,7 @@ def draw_hero():
     """The vorticity animation of the cylinder page in the colours of the banner, over one shedding period: site.js
     shows it over the still. The colours are mapped back to the signed value through the map they were drawn with."""
     w, h = HERO
-    ground = np.array([0x17, 0x3F, 0x50]) / 255   # the teal of the banner
-    cmap = LinearSegmentedColormap.from_list("hero", ["#e6fbf8", "#8fd6d8", "#3f93a0", ground, "#a34a3c", "#e58369", "#ffe1cc"], 1024)
+    cmap = LinearSegmentedColormap.from_list("hero", ["#123c47", "#1b5361", "#5fa3ae", "#ffffff", "#e39a86", "#b64e40", "#8f3a2e"], 1024)   # on the white of the banner
     value = np.linspace(-1, 1, 513)
     lookup = cKDTree(matplotlib.colormaps["RdBu_r"](0.5 + 0.5 * value)[:, :3] * 255)
     gif = Image.open(DOCS / "img" / "cylinder_vortices.gif")
