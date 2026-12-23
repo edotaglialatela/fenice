@@ -69,12 +69,17 @@ scrollable control column beside a larger mesh preview.
   displaying space outside the solver mesh. It visualizes the Cartesian mesh, immersed body, side conditions
   and solid cells. The grid appears when a cell is a few
   pixels wide (the wheel zooms about the pointer, a drag pans, a double click shows the whole domain).
-* **Body.** A cylinder, a sphere (cut through its centre in 3-D), a `NACA dddd` section or an airfoil file,
+* **3-D view.** On a mesh with `nz` > 1 the box beside *Mesh level* chooses between the x-y section and the whole domain in 3-D, which
+  follows every edit: the side conditions, the mesh of the chosen level on the far sides, the body and, dashed, a refined region
+  (`amr_force_box`). A drag turns it, a drag with the right button moves it, the wheel zooms about the pointer, a double click shows the whole domain and
+  *Zoom to body* the body. The processor draws it; with a graphics card, *GPU* hands the body to it, which turns a file of many
+  triangles more smoothly. Without a card the box switches itself off and the processor goes on.
+* **Body.** A cylinder, a sphere (cut through its centre in the section), a `NACA dddd` section, an airfoil file or, in the 3-D view only, a surface from an STL file,
   placed and rotated as the solver does; the cells whose centre is inside the body are drawn solid, and the *Mesh level* box shows
   the same body on the finer levels of an AMR run (cells across the chord or diameter, solid cells, the finest cell).
 * **What is edited here.** The domain
   (`Lx`, `Ly`, `nz`, `Lz`), the adaptive mesh (AMR on or off, the finest and the initial levels, density/velocity/pressure indicators, criterion, refine and join thresholds, smoothing and remesh interval), the base mesh (`nx`, `ny`, typed, or with *2×* and *½×*: each doubles or halves `nx` and `ny`, four times
-  or a quarter of the cells in 2-D), the body (shape, radius, centre; chord and angle of attack for an airfoil), its motion and the side conditions.
+  or a quarter of the cells in 2-D), the body (shape, radius, centre; the file of an airfoil or a surface; chord and angle of attack), its motion and the side conditions.
 * **Body motion.** Prescribed velocities and angular velocity (with the times between which the rotation runs), or a body driven by the
   flow: a mass frees the translation, a moment of inertia the rotation, with springs, dampers and the centre of mass off the pivot
   (the z components and the spin of a sphere about x and y appear in 3-D). An empty field keeps the solver's default;
@@ -90,7 +95,7 @@ linked solver. Edits are sent to all linked solvers, and changing the case on an
 A geometry value that is not a number is named by the solver's Run, with the advice to correct it in the Geometry node.
 
 The shapes come from `fenice.geometry`, which follows the solver's rules;
-`cases/validation/check_geometry.py` checks that the number of solid cells equals the solver's on every case with a body.
+`cases/validation/check_geometry.py` checks that the number of solid cells equals the solver's on every case with a body, and the extent and volume of a body from an STL file.
 
 ### Mesh file
 
@@ -230,8 +235,8 @@ output streams there. Ctrl+C reaches the solver, which writes its checkpoint and
   blocked when the run is started. Explicit Euler with WENO is allowed with a warning.
   Setting **Nz > 1** makes the run 3-D and shows the z inputs: Lz, the front/back BCs and,
   when enabled, the body force gz. Nz = 1 is a 2-D run.
-* **Immersed body.** Obstacle shape, radius and centre (CZ appears for 3-D), chord and angle of attack for an airfoil, the body file of the shape
-  `Airfoil` (an airfoil section or any closed polygon; a case that names its own file keeps it until the field is changed), and the body
+* **Immersed body.** Obstacle shape, radius and centre (CZ appears for 3-D), chord and angle of attack for an airfoil, the body file of the shapes
+  `Airfoil` (an airfoil section or any closed polygon) and `Surface` (an STL file, 3-D, with its scale and reference area, drawn in the 3-D view of the Geometry node; a case that names its own file keeps it until the field is changed), and the body
   motion, as in the Geometry node.
 * **Hot start.** Solution mapping from a checkpoint `.npz`. The source grid size is read
   from the file; legacy files without metadata ask for Nx / Ny.
@@ -338,7 +343,8 @@ automatically.
 | `gui/run.py` | Entry point: dialog, config file, solver launch |
 | `gui/setup_dialog.py` | `SetupDialog` (four tabs, validation, `sim_params`) |
 | `gui/workbench.py`, `gui/canvas.py`, `gui/graph.py`, `gui/project.py`, `gui/runner.py`, `gui/modules/` | The workbench window, the shared project, the solver as a child process, the modules |
-| `python/fenice/geometry.py` | The immersed body for previews (outline, solid cells), shared with the validation scripts |
+| `python/fenice/geometry.py` | The immersed body for previews (outline, solid cells, triangles), shared with the validation scripts |
+| `gui/view3d.py` | The 3-D view of the Geometry node (`DomainView`) and its two renderers |
 | `gui/viewer.py`, `gui/viewer_data.py` | Postprocessing viewer (`ViewerPanel`) and its data reader (`Series`, `Frame`) |
 | `gui/analysis.py`, `gui/analysis_tools.py`, `gui/modules/analysis.py` | Field, load, modal and sensitivity analysis tools |
 | `gui/command_palette.py` | The search box of *Ctrl+K* |

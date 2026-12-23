@@ -7,6 +7,7 @@
 // loads and the wave speed are still the serial ones on every rank. The redistribution and the move run on the whole zone on every rank.
 #include "fv/CellFlux.hpp"
 #include "fv/Profile.hpp"
+#include "fv/Surface.hpp"
 #include "fv/Switches.hpp"
 
 #include <algorithm>
@@ -35,6 +36,10 @@ void CellFluxEngine::cut3_setup(const CellMesh& m) {
         const double lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
         w = cut_window3(fine, lo, hi, false, win);
         g = build_cut_geometry3(fine, sphere_tri_mesh(c[0], c[1], c[2], r, 0.25 * std::min({fine.dx, fine.dy, fine.dz})), &win);
+    } else if (o.surface) {
+        const Surface& b = *cut_body_->surface();
+        w = cut_window3(fine, b.lo().data(), b.hi().data(), false, win);
+        g = build_cut_geometry3(fine, b.mesh(), &win);
     } else {   // a section extruded along z: the 2-D window of a layer (a moving one: with the slack, as in 2-D), every layer of the level
         const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, NX, NY, m.x0, m.y0);
         const Polygon2D poly = cut_body_->boundary_polygon();
@@ -540,6 +545,21 @@ void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e, Field* int
     }
     for (const char f : filled)
         if (!f) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
+}
+
+std::vector<std::pair<int, CutWall3::WallSample>> CellFluxEngine::wall_samples(const Field& U) {
+    std::vector<std::pair<int, CutWall3::WallSample>> out;
+    if (!cut_ready_ || !cut_wall3_ || !phys_.ns) return out;
+    CutWall3& wl = *cut_wall3_;
+    cut3_gather_zone(U, 0, nleaf_);
+    wl.fit();
+    const auto held = [&](int c) { return cut_owns(c); };
+    std::vector<CutWall3::WallSample> samples;
+    wl.viscous(*phys_.ns, {}, held, {}, &samples);
+    const std::vector<int>& cut = wl.geometry().cut;
+    for (size_t k = 0; k < cut.size(); ++k)
+        if (held(cut[k])) out.emplace_back(cut_leaf_[static_cast<size_t>(cut[k])], samples[k]);
+    return out;
 }
 
 void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double& s) {

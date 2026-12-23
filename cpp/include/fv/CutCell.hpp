@@ -158,6 +158,10 @@ using CutGather = std::function<void(const std::vector<double>& mine, std::vecto
 CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::array<int, 6>* window = nullptr, const CutGather* gather = nullptr,
                                  int part = 0, int parts = 1);
 
+// How many cut cells hold walls that face away from each other (the wall vector shorter than a quarter of the wall's area): a part of the
+// body thinner than a cell, or an edge sharper than about 30 degrees. Such a cell has one state for the fluid on both sides.
+int cut_thin_cells3(const CutGeometry3& g);
+
 // Per cut cell (order of g.cut): |sum over the faces of beta A n + wall_vec| (unit-test helper).
 std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g);
 

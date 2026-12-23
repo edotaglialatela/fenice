@@ -24,6 +24,7 @@
 
 #include "fv/Geometry.hpp"
 #include "fv/SolutionMapping.hpp"
+#include "fv/Surface.hpp"
 #ifdef FV_USE_MPI
 #include "fv/MPIDecomposition.hpp"
 #endif
@@ -105,13 +106,13 @@ void print_logo(int colors) {
 // Setup
 // ---------------------------------------------------------------------------
 
-std::string Simulation::airfoil_file_path() const {
+std::string Simulation::body_file_path() const {
     const fs::path f(p.ibm_file);
     if (f.is_absolute()) return f.string();
     const fs::path in_case = fs::path(test_case->source).parent_path() / f;   // next to the case.toml
     if (fs::exists(in_case)) return in_case.string();
     if (fs::exists(f)) return f.string();
-    throw std::runtime_error("Airfoil file '" + p.ibm_file + "' not found (looked in " +
+    throw std::runtime_error("Body file '" + p.ibm_file + "' not found (looked in " +
                              in_case.parent_path().string() + " and the current folder)");
 }
 
@@ -158,9 +159,7 @@ void Simulation::load_boundary_functions() {
     if (p.reynolds > 0.0) {
         if (!(p.rho_in > 0.0) || !(p.u_in > 0.0))
             throw std::invalid_argument("reynolds needs positive u_in and rho_in at t=0 (including boundary tables)");
-        const bool airfoil = !naca_digits(p.ibm_shape).empty() || lower(p.ibm_shape) == "airfoil";
-        const double length = airfoil ? p.ibm_chord : 2.0 * p.ibm_radius;
-        p.mu = p.rho_in * p.u_in * length / p.reynolds;
+        p.mu = p.rho_in * p.u_in * p.ibm_length() / p.reynolds;
         char value[32];
         std::snprintf(value, sizeof(value), "%.17g", p.mu);
         p.source.set("mu", value);
@@ -307,7 +306,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         const std::array<double, 3> grav = p.use_bodyforce ? std::array<double, 3>{p.gx, p.gy, mesh.is3d() ? p.gz : 0.0} : std::array<double, 3>{0.0, 0.0, 0.0};
         const std::string digits = naca_digits(p.ibm_shape);
         if (!digits.empty() || lower(p.ibm_shape) == "airfoil") {
-            const Polygon2D unit = digits.empty() ? load_airfoil(airfoil_file_path()) : naca4(digits);
+            const Polygon2D unit = digits.empty() ? load_airfoil(body_file_path()) : naca4(digits);
             const Polygon2D placed = place_airfoil(unit, p.ibm_chord, p.ibm_aoa, p.ibm_cx, p.ibm_cy);
             ibm_factory = [placed, rho = p.rho_in, pout = p.p_out, grav](const Mesh& m) {
                 ImmersedBoundary body(m, placed, rho, pout);
@@ -317,8 +316,23 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             ibm = std::make_unique<ImmersedBoundary>(ibm_factory(mesh));
             if (verbose)
                 std::printf("[IBM] %s, chord %g, %g deg, quarter chord at (%g, %g) -> %d solid cells\n",
-                            digits.empty() ? airfoil_file_path().c_str() : p.ibm_shape.c_str(), p.ibm_chord, p.ibm_aoa,
+                            digits.empty() ? body_file_path().c_str() : p.ibm_shape.c_str(), p.ibm_chord, p.ibm_aoa,
                             p.ibm_cx, p.ibm_cy, ibm->solid_count());
+        } else if (p.ibm_surface()) {
+            const std::string file = body_file_path();
+            const auto surface = std::make_shared<const Surface>(place_surface(load_stl(file), p.ibm_scale, p.ibm_aoa, {p.ibm_cx, p.ibm_cy, p.ibm_cz}));
+            const std::array<double, 3>&lo = surface->lo(), &hi = surface->hi();
+            if (verbose)
+                std::printf("[IBM] %s: %zu triangles, x %g to %g, y %g to %g, z %g to %g, volume %g\n", file.c_str(), surface->mesh().t.size(), lo[0],
+                            hi[0], lo[1], hi[1], lo[2], hi[2], tri_mesh_volume(surface->mesh()));
+            if (!(lo[0] > mesh.x0 && lo[1] > mesh.y0 && lo[2] > mesh.z0 && hi[0] < mesh.x0 + mesh.Lx && hi[1] < mesh.y0 + mesh.Ly && hi[2] < mesh.z0 + mesh.Lz))
+                throw std::invalid_argument("the body's surface must lie inside the domain (see ibm_scale, ibm_cx, ibm_cy, ibm_cz)");
+            ibm_factory = [surface, rho = p.rho_in, pout = p.p_out, grav](const Mesh& m) {
+                ImmersedBoundary body(m, surface, rho, pout);
+                body.set_gravity(grav[0], grav[1], grav[2]);
+                return body;
+            };
+            ibm = std::make_unique<ImmersedBoundary>(ibm_factory(mesh));
         } else {
             ibm_factory = [shape = p.ibm_shape, r = p.ibm_radius, cx = p.ibm_cx, cy = p.ibm_cy, rho = p.rho_in,
                            pout = p.p_out, cz = p.ibm_cz, grav](const Mesh& m) {
@@ -692,6 +706,7 @@ static void require_ghost_wall(const CellFluxEngine& engine) {
         throw std::runtime_error("The cut-cell wall of the immersed body could not be set up on the adaptive mesh: the cells it reads are "
                                  "not all at the finest level");
     std::printf("[IBM] Cut-cell wall active on the finest-level band\n");
+    if (const CutWall3* wall = engine.cut_wall3(); wall && engine.surface_body()) sim_detail::warn_thin_body(cut_thin_cells3(wall->geometry()));
 }
 
 static void mem_trace(const char* where) {
@@ -1265,10 +1280,12 @@ void Simulation::fill_body_physics(CellPhysics& ph) const {
         CutWall3::Options& o3 = ph.cut_options3;
         const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
         o3.viscous = p.use_viscous;
+        o3.equilibrium = p.ibm_wall_model == "equilibrium";
         o3.shock_blend = p.shock_blend;
         o3.cx = p.ibm_cx;
         o3.cy = p.ibm_cy;
         o3.sphere = lower(p.ibm_shape) == "sphere";
+        o3.surface = p.ibm_surface();
         o3.round = ph.cut_round;
         o3.radius = p.ibm_radius;
         o3.zper = parse_bc(p.bc_zmin) == BCType::Periodic && parse_bc(p.bc_zmax) == BCType::Periodic;

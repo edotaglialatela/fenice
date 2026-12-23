@@ -49,6 +49,8 @@ def measure(args, tag, mpi=0, threads=None):
 
 
 SPHERE_GHOST = ["nx=24", "ny=12", "nz=6", "Lz=1.0", "ibm_shape=Sphere", "ibm_cz=0.5", "ibm_radius=0.3", "bc_zmin=wall", "bc_zmax=wall"]
+LES_SPHERE = ["nx=24", "ny=12", "nz=12", "Lz=2.0", "ibm_shape=Sphere", "ibm_cz=1.0", "ibm_radius=0.3", "bc_zmin=wall", "bc_zmax=wall", "use_viscous=true", "use_les=true",
+              "les_model=smagorinsky", "ibm_wall_model=equilibrium", "reynolds=20000", "amr_max_level=1", "amr_refine_every=3"]
 FOURTH = ["reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "flux_quadrature=fourth"]
 CHECK_CASES = {   # name: (case, overrides)
     "sod": ("Sod Shock Tube", ["nx=50", "ny=4", "Ly=0.08", "amr_max_level=2", "amr_refine_every=4"]),
@@ -79,6 +81,10 @@ CHECK_CASES = {   # name: (case, overrides)
                                      "time_scheme=SSP Runge-Kutta 2", "bc_xmin=wall", "bc_xmax=wall", "boundary_order=2"]),
     # the immersed wall of a sphere on the shares of the ranks (the wall is active: the body band is six finest cells wide)
     "sphere3d_ghost": ("IBM Flow over Cylinder", SPHERE_GHOST + ["amr_max_level=2", "amr_refine_every=3", "max_steps=30"]),
+    # LES: the closure across the level jumps of a box refined in the middle, and round a sphere with the wall model
+    "les3d": ("LES Compressible HIT", ["nx=12", "ny=12", "nz=12", "amr_max_level=1", "amr_criterion=1e6", "max_steps=8",
+                                       "amr_force_box=1.6 4.7 1.6 4.7 1.6 4.7"]),
+    "les_sphere3d": ("IBM Flow over Cylinder", LES_SPHERE + ["max_steps=20"]),
 }
 
 
@@ -100,7 +106,7 @@ def check(ranks, per_push=False):
             ok = ok and same
             line += f" | np{n} {'==' if same else 'DIFFERS'}"
         print(line, flush=True)
-    for row, spec in enumerate((RESTART_2D, RESTART_3D, RESTART_3D_GHOST, RESTART_HISTORY, RESTART_HISTORY_3D, RESTART_REMESH, RESTART_FOURTH)):
+    for row, spec in enumerate((RESTART_2D, RESTART_3D, RESTART_3D_GHOST, RESTART_HISTORY, RESTART_HISTORY_3D, RESTART_REMESH, RESTART_FOURTH, RESTART_LES)):
         pairs = [((1, 3), (4, 2))[row % 2]] if per_push else [p for p in RESTARTS if max(p) <= ranks]
         ok = check_restart(spec, pairs) and ok
     ok = check_hot_start_3d([3] if per_push else range(1, 5)) and ok
@@ -136,6 +142,7 @@ def check_forces_3d(counts):
     return same and close
 
 
+RESTART_LES = ("restart_les", "IBM Flow over Cylinder", ["use_amr=true", *LES_SPHERE])
 RESTARTS = [(1, 3), (3, 5), (4, 2), (2, 7)]   # (ranks before, ranks after)
 
 

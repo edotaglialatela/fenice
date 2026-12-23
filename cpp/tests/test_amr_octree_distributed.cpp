@@ -225,6 +225,8 @@ const Spec3 kSpecs[] = {
      12u, true},
     {"walls, nrbc, mass flow, viscous, boundary_order 2", {"massflow_inlet", "nonreflecting", "no_slip", "moving_wall", "wall", "outlet"},
      {{"use_viscous", "true"}, {"mu", "0.03"}, {"boundary_order", "2"}, {"rho_in", "1.1"}}, 13u, true},
+    {"smagorinsky, walls", {"periodic", "periodic", "no_slip", "moving_wall", "periodic", "periodic"},
+     {{"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "smagorinsky"}, {"boundary_order", "2"}}, 14u, true},
     // WENO5-Z: six cells where they are fluid leaves of the level, the outer two in the halo
     {"weno5 euler periodic", {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
      {{"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}, 16u, true},
@@ -245,6 +247,10 @@ const Spec3 kCutSpecs[] = {
     {"cut sphere, viscous", {"transmissive", "outlet", "wall", "wall", "wall", "wall"}, {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.13"}, {"ibm_cx", "0.85"}, {"ibm_cy", "0.55"}, {"ibm_cz", "0.55"},
       {"nx", "10"}, {"ny", "8"}, {"nz", "8"}, {"Lz", "1.1"}, {"use_viscous", "true"}, {"mu", "0.03"}},
      22u, true, 7},
+    {"cut sphere, smagorinsky and wall model", {"transmissive", "outlet", "wall", "wall", "wall", "wall"}, {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.13"}, {"ibm_cx", "0.85"},
+      {"ibm_cy", "0.55"}, {"ibm_cz", "0.55"}, {"nx", "10"}, {"ny", "8"}, {"nz", "8"}, {"Lz", "1.1"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"},
+      {"les_model", "smagorinsky"}, {"ibm_wall_model", "equilibrium"}},
+     23u, true, 7},
 };
 
 }   // namespace

@@ -835,7 +835,7 @@ TEST(les_rejects_unsupported_configurations) {
         }
         CHECK(refused);
     }
-    for (const auto& kv : std::map<std::string, std::string>{{"use_amr", "true"}, {"use_viscous", "false"}, {"nz", "1"},
+    for (const auto& kv : std::map<std::string, std::string>{{"use_viscous", "false"}, {"nz", "1"},
                                                              {"eos_type", "Stiffened Gas"}}) {
         bool refused = false;
         try {
@@ -845,6 +845,17 @@ TEST(les_rejects_unsupported_configurations) {
         }
         CHECK(refused);
     }
+}
+
+TEST(les_on_the_octree_takes_the_fixed_model_only) {
+    CHECK(params_for("LES Taylor-Green Vortex 3D", {{"use_amr", "true"}, {"les_model", "smagorinsky"}}).use_les);
+    bool refused = false;
+    try {
+        params_for("LES Taylor-Green Vortex 3D", {{"use_amr", "true"}, {"les_model", "dmm1"}});
+    } catch (const std::invalid_argument& e) {
+        refused = std::string(e.what()).find("dmm1") != std::string::npos;
+    }
+    CHECK(refused);
 }
 
 TEST(taylor_green_3d_default_is_stable) {

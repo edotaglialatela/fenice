@@ -590,6 +590,15 @@ CutGeometry3 extrude_cut_geometry(const Mesh& m, const CutGeometry& layer) {
     return g;
 }
 
+int cut_thin_cells3(const CutGeometry3& g) {
+    int n = 0;
+    for (size_t k = 0; k < g.cut.size(); ++k) {
+        const auto& v = g.wall_vec[k];
+        if (std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) < 0.25 * g.wall_area[k]) ++n;
+    }
+    return n;
+}
+
 std::vector<double> cut_closure_defects3(const Mesh& m, const CutGeometry3& g) {
     std::vector<double> out(g.cut.size());
     const double A[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy};

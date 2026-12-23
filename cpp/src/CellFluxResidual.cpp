@@ -788,10 +788,9 @@ void CellFluxEngine::cell_quantities(const CellMesh& m, const std::vector<int>& 
 }
 #endif
 
-void CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>& faces) {
+double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>& faces) {
     if (dim_ == 3) {
-        viscous_fluxes_3d(m, faces);
-        return;
+        return viscous_fluxes_3d(m, faces);
     }
     const int nlist = static_cast<int>(faces.size());
     const NavierStokes& ns = *phys_.ns;
@@ -902,6 +901,7 @@ void CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>& f
             Fv_[f] = {0.0, tau_yx * len, tau_yy * len, (u_f * tau_yx + v_f * tau_yy - q_y) * len};
         }
     }
+    return 0.0;
 }
 
 #ifdef FV_SIMD
@@ -993,7 +993,7 @@ void CellFluxEngine::cell_quantities_3d(const CellMesh& m, const std::vector<int
     }
 }
 
-void CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces) {
+double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces) {
     const int nlist = static_cast<int>(faces.size());
     const NavierStokes& ns = *phys_.ns;
     const double mu = ns.mu();
@@ -1007,19 +1007,40 @@ void CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>
     const double* const vel[3] = {su_.data(), sv_.data(), sw_.data()};
     // the cross terms (a, b) = du_a / dx_b of a face normal to axis d, in the order of the uniform solver (CrossGhosts order)
     static const int kPairs[3][4][2] = {{{0, 1}, {1, 1}, {2, 2}, {0, 2}}, {{0, 0}, {1, 0}, {2, 2}, {1, 2}}, {{0, 0}, {1, 1}, {2, 0}, {2, 1}}};
+    // the two tangential derivatives |S| needs besides (the closure's faces only): du_c / dx_b and du_b / dx_c of the face's tangents b < c
+    static const int kShear[3][2][2] = {{{2, 1}, {1, 2}}, {{2, 0}, {0, 2}}, {{1, 0}, {0, 1}}};
     const auto hsz = [&](int axis, int l) { return axis == 0 ? m.dx(l) : (axis == 1 ? m.dy(l) : m.dz(l)); };
-#pragma omp parallel for schedule(static) if (nlist >= kOmpMinWork)
+    // Smagorinsky closure (use_les): the filter width of a face is that of its level, at a coarse-fine face the fine one, as its gradients are
+    const bool les = ns.smagorinsky();
+    const double heat = les ? ns.turbulent_heat_factor() : 0.0;
+    const double gamma = eos_.gamma;
+    // the time-step bound of a leaf with the eddy viscosity of one of its faces (NavierStokes::viscous_residual_3d, with the leaf's own sizes)
+    const auto leaf_speed = [&](int c, double viscosity, double conductivity) {
+        const int l = m.level[c];
+        const double dx = m.dx(l), dy = m.dy(l), dz = m.dz(l);
+        const State w = eos_.cons_to_prim(U[c]);
+        return viscous_speed_bound(std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])}), eos_.sound_speed(w[3], w[0]),
+                                   step_length_3d(dx, dy, dz), inv_h2_3d(dx, dy, dz), viscous_nu_eff(viscosity, conductivity, gamma, w[0]));
+    };
+    double s_max = 0.0;
+#pragma omp parallel if (nlist >= kOmpMinWork)
+    {
+    double local = 0.0;
+#pragma omp for schedule(static) nowait
     for (int fi = 0; fi < nlist; ++fi) {
         const int f = faces[static_cast<size_t>(fi)];
         const CellFace& face = m.faces[f];
         const int d = face.axis, lv = face.level;
         double vL[3], vR[3], TL, TR, h;
+        double rhoL = 0.0, rhoR = 0.0;
         double Gc[3][3] = {};
         if (face.kind == CellFaceKind::Boundary) {
             const bool ghost_left = face.left < 0;
             const int c = ghost_left ? face.right : face.left;
             const State g = eos_.cons_to_prim(bc_.viscous_ghost_3d(face.side, U[c]));
             const double gT = g[3] / g[0];
+            rhoL = ghost_left ? g[0] : U[c][0];
+            rhoR = ghost_left ? U[c][0] : g[0];
             for (int a = 0; a < 3; ++a) {
                 (ghost_left ? vL : vR)[a] = g[kMom[a]];
                 (ghost_left ? vR : vL)[a] = vel[a][c];
@@ -1052,15 +1073,21 @@ void CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>
                         for (int a = 0; a < 3; ++a) fval[si][a] = 0.5 * (Wg[kMom[a]] + Wi[kMom[a]]);
                     }
                 }
-                for (const auto& pr : kPairs[d]) {
+                const auto cross = [&](const int (&pr)[2]) {
                     const int a = pr[0], b = pr[1];
                     Gc[a][b] = (fval[2 * b + 1][a] - fval[2 * b][a]) / (2.0 * hsz(b, lv));
-                }
+                };
+                for (const auto& pr : kPairs[d]) cross(pr);
+                if (les)
+                    for (const auto& pr : kShear[d]) cross(pr);
             } else {
-                for (const auto& pr : kPairs[d]) {
+                const auto cross = [&](const int (&pr)[2]) {
                     const double x = G[pr[0]][pr[1]][c];
                     Gc[pr[0]][pr[1]] = 0.5 * (x + x);
-                }
+                };
+                for (const auto& pr : kPairs[d]) cross(pr);
+                if (les)
+                    for (const auto& pr : kShear[d]) cross(pr);
             }
         } else {
             const int L = face.left, R = face.right;
@@ -1070,6 +1097,8 @@ void CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>
             }
             TL = sT_[L];
             TR = sT_[R];
+            rhoL = U[L][0];
+            rhoR = U[R][0];
             h = 0.5 * (hsz(d, m.level[L]) + hsz(d, m.level[R]));
             int iv_code;
             if (face.kind == CellFaceKind::CoarseFine && (iv_code = jump_virtual(m, face, 6)) >= 0) {
@@ -1078,9 +1107,12 @@ void CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>
                 const bool fine_left = m.level[L] > m.level[R];
                 for (int a = 0; a < 3; ++a) (fine_left ? vR : vL)[a] = Wv[kMom[a]];
                 (fine_left ? TR : TL) = Wv[3] / Wv[0];
+                (fine_left ? rhoR : rhoL) = Wv[0];
                 h = hsz(d, m.level[fine_left ? L : R]);
             }
             for (const auto& pr : kPairs[d]) Gc[pr[0]][pr[1]] = 0.5 * (G[pr[0]][pr[1]][L] + G[pr[0]][pr[1]][R]);
+            if (les)
+                for (const auto& pr : kShear[d]) Gc[pr[0]][pr[1]] = 0.5 * (G[pr[0]][pr[1]][L] + G[pr[0]][pr[1]][R]);
         }
         double Gn[3], vf[3];
         for (int a = 0; a < 3; ++a) {
@@ -1102,7 +1134,23 @@ void CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>
         const double q_d = -k_cond * dT;
         const double area = face.length;
         Fv_[f] = {0.0, tau[0] * area, tau[1] * area, (vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] - q_d) * area, tau[2] * area};
+        if (!les || (cut_ready_ && lv == m.max_level && cut_skip_.count(f))) continue;   // (a face the cut wall computes: no bound from the ghost values it reads)
+        // the closure, in the expressions of the uniform solver
+        const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
+        double dev[3];
+        for (int a = 0; a < 3; ++a) dev[a] = a == d ? kMuDiag * Gn[d] - kMuOff * (Gc[b][b] + Gc[c][c]) : Gn[a] + Gc[d][a];
+        const double shear = Gc[c][b] + Gc[b][c];
+        const auto sq = [](double x) { return x * x; };
+        const double s2 = 2.0 * (sq(Gn[d]) + sq(Gc[b][b]) + sq(Gc[c][c])) + sq(dev[b]) + sq(dev[c]) + sq(shear);
+        const double width = std::cbrt(m.dx(lv) * m.dy(lv) * m.dz(lv));
+        const double mu_t = NavierStokes::add_smagorinsky_flux(Fv_[f], d, area, 0.5 * (rhoL + rhoR), width * width, heat, s2, dev, vf, dT);
+        for (const int side : {face.left, face.right})
+            if (side >= 0) local = std::max(local, leaf_speed(side, mu + mu_t, k_cond + mu_t * heat));
     }
+#pragma omp critical(fv_cellles_speed3)
+    s_max = std::max(s_max, local);
+    }
+    return s_max;
 }
 
 double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce) const {
@@ -1249,8 +1297,8 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         std::vector<int> all(static_cast<size_t>(N));
         for (int c = 0; c < N; ++c) all[c] = c;
         cell_quantities(m, all);
-        viscous_fluxes(m, all_faces_);
-        s = std::max(s, viscous_speed(m, 0, N));
+        const double s_les = viscous_fluxes(m, all_faces_);
+        s = std::max(s, phys_.ns->smagorinsky() ? s_les : viscous_speed(m, 0, N));
     }
     if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
@@ -1283,8 +1331,8 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
         cell_quantities(m, vcells_[static_cast<size_t>(l)]);
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
-        viscous_fluxes(m, lface_[static_cast<size_t>(l)]);
-        s = std::max(s, viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
+        const double s_les = viscous_fluxes(m, lface_[static_cast<size_t>(l)]);
+        s = std::max(s, phys_.ns->smagorinsky() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
     }
     if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
     return s;

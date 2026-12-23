@@ -18,6 +18,7 @@ add_library(fenice_core STATIC
   src/CaseCheck.cpp
   src/Core.cpp
   src/Geometry.cpp
+  src/Surface.cpp
   src/CutCell.cpp
   src/CutCell3D.cpp
   src/CutWall.cpp
@@ -190,7 +191,7 @@ if(FV_BUILD_TESTS)
     tests/test_amr_mesh.cpp tests/test_amr_physics.cpp tests/test_amr_remesh.cpp tests/test_amr_distributed.cpp
     tests/test_amr_octree.cpp tests/test_amr_octree_flux.cpp tests/test_amr_octree_advance.cpp
     tests/test_amr_octree_physics.cpp tests/test_amr_octree_remesh.cpp
-    tests/test_amr_octree_distributed.cpp tests/test_amr_octree_io.cpp tests/test_cutcell.cpp)
+    tests/test_amr_octree_distributed.cpp tests/test_amr_octree_io.cpp tests/test_cutcell.cpp tests/test_surface.cpp)
   target_link_libraries(fenice_tests PRIVATE fenice_core)
   add_test(NAME fenice_unit_tests COMMAND fenice_tests)
 endif()

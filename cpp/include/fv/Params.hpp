@@ -84,10 +84,15 @@ struct SimParams {
     bool use_mpi;
     int n_cpus;
     bool use_ibm;
-    std::string ibm_shape;                       // Cylinder, Sphere, Airfoil (ibm_file) or NACA dddd
-    double ibm_radius, ibm_cx, ibm_cy, ibm_cz;   // (cx, cy): centre, or an airfoil's quarter chord
-    std::string ibm_file;        // Airfoil: Selig / Lednicer coordinate file (relative: to the case folder)
-    double ibm_chord, ibm_aoa;   // airfoil chord and angle of attack [deg, nose up]
+    std::string ibm_shape;                       // Cylinder, Sphere, Airfoil (ibm_file), NACA dddd or Surface (ibm_file)
+    double ibm_radius, ibm_cx, ibm_cy, ibm_cz;   // (cx, cy): centre, or an airfoil's quarter chord; a surface: where its file's origin goes
+    std::string ibm_file;        // Airfoil: Selig / Lednicer coordinate file; Surface: STL file (relative: to the case folder)
+    double ibm_chord, ibm_aoa;   // airfoil chord (a surface: its reference length) and angle of attack [deg, nose up]
+    double ibm_scale = 1.0, ibm_area = 0.0;   // a surface: metres per unit of its file, reference area of the coefficients (0: ibm_chord squared)
+    // Whether the body is a triangulated surface (ibm_shape = Surface).
+    bool ibm_surface() const;
+    // The length of the Reynolds number and the coefficients: the chord (airfoil, surface) or the diameter.
+    double ibm_length() const;
     // Prescribed motion of the body (provisional keys, constant velocities): translation (ibm_vx, ibm_vy) [m/s] and rotation ibm_omega
     // [rad/s] about (ibm_cx, ibm_cy), from the body's placement at t = 0. Zero everywhere: a static body.
     double ibm_vx = 0.0, ibm_vy = 0.0, ibm_vz = 0.0, ibm_omega = 0.0;

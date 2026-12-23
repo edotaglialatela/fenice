@@ -124,7 +124,7 @@ The coordinates are normalised to unit chord, so the file's scale does not matte
 the Reynolds number. NACA 4-digit sections need no file: `ibm_shape = "NACA 2412"`.
 
 The airfoil case is a two-dimensional laminar calculation. The [LES closure]({{root}}modules/Physics.html#compressible-les)
-requires a uniform three-dimensional mesh and the Smagorinsky model for immersed bodies. At high Reynolds numbers,
+requires a three-dimensional mesh and the Smagorinsky model for immersed bodies. At high Reynolds numbers,
 this case cannot resolve or model turbulent boundary layers. The thin trailing edge is only a few
 cells thick, so it needs a fine grid: the default resolves the chord with 60
 cells.

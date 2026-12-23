@@ -77,9 +77,17 @@ convective step (see [How Fenice works]({{root}}modules/overview.html#one-time-s
 
 ## Compressible LES
 
-Set `use_viscous = true` and `use_les = true` in `[physics]` on a uniform 3-D
-ideal-gas mesh. The molecular `mu` can be zero.
+Set `use_viscous = true` and `use_les = true` in `[physics]` on a 3-D
+ideal-gas mesh, uniform or adaptive. The molecular `mu` can be zero.
 Choose `les_model = "smagorinsky"` (default) or `les_model = "dmm1"`.
+
+On an adaptive mesh only Smagorinsky runs, with either immersed wall shear. The filter
+width follows each leaf's own size, and a face between two levels takes the finer one's,
+so the eddy viscosity changes by a factor of four across a jump for the same strain. Turbulence that enters a finer region
+arrives without the scales the coarser cells could not hold, and nothing is added
+to make up for them: they develop inside the region, so begin the refinement upstream of what it must
+resolve. A fixed refined region ([`amr_force_box`]({{root}}guide/parameters.html))
+keeps the filter constant in time where statistics are taken.
 
 Only Smagorinsky supports immersed bodies. On open faces between cells in the
 wall band, the model uses the cut-cell velocity and temperature gradients,
@@ -133,8 +141,8 @@ flow, where the wall law does not apply.
 
 ### Wall diagnostics
 
-For Smagorinsky LES with IBM or `use_channel_wall_model`, the VTR snapshots
-include the following cell fields. The wall is sampled again on the saved
+For Smagorinsky LES with IBM or `use_channel_wall_model`, the snapshots
+include the following cell fields (on an adaptive mesh all but `SGSViscosityRatio`). The wall is sampled again on the saved
 state, including at step zero. Select `WallMask = 1` for wall quantities.
 
 | Field | Meaning |
@@ -191,7 +199,7 @@ density is one and the pressure uniform, so the pressure of the DNS is not used.
 
 ### Fixed Smagorinsky model
 
-The cell volume sets the filter width $\Delta=(\Delta x\Delta y\Delta z)^{1/3}$.
+The volume of the cell (at a level jump, of the finer one) sets the filter width $\Delta=(\Delta x\Delta y\Delta z)^{1/3}$.
 At each stage the viscous sweep uses its existing velocity and temperature derivatives
 and averages the two remaining tangential derivatives at each face. With Favre velocity
 $\tilde{\mathbf u}$, strain $S=(\nabla\tilde{\mathbf u}+\nabla\tilde{\mathbf u}^\top)/2$

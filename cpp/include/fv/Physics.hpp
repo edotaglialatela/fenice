@@ -17,6 +17,7 @@ namespace fv {
 
 class CellMesh;
 class MPIDecomposition;
+class Surface;
 namespace detail {
 struct DynamicLES;
 }
@@ -181,6 +182,8 @@ public:
     // Body bounded by a closed polygon in the x-y plane (an airfoil section): a cell is solid
     // when its centre is inside. 3-D: the section extruded along z (a wing of infinite span).
     ImmersedBoundary(const Mesh& mesh, const Polygon2D& section, double rho_ref, double p_ref);
+    // Body bounded by a closed triangulated surface (3-D meshes; it does not move).
+    ImmersedBoundary(const Mesh& mesh, std::shared_ptr<const Surface> surface, double rho_ref, double p_ref);
     // From a precomputed mask (an MPI strip cut from the global mask): the solid cells only, for the loads; no wall.
     ImmersedBoundary(int nx, int ny, std::vector<char> mask, double rho_ref, double p_ref, int nz = 1)
         : nx_(nx), ny_(ny), nz_(nz), rho_ref_(rho_ref), p_ref_(p_ref), mask_(std::move(mask)) {}
@@ -269,9 +272,11 @@ public:
     // Curvature of the wall at the wall point (wx, wy) with outward normal (nx, ny), signed (convex > 0): 1 / r for a circle; for a
     // polygon the turning of the normal over the arc between the wall points w away along the tangent (zero on a straight edge).
     double wall_curvature(double wx, double wy, double nx, double ny, double w) const;
-    // The same in 3-D: a sphere, or a cylinder / section extruded along z (then wz = z and the normal has no z-component).
+    // The same in 3-D: a sphere, a triangulated surface, or a cylinder / section extruded along z (then wz = z and the normal has no z-component).
     void closest_wall_point3(double x, double y, double z, double& wx, double& wy, double& wz, double& nx, double& ny, double& nz) const;
-    // True for a body built from its geometry (a shape or a polygon), false for a mask-only one.
+    // The triangulated surface of the body, null for the other shapes.
+    const Surface* surface() const { return surface_.get(); }
+    // True for a body built from its geometry (a shape, a polygon or a surface), false for a mask-only one.
     bool has_geometry() const { return shape_ != Shape::None; }
     // Bounding box of a 2-D body (circle or polygon; false for the others).
     bool bounds(double& x0, double& x1, double& y0, double& y1) const;
@@ -341,14 +346,15 @@ private:
     bool hydro_ = false;                      // a nonzero gravity: the hydrostatic ghost pressure
     std::vector<char> mask_;
     // geometry (constructors from a shape or a polygon)
-    enum class Shape { None, Circle, Ball, Polygon } shape_ = Shape::None;
+    enum class Shape { None, Circle, Ball, Polygon, Surface } shape_ = Shape::None;
     double cx_ = 0.0, cy_ = 0.0, cz_ = 0.0, r_ = 0.0;
     Polygon2D poly_;
+    std::shared_ptr<const Surface> surface_;   // (shared by the copies: it never changes)
     double px0_ = 0.0, px1_ = 0.0, py0_ = 0.0, py1_ = 0.0;   // bounding box of the polygon (the far cells skip the inside test)
     // ghost values: interpolation of the primitive state at a point from up to four fluid cells
     struct Probe {
         int cell[8] = {0, 0, 0, 0, 0, 0, 0, 0};       // 2-D (and bodies extruded along z): the first four, bilinear in the layer
-        double w[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // sphere: all eight, trilinear
+        double w[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // sphere, surface: all eight, trilinear
         State at(const CellState& in, const EOS& eos) const;
     };
     struct Ghost {
@@ -385,7 +391,7 @@ private:
     mutable std::vector<int> forced_cells_;   // the cells apply_forcing writes with the ghost table (built on first use)
     mutable bool forced_built_ = false;
     bool make_probe(const Mesh& m, double x, double y, Probe& pr, int layer = 0) const;   // bilinear in the layer `layer`
-    bool make_probe3(const Mesh& m, double x, double y, double z, Probe& pr) const;       // trilinear (sphere)
+    bool make_probe3(const Mesh& m, double x, double y, double z, Probe& pr) const;       // trilinear (sphere, surface)
 };
 
 }   // namespace fv

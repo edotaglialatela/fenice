@@ -79,7 +79,7 @@ public:
     // results/<case>/<case>_restart.npz
     std::string checkpoint_path() const;
     // ibm_file resolved: absolute, else next to the case.toml, else the current folder.
-    std::string airfoil_file_path() const;
+    std::string body_file_path() const;
     // The leaves of the whole AMR mesh and their state, in (level, key) order: the arrays of `cells`, or what a distributed run
     // gathered (CellParallel::collect).
     struct LeafArrays {
@@ -237,6 +237,10 @@ public:
     void cut3_setup(bool verbose);
     // Snapshot diagnostics on the assembled global state, including the initial frame.
     SnapshotScalars les_scalars(const Field& state) const;
+    // The wall's fields of an adaptive LES snapshot, a value per leaf held (collective on several ranks); empty without a body.
+    SnapshotScalars les_scalars_leaves(CellFluxEngine& engine, const CellMesh& m) const;
+    // Adds the wall's fields (n values each) to `out` and gives the function that writes a sample to a cell; q: the dynamic pressure of the skin friction.
+    std::function<void(int, const CutWall3::WallSample&)> wall_fields(SnapshotScalars& out, size_t n, double q) const;
     CutWall3::Options cut3_options() const;   // the 3-D wall's options at the body's current pose
     // A moving sphere on the 3-D uniform mesh: cut_move's operations (the wall rebuilt at the pose, the conservative remap with the step's
     // transpiration and swept volume, the links and the redistribution), on the same view of the whole mesh.

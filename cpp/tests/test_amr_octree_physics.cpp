@@ -87,15 +87,32 @@ TEST(cellflux3d_viscous_level0_matches_uniform_residual_bitwise) {
     }
 }
 
+TEST(cellflux3d_smagorinsky_level0_matches_uniform_residual_bitwise) {
+    // The closure's fluxes and its time-step bound on a level-0 octree: the uniform solver's bits, on every kind of side
+    const BCs sets[] = {{"moving_wall", "no_slip", "wall", "moving_wall", "no_slip", "moving_wall"},
+                        {"wall", "transmissive", "no_slip", "moving_wall", "periodic", "periodic"},
+                        {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}};
+    int wins = 0;
+    for (const BCs& bc : sets)
+        for (const char* bo : {"1", "2"})
+            for (const char* mu : {"0", "0.02"}) {
+                bool w = false;
+                CHECK(viscous_level0_equal(bc, {{"nx", "24"}, {"ny", "20"}, {"nz", "10"}, {"reconstruction", "muscl"}, {"boundary_order", bo},
+                                                {"use_viscous", "true"}, {"use_les", "true"}, {"les_model", "smagorinsky"}, {"mu", mu}}, w));
+                wins += w;
+            }
+    CHECK(wins > 0);   // (the bound with the eddy viscosity is the larger one somewhere: the comparison tests it)
+}
+
 namespace {
 
 // A random three-level octree on an 8 x 6 x 6 base (the Q3 rig) with viscous terms
 struct ViscRig {
     Simulation sim;
     std::unique_ptr<CellMesh> m;
-    ViscRig(const BCs& bc, const char* recon, const char* bo, const char* scheme, unsigned seed, const char* mu = "0.05") {
+    ViscRig(const BCs& bc, const char* recon, const char* bo, const char* scheme, unsigned seed, const char* mu = "0.05", bool les = false) {
         setup_3d(sim, bc, {{"nx", "8"}, {"ny", "6"}, {"nz", "6"}, {"reconstruction", recon}, {"boundary_order", bo}, {"time_scheme", scheme},
-                           {"use_viscous", "true"}, {"mu", mu}});
+                           {"use_viscous", "true"}, {"mu", mu}, {"use_les", les ? "true" : "false"}, {"les_model", "smagorinsky"}});
         m = std::make_unique<CellMesh>(octree_of(sim, 2));
         random_adapt(*m, seed, 3, 6, 30);
         m->U.resize(static_cast<size_t>(m->num_leaves()));
@@ -141,10 +158,80 @@ TEST(cellflux3d_viscous_level_pieces_equal_the_whole_residual_and_conserve) {
         }
 }
 
+TEST(cellflux3d_smagorinsky_on_level_jumps) {
+    // Three levels with the closure: the level pieces give the whole residual bit for bit, any thread count the same bits, the residual on a
+    // periodic octree conserves, and at a coarse-fine face the eddy viscosity takes the fine leaf's width (a field of constant shear, where
+    // every other factor of it is the same on both levels).
+    ViscRig r(kPeriodic, "muscl", "1", "SSP Runge-Kutta 2", 23u, "0.0", true), plain(kPeriodic, "muscl", "1", "SSP Runge-Kutta 2", 23u, "0.0", false);
+    CellMesh& m = *r.m;
+    CHECK(r.three_levels());
+    CellFluxEngine eng(r.sim.fluid, r.sim.riemann, r.sim.muscl.get(), r.sim.boundaries), off(plain.sim.fluid, plain.sim.riemann, plain.sim.muscl.get(), plain.sim.boundaries);
+    eng.set_physics(viscous_physics(r.sim));
+    off.set_physics(viscous_physics(plain.sim));
+    eng.build(m);
+    off.build(*plain.m);
+    Field R, R1, R0;
+    const double S = eng.residual(m, m.U, R);
+    off.residual(*plain.m, plain.m->U, R0);
+    CHECK(eng.wave_speed(m, m.U) == S);
+    for (int l = 0; l <= m.max_level; ++l) {
+        eng.compute_level_fluxes(m, m.U, l);
+        Field Rl;
+        eng.gather_level(m, l, false, Rl);
+        CHECK(bits_equal(Rl, Field(R.begin() + m.level_begin[l], R.begin() + m.level_begin[l + 1])));
+    }
+#ifdef _OPENMP
+    const int threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+    CHECK(eng.residual(m, m.U, R1) == S);
+    CHECK(bits_equal(R, R1));
+    omp_set_num_threads(threads);
+#endif
+    double change = 0.0;
+    for (int q = 0; q < kNVar; ++q) {
+        double sum = 0.0, mag = 0.0;
+        for (int c = 0; c < m.num_leaves(); ++c) {
+            sum += R[c][q] * m.volume(c);
+            mag += std::abs(R[c][q]) * m.volume(c);
+            change = std::max(change, std::abs(R[c][q] - R0[c][q]));
+        }
+        CHECK(std::abs(sum) < 1e-12 * mag);
+    }
+    CHECK(change > 1e-6);   // the closure acts
+    // u = g y between slip sides far away: |S| = g, rho = 1, so the shear flux of a y face is mu_t g with mu_t = (Cs width)^2 g; only the
+    // leaves next to a jump see two widths: the flux jump of a coarse leaf gives them back
+    const double g = 0.7;
+    for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = r.sim.fluid.prim_to_cons({1.0, g * m.yc(c), 0.0, 50.0, 0.0});
+    eng.residual(m, m.U, R);
+    int seen = 0;
+    double worst = 0.0;
+    for (int c = 0; c < m.num_leaves(); ++c) {
+        const double y = m.yc(c), l = m.level[c];
+        if (y < 0.3 * m.Ly || y > 0.7 * m.Ly) continue;   // (away from the seam, where u jumps)
+        const int k0 = m.side_ptr[static_cast<size_t>(6) * c + 2], k1 = m.side_ptr[static_cast<size_t>(6) * c + 3], k2 = m.side_ptr[static_cast<size_t>(6) * c + 4];
+        const auto finer = [&](int a, int b) { return b - a > 1; };
+        if (finer(k0, k1) == finer(k1, k2)) continue;   // one side finer, the other its own level
+        const auto own = [&](int k) { const CellFace& f = m.faces[static_cast<size_t>(m.side_face[static_cast<size_t>(k)])]; return f.kind == CellFaceKind::Interior; };
+        if (!(finer(k0, k1) ? own(k1) : own(k0))) continue;
+        bool plain_x = true;   // (no jump on the x and z sides: their fluxes cancel)
+        for (int s : {0, 1, 4, 5})
+            for (int k = m.side_ptr[static_cast<size_t>(6) * c + s]; k < m.side_ptr[static_cast<size_t>(6) * c + s + 1]; ++k) plain_x = plain_x && own(k);
+        if (!plain_x) continue;
+        const int lv = static_cast<int>(l);
+        const double V = m.volume(c), Cs = NavierStokes::kSmagorinskyCs, w0 = std::cbrt(V), w1 = 0.5 * w0;
+        const double jump = (Cs * Cs * g * g) * (w1 * w1 - w0 * w0) / m.dy(lv) * (finer(k0, k1) ? -1.0 : 1.0);
+        worst = std::max(worst, std::abs(R[c][1] - jump) / std::abs(jump));
+        ++seen;
+    }
+    std::printf("    closure changes the residual by up to %.3g; %d coarse leaves at a jump, shear flux off by at most %.2e of the expected jump\n", change, seen, worst);
+    CHECK(seen > 0 && worst < 1e-10);
+}
+
 TEST(celladvance3d_viscous_conservation_free_stream_and_control) {
-    for (int sc = 0; sc < 3; ++sc) {
+    for (int k = 0; k < 6; ++k) {   // (the last three with the Smagorinsky closure)
+        const int sc = k % 3;
         const char* scheme = kSchemeNames[sc];
-        ViscRig r(kPeriodic, "muscl", "1", scheme, 91u + static_cast<unsigned>(sc));
+        ViscRig r(kPeriodic, "muscl", "1", scheme, 91u + static_cast<unsigned>(sc), k < 3 ? "0.05" : "0.001", k >= 3);
         CHECK(r.three_levels());
         const auto run = [&](bool replace, bool uniform_state) {
             CellMesh mm = *r.m;
