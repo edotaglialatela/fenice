@@ -190,9 +190,12 @@ result is kept in `load_bars/load_bars.json` in the run's folder, and finished m
 A body with fewer than 8 cells along it or 4 across its thickness on the coarsest mesh is refused before anything runs.
 
 How often the bar is right is measured on double-wedge sections in supersonic flow, whose loads are known exactly (`verification/load_bars.py --full`: 48 random
-sections, three reconstructions, 96, 48 and 24 cells per chord). Of the 144 loads, 41 get a bar and 36 of these bars (88 %) hold
-the exact value; the farthest exact value is 2.8 bars away. So a bar is a measured estimate, not a guarantee: three meshes can look
-converged and not be. It covers the mesh and the time step that follows it, not the size of the domain, the boundary conditions or the physical model.
+sections, three reconstructions, 96, 48 and 24 cells per chord). Of the 144 loads, 41 get a
+bar and 36 of these bars hold the exact value (88 %); on the 24 sections that were not used to choose the rule, 16 of 19. The farthest exact value is
+2.8 bars away, and half of the bars are wider than a third of the load, at a median error near 6 %. The loads without a bar are not less
+accurate than those with one: the refusal says that three meshes do not support an estimate, not that the value is bad. So a bar is a measured
+estimate, not a guarantee, and this measurement is for inviscid supersonic flow past sharp sections; in viscous flow the evidence is one case, the
+Re = 40 cylinder of the [cut-cell wall page]({{root}}ibm/wall.html), 1.881 +- 0.044 at 32 cells per diameter against a control-volume value of 1.88. It covers the mesh and the time step that follows it, not the size of the domain, the boundary conditions or the physical model.
 
 ### Grid convergence of the benchmarks (`benchmarks/gci.py`)
 

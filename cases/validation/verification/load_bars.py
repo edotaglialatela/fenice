@@ -8,7 +8,7 @@ sections are drawn at random (nose half-angle 10-16 degrees, Mach 1.9-3.5, angle
 grid; MUSCL, WENO5-Z and first order), each runs at 96, 48 and 24 cells per chord, and the module judges the three runs as it does for
 a user. The script counts the loads that get a bar, and the bars that hold the exact value.
 
-Bands, set from the 24 sections of seed 1 and tested on the 24 of seed 2 (17 of 20 bars held): at least 70 % of the bars hold,
+Bands, set from the 24 sections of seed 1 and tested on the 24 of seed 2 (16 of 19 bars held): at least 70 % of the bars hold,
 and no exact value is more than 5 bars away. They guard the rules of the module; the share itself is the result.
 """
 import json

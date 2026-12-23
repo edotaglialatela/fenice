@@ -10,6 +10,8 @@ def _make(project):
     panel = AnalysisPanel()
     project.started.connect(panel.wait_for_results)
     project.results_changed.connect(panel.open_path)
+    project.state_changed.connect(lambda _state: panel.bars.set_busy(project.running))
+    panel.bars.set_busy(project.running)
     if project.results_dir is not None:
         panel.open_path(str(project.results_dir))
     return panel

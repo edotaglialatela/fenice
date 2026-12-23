@@ -26,6 +26,7 @@ class LoadBarsTab(QWidget):
         self.result: dict | None = None
         self._run: SolverRun | None = None
         self._stopped = False
+        self._busy = False   # the linked solver is running: its history is not complete
         note = QLabel("How much of the drag, lift and moment is the mesh? The run in this folder is the finest of three: the same case runs again with "
                       "half and a quarter of the cells along each axis, and each load gets an error bar, or the reason why it cannot have one.")
         note.setObjectName("note")
@@ -94,11 +95,17 @@ class LoadBarsTab(QWidget):
             return None
 
     def _buttons(self) -> None:
-        self.btn_run.setEnabled(self.folder is not None and not self.running)
+        self.btn_run.setEnabled(self.folder is not None and not self.running and not self._busy)
+        self.btn_run.setToolTip("The run is still going: wait for its end" if self._busy else "")
         self.btn_stop.setEnabled(self.running)
 
+    def set_busy(self, busy: bool) -> None:
+        """The solver this page is linked to runs (or ended): a study needs the finished run."""
+        self._busy = busy
+        self._buttons()
+
     def start(self) -> None:
-        if self.folder is None or self.running:
+        if self.folder is None or self.running or self._busy:
             return
         try:
             env = dict(os.environ, FENICE_EXE=solver_exe(), PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")

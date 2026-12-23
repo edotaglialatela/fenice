@@ -164,7 +164,7 @@ def coarser(record) -> tuple[list[dict], dict]:
         raise ValueError("the mesh comes from a file: it cannot be coarsened here")
     if not ibm.get("use_ibm"):
         raise ValueError("the run has no immersed body")
-    cells = {k: int(mesh.get(k, 1)) for k in ("nx", "ny", "nz")}
+    cells = {k: int(mesh.get(k, n)) for k, n in (("nx", 100), ("ny", 100), ("nz", 1))}   # a record leaves out the solver's defaults
     axes = [k for k, n in cells.items() if n > 1]
     if any(cells[k] % 4 for k in axes):
         near = " x ".join(str(4 * math.ceil(cells[k] / 4)) for k in axes)
@@ -172,18 +172,32 @@ def coarser(record) -> tuple[list[dict], dict]:
                          f"that are multiples of 4, such as {near}")
     flat = {k: v for section in case.values() if isinstance(section, dict) for k, v in section.items()}
     if str(ibm.get("ibm_shape", "")).strip().lower() == "surface":
-        length, width = float(ibm["ibm_chord"]), smallest_width(geometry.body_triangles(flat, record).reshape(-1, 3))
+        length, width = float(ibm.get("ibm_chord", 1.0)), smallest_width(geometry.body_triangles(flat, record).reshape(-1, 3))
     else:
         body = geometry.body_from_params(flat, record)
         length, width = body.chord or 2.0 * body.radius, smallest_width(body.outline)
-    levels = int(amr.get("amr_max_level", 0)) if amr.get("use_amr") else 0
-    size = max(float(mesh["L" + k[1]]) / cells[k] for k in axes) / 2 ** levels
+    levels = int(amr.get("amr_max_level", 2)) if amr.get("use_amr") else 0
+    size = max(float(mesh.get("L" + k[1], 1.0)) / cells[k] for k in axes) / 2 ** levels
     across = {"length": length / size, "width": width / size}
     short = max(4 * MIN_CELLS / across["length"], 4 * MIN_THICKNESS / across["width"])
     if short > 1.0 + 1e-6:
         raise ValueError(f"the body is too coarse: {across['length']:.0f} cells long and {across['width']:.1f} thick here, a quarter of that on "
                          f"the coarsest mesh, where {MIN_CELLS} and {MIN_THICKNESS} are needed; refine the run {math.ceil(10 * short - 1e-6) / 10:g} times")
     return ([{k: cells[k] // f for k in axes} for f in (2, 4)], across)
+
+
+class RunFailed(ValueError):
+    """The solver refused or lost one of the coarser runs; the text is its own error."""
+
+
+def _checked(runner):
+    def go(*args, **kw):
+        res = runner(*args, check=False, **kw)
+        if res.returncode != 0:
+            lines = ((res.stderr or "") + "\n" + (res.stdout or "")).splitlines()
+            raise RunFailed(next((x.split("[ERROR]", 1)[1].strip() for x in lines if "[ERROR]" in x), f"exit code {res.returncode}"))
+        return res
+    return go
 
 
 def error_bars(folder, start=None, threads=None, say=print, runner=run) -> dict:
@@ -208,8 +222,13 @@ def error_bars(folder, start=None, threads=None, say=print, runner=run) -> dict:
     root = folder / "load_bars"
     histories = [fine]
     for i, point in enumerate(points):
-        say(f"mesh {i + 2} of 3: {' x '.join(str(v) for v in point.values())} cells")
-        rec = run_sweep(record, [point], lambda d, _: {"ok": 1.0}, base=base, root=root, workers=1, threads=threads or os.cpu_count(), runner=runner)[0]
+        cells = " x ".join(str(v) for v in point.values())
+        say(f"mesh {i + 2} of 3: {cells} cells")
+        try:
+            rec = run_sweep(record, [point], lambda d, _: {"ok": 1.0}, base=base, root=root, workers=1, threads=threads or os.cpu_count(),
+                            runner=_checked(runner))[0]
+        except RunFailed as exc:
+            raise ValueError(f"the run with {cells} cells failed: {exc}") from None
         say(f"mesh {i + 2} of 3: " + ("taken from an earlier study" if rec["cached"] else f"done in {rec['wall']:.0f} s"))
         histories.append(read_monitor(next((root / rec["hash"]).glob("*/*_monitor.csv"))))
     bars = assess(histories, (1.0, 2.0, 4.0), begin, t_end)
@@ -235,7 +254,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         print(report(error_bars(args.folder, args.start, args.threads, say=lambda s: print(s, flush=True))))
-    except ValueError as exc:
+    except (ValueError, FileNotFoundError) as exc:
         print(f"not assessable: {exc}")
         return 2
     return 0

@@ -393,8 +393,38 @@ def test_loads():
         check(meshes == [{"nx": 160, "ny": 80}, {"nx": 80, "ny": 40}] and abs(across["length"] - 40) < 1e-9, "loads: half and a quarter of the cells")
         adaptive = loads.coarser(record("adaptive", nx=80, extra="[amr]\nuse_amr = true\namr_max_level = 2\n"))
         check(adaptive[0][1] == {"nx": 20, "ny": 10} and abs(adaptive[1]["length"] - 40) < 1e-9, "loads: an adaptive run divides its base mesh")
+        bare = Path(folder) / "bare"
+        bare.mkdir()
+        (bare / "case.toml").write_text("[ibm]\nuse_ibm = true\n[amr]\nuse_amr = true\n")
+        check(abs(loads.coarser(bare)[1]["length"] - 80) < 1e-9, "loads: what a record leaves out has the solver's default (100 x 100, radius 0.1, 2 levels)")
         check("multiples of 4" in refused(record("odd", nx=324)) and "refine the run 1.6 times" in refused(record("coarse", nx=160)),
               "loads: a mesh that cannot be halved twice or is too coarse is refused, with what to do")
+
+        run = Path(folder) / "run"
+        (run / "run_record").mkdir(parents=True)
+        (run / "run_record" / "case.toml").write_text((Path(folder) / "run_record" / "case.toml").read_text())
+        (run / "a_monitor.csv").write_text("step,t,Fx,Fy,Cd,Cl,Cm\n" + "".join(f"{4 * i},{0.1 * i},1,0,1.1,0,0\n" for i in range(101)))
+
+        def solver(cd, fail=False):
+            def go(case, *sets, out_root, check, **kw):
+                n = next(int(s[3:]) for s in sets if s.startswith("nx="))
+                if fail:
+                    return type("R", (), dict(returncode=1, stderr="[ERROR] The body is too close to a side\n", stdout=""))
+                d = Path(out_root) / "a"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "a_monitor.csv").write_text("step,t,Fx,Fy,Cd,Cl,Cm\n" + "".join(f"{i},{0.1 * i},1,0,{cd[n]},0,0\n" for i in range(102)))
+                return type("R", (), dict(returncode=0))
+            return go
+        silent = dict(say=lambda _s: None)
+        try:
+            loads.error_bars(run, runner=solver({}, fail=True), **silent)
+            text = ""
+        except ValueError as exc:
+            text = str(exc)
+        check("160 x 80 cells failed: The body is too close to a side" in text, "loads: a coarser run that fails is named, with the solver's reason")
+        whole = loads.error_bars(run, runner=solver({160: 1.2, 80: 1.4}), **silent)
+        check(whole["window"][0] == 0.5 * whole["window"][1] and abs(whole["loads"][0]["bar"] - 0.3) < 1e-9 and (run / "load_bars" / "load_bars.json").is_file(),
+              "loads: from the folder of a run to its bars")
         record("run_record_from200")
         record("run_record_from1000")
         check(loads.last_record(folder).name == "run_record_from1000", "loads: a resumed run is read from its last record")

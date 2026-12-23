@@ -639,8 +639,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     form.input_output_root.setText(folder)
     form.input_nx.setText("200")
     form.input_save_interval.setText("20")
+    bars = b.editors[ids["analysis"]].bars if ids["analysis"] in b.editors else None
+    if bars is None:
+        b.open_editor(ids["analysis"])
+        bars = b.editors[ids["analysis"]].bars
     b.run_solver()
+    ok(project.running and wait_for(lambda: bars.folder is not None or not project.running) and (not project.running or not bars.btn_run.isEnabled()),
+       "no error bars can be asked for while the run goes")
     ok(wait_for(lambda: project.outcome != ""), "the run ends")
+    ok(bars.btn_run.isEnabled(), "... and they can when it has ended")
     ok(project.outcome == "finished" and node.tone == "ok" and node.status.startswith("finished"), "a finished run is shown on its node")
     results = project.results_dir
     ok(results is not None and Path(folder).resolve() in results.resolve().parents, "the results go to the folder of the form")
