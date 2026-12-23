@@ -26,7 +26,13 @@ _LEAVES = re.compile(r"leaves = (\d+)")
 _WALL = re.compile(r"wall = (\S+)")
 
 IDLE, RUNNING, STOPPING = "idle", "running", "stopping"
+FINISHED, STOPPED, FAILED = "finished", "stopped", "failed"   # how the last run ended (Project.outcome)
 _MAX_LOG = 20000
+
+
+def clock(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
 class Project(QObject):
@@ -55,6 +61,10 @@ class Project(QObject):
         self.t_end = 0.0
         self.t_now = 0.0
         self.t_started = time.monotonic()
+        self.outcome = ""      # finished / stopped / failed: how the last run ended ("" before the first one and during a run)
+        self.error = ""        # what the solver said when it failed
+        self.exit_code = 0
+        self.duration = 0.0    # wall-clock seconds of the last run
         self._next_mark = 10
         self._run: SolverRun | None = None
         self._stop_asked = False
@@ -77,6 +87,16 @@ class Project(QObject):
     @property
     def running(self) -> bool:
         return self.state != IDLE
+
+    @property
+    def fraction(self) -> float:
+        """The part of the physical time the run has covered, 0 if it has no end time."""
+        return min(self.t_now / self.t_end, 1.0) if self.t_end > 0 else 0.0
+
+    def time_left(self) -> float | None:
+        """Wall-clock seconds to the end of the run at its mean pace so far, None if that cannot be said."""
+        f = self.fraction
+        return (time.monotonic() - self.t_started) * (1 - f) / f if self.running and 0 < f < 1 else None
 
     def _emit_log(self, line: str) -> None:
         self.log_history.append(line)
@@ -116,6 +136,7 @@ class Project(QObject):
         write_config(run_params, cfg)
         self.results_dir = None
         self._stop_asked = False
+        self.outcome, self.error, self.exit_code = "", "", 0
         self.log_history.clear()
         self.progress_history = []
         self.t_now, self._next_mark, self.t_started = 0.0, 10, time.monotonic()
@@ -164,15 +185,22 @@ class Project(QObject):
             self._timer.stop()
             code = run.returncode
             self._run = None
+            self.exit_code = -1 if code is None else code
+            self.duration = time.monotonic() - self.t_started
+            self.outcome = STOPPED if self._stop_asked else FAILED if self.exit_code else FINISHED
+            if self.outcome != FAILED:
+                self.error = ""
             self._set_state(IDLE)
-            self.finished.emit(-1 if code is None else code, self._stop_asked)
+            self.finished.emit(self.exit_code, self._stop_asked)
 
     def _line(self, line: str) -> None:
         self._emit_log(line)
         plain = strip_ansi(line)
+        if "[ERROR]" in plain:
+            self.error = plain.split("[ERROR]", 1)[1].strip()
         m = _OUTPUT_DIR.search(plain)
         if m:
-            self.results_dir = Path(m["path"])
+            self.results_dir = Path(ROOT_DIR) / m["path"]   # the solver's working folder, if the path is relative
             self.results_changed.emit(str(self.results_dir))
         m = _PROGRESS.match(plain)
         if m:

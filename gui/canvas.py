@@ -125,6 +125,8 @@ class NodeItem(QGraphicsItem):
         super().__init__()
         self.node_id, self.spec, self.title = node_id, spec, title
         self.status = ""
+        self.tone = ""          # "", "run", "ok" or "bad": the colour of the status line
+        self.progress = 0.0     # 0 to 1: the bar under the status line of a running solver
         self.face: QGraphicsProxyWidget | None = None
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
                       | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
@@ -143,10 +145,15 @@ class NodeItem(QGraphicsItem):
         self.face.resize(NODE_W - 12, self._face_h)
         self._layout()
 
-    def set_status(self, text: str) -> None:
-        if text != self.status:
-            self.status = text
+    def set_status(self, text: str, tone: str = "", progress: float = 0.0) -> None:
+        if (text, tone, progress) != (self.status, self.tone, self.progress):
+            self.status, self.tone, self.progress = text, tone, progress
+            self.setToolTip(text if tone == "bad" else "")   # what went wrong is longer than the node
             self.update()
+
+    def set_title(self, title: str) -> None:
+        self.title = title
+        self.update()
 
     def height(self) -> float:
         return HEADER + STATUS + self._port_rows * ROW + self._face_h + 8
@@ -183,9 +190,22 @@ class NodeItem(QGraphicsItem):
         small.setBold(False)
         small.setPointSizeF(max(small.pointSizeF() - 1, 8))
         painter.setFont(small)
-        painter.setPen(QColor(COLORS["ink_muted"]))
-        painter.drawText(QRectF(12, HEADER, NODE_W - 24, STATUS), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                         painter.fontMetrics().elidedText(self.status, Qt.TextElideMode.ElideRight, NODE_W - 20))
+        tone = {"run": COLORS["route_run"], "ok": COLORS["success"], "bad": COLORS["error"]}.get(self.tone)
+        left = 12
+        if tone is not None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(tone))
+            painter.drawEllipse(QPointF(16, HEADER + STATUS / 2), 4, 4)
+            left = 25
+        painter.setPen(QColor(tone or COLORS["ink_muted"]))
+        painter.drawText(QRectF(left, HEADER, NODE_W - 12 - left, STATUS), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         painter.fontMetrics().elidedText(self.status, Qt.TextElideMode.ElideRight, NODE_W - 12 - left))
+        if self.progress > 0:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(COLORS["bg_panel"]))
+            painter.drawRoundedRect(QRectF(12, HEADER + STATUS - 1, NODE_W - 24, 4), 2, 2)
+            painter.setBrush(QColor(COLORS["route_run"]))
+            painter.drawRoundedRect(QRectF(12, HEADER + STATUS - 1, max((NODE_W - 24) * self.progress, 4), 4), 2, 2)
         painter.setPen(QColor(COLORS["ink_soft"]))
         y0 = HEADER + STATUS
         for i, p in enumerate(self.in_ports.values()):

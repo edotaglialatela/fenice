@@ -129,7 +129,7 @@ ends with a density or pressure that is not positive, exits with an error. The o
 ## GUI
 
 <p align="center">
-  <img src="docs/img/gui_workbench.png" width="95%" alt="Fenice's empty modular workbench with the module palette and save and restore controls">
+  <img src="docs/img/gui_workbench.png" width="95%" alt="Fenice's workbench during a run of the adaptive airfoil case: the linked modules with the solver's progress, and the monitor's plots">
 </p>
 
 The PyQt6 **workbench** is a graph workspace. Add modules from the palette and connect matching ports: one Geometry can feed several
@@ -142,8 +142,9 @@ python prerequisites.py      # one-time: PyQt6, numpy, matplotlib, sympy, scipy,
 python gui/workbench.py      # the workbench; python gui/run.py is the original single-window setup dialog
 ```
 
-Use **Save state...** and **Restore state...** to save the graph, node positions, setup, monitor layout, result folders and analysis
-selections in a `.fenice.json` file. Restore rebuilds the workbench with solver processes idle; it does not resume an in-progress run.
+Pick a case on the empty canvas and press **Build workflow** for a complete, linked workflow; *F5* runs it and *Ctrl+K* finds any action,
+case or setting. Use **Save** and **Open...** to keep the graph, node positions, setup, monitor layout, result folders and analysis
+selections in a `.fenice.json` file. Opening it rebuilds the workbench with solver processes idle; it does not resume an in-progress run.
 
 The separate **Analysis Tools** module is general-purpose, not tied to the cylinder example. It includes field statistics and line
 profiles, monitor statistics and spectra, snapshot POD / DMD and monitor time-delay DMD, plus Sobol sensitivity indices and
