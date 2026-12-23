@@ -28,7 +28,7 @@ class LoadBarsTab(QWidget):
         self._stopped = False
         self._busy = False   # the linked solver is running: its history is not complete
         note = QLabel("How much of the drag, lift and moment is the mesh? The run in this folder is the finest of three: the same case runs again with "
-                      "half and a quarter of the cells along each axis, and each load gets an error bar, or the reason why it cannot have one.")
+                      "half and a quarter of the cells along each axis, and each load gets an error bar, marked as a rough estimate where the three values do not converge.")
         note.setObjectName("note")
         note.setWordWrap(True)
         self.btn_run = QPushButton("Find error bars")
@@ -156,8 +156,11 @@ class LoadBarsTab(QWidget):
                 size = [1.0 / c for c in result["cells_along_body"]]
                 ax.plot(size, q["values"], "o-", color=COLORS["route_results"], linewidth=1.3)
                 if q["bar"] is not None:
-                    ax.errorbar(size[0], q["value"], yerr=q["bar"], color=COLORS["action"], capsize=5, linewidth=1.6)
-                ax.set_title(q["name"] + ("" if q["bar"] is not None else ": not assessable"), color=COLORS["ink"], fontsize=10)
+                    lines = ax.errorbar(size[0], q["value"], yerr=q["bar"], color=COLORS["action"], capsize=5, linewidth=1.6)
+                    if q.get("rough"):
+                        lines[2][0].set_linestyle("--")
+                kind = ": not assessable" if q["bar"] is None else ": rough estimate" if q.get("rough") else ""
+                ax.set_title(q["name"] + kind, color=COLORS["ink"], fontsize=10)
                 ax.set_xlabel("cell size / body length", color=COLORS["ink"], fontsize=9)
                 ax.set_xlim(0.0, 1.1 * size[-1])
                 ax.set_facecolor(COLORS["bg_surface"])

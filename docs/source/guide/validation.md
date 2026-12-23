@@ -181,21 +181,28 @@ python -m fenice.loads results\<case> --from 20    # average from t = 20 (defaul
 The run is the finest of three meshes. The same case runs again with half and a quarter of the cells along each axis (an adaptive run divides its
 base mesh and keeps its levels), and $C_d$, $C_l$ and $C_m$ are averaged over the same time window on every mesh. The bar is the fine-grid index
 described in the next section, with the observed order capped at one, the order at which the loads of the cut-cell wall converge, and $F_s = 3$ always. The
-result is kept in `load_bars/load_bars.json` in the run's folder, and finished meshes are reused. A load is **not assessable**, with the reason, when
+result is kept in `load_bars/load_bars.json` in the run's folder, and finished meshes are reused. The index needs
+values that converge. Where they do not, the bar is a **rough estimate**, three times the larger of the last change and half the change before it, and the
+text says why:
 
-* its values go up and down as the mesh is refined, or their changes do not shrink;
-* its changes shrink faster than order 2.5: the last one is small by chance;
-* it has not settled: the averages over the two halves of the window differ by more than half the bar on one of the meshes.
+* the values go up and down as the mesh is refined, or their changes do not shrink;
+* the changes shrink faster than order 2.5: the last one is small by chance.
 
-A body with fewer than 8 cells along it or 4 across its thickness on the coarsest mesh is refused before anything runs.
+A load that has not settled gets **no number**: the averages over the two halves of the window differ by more than half the bar on one of the meshes. A
+body with fewer than 8 cells along it or 4 across its thickness on the coarsest mesh is refused before anything runs.
 
-How often the bar is right is measured on double-wedge sections in supersonic flow, whose loads are known exactly (`verification/load_bars.py --full`: 48 random
-sections, three reconstructions, 96, 48 and 24 cells per chord). Of the 144 loads, 41 get a
-bar and 36 of these bars hold the exact value (88 %); on the 24 sections that were not used to choose the rule, 16 of 19. The farthest exact value is
-2.8 bars away, and half of the bars are wider than a third of the load, at a median error near 6 %. The loads without a bar are not less
-accurate than those with one: the refusal says that three meshes do not support an estimate, not that the value is bad. So a bar is a measured
-estimate, not a guarantee, and this measurement is for inviscid supersonic flow past sharp sections; in viscous flow the evidence is one case, the
-Re = 40 cylinder of the [cut-cell wall page]({{root}}ibm/wall.html), 1.881 +- 0.044 at 32 cells per diameter against a control-volume value of 1.88. It covers the mesh and the time step that follows it, not the size of the domain, the boundary conditions or the physical model.
+How often the bars are right is measured on double-wedge sections in supersonic flow, whose loads are known exactly (`verification/load_bars.py --full`:
+48 random sections, three reconstructions, 96, 48 and 24 cells per chord, 144 loads):
+
+| | loads | bar holds the exact value | on the second 24 sections | farthest exact value | median width |
+|---|---|---|---|---|---|
+| regular bar | 41 | 36 (88 %) | 16 of 19 | 2.8 bars | 34 % of the load |
+| rough estimate | 99 | 94 (95 %) | 51 of 51 | 1.9 bars | 36 % of the load |
+| no number (not settled) | 4 | | | | |
+
+The order and the factor of the regular bar were chosen on the first 24 sections only. So a bar is a measured estimate, not a guarantee, and a rough estimate is not a worse value: it says that the three meshes show no order of convergence. This
+measurement is for inviscid supersonic flow past sharp sections. In viscous flow the evidence is one case, the Re = 40 cylinder of the
+[cut-cell wall page]({{root}}ibm/wall.html): 1.881 +- 0.044 at 32 cells per diameter, against a control-volume value of 1.88. It covers the mesh and the time step that follows it, not the size of the domain, the boundary conditions or the physical model.
 
 ### Grid convergence of the benchmarks (`benchmarks/gci.py`)
 

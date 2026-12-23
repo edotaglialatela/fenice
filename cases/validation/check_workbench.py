@@ -582,7 +582,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     ok(page.bars.running and wait_for(lambda: not page.bars.running), "the two coarser runs end")
     text = page.bars.report.toPlainText()
     ok(page.bars.result is not None and [q["name"] for q in page.bars.result["loads"]] == ["Cd", "Cl", "Cm"] and "Cd = " in text
-       and len(page.bars.figure.axes) == 3, "every load is shown with its bar or the reason why it has none")
+       and len(page.bars.figure.axes) == 3, "every load is shown with its bar, a rough one or the reason why it has none")
     again = AnalysisPanel(str(body))
     ok(again.bars.result == page.bars.result, "the result is there when the folder is opened again")
     again.bars.btn_run.click()

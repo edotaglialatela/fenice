@@ -7,17 +7,21 @@ The finished run is the finest of three meshes. The same case runs again with ha
 (on an adaptive mesh the base mesh is divided and the levels stay). Each load is averaged over the same time window on every mesh,
 and the Grid Convergence Index of the triplet (`fenice.convergence`) is its error bar.
 
-A load gets a bar only when the three meshes support one. Otherwise it is "not assessable", with the reason:
+The index needs values that converge. Where they do not, the bar is a "rough estimate", three times the larger of the last change and
+half the change before it, and the text says why:
 
-* the values go up and down as the mesh is refined, or their changes grow;
-* the changes shrink faster than any scheme here converges (observed order above 2.5): the last change is small by chance and would
-  give a bar that is too short;
+* the values go up and down as the mesh is refined, or their changes do not shrink;
+* the changes shrink faster than any scheme here converges (observed order above 2.5): the last change is small by chance and the
+  index would be too short.
+
+There is no number at all, with the reason, when
+
 * the body is less than 8 cells long or 4 cells thick on the coarsest mesh: nothing runs, and the message says how much finer to go;
 * on one of the meshes the averages over the two halves of the window differ by more than half the bar: the flow has not settled, or
   the window holds too few cycles.
 
-The index takes the observed order, but never more than one, the order of the wall's loads, and the factor of safety 3. It is computed
-for the whole window and for each half; the bar covers all three. It covers the mesh and the time step (which follows the mesh), not the
+The index takes the observed order, but never more than one, the order of the wall's loads, and the factor of safety 3. The bar is computed
+for the whole window and for each half and covers all three. It covers the mesh and the time step (which follows the mesh), not the
 size of the domain, the boundary conditions or the physical model.
 """
 from __future__ import annotations
@@ -40,7 +44,7 @@ from .solver import run
 from .uq import run_sweep
 
 WALL_ORDER = 1.0               # the loads of the cut-cell wall converge at first order, whatever the reconstruction
-SAFETY = 3.0                   # factor of safety, also when the observed order agrees with it: three meshes agree by chance too often
+SAFETY = 3.0                   # factor of safety, always: three meshes show the right order by chance too often
 MAX_ORDER = 2.5                # an observed order above this: the last change is small by chance
 ZERO = 1e-6                    # of the largest load: changes below it do not matter
 MIN_ROWS = 8                   # monitor rows in each half of the window
@@ -54,7 +58,8 @@ class LoadBar:
     name: str
     value: float                  # average over the window on the finest mesh
     bar: float | None
-    reason: str                   # why there is no bar; with a bar, a remark or ""
+    rough: bool                   # the bar is a rough estimate: the three values do not converge
+    reason: str                   # why there is no bar or only a rough one, or ""
     order: float | None           # observed order over the whole window
     values: list                  # averages over the window, finest mesh first
     drift: list                   # second half of the window minus the first, finest mesh first
@@ -62,11 +67,12 @@ class LoadBar:
     def text(self) -> str:
         if self.bar is None:
             return f"{self.name} = {self.value:.4g}, not assessable: {self.reason}"
-        if self.order is None:
+        if self.reason and not self.rough:
             return f"{self.name} = {self.value:.4g} on every mesh ({self.reason})"
         digits = max(0, 1 - math.floor(math.log10(self.bar))) if self.bar > 0 else 6
         share = f" ({100 * self.bar / abs(self.value):.2g} %)" if abs(self.value) > self.bar else ""
-        return f"{self.name} = {self.value:.{digits}f} +- {self.bar:.{digits}f}{share}, observed order {self.order:.2f}"
+        return (f"{self.name} = {round(self.value, digits) + 0.0:.{digits}f} +- {self.bar:.{digits}f}{share}, "
+                + (f"rough estimate: {self.reason}" if self.rough else f"observed order {self.order:.2f}"))
 
 
 def window_mean(t, y, start, end):
@@ -78,13 +84,14 @@ def window_mean(t, y, start, end):
 
 
 def triplet_bar(values, h):
-    """(bar, observed order, reason) of three values, finest first; bar None: not assessable."""
+    """(bar, observed order, reason) of three values, finest first. A reason: the index does not apply and the bar is a rough estimate."""
     g = gci_triplet(values, h, WALL_ORDER, relative=False, fs_three_grids=SAFETY, fs_two_grids=SAFETY)
+    rough = SAFETY * max(abs(values[0] - values[1]), 0.5 * abs(values[1] - values[2]))
     if g.gci_fine is None:
         why = "its values go up and down as the mesh is refined" if g.p_obs is None else "its changes do not shrink as the mesh is refined"
-        return None, g.p_obs, why
+        return rough, g.p_obs, why
     if g.p_obs > MAX_ORDER:
-        return None, g.p_obs, f"its last change is small by chance (observed order {g.p_obs:.1f})"
+        return rough, g.p_obs, f"its last change is small by chance (observed order {g.p_obs:.1f})"
     return g.gci_fine, g.p_obs, ""
 
 
@@ -109,20 +116,20 @@ def assess(histories, h, start, end) -> list[LoadBar]:
         drift = [b - a for a, b in zip(first, second)]
         spread = max(max(w) - min(w) for w in (whole, first, second))
         if spread <= ZERO * largest and max(map(abs, drift)) <= ZERO * largest:
-            out.append(LoadBar(n, whole[0], spread, "changes below a millionth of the largest load", None, whole, drift))
+            out.append(LoadBar(n, whole[0], spread, False, "changes below a millionth of the largest load", None, whole, drift))
             continue
         bar, order, why = triplet_bar(whole, h)
-        if bar is not None and max(map(abs, drift)) > 0.5 * bar:
-            bar, why = None, (f"not settled, its averages over the two halves of the window differ by {max(map(abs, drift)):.2g}; "
-                              "run longer or average from a later time")
+        rough = bool(why)
+        if max(map(abs, drift)) > 0.5 * bar:
+            out.append(LoadBar(n, whole[0], None, False, f"not settled, its averages over the two halves of the window differ by "
+                               f"{max(map(abs, drift)):.2g}; run longer or average from a later time", order, whole, drift))
+            continue
         for part in (first, second):
-            if bar is not None:
-                b = triplet_bar(part, h)
-                if b[0] is None:
-                    bar, why = None, "in one half of the window " + b[2]
-                else:
-                    bar = max(bar, abs(part[0] - whole[0]) + b[0])
-        out.append(LoadBar(n, whole[0], bar, why, order, whole, drift))
+            wide, _, doubt = triplet_bar(part, h)
+            bar = max(bar, abs(part[0] - whole[0]) + wide)
+            if doubt and not rough:
+                rough, why = True, "in one half of the window " + doubt
+        out.append(LoadBar(n, whole[0], bar, rough, why, order, whole, drift))
     return out
 
 

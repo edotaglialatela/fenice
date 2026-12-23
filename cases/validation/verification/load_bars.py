@@ -6,10 +6,10 @@
 Shock-expansion theory gives the drag, lift and quarter-chord moment of a double wedge exactly (`fenice.exact.diamond_airfoil`). The
 sections are drawn at random (nose half-angle 10-16 degrees, Mach 1.9-3.5, angle of attack 0.5-4 degrees, a random offset from the
 grid; MUSCL, WENO5-Z and first order), each runs at 96, 48 and 24 cells per chord, and the module judges the three runs as it does for
-a user. The script counts the loads that get a bar, and the bars that hold the exact value.
+a user. The script counts the regular bars and the rough estimates, and how many of each hold the exact value.
 
-Bands, set from the 24 sections of seed 1 and tested on the 24 of seed 2 (16 of 19 bars held): at least 70 % of the bars hold,
-and no exact value is more than 5 bars away. They guard the rules of the module; the share itself is the result.
+The order and the factor of the regular bar were chosen on the 24 sections of seed 1 and tested on the 24 of seed 2. Bands: of the regular bars at least 70 % hold and no exact value is
+more than 5 bars away; of the rough estimates 75 % and 8 bars. They guard the rules of the module; the shares themselves are the result.
 """
 import json
 import math
@@ -26,7 +26,7 @@ from ibm_wedge import CASE, P1
 STUDY = "load_bars"
 CELLS = (96, 48, 24)
 T_END, T_FROM = 2.5, 1.25
-BAND_HOLD, BAND_FAR = 0.70, 5.0
+BANDS = {"regular bars": (0.70, 5.0), "rough estimates": (0.75, 8.0)}   # smallest share that holds, largest distance in bars
 
 
 def sections(seed, count):
@@ -67,21 +67,27 @@ def main():
     todo = sections(1, 24) + sections(2, 24) if full else sections(1, 12)
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 3)) as pool:
         judged = list(pool.map(judge, todo))
-    rows, given, held, far = [], 0, 0, 0.0
+    rows = []
     for s, bars in zip(todo, judged):
         print(f"{s['name']}: half-angle {s['angle']}, Mach {s['mach']}, {s['alpha']} deg, {s['rec']}")
         for b, known in zip(bars, s["exact"]):
             error = abs(b.value - known)
-            if b.bar is not None:
-                given, held, far = given + 1, held + (error <= b.bar), max(far, error / b.bar)
             print(f"  exact {known:.4g}: {b.text()}" + ("" if b.bar is None or error <= b.bar else "   MISSES"))
-            rows.append(dict(section=s["name"], load=b.name, exact=known, value=b.value, bar=b.bar, order=b.order, reason=b.reason, values=b.values))
-    share = held / max(given, 1)
-    passed = given > 0 and share >= BAND_HOLD and far <= BAND_FAR
-    summary = dict(sections=len(todo), loads=len(rows), with_bar=given, held=held, farthest_in_bars=far, passed=passed, rows=rows)
+            rows.append(dict(section=s["name"], load=b.name, exact=known, value=b.value, bar=b.bar, rough=b.rough, order=b.order, reason=b.reason,
+                             values=b.values, error_in_bars=None if b.bar is None else error / b.bar))
+    passed, summary = True, dict(sections=len(todo), loads=len(rows), without_bar=sum(r["bar"] is None for r in rows))
+    for kind, (share, distance) in BANDS.items():
+        some = [r for r in rows if r["bar"] is not None and r["rough"] == (kind == "rough estimates")]
+        held, far = sum(r["error_in_bars"] <= 1.0 for r in some), max((r["error_in_bars"] for r in some), default=0.0)
+        width = float(np.median([r["bar"] / abs(r["exact"]) for r in some])) if some else 0.0
+        good = bool(some) and held >= share * len(some) and far <= distance
+        passed = passed and good
+        summary[kind] = dict(count=len(some), held=held, farthest_in_bars=far, median_width=width)
+        print(f"{len(some)} {kind}: {held} hold the exact value ({100 * held / max(len(some), 1):.0f} %), the farthest is {far:.1f} bars away, "
+              f"median width {100 * width:.0f} % of the load: {'PASS' if good else 'FAIL'}")
+    print(f"{summary['without_bar']} of {len(rows)} loads have no number (not settled)")
+    summary.update(passed=passed, rows=rows)
     (study.study_dir(STUDY) / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(f"{given} of {len(rows)} loads get a bar; {held} bars hold the exact value ({100 * share:.0f} %), the farthest is {far:.1f} bars away: "
-          + ("PASS" if passed else "FAIL"))
     return 0 if passed else 1
 
 

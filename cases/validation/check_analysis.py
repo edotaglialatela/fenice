@@ -367,9 +367,14 @@ def test_loads():
     check(abs(first.bar - 0.3) < 1e-9 and abs(first.order - 1.0) < 1e-6, "loads: first-order series 1 + 0.1 h gets three times its error")
     second = judge(1.01, 1.04, 1.16)
     check(abs(second.bar - 0.09) < 1e-9 and abs(second.order - 2.0) < 1e-6, "loads: a second-order series is judged at first order")
-    check(judge(3.5891, 3.6106, 3.5678).bar is None and "up and down" in judge(3.5891, 3.6106, 3.5678).reason,
-          "loads: the sphere at 10, 20, 40 cells per diameter is not assessable")
-    check(judge(1.0, 1.1, 1.15).bar is None and judge(1.0, 1.001, 1.1).bar is None, "loads: growing changes and a lucky last change get no bar")
+    ball = judge(3.5891, 3.6106, 3.5678)
+    check(ball.rough and abs(ball.bar - 3 * 0.0215) < 1e-9 and "rough estimate: its values go up and down" in ball.text(),
+          f"loads: the sphere at 10, 20, 40 cells per diameter gets a rough estimate ({ball.text()})")
+    growing, lucky = judge(1.0, 1.1, 1.15), judge(1.0, 1.001, 1.1)
+    check(growing.rough and abs(growing.bar - 0.3) < 1e-9 and lucky.rough and abs(lucky.bar - 0.1485) < 1e-9,
+          "loads: growing changes and a lucky last change give a rough estimate from the larger change")
+    check(not first.rough and not second.rough and "rough" not in first.text(), "loads: a series that converges is not called rough")
+    check(judge(3.5891, 3.6106, 3.5678, slope=0.02).bar is None, "loads: a rough estimate needs a settled load too")
     check("not settled" in judge(1.1, 1.2, 1.4, slope=0.1).reason and judge(1.1, 1.2, 1.4, swing=0.2).bar is not None,
           "loads: a drifting load is not settled, one that swings through whole cycles gets a bar")
     lift = loads.assess([table(c) for c in (1.1, 1.2, 1.4)], (1.0, 2.0, 4.0), 10.0, 20.0)[1]

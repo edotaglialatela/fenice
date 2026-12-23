@@ -326,7 +326,8 @@ five general-purpose pages. The cylinder recipes in the case guide are examples 
   include solver discretization error.
 * **Load error bars.** How much of the drag, lift and moment of a body is the mesh. **Find error bars** takes the finished run in the folder as the
   finest of three meshes, runs the same case with half and a quarter of the cells along each axis (in 2-D about a seventh of the time of the
-  run itself), and gives each load as value +- bar, or as *not assessable* with the reason. The averages are over the last half of the
+  run itself), and gives each load as value +- bar, marked *rough estimate* (a dashed bar) where the three values do not converge. A load that
+  has not settled gets no number, and the text says so. The averages are over the last half of the
   run unless **Average from t** is set. The run needs a monitor file, numbers of cells that are multiples of 4, and at least 32 cells along
   the body and 16 across its thickness; the page says how much finer to go when it is too coarse. What the bar means, and how often it is
   right: [error bars on the loads]({{root}}guide/validation.html#error-bars-on-the-loads-of-a-run-feniceloads).
