@@ -321,7 +321,9 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
     const double V = m.cell_volume(), A3[3] = {m.dy * m.dz, m.dx * m.dz, m.dx * m.dy};
     // the cell index of a coordinate (the predicate: a point on a plane belongs to the cell above it), clipped to the mesh
     const auto index = [&](int d, double x) {
-        const int i = static_cast<int>(std::floor((x - o3[d]) / h3[d]));
+        int i = static_cast<int>(std::floor((x - o3[d]) / h3[d]));
+        if (x >= o3[d] + (i + 1) * h3[d]) ++i;   // the quotient is rounded: the planes themselves decide, as in the clips below
+        else if (x < o3[d] + i * h3[d]) --i;
         return std::min(std::max(i, 0), n3[d] - 1);
     };
     // the region: the cells round the body's bounding box (one more on each side)
@@ -410,14 +412,14 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
                 const int iu0 = std::max(r0[du], index(du, ulo)), iu1 = std::min(r1[du], index(du, uhi));
                 const int iv0 = std::max(r0[dv], index(dv, vlo)), iv1 = std::min(r1[dv], index(dv, vhi));
                 for (int iu = iu0; iu <= iu1; ++iu) {
-                    const double u0 = o3[du] + iu * h3[du];
+                    const double u0 = o3[du] + iu * h3[du], u1 = o3[du] + (iu + 1) * h3[du];
                     clip2(loop, 0, u0, true, half);
-                    clip2(half, 0, u0 + h3[du], false, strip);
+                    clip2(half, 0, u1, false, strip);
                     if (strip.empty()) continue;
                     for (int iv = iv0; iv <= iv1; ++iv) {
-                        const double v0 = o3[dv] + iv * h3[dv];
+                        const double v0 = o3[dv] + iv * h3[dv], v1 = o3[dv] + (iv + 1) * h3[dv];
                         clip2(strip, 1, v0, true, half);
-                        clip2(half, 1, v0 + h3[dv], false, q);
+                        clip2(half, 1, v1, false, q);
                         if (q.size() < 3) continue;
                         double a, mu, mv;
                         poly_area2(q, u0 + 0.5 * h3[du], v0 + 0.5 * h3[dv], a, mu, mv);
@@ -544,14 +546,15 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
             for (size_t v = 0; v < 3; ++v) poly->p[v] = body.v[static_cast<size_t>(t[v])];
             V3 xc;
             for (int d = 0; d < 3 && poly->n >= 3; ++d) {
-                const double X0 = o3[d] + ijk[d] * h3[d];
+                // (both planes as the neighbour across them computes them: a side of the body on a grid plane belongs to one cell)
+                const double X0 = o3[d] + ijk[d] * h3[d], X1 = o3[d] + (ijk[d] + 1) * h3[d];
                 xc[static_cast<size_t>(d)] = X0 + 0.5 * h3[d];
                 if (ijk[d] > 0) {
                     clip3(*poly, d, X0, true, *spare);
                     std::swap(poly, spare);
                 }
                 if (ijk[d] < n3[d] - 1) {
-                    clip3(*poly, d, X0 + h3[d], false, *spare);
+                    clip3(*poly, d, X1, false, *spare);
                     std::swap(poly, spare);
                 }
             }
@@ -656,8 +659,9 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
                                     S[3] / vf - c3[1] * c3[1], S[4] / vf - c3[1] * c3[2], S[5] / vf - c3[2] * c3[2]};
             }
     // crossed cells with (almost) no fluid are solid: their wetted faces become the wall of the fluid cells beyond (as in 2-D)
+    const double min_fraction = cut_min_fraction(m);
     for (size_t q = 0; q < ncell; ++q)
-        if (alpha[q] < kCutMinFraction) alpha[q] = 0.0;
+        if (alpha[q] < min_fraction) alpha[q] = 0.0;
     const auto in_region = [&](int i, int j, int k) { return i >= r0[0] && i <= r1[0] && j >= r0[1] && j <= r1[1] && k >= r0[2] && k <= r1[2]; };
     const auto alpha_at = [&](int i, int j, int k) {
         if (i < 0 || i >= m.nx || j < 0 || j >= m.ny || k < 0 || k >= m.nz) return -1.0;   // outside the mesh

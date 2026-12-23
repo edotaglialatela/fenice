@@ -3373,3 +3373,72 @@ TEST(cutcell_implicit_moving_wall_energy_change_is_still_the_work_of_the_wall) {
     CHECK(std::abs(se + ce - P) < 1e-13 * ae);
     CHECK(P != 0.0);
 }
+
+TEST(cutcell_slivers_have_their_fluid_inside_the_cell) {
+    // bodies whose sides lie on grid lines, or off them by a rounding up to 1e-7 of a cell, on cells of 1/16 to 1/4096 of the distance to the
+    // origin: the centroid of every cut cell's fluid and the middle of its open faces must lie in the cell. A limit kCutMinFraction below the
+    // rounding of the fluid fraction would keep cells whose centroid is noise
+    double worst2 = 0.0, worst3 = 0.0, least2 = 1.0, least3 = 1.0;
+    int slivers = 0, throws = 0;
+    for (const int n : {16, 256, 4096})
+        for (const double shift : {0.0, 1e-16, 1e-15, 1e-14, 1e-13, 1e-12, 1e-11, 1e-10, 1e-9, 1e-7})
+            for (const double sign : {-1.0, 1.0})
+                for (const double unit : {1.0, 0.3, 1.7}) {   // (0.3 and 1.7: the grid lines are not exact numbers)
+                    Mesh m;
+                    m.nx = n;
+                    m.ny = 12;
+                    m.Lx = unit;
+                    m.Ly = 12 * (unit / n);
+                    m.x0 = m.y0 = unit;
+                    m.dx = m.Lx / m.nx;
+                    m.dy = m.Ly / m.ny;
+                    const double h = m.dx, d = sign * shift * std::max(1.0, shift < 2e-14 ? n : 1.0) * h;
+                    // the body: cells n - 8 .. n - 4 along x and 4 .. 8 along y (and z), its sides moved by d
+                    const double x0 = m.x0 + (n - 8) * m.dx + d, x1 = m.x0 + (n - 4) * m.dx + 0.37 * d;
+                    const double y0 = m.y0 + 4 * m.dy - d, y1 = m.y0 + 8 * m.dy + 0.61 * d;
+                    const auto off = [&](double c, double lo, double w) { return std::max({0.0, (lo - c) / w, (c - lo) / w - 1.0}); };
+                    try {
+                        Polygon2D square;
+                        square.pts = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+                        const CutGeometry g = build_cut_geometry(m, square);
+                        for (size_t q = 0; q < g.cut.size(); ++q) {
+                            const int i = g.cut[q] % m.nx, j = g.cut[q] / m.nx;
+                            const double a = g.alpha[static_cast<size_t>(g.cut[q])];
+                            least2 = std::min(least2, a);
+                            slivers += a < 1e-6;
+                            worst2 = std::max({worst2, off(g.centroid[q][0], m.x0 + i * m.dx, m.dx), off(g.centroid[q][1], m.y0 + j * m.dy, m.dy)});
+                        }
+                    } catch (const std::exception&) {
+                        ++throws;
+                    }
+                    Mesh m3 = m;
+                    m3.nz = 12;
+                    m3.Lz = m.Ly;
+                    m3.z0 = unit;
+                    m3.dz = m3.Lz / m3.nz;
+                    TriMesh box;
+                    for (const double z : {m3.z0 + 4 * m3.dz + d, m3.z0 + 8 * m3.dz - 0.83 * d})
+                        for (const double y : {y0, y1})
+                            for (const double x : {x0, x1}) box.v.push_back({x, y, z});
+                    box.t = {{0, 4, 6}, {0, 6, 2}, {1, 3, 7}, {1, 7, 5}, {0, 1, 5}, {0, 5, 4}, {2, 6, 7}, {2, 7, 3}, {0, 2, 3}, {0, 3, 1}, {4, 5, 7}, {4, 7, 6}};
+                    try {
+                        const CutGeometry3 g = build_cut_geometry3(m3, box);
+                        for (size_t q = 0; q < g.cut.size(); ++q) {
+                            const int c = g.cut[q], i = c % m3.nx, j = c / m3.nx % m3.ny, k = c / (m3.nx * m3.ny);
+                            least3 = std::min(least3, g.alpha[q]);
+                            slivers += g.alpha[q] < 1e-6;
+                            worst3 = std::max({worst3, off(g.centroid[q][0], m3.x0 + i * m3.dx, m3.dx), off(g.centroid[q][1], m3.y0 + j * m3.dy, m3.dy),
+                                               off(g.centroid[q][2], m3.z0 + k * m3.dz, m3.dz)});
+                            for (size_t f = 0; f < 12; ++f) worst3 = std::max(worst3, g.beta[q][f / 2] * off(g.face_mid[q][f], 0.0, 1.0));   // (weighted: a face open by a rounding has no centroid)
+                        }
+                    } catch (const std::exception&) {
+                        ++throws;
+                    }
+                }
+    std::printf("    slivers %d, throws %d; centroid out of its cell by at most %.2e (2-D, least fraction %.1e), %.2e (3-D, %.1e) of a cell\n", slivers, throws,
+                worst2, least2, worst3, least3);
+    CHECK(slivers > 100);
+    CHECK(throws == 0);
+    CHECK(worst2 < 0.01);
+    CHECK(worst3 < 0.01);
+}

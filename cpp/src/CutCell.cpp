@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <deque>
 #include <stdexcept>
 #include <string>
@@ -54,17 +55,17 @@ double area_in_box(const std::vector<P>& poly, double x0, double x1, double y0, 
     p = clip_half(p, 1, y1, 1.0);
     double a2 = 0.0, sx = 0.0, sy = 0.0;
     const size_t n = p.size();
-    for (size_t k = 0; k < n; ++k) {
-        const P& u = p[k];
-        const P& v = p[(k + 1) % n];
+    for (size_t k = 0; k < n; ++k) {   // from the box's lower corner: a cell is small next to its position
+        const P u = {p[k][0] - x0, p[k][1] - y0};
+        const P v = {p[(k + 1) % n][0] - x0, p[(k + 1) % n][1] - y0};
         const double cr = u[0] * v[1] - v[0] * u[1];
         a2 += cr;
         sx += (u[0] + v[0]) * cr;
         sy += (u[1] + v[1]) * cr;
     }
     if (a2 == 0.0) {
-        cx = 0.5 * (x0 + x1);
-        cy = 0.5 * (y0 + y1);
+        cx = 0.5 * (x1 - x0);
+        cy = 0.5 * (y1 - y0);
         return 0.0;
     }
     cx = sx / (3.0 * a2);
@@ -175,6 +176,13 @@ Polygon2D circle_polygon(double cx, double cy, double r) {
     return p;
 }
 
+double cut_min_fraction(const Mesh& m) {
+    const auto roundings = [](double x0, double L, double h) { return std::max(std::abs(x0), std::abs(x0 + L)) / h; };
+    double r = std::max(roundings(m.x0, m.Lx, m.dx), roundings(m.y0, m.Ly, m.dy));
+    if (m.is3d()) r = std::max(r, roundings(m.z0, m.Lz, m.dz));
+    return std::max(kCutMinFraction, 64.0 * std::numeric_limits<double>::epsilon() * r);
+}
+
 CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w, int j0w) {
     if (m.is3d()) throw std::invalid_argument("build_cut_geometry: 2-D meshes only");
     if (body_in.pts.size() < 3) throw std::invalid_argument("build_cut_geometry: the body needs at least three vertices");
@@ -183,7 +191,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
     const std::vector<P>& pts = body.pts;
     const size_t nv = pts.size();
     const int nx = m.nx, ny = m.ny;
-    const double dx = m.dx, dy = m.dy;
+    const double dx = m.dx, dy = m.dy, min_fraction = cut_min_fraction(m);
 
     CutGeometry g;
     g.i0 = i0w;
@@ -263,18 +271,19 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
             const double x0 = m.x0 + (i + i0w) * dx, y0 = m.y0 + (j + j0w) * dy;
             if (crossed[kc] && wlen[kc] > 0.0) {
                 double bcx, bcy;
-                const double solid = area_in_box(pts, x0, x0 + dx, y0, y0 + dy, bcx, bcy);
-                const double a = 1.0 - solid / (dx * dy);
-                if (a > kCutMinFraction) {
+                const double x1 = x0 + dx, y1 = y0 + dy, box = (x1 - x0) * (y1 - y0);
+                const double solid = area_in_box(pts, x0, x1, y0, y1, bcx, bcy);   // (bcx, bcy from the lower corner)
+                const double a = 1.0 - solid / box;
+                if (a > min_fraction) {
                     g.alpha[c] = a;
                     g.cut.push_back(c);
                     incut[kc] = 1;
                     // the fluid part's centroid: the square's minus the body part's, weighted by their areas
-                    const double fa = dx * dy - solid;
-                    fcen[kc] = {((x0 + 0.5 * dx) * dx * dy - bcx * solid) / fa, ((y0 + 0.5 * dy) * dx * dy - bcy * solid) / fa};
+                    const double fa = box - solid;
+                    const double lx = (0.5 * (x1 - x0) * box - bcx * solid) / fa, ly = (0.5 * (y1 - y0) * box - bcy * solid) / fa;
+                    fcen[kc] = {x0 + lx, y0 + ly};
                     // its second moments about the centroid: the square's minus the body part's (local coordinates)
-                    const std::array<double, 3> bm = moments_in_box(pts, x0, x0 + dx, y0, y0 + dy);
-                    const double lx = fcen[kc][0] - x0, ly = fcen[kc][1] - y0;
+                    const std::array<double, 3> bm = moments_in_box(pts, x0, x1, y0, y1);
                     fmom[kc] = {(dx * dx * dx * dy / 3.0 - bm[0]) / fa - lx * lx, (dx * dx * dy * dy / 4.0 - bm[1]) / fa - lx * ly,
                                (dx * dy * dy * dy / 3.0 - bm[2]) / fa - ly * ly};
                 } else {
@@ -283,11 +292,11 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
                     g.alpha[c] = 0.0;
                     thin[kc] = 1;
                     g.removed.push_back(c);
-                    const double fa = dx * dy - solid;
+                    const double fa = box - solid;
                     if (fa > 0.0) {
                         g.removed_area += fa;
-                        g.removed_moment[0] += (x0 + 0.5 * dx) * dx * dy - bcx * solid;
-                        g.removed_moment[1] += (y0 + 0.5 * dy) * dx * dy - bcy * solid;
+                        g.removed_moment[0] += (x0 + 0.5 * dx) * box - (x0 + bcx) * solid;
+                        g.removed_moment[1] += (y0 + 0.5 * dy) * box - (y0 + bcy) * solid;
                     }
                 }
             } else if (body.contains(m.xc(i + i0w), m.yc(j + j0w))) {

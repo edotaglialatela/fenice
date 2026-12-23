@@ -255,8 +255,9 @@ and $\boldsymbol\tau_w\mathbf L_c\cdot\mathbf u_w$ on the gas.
   gives the exact average. For a translating triangulated surface (the sphere, or a surface from a file) the open area of a face is quadratic in $s$ between the instants where a vertex crosses the face's plane, a corner of the
   body's slice crosses a side of the face or a side of the slice passes a corner of the face, and two Gauss points on each interval are exact. No point
   lies at such an instant, where the aperture jumps if a side of the body parallel to the face crosses it.
-  A uniform state moving with the body then stays uniform to roundoff (the free-stream study: below $10^{-10}$ with a slip wall and in 2-D; a no-slip wall in 3-D may show single
-  deviations of up to $10^{-9}$, the volume of a cell that is made solid). A face that the geometry closes because a crossed cell keeps less than $10^{-9}$ of its volume takes
+  A uniform state moving with the body then stays uniform to roundoff (the free-stream study: $10^{-13}$ or less with slip and no-slip walls, in 2-D and 3-D,
+  uniform and adaptive). A crossed cell that keeps less than $10^{-12}$ of its volume is made solid (on very fine meshes less than 64 roundings of a coordinate
+  over the cell size, below which the place of the wall in the cell is noise). A face that the geometry closes for that reason takes
   the body's own aperture at that end. A turning polygon or surface is averaged by the trapezoid rule on eight sub-intervals of the step, and the wall's velocity is taken at the centroid of the face's open part. The average over the two poses alone would miss the volume swept while a grid node enters or leaves the body, an error
   per step of order $(|\mathbf u_w|\Delta t/h)^2$ that does not shrink with the mesh at a fixed CFL number;
 * every cell keeps its amount $\alpha V\mathbf U$ over its new volume; a cell the body covers gives its amount to its neighbour across its most
@@ -354,7 +355,7 @@ the only wall), any other value stops the run with a message.
 | octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) |
 | octree: Mach 2 sphere, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
 | moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) |
-| moving: a sphere, and a tilted block from an STL file, and the gas moving together (`ibm_free_stream.py`: $32^3$ over $2^3$, 0.6 diameters; uniform and octree) | slip: sphere $8\times10^{-12}$, $2\times10^{-11}$, block $2\times10^{-11}$, $4\times10^{-11}$; no-slip: sphere $7\times10^{-11}$, $1.4\times10^{-10}$, block $1.2\times10^{-10}$, $8\times10^{-10}$ (the study's band is $10^{-10}$: the last three miss it) |
+| moving: a sphere, and a tilted block from an STL file, and the gas moving together (`ibm_free_stream.py`: $32^3$ over $2^3$, 0.6 diameters; uniform and octree) | slip $1.4\times10^{-13}$, no-slip $1.0\times10^{-13}$ at most (roundoff) |
 | moving: a sphere from an STL file against the built-in one, moving and spinning; then both carried off by the flow (`ibm_surface.py`, uniform and octree) | force: largest difference $3\times10^{-4}$ (no-slip) and $5\times10^{-4}$ (slip) of the largest force; path: $5\times10^{-10}$ and $8\times10^{-8}$ of its length |
 | moving: a turning cube from an STL file in a closed box (uniform and octree, 250 steps) | mass $2\times10^{-14}$ and 0; energy = work of the wall to $3\times10^{-13}$ of the total |
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ |
