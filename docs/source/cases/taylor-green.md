@@ -4,7 +4,7 @@ nav: Taylor-Green vortex
 section: Test cases
 order: 70
 group: Vortices, instabilities and turbulence
-thumb: img/taylor_green_animation.gif
+thumb: img/covers/taylor-green.webp cover
 summary: Viscous decay of a periodic vortex array against the exact solution, with grid convergence.
 ---
 
@@ -49,14 +49,14 @@ python cases\validation\verification\taylor_green.py
 ## Validation results
 
 <figure>
-<img src="{{root}}img/taylor_green_validation.svg" style="width:100%">
+<img src="{{root}}img/taylor_green_validation.svg">
 <figcaption>Left: kinetic-energy decay at 64², Navier-Stokes vs Euler. The fitted total rate is
 ν = 0.0201 and the numerical part 0.0002, so the physical viscosity recovered is 0.0199 against
 0.02 (0.3 %). Right: velocity L2 error at t = 1; the observed orders are 1.8, 2.9 and 2.4.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/taylor_green_animation.gif" style="width:100%">
+<img src="{{root}}img/taylor_green_animation.gif">
 <figcaption>The vortex decaying at $
 u = 0.1$ (<code>cases/validation/verification/taylor_green_animation.py</code>).
 Left: the vorticity $\omega = \partial_x v - \partial_y u$ of the solver as a surface

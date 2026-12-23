@@ -4,7 +4,7 @@ nav: University logo (IBM)
 section: Test cases
 order: -5
 group: Showcase
-thumb: img/ibm_blast_logo.gif
+thumb: img/covers/logo.webp cover
 summary: The "V:" logo of the Università degli Studi della Campania "Luigi Vanvitelli" as an immersed body, a custom polygon read from a file.
 ---
 
@@ -12,8 +12,8 @@ summary: The "V:" logo of the Università degli Studi della Campania "Luigi Vanv
 >
 > * `build\release\fenice.exe --case "IBM Blast Waves on the Logo"` (800 × 400 cells, about 5 minutes; the animation below is `--set nx=1200 --set ny=600`)
 
-<figure style="margin:0">
-<img src="{{root}}img/ibm_blast_logo.gif" style="width:100%">
+<figure>
+<img src="{{root}}img/ibm_blast_logo.gif">
 <figcaption>Five blast waves around the logo: numerical schlieren (black) over the vorticity (red and blue). Inviscid, WENO5-Z, 1200 × 600 cells.</figcaption>
 </figure>
 

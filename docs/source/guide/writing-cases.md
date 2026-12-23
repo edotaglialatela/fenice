@@ -26,7 +26,8 @@ cases/
 The fastest way to start is to copy an existing case:
 
 ```powershell
-build\release\fenice.exe --new-case "Shock Hot Spot" --from "Sod Shock Tube"   # writes cases/shock_hot_spot/case.toml
+# writes cases/shock_hot_spot/case.toml
+build\release\fenice.exe --new-case "Shock Hot Spot" --from "Sod Shock Tube"
 # edit cases/shock_hot_spot/case.toml, then
 build\release\fenice.exe --case "Shock Hot Spot"
 ```
@@ -49,7 +50,8 @@ walls and sizes written out even where the default would do, so the file reads a
 
 ```powershell
 build\release\fenice.exe --list-templates
-build\release\fenice.exe --new-case "My Channel" --from template:channel   # writes cases/my_channel/case.toml
+# writes cases/my_channel/case.toml
+build\release\fenice.exe --new-case "My Channel" --from template:channel
 ```
 
 Templates are not in the case list or the GUI; the copy is a case like any other. `--check-case` on a template reports notes for the

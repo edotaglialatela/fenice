@@ -4,7 +4,7 @@ nav: Cylinder, subsonic (IBM, AMR)
 section: Test cases
 order: 40
 group: Bodies in the flow
-thumb: img/cylinder_vortices.gif cover
+thumb: img/covers/cylinder.webp cover
 summary: Vortex shedding at Re = 100 behind an immersed cylinder: loads, Strouhal number, confinement.
 ---
 
@@ -42,9 +42,12 @@ The Strouhal number of the shedding frequency $f$ is
 $$\mathrm{St} = \frac{f\,D}{u_{\rm in}} \approx 0.165 \quad (\mathrm{Re} = 100)$$
 
 ```powershell
-build\release\fenice.exe --case "IBM Flow over Cylinder"          # uses MPI (16 ranks) by default
-python cases\validation\benchmarks\ibm_loads.py cylinder                # loads, Strouhal number
-python cases\validation\features\cylinder_mesh_transition.py         # hot start 400×200 -> 800×400, from that run
+# uses MPI (16 ranks) by default
+build\release\fenice.exe --case "IBM Flow over Cylinder"
+# loads, Strouhal number
+python cases\validation\benchmarks\ibm_loads.py cylinder
+# hot start 400×200 -> 800×400, from that run
+python cases\validation\features\cylinder_mesh_transition.py
 ```
 
 ### Default parameters, confined
@@ -53,13 +56,13 @@ python cases\validation\features\cylinder_mesh_transition.py         # hot start
 
 ### Visualisation
 
-<div style="display:flex; gap:1em; align-items:flex-start; flex-wrap:wrap;">
-<figure style="margin:0; flex:1 1 45%;">
-<img src="{{root}}img/cylinder_vortices.gif" style="width:100%">
+<div class="fig-row">
+<figure>
+<img src="{{root}}img/cylinder_vortices.gif">
 <figcaption>Vorticity.</figcaption>
 </figure>
-<figure style="margin:0; flex:1 1 45%;">
-<img src="{{root}}img/cylinder_velocity.gif" style="width:100%">
+<figure>
+<img src="{{root}}img/cylinder_velocity.gif">
 <figcaption>Velocity magnitude.</figcaption>
 </figure>
 </div>
@@ -85,7 +88,7 @@ zero-padded spectrum, which is accurate to a fraction of the 1/window bin even o
 shedding periods.
 
 <figure>
-<img src="{{root}}img/cylinder_loads.png" style="width:100%">
+<img src="{{root}}img/cylinder_loads.png">
 <figcaption>Default 400×200 mesh to $t = 80$: vorticity at the end and loads. The flow stays symmetric
 until about $t = 20$ and starts to shed from numerical noise around $t = 25$; over $t \ge 50$,
 C<sub>d</sub> = 1.54, C<sub>l</sub> = ±0.46 at its peak and St = 0.178, against 1.33-1.35, ±0.33 and 0.164-0.166 in the literature for
@@ -93,7 +96,7 @@ Re = 100 (unbounded domain; the 4×2 box with slip walls blocks 10 % of the chan
 C<sub>d</sub> and St). The run is <code>benchmarks/ibm_loads.py cylinder</code>.</figcaption>
 </figure>
 <figure>
-<img src="{{root}}img/cylinder_spectrum.png" style="width:100%">
+<img src="{{root}}img/cylinder_spectrum.png">
 <figcaption>Spectral analysis of the shedding on the 400×200 run, $t \ge 50$ (30 time units, 26 periods; Hann window, zero
 padded). The lift peaks at St = 0.1775 with amplitude 0.42; the drag peaks at 0.355, 2.001 times the lift frequency
 (each vortex of either sign adds a drag pulse). The resolution of the record is
@@ -102,7 +105,7 @@ the record is stationary, and the value is 7-8 % above the literature band 0.164
 (<code>cases/validation/benchmarks/cylinder_spectrum.py</code>).</figcaption>
 </figure>
 <figure>
-<img src="{{root}}img/cylinder_modal.png" style="width:100%">
+<img src="{{root}}img/cylinder_modal.png">
 <figcaption>Modal analysis of the same run, from the 89 snapshots of the transverse velocity $v$ at $t \ge 50$ (3.33 snapshots per
 period; the steps are uniform to $7.6\times10^{-4}$, a phase error of $1.4\times10^{-3}$ rad per step). Two POD modes carry 96.5 % of the fluctuation
 energy (51.5 % and 45.0 %, the third has 1.0 %); their time coefficients draw a circle, in quadrature to 89.3°, and the pair
@@ -115,7 +118,7 @@ four time units apart, three periods, so only their lift records are used. Bands
 (<code>cases/validation/benchmarks/cylinder_modal.py</code>).</figcaption>
 </figure>
 <figure>
-<img src="{{root}}img/cylinder_mesh_transition.gif" style="width:100%">
+<img src="{{root}}img/cylinder_mesh_transition.gif">
 <figcaption>Loads across a hot start: the 400×200 run of the loads study ($t \le 80$, developed street), then 800×400 mapped
 from its checkpoint for three more time units. Shedding carries on without a new start-up transient. After a short
 drag spike while the field adapts to the finer mesh, C<sub>l</sub> has an amplitude of 0.42 (0.44 on the coarse mesh
@@ -123,19 +126,19 @@ over the last two time units) and C<sub>d</sub> averages 1.47 (1.53 on the coars
 (<code>cases/validation/features/cylinder_mesh_transition.py</code>).</figcaption>
 </figure>
 <figure>
-<img src="{{root}}img/cylinder_loads_1200x600.gif" style="width:100%">
+<img src="{{root}}img/cylinder_loads_1200x600.gif">
 <figcaption>C_L and C_D over time on a 1200×600 mesh, from the pressure integrated on a
 circle just outside the cylinder (no viscous stresses).</figcaption>
 </figure>
 <figure>
-<img src="{{root}}img/cylinder_no_shedding.gif" style="width:100%">
+<img src="{{root}}img/cylinder_no_shedding.gif">
 <figcaption>Stable case: without perturbations no vortex shedding develops.</figcaption>
 </figure>
 
 ### Sensitivity of the drag at Re = 40
 
 <figure>
-<img src="{{root}}img/cylinder_sensitivity.png" style="width:100%">
+<img src="{{root}}img/cylinder_sensitivity.png">
 <figcaption>Sobol indices of the steady drag coefficient of the Re = 40 cylinder (channel 4 × 2, $t = 20$) for
 the inlet speed (viscosity fixed, so Re = 30 to 50), the resolution (6 to 12 cells per diameter) and the limiter, with 95 %
 bootstrap intervals; 160 runs. Right: $C_d$ of the A sample against Re, coloured by resolution; the dotted line is the
@@ -206,10 +209,14 @@ size, $h_\ell = 0.08/2^\ell$:
   and level 1 for the rest of the street (the street farther downstream is not in the zoom; level 1 holds the vortices there, as the table says).
 
 ```powershell
-build\release\fenice.exe --case "IBM Cylinder Low Blockage AMR"                    # 20 cells per diameter, t = 60
-build\release\fenice.exe --case "IBM Cylinder Low Blockage AMR" --set amr_max_level=4   # 40 cells per diameter
-build\release\fenice.exe --case "IBM Cylinder Low Blockage AMR" --set amr_max_level=5   # 80 cells per diameter
-python cases\validation\benchmarks\cylinder_low_blockage.py                          # the first two runs, loads, spectra, figure
+# 20 cells per diameter, t = 60
+build\release\fenice.exe --case "IBM Cylinder Low Blockage AMR"
+# 40 cells per diameter
+build\release\fenice.exe --case "IBM Cylinder Low Blockage AMR" --set amr_max_level=4
+# 80 cells per diameter
+build\release\fenice.exe --case "IBM Cylinder Low Blockage AMR" --set amr_max_level=5
+# the first two runs, loads, spectra, figure
+python cases\validation\benchmarks\cylinder_low_blockage.py
 ```
 
 ### Results
@@ -225,7 +232,7 @@ Over $t \ge 25$ (to $t = 60$), 3, 4 and 5 levels (20, 40 and 80 cells per diamet
 | leaves at the end | 36 693 | 42 621 | 55 941 | |
 
 <figure>
-<img src="{{root}}img/cylinder_low_blockage.svg" style="width:100%">
+<img src="{{root}}img/cylinder_low_blockage.svg">
 <figcaption>Re = 100 in the $16\times12$ box, 40 cells per diameter at the body: vorticity at $t = 60$ (the velocity of the
 leaves is smoothed over one coarse wake cell before the derivative; the body is drawn), a zoom on the body at the finest
 cell size (smoothing 2.5 cells, so the boundary layer is not widened; vorticity saturated at $\pm 20$) with the AMR level
@@ -246,7 +253,7 @@ The record $25 \le t \le 60$ (35 time units, 29 shedding periods; frequency reso
 Hann window and zero padding.
 
 <figure>
-<img src="{{root}}img/cylinder_low_blockage_spectra.png" style="width:100%">
+<img src="{{root}}img/cylinder_low_blockage_spectra.png">
 <figcaption>Top: lift spectrum and a detail of its peak on a linear scale, where the literature band $0.164$-$0.166$ is visible.
 Bottom: drag spectrum and the Strouhal number from a sliding window of 12 time units, at 20 and 40 cells per diameter.</figcaption>
 </figure>

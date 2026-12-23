@@ -1,5 +1,5 @@
 // Fenice documentation: search, the page list on small screens, copy buttons on code blocks, the highlight of the
-// current section in "On this page", and the animations of the gallery tiles on hover. Pages work without it.
+// current section in "On this page", the enlarged figures, and the animations of the landing page and of the gallery tiles. Pages work without it.
 (function () {
   "use strict";
   const root = document.body.dataset.root || "";
@@ -9,7 +9,7 @@
     return el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
   };
 
-  // ---- Search: results drop down under the box; arrows move, Enter opens, Escape closes, "/" focuses.
+  // ---- Search: results drop down under the box; arrows move, Enter opens, Escape closes, "/" or Ctrl+K focuses.
   const box = document.getElementById("fv-search"), panel = document.getElementById("fv-results");
   if (box && panel) {
     let hits = [], active = -1;
@@ -60,7 +60,8 @@
     box.addEventListener("focus", () => { if (box.value.trim()) show(true); });
     document.addEventListener("click", ev => { if (!ev.target.closest(".search")) show(false); });
     document.addEventListener("keydown", ev => {
-      if (ev.key === "/" && !typing() && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { ev.preventDefault(); box.focus(); }
+      const slash = ev.key === "/" && !typing() && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+      if (slash || (ev.key.toLowerCase() === "k" && (ev.ctrlKey || ev.metaKey))) { ev.preventDefault(); box.focus(); box.select(); }
     });
   }
 
@@ -81,12 +82,15 @@
     '<path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg><svg class="i-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const timers = new WeakMap();
   let lastMessage = "";
-  document.querySelectorAll(".docstring pre").forEach(pre => {
+  document.querySelectorAll(".docstring pre, .cmd").forEach(pre => {
     if (pre.closest(".fv-widget")) return;
-    const wrap = document.createElement("div");
-    wrap.className = "codeblock";
-    pre.replaceWith(wrap);
-    wrap.append(pre);
+    let wrap = pre;   // a command of a "Run it" panel is its own frame
+    if (pre.tagName === "PRE") {
+      wrap = document.createElement("div");
+      wrap.className = "codeblock";
+      pre.replaceWith(wrap);
+      wrap.append(pre);
+    }
     const holder = document.createElement("span");
     holder.className = "copy";
     holder.innerHTML = `<button type="button" class="copy-button" aria-label="Copy the code">${ICON}</button><span class="copy-tip" role="status"></span>`;
@@ -113,6 +117,52 @@
       }, 2000));
     });
   });
+
+  // ---- Figures open large in a dialog on click (or Enter): the plots carry small labels.
+  const figures = [...document.querySelectorAll(".docstring figure img, .docstring p > img")].filter(i => !i.closest("a, .fv-widget"));
+  if (figures.length && window.HTMLDialogElement) {
+    const box = document.createElement("dialog");
+    box.className = "zoom";
+    box.setAttribute("aria-label", "Figure");
+    box.innerHTML = '<img alt=""><p></p><button type="button" aria-label="Close" autofocus>&times;</button>';
+    document.body.append(box);
+    const [big, text, close] = box.children;
+    close.addEventListener("click", () => box.close());
+    box.addEventListener("click", ev => {   // a click outside the box closes it
+      const r = box.getBoundingClientRect();
+      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) box.close();
+    });
+    for (const img of figures) {
+      img.classList.add("zoomable");
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      const caption = img.closest("figure")?.querySelector("figcaption");
+      img.setAttribute("aria-label", "Enlarge the figure" + (img.alt ? ": " + img.alt : ""));
+      const open = () => {
+        big.src = img.currentSrc || img.src;
+        big.alt = img.alt;
+        text.innerHTML = caption ? caption.innerHTML : "";
+        text.hidden = !caption;
+        box.showModal();
+      };
+      img.addEventListener("click", open);
+      img.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+    }
+  }
+
+  // ---- Landing page: the moving wake replaces its still once loaded, unless reduced motion or saved data is asked for.
+  const flow = document.querySelector("img[data-loop]"), pause = document.querySelector(".hero-pause");
+  if (flow && pause && !matchMedia("(prefers-reduced-motion: reduce)").matches && !navigator.connection?.saveData) {
+    const still = flow.src, loop = new Image();
+    const play = on => {
+      flow.src = on ? loop.src : still;
+      pause.toggleAttribute("data-paused", !on);
+      pause.setAttribute("aria-label", on ? "Pause the animation" : "Play the animation");
+    };
+    loop.onload = () => { play(true); pause.hidden = false; };
+    addEventListener("load", () => { loop.src = flow.dataset.loop; });
+    pause.addEventListener("click", () => play(pause.hasAttribute("data-paused")));
+  }
 
   // ---- "On this page": mark the section being read.
   const toc = document.querySelector("aside.toc");

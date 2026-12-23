@@ -1,6 +1,6 @@
 ---
-title: Core - mesh and equations of state
-nav: Core (mesh, EOS)
+title: Mesh and equations of state
+nav: Mesh and equations of state
 section: Methods
 order: 10
 ---

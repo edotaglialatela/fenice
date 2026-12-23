@@ -4,7 +4,7 @@ nav: Pitching airfoil (IBM, Re = 1000)
 section: Test cases
 order: 46
 group: Bodies in the flow
-thumb: img/airfoil_pitch_vorticity.gif cover
+thumb: img/covers/airfoil-pitch.webp cover
 summary: An airfoil pitching nose-up on an adaptive mesh, and a sprung airfoil free to pitch.
 ---
 
@@ -20,10 +20,14 @@ Lengths are in chords, times in $c/u_{\rm in}$; the box is $12c \times 6c$ with 
 The rotation is set by three keys: `ibm_omega` [rad per unit time, negative = nose-up], `ibm_omega_from` and `ibm_omega_until` (see [Moving bodies]({{root}}ibm/moving-bodies.html#kinematics)). The default is the fast pitch-up of the figures below, 0 to 15° in 1.5 time units:
 
 ```powershell
-build\release\fenice.exe --case "IBM Airfoil Pitch"                              # fast pitch-up to 15 degrees
-build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=-0.017453292519943 --set ibm_omega_until=21   # slow pitch-up to 6 degrees (1 degree per time unit)
-build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=0 --set ibm_omega_from=0 --set ibm_omega_until=0 --set ibm_aoa=6   # the static airfoil at 6 degrees
-build\release\fenice.exe --case "IBM Airfoil Pitch" --set amr_max_level=3        # the resolution of the results below
+# fast pitch-up to 15 degrees
+build\release\fenice.exe --case "IBM Airfoil Pitch"
+# slow pitch-up to 6 degrees (1 degree per time unit)
+build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=-0.017453292519943 --set ibm_omega_until=21
+# the static airfoil at 6 degrees
+build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=0 --set ibm_omega_from=0 --set ibm_omega_until=0 --set ibm_aoa=6
+# the resolution of the results below
+build\release\fenice.exe --case "IBM Airfoil Pitch" --set amr_max_level=3
 ```
 
 The base mesh is $720 \times 360$ (60 cells per chord). The default has two refinement levels (240 cells per chord at the body, which is always at the finest level); the results below use three (480 cells per chord, about 3·10⁵ leaves).
@@ -48,7 +52,7 @@ The static airfoil at five angles (three levels, run to $t = 40$; 3°, 6° and 1
 At 0° the lift is zero to round-off ($|\overline{C_l}| = 6\cdot10^{-16}$): the symmetric airfoil in a symmetric box gives a symmetric flow.
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_polar.svg" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_polar.svg">
 <figcaption>Static polar of the NACA 0012 at Re = 1000. Markers: means over the last 10 time units of each run; bars: oscillation amplitude in that window. The red triangle is the slow pitch-up
 to 6° after the hold (below). The dotted line marks 8°, near which published two-dimensional studies of this flow report the onset of unsteadiness (free air, incompressible: the comparison is qualitative here, with
 slip walls at ±3 chords and Ma = 0.2).</figcaption>
@@ -57,7 +61,7 @@ slip walls at ±3 chords and Ma = 0.2).</figcaption>
 **Steady below, shedding above.** At 3°, 6° and 10° the lift oscillation that follows the impulsive start decays; at 15° it settles into a vortex street.
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_decay.svg" style="width:70%">
+<img src="{{root}}img/airfoil_pitch_decay.svg" class="w-70">
 <figcaption>Amplitude of the lift oscillation (half the peak-to-peak) in windows of 10 time units, after the impulsive start of the static runs. 3°, 6° and 10° decay; 15° is a sustained cycle
 (amplitude 0.25 and $f\,c/u_{\rm in} = 0.70$).</figcaption>
 </figure>
@@ -83,7 +87,7 @@ Going from two to three levels changes the settled loads by 1.05 % ($C_l$) and 0
 flow behind the quasi-steady value.
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_slow.png" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_slow.png">
 <figcaption>Slow pitch-up from 0 to 6° ($t = 15$ to 21), at two and three levels. Top left: angle. Top right and bottom left: $C_l$ and $C_d$ against the static 6° values (dotted). Bottom right: $C_l$ against the angle
 during the ramp, with the static polar.</figcaption>
 </figure>
@@ -92,12 +96,12 @@ during the ramp, with the static polar.</figcaption>
 $t = 16.25$, 1.25 time units after the start of the rotation, against the static mean of 0.71; $C_d$ peaks at 0.40 against 0.29.
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_fast.png" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_fast.png">
 <figcaption>Fast pitch-up from 0 to 15° ($t = 15$ to 16.5), then hold. Angle, $C_l$, $C_d$ and $C_m$; the dotted lines are the means of the static 15° run.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_vorticity.gif" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_vorticity.gif">
 <figcaption>Vorticity (red: counter-clockwise) after the fast pitch-up, $t = 14$ to 27: the leading-edge vortex and the starting wake, then the vortex street at 15° (three levels).</figcaption>
 </figure>
 
@@ -107,7 +111,7 @@ The airfoil is kept at the finest level and the indicator (`density+velocity`) f
 the mesh has 331 164 leaves: 256 758 at level 0, 3 162 at level 1, 11 484 at level 2 and 59 760 at level 3. A uniform mesh at the finest resolution would have $720 \times 360 \times 64 = 16.6$ million cells, so the leaves are 2 % of it.
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_mesh.gif" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_mesh.gif">
 <figcaption>The leaves around the airfoil during the fast pitch-up, $t = 14$ to 34. Colour: refinement level (white: level 0, then three darker blues; the airfoil is black); the lines are the leaf edges.</figcaption>
 </figure>
 
@@ -137,7 +141,7 @@ build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=0.1 --set ib
 ```
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_response.png" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_response.png">
 <figcaption>The pitch angle of the sprung airfoil after a release at 0°, for four spring stiffnesses; base mesh $360\times180$ (30 cells per chord), one refinement level (solid) and two (dashed, for $K = 0.3$ and 1).</figcaption>
 </figure>
 
@@ -166,7 +170,7 @@ build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=0.05 --set i
 ```
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_flutter.svg" style="width:100%">
+<img src="{{root}}img/airfoil_pitch_flutter.svg">
 <figcaption>Plunge and pitch of the sprung section at four reduced velocities; base mesh $360\times180$ with one refinement level (colour) and, for $U^*=1.5$ and 2, two (dashed).</figcaption>
 </figure>
 

@@ -1,6 +1,6 @@
 ---
-title: TimeScheme - time integration
-nav: TimeScheme
+title: Time integration - explicit Euler and SSP Runge-Kutta
+nav: Time integration
 section: Methods
 order: 50
 ---

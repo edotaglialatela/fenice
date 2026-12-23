@@ -4,7 +4,7 @@ nav: Sod shock tube
 section: Test cases
 order: 10
 group: Shocks and Riemann problems
-thumb: img/sod_exact.png
+thumb: img/covers/sod.webp cover
 summary: Shock, contact and rarefaction against the exact Riemann solution; orders, limiters and AMR.
 ---
 
@@ -23,8 +23,8 @@ boundaries and slip walls at the bottom and top, so the problem stays one-dimens
 ```powershell
 build\release\fenice.exe --case "Sod Shock Tube"
 build\release\fenice.exe --case "Sod Shock Tube" --set reconstruction=muscl --set time_scheme=ssprk2
-python cases\validation\verification\sod.py           # exact solution, orders, limiters
-python cases\validation\amr\sod_amr.py       # AMR vs uniform meshes
+python cases\validation\verification\sod.py   # exact solution, orders, limiters
+python cases\validation\amr\sod_amr.py        # AMR vs uniform meshes
 ```
 
 ## Default parameters
@@ -34,19 +34,19 @@ python cases\validation\amr\sod_amr.py       # AMR vs uniform meshes
 ## Validation results
 
 <figure>
-<img src="{{root}}img/sod_exact.svg" style="width:100%">
+<img src="{{root}}img/sod_exact.svg">
 <figcaption>1st-order Godunov (HLLC, 200 cells) against the exact solution at t = 0.2:
 L1 density error 1.1e-2.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/sod_orders.svg" style="width:100%">
+<img src="{{root}}img/sod_orders.svg">
 <figcaption>1st-order Godunov vs MUSCL (Van Leer) + SSP-RK2: the L1 density error drops
 from 1.1e-2 to 3.0e-3, mostly at the contact and the rarefaction corners.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/sod_limiters.svg" style="width:100%">
+<img src="{{root}}img/sod_limiters.svg">
 <figcaption>Among the four MUSCL limiters shown, Minmod is the most diffusive and MC the sharpest,
 with a small temperature overshoot at the contact. The legend gives the L1 density error.</figcaption>
 </figure>
@@ -56,7 +56,7 @@ on a 10×2 base mesh with 4 levels (pre-refined at t = 0, remeshed every 2 steps
 finest levels.
 
 <figure>
-<img src="{{root}}img/sod_amr.svg" style="width:100%">
+<img src="{{root}}img/sod_amr.svg">
 <figcaption>AMR vs uniform 80×16 and 160×32 meshes at t = 0.2. AMR keeps level 4 around
 the contact and the shock and reaches the error of the 160×32 mesh (L1 1.5e-2 vs 1.4e-2) with
 47% of its cells (a cell count; the run time of this tiny case is not measured, so no time saving is claimed). Right: the error against the number of cells; the two uniform meshes define the dashed line, and the AMR point lies below it.</figcaption>
@@ -68,7 +68,7 @@ shock, the rarefaction fan is refined where it is steepest, and each cell is joi
 moved on.
 
 <figure>
-<img src="{{root}}img/sod_amr_animation.gif" style="width:100%">
+<img src="{{root}}img/sod_amr_animation.gif">
 <figcaption>Density at the AMR cells (coloured by level) against the exact solution, the levels
 below and the mesh with its cell edges at the bottom, for $0 < t \le 0.2$. At $t = 0.1$ the mesh has 2 248 cells instead of the
 10 240 of the uniform finest mesh.</figcaption>
@@ -77,7 +77,7 @@ below and the mesh with its cell edges at the bottom, for $0 < t \le 0.2$. At $t
 ## Which setting drives the error?
 
 <figure>
-<img src="{{root}}img/sod_sensitivity.svg" style="width:100%">
+<img src="{{root}}img/sod_sensitivity.svg">
 <figcaption>Sobol indices of $\log_{10}$ of the L1 density error (MUSCL, SSP-RK2, $t = 0.2$) for the CFL number
 (0.2 to 0.8), the resolution (50 to 400 cells) and the limiter (Minmod, Van Leer, MC, Koren), with 95 % bootstrap
 intervals; 1 280 runs (256 base points). Right: the 64 points of the A sample.</figcaption>
@@ -98,7 +98,7 @@ $\sum|q - q_\mathrm{exact}| / \sum|q_\mathrm{exact}|$ at the cell centres agains
 velocity too) is written by the script to `sod_schemes.md`.
 
 <figure>
-<img src="{{root}}img/sod_schemes.svg" style="width:100%">
+<img src="{{root}}img/sod_schemes.svg">
 <figcaption>Left: relative $L_1$ error of the density at $t = 0.2$ on 100, 200 and 400 cells for the published second-order scheme
 (arXiv:1108.2876, black) and for the two best of our reconstructions, one per family (WENO5-Z, MUSCL with the MC limiter), with
 a line of order 1. Right: the density of the same two at 100 cells around the contact (x = 0.69) and the shock (x = 0.85) against the exact solution.

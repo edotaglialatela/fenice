@@ -1,6 +1,6 @@
 ---
-title: AMR - adaptive mesh refinement on leaf cells
-nav: AMR
+title: Adaptive mesh refinement - leaf cells on a quadtree or an octree
+nav: Adaptive refinement (AMR)
 section: Methods
 order: 60
 ---
@@ -99,7 +99,7 @@ implementation of the physics. Periodic axes are supported at level 0 and at eve
 (the stencil wraps), the other boundary conditions use the same ghost states as the uniform
 solver.
 
-<img src="{{root}}img/amr_coarse_fine.svg" style="width:80%; display:block; margin:0 auto;">
+<img src="{{root}}img/amr_coarse_fine.svg" class="w-80">
 
 *A coarse-fine face in 2-D: the coarse leaf meets two fine leaves, so the face is two faces, each computed once by the owner of its fine leaf. The fine side accumulates the flux in a register, and the coarse leaf uses that accumulated flux instead of its own.*
 
@@ -143,7 +143,7 @@ advance(L, dt):
     advance every leaf of level L by dt  using the stages of the time scheme
 ```
 
-<img src="{{root}}img/amr_subcycling.svg" style="width:100%">
+<img src="{{root}}img/amr_subcycling.svg">
 
 *The order of `advance` for three levels in one coarse step: the finest level takes four steps of $\Delta t_0/4$ and the middle one two, the coarsest level last.*
 
@@ -239,8 +239,8 @@ size and a coarse-fine face with the finer one's, so its flux is replaced and co
 A closed viscous box conserves energy to roundoff, and the airfoil study below uses the full
 Navier-Stokes + IBM path.
 
-<figure style="margin:1em 0;">
-<img src="{{root}}img/sod_amr.svg" style="width:100%">
+<figure>
+<img src="{{root}}img/sod_amr.svg">
 <figcaption>Sod shock tube, base 10×2 and 4 levels, remeshed every 2 steps, against uniform meshes at the
 two finest levels (<code>cases/validation/amr/sod_amr.py</code>): the error of the 160×32 mesh with
 47 % of its cells.</figcaption>
@@ -351,8 +351,8 @@ the adaptive run against itself on more cores (further below) only says how well
 
 ### Against the uniform solver on the same finest mesh
 
-<figure style="margin:1em 0;">
-<img src="{{root}}img/amr_advantage.svg" style="width:100%">
+<figure>
+<img src="{{root}}img/amr_advantage.svg">
 <figcaption>Left: the 2-D airfoil (Re 1000, 720×360 base mesh, two levels, so the finest mesh is 2880×1440; the airfoil and the wake refined)
 on 1 to 16 OpenMP threads, adaptive and uniform for the same simulated time (<code>cases/validation/amr/amr_advantage.py</code>). Right: leaves
 over uniform cells and time over uniform time for the 2-D airfoil and the 3-D octree sphere.</figcaption>
@@ -400,8 +400,8 @@ while the stepping alone scales on ranks as well as on threads, so MPI is for ru
 with WENO5-Z the same run takes 35.8 s serial and 4.7 s on 48 ranks (7.7×), and the remesh is a smaller share of it (36 % against 45 % for MUSCL on 48 ranks). The scaling over 1 to 48 workers of this and
 of the other adaptive and uniform cases is on the [Performance]({{root}}guide/performance.html#scaling-on-a-24-core-workstation) page.
 
-<figure style="margin:1em 0;">
-<img src="{{root}}img/amr_mpi.svg" style="width:100%">
+<figure>
+<img src="{{root}}img/amr_mpi.svg">
 <figcaption>AMR airfoil on a 720×360 base mesh with 2 levels, 50 steps, 1 to 16 workers on the 24-core workstation
 (<code>cases/validation/amr/amr_mpi.py</code>). Left: speed-up over the serial adaptive run on OpenMP threads and on MPI ranks,
 for the time stepping alone and with the remesh. Right: time of the uniform solver on the
@@ -422,15 +422,15 @@ The 3-D sphere (octree, 76 k leaves, Re 20, 200 steps from the steady state), ti
 
 Threads reach 6.3× on 16 and gain little more on 24 and 48.
 
-<figure style="margin:1em 0;">
-<img src="{{root}}img/amr_memory.svg" style="width:100%">
+<figure>
+<img src="{{root}}img/amr_memory.svg">
 <figcaption>Memory and time per rank of the airfoil on 1 to 16 MPI ranks (720×360 and 1440×720 base meshes, 2 levels, 50 steps; <code>cases/validation/amr/amr_memory.py</code>):
 the resident memory of the largest rank, at the peak and at the end, and the wall time split into the time stepping and the remesh.</figcaption>
 </figure>
 
 ### Where the time goes
 
-<img src="{{root}}img/amr_time_split.svg" style="width:100%">
+<img src="{{root}}img/amr_time_split.svg">
 
 The measured splits as stacked bars, each bar the whole measured time (`cases/validation/amr/time_split.py`; the "rest" parts are differences of measured totals). Reading them:
 

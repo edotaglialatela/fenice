@@ -19,8 +19,8 @@ def record():
     source = study.study_dir(FLUCT) / "fine"
     control = study.study_dir(FLUCT) / "fine_control"
     dest = study.study_dir(STUDY) / "stages"
-    (dest / "cd_nozzle").mkdir(parents=True, exist_ok=True)
-    ckpt = "cd_nozzle/cd_nozzle_restart.npz"
+    (dest / "converging-diverging_nozzle").mkdir(parents=True, exist_ok=True)
+    ckpt = "converging-diverging_nozzle/converging-diverging_nozzle_restart.npz"
     mesh = study.study_dir(MESH_STUDY) / "mesh_0.5625.msh"
     shutil.copyfile(source / ckpt, dest / ckpt)
     run("cd_nozzle", "reconstruction=muscl", "time_scheme=ssprk2", "resume=true",
@@ -33,7 +33,7 @@ def record():
 
 def analyze():
     root = study.study_dir(STUDY) / "stages"
-    raw = np.loadtxt(root / "cd_nozzle/stages.csv", skiprows=1, delimiter=",")
+    raw = np.loadtxt(root / "converging-diverging_nozzle/stages.csv", skiprows=1, delimiter=",")
     nf = len(np.unique(raw[:, 4]))
     rows = raw.reshape(-1, 2, nf, raw.shape[-1])
     assert np.all(rows[:, :, :, 1] == np.array([1, 2])[None, :, None])

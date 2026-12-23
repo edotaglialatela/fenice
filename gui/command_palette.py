@@ -41,7 +41,7 @@ def settings_of(editor: QWidget, place: str, show: Callable[[QWidget], None]) ->
             text = head.text() if isinstance(head, (QLabel, QCheckBox)) else ""
             text = (text or (field.text() if isinstance(field, QCheckBox) else "")).strip().rstrip(":")
             if text:
-                value = field.currentText() if isinstance(field, QComboBox) else field.text() if isinstance(field, QLineEdit) else ""
+                value = field.itemText(field.currentIndex()) if isinstance(field, QComboBox) else field.text() if isinstance(field, QLineEdit) else ""
                 choices = " ".join(field.itemText(i) for i in range(field.count())) if isinstance(field, QComboBox) else ""
                 out.append((text, f"{value + ', ' if value else ''}setting of {place}", lambda f=field: show(f), choices))
     return out

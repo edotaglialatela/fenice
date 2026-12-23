@@ -4,7 +4,7 @@ nav: Poiseuille flow
 section: Test cases
 order: 20
 group: Viscous flows with walls
-thumb: img/poiseuille_convergence.png
+thumb: img/covers/poiseuille.webp cover
 summary: Pressure-driven channel flow against the parabolic profile; second-order convergence.
 ---
 
@@ -28,7 +28,8 @@ which makes it a good target for `HLLC (Low-Mach Thornber)`.
 
 ```powershell
 build\release\fenice.exe --case "Poiseuille Flow"
-python cases\validation\verification\poiseuille.py     # grid convergence + serial vs 4 MPI ranks
+# grid convergence + serial vs 4 MPI ranks
+python cases\validation\verification\poiseuille.py
 ```
 
 ## Default parameters
@@ -38,13 +39,13 @@ python cases\validation\verification\poiseuille.py     # grid convergence + seri
 ## Validation results
 
 <figure>
-<img src="{{root}}img/poiseuille_convergence.svg" style="width:100%">
+<img src="{{root}}img/poiseuille_convergence.svg">
 <figcaption>Velocity profile at x = 0.95 L<sub>x</sub> on n<sub>y</sub> = 10, 20, 40 and the
 relative L2 error against the parabola: second order (observed 2.10 and 1.93).</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/poiseuille_mpi.svg" style="width:100%">
+<img src="{{root}}img/poiseuille_mpi.svg">
 <figcaption>Serial vs 4 MPI ranks (y-strips, dotted): the fields agree to 1.8e-15, the
 round-off of the all-reduced mass-flow inlet average.</figcaption>
 </figure>

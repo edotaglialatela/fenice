@@ -4,7 +4,7 @@ nav: Blast waves
 section: Test cases
 order: 52
 group: Shocks and Riemann problems
-thumb: img/blast_waves.png
+thumb: img/covers/blast-waves.webp cover
 summary: Two blast waves collide between reflecting walls: shock capturing and positivity under extreme pressure ratios.
 ---
 
@@ -17,7 +17,8 @@ problem is effectively 1-D. There is no exact solution; the study compares coars
 
 ```powershell
 build\release\fenice.exe --case "Woodward-Colella Blast Waves"
-python cases\validation\verification\blast_waves.py      # 400, 800, 1600 cells vs a 3200-cell reference (about 30 s)
+# 400, 800, 1600 cells vs a 3200-cell reference (about 30 s)
+python cases\validation\verification\blast_waves.py
 ```
 
 ## Default parameters
@@ -31,7 +32,7 @@ side), $\rho, p > 0$, the L1 density difference to the reference decreasing with
 maximum is reported but is not a band (see below).
 
 <figure>
-<img src="{{root}}img/blast_waves.svg" style="width:100%">
+<img src="{{root}}img/blast_waves.svg">
 <figcaption>Density and pressure at t = 0.038 on 400, 800 and 1600 cells and the 3200-cell reference. Conservation errors
 are 2-6e-16; the L1 density differences to the reference are 0.117, 0.049 and 0.020 (observed rates 1.3 and 1.3; the 1600-cell value is one of the two the runs settle on, see below).</figcaption>
 </figure>

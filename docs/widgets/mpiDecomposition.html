@@ -1,14 +1,14 @@
-<div style="max-width: 680px; margin: 20px 0; padding: 15px; border: 1px solid #e1e4e8; border-radius: 6px; background-color: #fafbfc; font-family: sans-serif;">
-    <h4 style="margin-top: 0; color: #24292e;">MPI Domain Decomposition &amp; Halo Exchange</h4>
-    <p style="font-size: 13px; color: #586069; margin-bottom: 15px;">
+<div class="w-panel">
+    <h4>MPI Domain Decomposition &amp; Halo Exchange</h4>
+    <p class="w-intro">
         See how the mesh is split into strips, one per rank, as the solver does it: row strips when every rank can own at least two rows, column strips otherwise.
         Switch on the <b>halo cells</b> to see the two layers each rank receives from its neighbours before every residual evaluation.
     </p>
 
-    <div style="display: flex; gap: 15px; margin-bottom: 15px; align-items: flex-end; flex-wrap: wrap;">
-        <div style="display: flex; flex-direction: column;">
-            <label style="font-size: 12px; font-weight: bold; color: #333; margin-bottom: 3px;">Ranks:</label>
-            <select id="ranksSelect" onchange="drawMPI()" style="padding: 4px; font-size: 13px; border-radius: 4px; border: 1px solid #ccc;">
+    <div class="w-row">
+        <div class="w-field">
+            <label class="w-field-name">Ranks:</label>
+            <select id="ranksSelect" onchange="drawMPI()">
                 <option value="1">1 rank (serial run)</option>
                 <option value="2">2 ranks</option>
                 <option value="3">3 ranks</option>
@@ -17,25 +17,25 @@
             </select>
         </div>
 
-        <div style="display: flex; flex-direction: column;">
-            <label style="font-size: 12px; font-weight: bold; color: #333; margin-bottom: 3px;">Mesh (nx &times; ny):</label>
-            <select id="meshSelect" onchange="drawMPI()" style="padding: 4px; font-size: 13px; border-radius: 4px; border: 1px solid #ccc;">
+        <div class="w-field">
+            <label class="w-field-name">Mesh (nx &times; ny):</label>
+            <select id="meshSelect" onchange="drawMPI()">
                 <option value="24x10" selected>24 &times; 10</option>
                 <option value="24x2">24 &times; 2 (nearly 1-D, like Shu-Osher)</option>
                 <option value="12x12">12 &times; 12</option>
             </select>
         </div>
 
-        <div style="display: flex; align-items: center; background: #fff; padding: 5px 10px; border: 1px solid #ddd; border-radius: 4px;">
-            <input type="checkbox" id="haloCheck" onchange="drawMPI()" checked style="cursor: pointer;">
-            <label for="haloCheck" style="font-size: 13px; font-weight: bold; color: #d35400; margin-left: 5px; cursor: pointer;">Show halo cells</label>
+        <div class="w-check">
+            <input type="checkbox" id="haloCheck" onchange="drawMPI()" checked>
+            <label class="w-field-name" for="haloCheck">Show halo cells</label>
         </div>
     </div>
 
-    <div id="mpiLegend" style="display: flex; gap: 15px; margin-bottom: 6px; font-size: 12px; font-weight: bold; flex-wrap: wrap;"></div>
-    <div id="mpiInfo" style="font-size: 12px; color: #333; margin-bottom: 10px; min-height: 32px;"></div>
+    <div class="w-legend" id="mpiLegend"></div>
+    <div class="w-info" id="mpiInfo"></div>
 
-    <canvas id="mpiCanvas" width="650" height="300" style="background: white; border: 1px solid #ccc; border-radius: 4px; max-width: 100%;"></canvas>
+    <canvas id="mpiCanvas" width="650" height="300"></canvas>
 
     <script>
         (function() {
@@ -45,7 +45,7 @@
             const pad = 20;
             const HALO = 2;   // kHaloDepth
 
-            const rankColors = ["#3498db", "#e74c3c", "#2ecc71", "#9b59b6", "#f39c12", "#16a085", "#7f8c8d", "#d35400"];
+            const rankColors = ["#217488", "#b64e40", "#4c8c6a", "#7b6a9b", "#d0952f", "#5fb0b8", "#6f8388", "#b64e40"];
 
             // Split n cells over N ranks: the counts differ by at most one, the first ranks take the extra cells
             function split(n, N) {
@@ -68,12 +68,12 @@
 
                 ctx.clearRect(0, 0, canvas.width, canvas.height);
                 let legend = '';
-                for (let r = 0; r < N; r++) legend += `<span style="color: ${rankColors[r]};">&#9632; Rank ${r}</span>`;
+                for (let r = 0; r < N; r++) legend += `<span><i style="background: ${rankColors[r]};"></i>Rank ${r}</span>`;
                 document.getElementById('mpiLegend').innerHTML = legend;
 
                 if (dir === null) {
-                    info.innerHTML = `<b style="color:#c0392b;">Rejected:</b> ${N} ranks need at least ${2 * N} rows or ${2 * N} columns (two cells per strip, the halo depth); this mesh has ${nx} &times; ${ny}.`;
-                    ctx.fillStyle = "#c0392b"; ctx.font = "bold 15px sans-serif"; ctx.textAlign = "center";
+                    info.innerHTML = `<b style="color: var(--w-red)">Rejected:</b> ${N} ranks need at least ${2 * N} rows or ${2 * N} columns (two cells per strip, the halo depth); this mesh has ${nx} &times; ${ny}.`;
+                    ctx.fillStyle = "#b64e40"; ctx.font = "bold 15px 'IBM Plex Sans', sans-serif"; ctx.textAlign = "center";
                     ctx.fillText("The run stops with an explicit error", canvas.width / 2, canvas.height / 2);
                     return;
                 }
@@ -103,8 +103,6 @@
                     ctx.globalAlpha = 1;
                     ctx.strokeStyle = rankColors[r]; ctx.lineWidth = 3;
                     ctx.strokeRect(pad + o.x0 * cellW + 1, pad + o.y0 * cellH + 1, (o.x1 - o.x0) * cellW - 2, (o.y1 - o.y0) * cellH - 2);
-                    ctx.fillStyle = "white"; ctx.font = "bold 16px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-                    ctx.fillText(`R${r}`, pad + (o.x0 + o.x1) / 2 * cellW, pad + (o.y0 + o.y1) / 2 * cellH);
                 }
 
                 // 2. Halo cells: the two layers a rank receives from each neighbour, drawn on the neighbour's cells
@@ -136,7 +134,14 @@
                     }
                 }
                 ctx.globalAlpha = 1;
-
+                // 3. Rank labels, on a disc of the rank's colour above the cells
+                for (let r = 0; r < N; r++) {
+                    const o = owned[r], x = pad + (o.x0 + o.x1) / 2 * cellW, y = pad + (o.y0 + o.y1) / 2 * cellH;
+                    ctx.fillStyle = rankColors[r]; ctx.strokeStyle = "white"; ctx.lineWidth = 2;
+                    ctx.beginPath(); ctx.arc(x, y, 14, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = "white"; ctx.font = "bold 13px 'IBM Plex Sans', sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                    ctx.fillText(`R${r}`, x, y + 1);
+                }
                 const word = dir === 'y' ? 'rows' : 'columns';
                 if (N === 1) info.innerHTML = 'One rank owns the whole mesh: nothing to exchange.';
                 else info.innerHTML = `<b>${dir === 'y' ? 'Row strips' : 'Column strips'}</b> (${counts.join(' + ')} ${word}, at most one cell of difference). ` +

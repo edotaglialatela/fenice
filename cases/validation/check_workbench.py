@@ -578,6 +578,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     ok(wait_for(lambda: panel.field.frame is not None and panel.field._im is not None, 10), "opened, it draws the last one")
     image = panel.field._im
     panel.cb_field.setCurrentIndex(1)
+    ok(all("_" not in panel.cb_cmap.itemText(i) for i in range(panel.cb_cmap.count())) and "Spectral_r" in panel.cb_cmap.values()
+       and panel.cb_cmap.currentText() in panel.cb_cmap.values(), "a list shows readable names and gives the solver's values")
     panel.cb_cmap.setCurrentIndex((panel.cb_cmap.currentIndex() + 1) % panel.cb_cmap.count())
     pump(0.1)
     ok(panel.field._im is image and panel.field.cax.get_ylabel() == panel.cb_field.currentText(),

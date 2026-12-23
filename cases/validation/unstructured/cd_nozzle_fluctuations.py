@@ -57,8 +57,8 @@ def restart(name):
     dump = dest / "final.npz"
     if not dump.exists():
         print("Resuming", name, flush=True)
-        (dest / "cd_nozzle").mkdir(parents=True, exist_ok=True)
-        ckpt = "cd_nozzle/cd_nozzle_restart.npz"
+        (dest / "converging-diverging_nozzle").mkdir(parents=True, exist_ok=True)
+        ckpt = "converging-diverging_nozzle/converging-diverging_nozzle_restart.npz"
         shutil.copyfile(source / ckpt, dest / ckpt)
         options = dict(boundary_order=order, cfl=cfl)
         for setting in LATE.get(name, FINE.get(name, ())):

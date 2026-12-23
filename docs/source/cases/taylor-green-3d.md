@@ -4,7 +4,7 @@ nav: Taylor-Green vortex 3-D
 section: Test cases
 order: 90
 group: Vortices, instabilities and turbulence
-thumb: img/taylor_green_3d_q.gif cover
+thumb: img/covers/taylor-green-3d.webp cover
 summary: Transition to turbulence at Re = 1600: kinetic energy and dissipation against reference data.
 ---
 
@@ -41,8 +41,10 @@ quick check of the 3-D solver, not a DNS. What it exercises:
 
 ```powershell
 build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set monitor_interval=10
-python cases\validation\benchmarks\taylor_green_3d.py            # 32³ + 64³ (~6 min with 16 threads)
-python cases\validation\benchmarks\taylor_green_3d.py --skip-64  # 32³ only (~20 s)
+# 32³ + 64³ (~6 min with 16 threads)
+python cases\validation\benchmarks\taylor_green_3d.py
+# 32³ only (~20 s)
+python cases\validation\benchmarks\taylor_green_3d.py --skip-64
 python cases\validation\benchmarks\taylor_green_3d.py --grids 32 64 96 --vorticity-n 96 --mpi 16 --q-animation
 ```
 
@@ -60,7 +62,7 @@ is all a kinetic-energy history needs.
 ## Results
 
 <figure>
-<img src="{{root}}img/taylor_green_3d_validation.svg" style="width:100%">
+<img src="{{root}}img/taylor_green_3d_validation.svg">
 <figcaption>Left: kinetic energy. Right: total dissipation rate −dE<sub>k</sub>/dt from the monitor,
 the resolved physical part 2νζ (enstrophy) from the 32³ and 128³ snapshots, and the DNS peak.
 Peak dissipation: 0.0110 at t = 6.4 (32³), 0.0113 at t = 8.5 (64³) and 0.0125 at t = 8.3 (96³),
@@ -68,7 +70,7 @@ against 0.0127 at t ≈ 9 for the DNS; E<sub>k</sub>(20)/E<sub>k</sub>(0) = 0.23
 </figure>
 
 <figure>
-<img src="{{root}}img/taylor_green_3d_vorticity_weno5.svg" style="width:100%">
+<img src="{{root}}img/taylor_green_3d_vorticity_weno5.svg">
 <figcaption>Vorticity magnitude of the WENO5-Z run at 64³ on three faces of the box (top) and on the periodic
 plane x = 0 (bottom). The initial large-scale vortices (t = 0) roll up into vortex sheets
 (t ≈ 4), the sheets break up near the dissipation peak (t ≈ 8), and small-scale structures
@@ -76,7 +78,7 @@ fill the box (t ≈ 12).</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/taylor_green_3d_q.gif" style="width:70%; display:block; margin:0 auto;">
+<img src="{{root}}img/taylor_green_3d_q.gif" class="w-70">
 <figcaption>Coherent vortices at 96³: iso-surface Q = 3 of the Q-criterion
 Q = ½(‖Ω‖² − ‖S‖²) (rotation dominating strain), coloured by the vorticity ω<sub>z</sub>
 (blue negative, red positive), from t = 3.5, when Q first exceeds 3, to t = 20. Vortex tubes
@@ -103,7 +105,7 @@ Reading the curves:
 ### Reconstruction: MUSCL and WENO5-Z
 
 <figure>
-<img src="{{root}}img/taylor_green_3d_schemes.svg" style="width:100%">
+<img src="{{root}}img/taylor_green_3d_schemes.svg">
 <figcaption>Left: dissipation rate −dE<sub>k</sub>/dt of the two reconstructions at 32³ (dashed) and 64³ (solid), and the DNS peak.
 Middle: shell spectrum E(k) of the velocity at the peak of the dissipation at 64³, log-log up to the Nyquist shell k = 32 (dotted),
 with the k<sup>−5/3</sup> slope as a guide. Right: decay of the spectrum of the WENO5-Z run, from the peak to t = 20
@@ -123,7 +125,7 @@ smallest scales are under-resolved with every scheme.
 ### Spectrum at the peak of the dissipation
 
 <figure>
-<img src="{{root}}img/spectra_application.png" style="width:100%">
+<img src="{{root}}img/spectra_application.png">
 <figcaption>Left: shell-averaged energy spectrum of the velocity at the snapshot nearest to the dissipation peak, 32³
 (t = 6.6) and 96³ (t = 8.3). Middle: total dissipation −dK/dt (monitor) and the viscous part 2νZ from the spectral enstrophy of
 the snapshots; the gap is what the scheme dissipates. Right: spectrum of the wake of the Re = 100 cylinder

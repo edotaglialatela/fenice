@@ -1,62 +1,61 @@
-<div style="max-width: 680px; margin: 20px 0; padding: 15px; border: 1px solid #e1e4e8; border-radius: 6px; background-color: #fafbfc; font-family: sans-serif;">
-    <h4 style="margin-top: 0; color: #24292e;">Adaptive Mesh Refinement (AMR) - Quadtree Explorer</h4>
-    <p style="font-size: 13px; color: #586069; margin-bottom: 15px;">
+<div class="w-panel">
+    <h4>Adaptive Mesh Refinement (AMR) - Quadtree Explorer</h4>
+    <p class="w-intro">
         Move the spatial gradient. If the gradient is greater than the <b>Sensitivity</b>, divide the cell (until <b>Max Lvl</b>). Note the cell saving with respect to a constant mesh.
     </p>
     
-    <div style="display: flex; flex-wrap: wrap; gap: 15px; margin-bottom: 15px; align-items: center;">
-        <div style="flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 10px;">
+    <div class="w-row">
+        <div class="w-grow w-col">
             <div>
-                <label style="display: flex; justify-content: space-between; font-size: 12px; font-weight: bold; color: #333; margin-bottom: 3px;">
+                <label class="w-field-row">
                     <span>Gradient Position</span>
                 </label>
-                <input type="range" id="posSlider" min="0" max="100" value="50" style="width: 100%;">
+                <input type="range" id="posSlider" min="0" max="100" value="50">
             </div>
             
-            <div style="display: flex; flex-direction: column;">
-                <label style="font-size: 12px; font-weight: bold; color: #333; margin-bottom: 3px;">Flow field:</label>
-                <select id="fieldSelect" style="padding: 4px; font-size: 13px; border-radius: 4px; border: 1px solid #ccc;">
+            <div class="w-field">
+                <label class="w-field-name">Flow field:</label>
+                <select id="fieldSelect">
                     <option value="shock">Shock Front</option>
                     <option value="sphere">Gaussian</option>
                 </select>
             </div>
         </div>
         
-        <div style="flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 10px;">
+        <div class="w-grow w-col">
             <div>
-                <label style="display: flex; justify-content: space-between; font-size: 12px; font-weight: bold; color: #333; margin-bottom: 3px;">
-                    <span>Max Refinement Level</span> <span id="lvlDisp" style="color: #2980b9;">6</span>
+                <label class="w-field-row">
+                    <span>Max Refinement Level</span> <span id="lvlDisp" style="color: var(--w-blue);">6</span>
                 </label>
-                <input type="range" id="lvlSlider" min="3" max="8" step="1" value="6" style="width: 100%;">
+                <input type="range" id="lvlSlider" min="3" max="8" step="1" value="6">
             </div>
             <div>
-                <label style="display: flex; justify-content: space-between; font-size: 12px; font-weight: bold; color: #333; margin-bottom: 3px;">
-                    <span>Sensitivity</span> <span id="sensDisp" style="color: #e74c3c;">0.10</span>
+                <label class="w-field-row">
+                    <span>Sensitivity</span> <span id="sensDisp" style="color: var(--w-red);">0.10</span>
                 </label>
-                <input type="range" id="sensSlider" min="0.01" max="0.5" step="0.01" value="0.10" style="width: 100%; direction: rtl;">
+                <input type="range" id="sensSlider" min="0.01" max="0.5" step="0.01" value="0.10" style="direction: rtl;">
             </div>
         </div>
     </div>
     
-    <div style="display: flex; justify-content: space-between; background: #fff; border: 1px solid #ddd; padding: 10px 15px; border-radius: 4px; margin-bottom: 15px; align-items: center;">
-        <div style="text-align: center;">
-            <div style="font-size: 11px; color: #7f8c8d; text-transform: uppercase;">AMR Cells</div>
-            <div id="statAMR" style="font-size: 20px; font-weight: bold; color: #2ecc71; font-family: monospace;">0</div>
+    <div class="w-stats">
+        <div>
+            <div class="w-label">AMR Cells</div>
+            <div class="w-value" id="statAMR" style="color: var(--w-green);">0</div>
         </div>
-        <div style="font-size: 20px; color: #bdc3c7;">vs</div>
-        <div style="text-align: center;">
-            <div style="font-size: 11px; color: #7f8c8d; text-transform: uppercase;">Uniform Equivalent Mesh</div>
-            <div id="statUni" style="font-size: 20px; font-weight: bold; color: #e74c3c; font-family: monospace;">0</div>
+        <div class="w-vs">vs</div>
+        <div>
+            <div class="w-label">Uniform Equivalent Mesh</div>
+            <div class="w-value" id="statUni" style="color: var(--w-red);">0</div>
         </div>
-        <div style="width: 1px; height: 30px; background: #ddd;"></div>
-        <div style="text-align: center;">
-            <div style="font-size: 11px; color: #7f8c8d; text-transform: uppercase;">Memory Saving</div>
-            <div id="statSave" style="font-size: 22px; font-weight: bold; color: #2980b9;">0%</div>
+        <div>
+            <div class="w-label">Memory Saving</div>
+            <div class="w-value" id="statSave" style="color: var(--w-blue);">0%</div>
         </div>
     </div>
     
-    <div style="display: flex; justify-content: center;">
-        <canvas id="amrCanvas" width="450" height="450" style="background: white; border: 1px solid #ccc; border-radius: 4px;"></canvas>
+    <div class="w-square">
+        <canvas id="amrCanvas" width="450" height="450"></canvas>
     </div>
     
     <script>
@@ -132,11 +131,9 @@
 
             // Colour map (value 0-1 -> colour)
             function getColor(val) {
-                // Gradient from white (0) to dark blue (1)
-                let r = Math.floor(255 * (1 - val));
-                let g = Math.floor(255 * (1 - val) * 0.95 + 50 * val); // A touch of light blue
-                let b = Math.floor(255 * (1 - val) + 150 * val); 
-                return `rgb(${r},${g},${b})`;
+                // Cream (0) to teal (1), the colours of the site
+                const mix = (a, c) => Math.round(a + (c - a) * val);
+                return `rgb(${mix(243, 27)},${mix(236, 101)},${mix(220, 118)})`;
             }
 
             // Draw the quadtree

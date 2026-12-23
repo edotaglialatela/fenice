@@ -1,6 +1,6 @@
 ---
-title: SolutionMapping - interpolation and restriction
-nav: SolutionMapping
+title: Solution mapping - interpolation and restriction
+nav: Solution mapping
 section: Methods
 order: 70
 ---

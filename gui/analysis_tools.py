@@ -13,6 +13,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget)
 
+from gui.names import NamedCombo
 from gui.theme import COLORS
 from gui.viewer_data import Series
 
@@ -77,8 +78,8 @@ class LoadAnalysisTab(QWidget):
         note = QLabel("Inspect any numeric monitor signal. Choose a frequency band, optional L/U scaling, and time-window checks.")
         note.setObjectName("note")
         note.setWordWrap(True)
-        self.cb_signal = QComboBox()
-        self.cb_compare = QComboBox()
+        self.cb_signal = NamedCombo()
+        self.cb_compare = NamedCombo()
         self.cb_signal.setMinimumWidth(120)
         self.cb_compare.setMinimumWidth(110)
         self.t_start = _spin(0.0, low=-1e9, high=1e9, decimals=3)
@@ -177,7 +178,7 @@ class LoadAnalysisTab(QWidget):
         layout.addWidget(self.canvas, 1)
         layout.addWidget(self.report)
         layout.addWidget(self.status)
-        self.cb_signal.currentTextChanged.connect(self._signal_changed)
+        self.cb_signal.currentTextChanged.connect(lambda _: self._signal_changed(self.cb_signal.currentText()))
         self.cb_scale.currentTextChanged.connect(self._scale_changed)
         self._live = QTimer(self)
         self._live.setInterval(1500)
@@ -251,7 +252,7 @@ class LoadAnalysisTab(QWidget):
         data = _monitor_data(self.series)
         names = _signal_names(data)
         old = self.cb_signal.currentText()
-        if names != [self.cb_signal.itemText(i) for i in range(self.cb_signal.count())]:
+        if names != self.cb_signal.values():
             _set_combo(self.cb_signal, names, old)
             self._signal_changed(self.cb_signal.currentText())
         rows = len(data) if data is not None else 0
@@ -515,7 +516,7 @@ class ModalAnalysisTab(QWidget):
         note = QLabel("POD and exact DMD use uniformly timed snapshots. Run time-delay DMD on monitor data alone when snapshots are sparse.")
         note.setObjectName("note")
         note.setWordWrap(True)
-        self.cb_field = QComboBox()
+        self.cb_field = NamedCombo()
         self.cb_component = QComboBox()
         self.cb_component.addItems(["x", "y", "z"])
         self.cb_component.setCurrentText("y")
@@ -525,8 +526,8 @@ class ModalAnalysisTab(QWidget):
         self.every = QSpinBox(); self.every.setRange(1, 100000); self.every.setValue(1)
         self.tolerance = _spin(0.005, low=1e-8, high=1.0, decimals=6, step=0.001)
         self.rank = QSpinBox(); self.rank.setRange(2, 32); self.rank.setValue(8)
-        self.cb_signal = QComboBox()
-        self.cb_compare = QComboBox()
+        self.cb_signal = NamedCombo()
+        self.cb_compare = NamedCombo()
         self.length_scale = _spin(1.0, low=1e-12, high=1e9, decimals=6)
         self.reference_speed = _spin(1.0, low=1e-12, high=1e9, decimals=6)
         self.delay_dt = _spin(0.1, low=1e-8, high=1e9, decimals=5)
@@ -574,7 +575,7 @@ class ModalAnalysisTab(QWidget):
         layout.addWidget(self.canvas, 1)
         layout.addWidget(self.report)
         layout.addWidget(self.status)
-        self.cb_signal.currentTextChanged.connect(self._signal_changed)
+        self.cb_signal.currentTextChanged.connect(lambda _: self._signal_changed(self.cb_signal.currentText()))
         _style_axes(self.axes)
 
     def set_folder(self, folder: str | None) -> None:

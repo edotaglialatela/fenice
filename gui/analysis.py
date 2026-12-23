@@ -11,6 +11,7 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
                              QLabel, QPushButton, QSlider, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
+from gui.names import NamedCombo
 from gui.theme import COLORS
 from gui.viewer_data import Series
 
@@ -56,7 +57,7 @@ class FieldAnalysisPanel(QWidget):
         source_row.addWidget(self.cb_snapshot, 1)
         source_row.addWidget(self.chk_latest)
 
-        self.cb_field = QComboBox()
+        self.cb_field = NamedCombo()
         self.cb_field.setMinimumWidth(170)
         self.cb_field.currentTextChanged.connect(lambda _text: self._selection_changed())
         self.cb_axis = QComboBox()

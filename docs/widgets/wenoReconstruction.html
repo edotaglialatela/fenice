@@ -1,18 +1,18 @@
-<div style="max-width: 680px; margin: 20px 0; padding: 15px; border: 1px solid #e1e4e8; border-radius: 6px; background-color: #fafbfc; font-family: sans-serif;">
-    <h4 style="margin-top: 0; color: #24292e;">Face Reconstruction: MUSCL vs WENO5-Z</h4>
-    <p style="font-size: 13px; color: #586069; margin-bottom: 12px;">
-        The grey bars are cell averages of the profile. At every face the scheme builds a left state (from the cell on its left, <span style="color:#005cc5;">blue</span>)
-        and a right state (from the cell on its right, <span style="color:#e74c3c;">red</span>); the Riemann solver takes both. Compare how each scheme treats a jump, a smooth wave and an extremum.
+<div class="w-panel">
+    <h4>Face Reconstruction: MUSCL vs WENO5-Z</h4>
+    <p class="w-intro">
+        The grey bars are cell averages of the profile. At every face the scheme builds a left state (from the cell on its left, <span style="color: var(--w-blue);">blue</span>)
+        and a right state (from the cell on its right, <span style="color: var(--w-red);">red</span>); the Riemann solver takes both. Compare how each scheme treats a jump, a smooth wave and an extremum.
     </p>
 
-    <div style="display: flex; gap: 15px; margin-bottom: 12px; flex-wrap: wrap;">
-        <select id="wzProfile" style="padding: 5px; font-size: 14px; border-radius: 4px; border: 1px solid #ccc;">
+    <div class="w-row">
+        <select id="wzProfile">
             <option value="step">Profile: discontinuity</option>
             <option value="sine">Profile: smooth wave</option>
             <option value="peak">Profile: smooth peak</option>
             <option value="mix">Profile: jump + short wave</option>
         </select>
-        <select id="wzScheme" style="padding: 5px; font-size: 14px; border-radius: 4px; border: 1px solid #ccc;">
+        <select id="wzScheme">
             <option value="first">First order (cell values)</option>
             <option value="minmod">MUSCL, Minmod</option>
             <option value="vanleer">MUSCL, Van Leer</option>
@@ -21,8 +21,8 @@
         </select>
     </div>
 
-    <canvas id="wzCanvas" width="640" height="300" style="background: white; border: 1px solid #ddd; border-radius: 4px; max-width: 100%;"></canvas>
-    <div id="wzInfo" style="font-size: 12px; color: #333; margin-top: 8px;"></div>
+    <canvas id="wzCanvas" width="640" height="300"></canvas>
+    <div class="w-info" id="wzInfo"></div>
 
     <script>
         (function() {
@@ -77,10 +77,10 @@
 
                 ctx.clearRect(0, 0, W, H);
                 // cell edges
-                ctx.strokeStyle = "#e5e5e5"; ctx.lineWidth = 1;
+                ctx.strokeStyle = "#e4e6de"; ctx.lineWidth = 1;
                 for (let i = 0; i <= NC; i++) { ctx.beginPath(); ctx.moveTo(px(i), py(yMin)); ctx.lineTo(px(i), py(yMax)); ctx.stroke(); }
                 // exact profile
-                ctx.strokeStyle = "#bbb"; ctx.lineWidth = 1.5; ctx.beginPath();
+                ctx.strokeStyle = "#b9c4c1"; ctx.lineWidth = 1.5; ctx.beginPath();
                 for (let i = 0; i <= 200; i++) {
                     const x = i / 200 * NC, y = f(x);
                     if (i === 0) ctx.moveTo(px(x), py(y)); else ctx.lineTo(px(x), py(y));
@@ -111,18 +111,18 @@
                 }
                 // slopes inside the cells (MUSCL only) and face values
                 if (scheme !== 'first' && scheme !== 'weno5') {
-                    ctx.strokeStyle = "#005cc5"; ctx.lineWidth = 2;
+                    ctx.strokeStyle = "#217488"; ctx.lineWidth = 2;
                     for (let i = 0; i < NC; i++) {
                         ctx.beginPath(); ctx.moveTo(px(i), py(faces[i][1])); ctx.lineTo(px(i + 1), py(faces[i + 1][0])); ctx.stroke();
                     }
                 }
                 for (let fc = 0; fc <= NC; fc++) {
-                    ctx.fillStyle = "#005cc5"; ctx.beginPath(); ctx.arc(px(fc) - 3, py(faces[fc][0]), 3.5, 0, 2 * Math.PI); ctx.fill();
-                    ctx.fillStyle = "#e74c3c"; ctx.beginPath(); ctx.arc(px(fc) + 3, py(faces[fc][1]), 3.5, 0, 2 * Math.PI); ctx.fill();
+                    ctx.fillStyle = "#217488"; ctx.beginPath(); ctx.arc(px(fc) - 3, py(faces[fc][0]), 3.5, 0, 2 * Math.PI); ctx.fill();
+                    ctx.fillStyle = "#b64e40"; ctx.beginPath(); ctx.arc(px(fc) + 3, py(faces[fc][1]), 3.5, 0, 2 * Math.PI); ctx.fill();
                 }
                 document.getElementById('wzInfo').innerHTML = over > 1e-9
-                    ? `Largest excursion of a face state outside the range of the cell averages: <b style="color:#c0392b;">${over.toFixed(3)}</b>.`
-                    : `All face states stay inside the range of the cell averages <b style="color:#27ae60;">(no overshoot)</b>.`;
+                    ? `Largest excursion of a face state outside the range of the cell averages: <b style="color: var(--w-red)">${over.toFixed(3)}</b>.`
+                    : `All face states stay inside the range of the cell averages <b style="color: var(--w-green)">(no overshoot)</b>.`;
             }
             document.getElementById('wzProfile').addEventListener('change', draw);
             document.getElementById('wzScheme').addEventListener('change', draw);

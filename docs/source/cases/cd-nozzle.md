@@ -4,7 +4,7 @@ nav: Nozzle (file mesh)
 section: Test cases
 order: 56
 group: Shocks and Riemann problems
-thumb: img/cd_nozzle_mach.webp cover
+thumb: img/covers/cd-nozzle.webp cover
 summary: A planar nozzle on triangles: the start-up, a normal shock held in the diverging part, quasi-1D theory, characteristics and a mesh study.
 ---
 
@@ -41,7 +41,7 @@ From the uniform start the gas accelerates through the throat, the throat chokes
 it settles near the quasi-1D position. The animation shows the second-order run (MUSCL, SSP-RK2) from $t = 0$ to 26 on a finer mesh,
 reflected about the axis; the dashed mark is $x_s$.
 
-<img src="{{root}}img/cd_nozzle_startup.webp" alt="Mach number and pressure in the nozzle during start-up: a starting shock moves into the diverging part and stops near the quasi-1D position" style="width:100%">
+<img src="{{root}}img/cd_nozzle_startup.webp" alt="Mach number and pressure in the nozzle during start-up: a starting shock moves into the diverging part and stops near the quasi-1D position">
 
 ## Steady state against quasi-1D theory
 
@@ -49,11 +49,11 @@ The figure averages Mach number and pressure over vertical sections of the suppl
 the cut length. Upstream of the shock both orders follow the isentropic profile. First order puts the steepest Mach drop at $x = 2.43$
 and MUSCL at $x = 2.51$; the section total pressure at the inlet is within 0.06 % of $p_0$.
 
-<img src="{{root}}img/cd_nozzle_quasi1d.svg" alt="Section-mean Mach number and pressure of the first-order and MUSCL runs against quasi-1D theory" style="width:100%">
+<img src="{{root}}img/cd_nozzle_quasi1d.svg" alt="Section-mean Mach number and pressure of the first-order and MUSCL runs against quasi-1D theory">
 
 The 2-D solution has what quasi-1D cannot: the Mach number varies across each section, and the shock is slightly curved.
 
-<img src="{{root}}img/cd_nozzle_contours.svg" alt="Mach number and pressure of the MUSCL run in the nozzle at t = 240" style="width:100%">
+<img src="{{root}}img/cd_nozzle_contours.svg" alt="Mach number and pressure of the MUSCL run in the nozzle at t = 240">
 
 ## Mesh study
 
@@ -74,7 +74,7 @@ to 0.02 downstream of the quasi-1D position as the 2-D shock is resolved. With M
 from 0.05 to 0.12 %. On triangles split from quadrangles, with diagonals running across the shock, MC lets the shock wander (standard deviation 0.042); the
 [limiter table]({{root}}modules/Unstructured.html#second-order-reconstruction) gives the limiters that hold it still.
 
-<img src="{{root}}img/cd_nozzle_convergence.svg" alt="Shock position, shock width, mass flow, total-pressure loss, end flow mismatch and downstream pressure fluctuation on four meshes" style="width:100%">
+<img src="{{root}}img/cd_nozzle_convergence.svg" alt="Shock position, shock width, mass flow, total-pressure loss, end flow mismatch and downstream pressure fluctuation on four meshes">
 
 ## Method of characteristics
 
@@ -83,9 +83,9 @@ Between the throat and the shock the flow is homentropic and irrotational, so th
 The march starts on Sauer's transonic solution at $x = 0.25$, built with the 5.40 radius of curvature of the diverging wall
 at the throat, 81 points from the axis to the wall, and ends at $x_s$.
 
-<img src="{{root}}img/cd_nozzle_moc.svg" alt="Mach number on the axis and at the wall from the method of characteristics, quasi-1D theory and the 2-D cells next to the axis and the wall; L1 difference between the 2-D runs and the characteristics on four meshes" style="width:100%">
+<img src="{{root}}img/cd_nozzle_moc.svg" alt="Mach number on the axis and at the wall from the method of characteristics, quasi-1D theory and the 2-D cells next to the axis and the wall; L1 difference between the 2-D runs and the characteristics on four meshes">
 
-<img src="{{root}}img/cd_nozzle_moc_field.svg" alt="Mach field of the finest MUSCL run with its iso-Mach lines and those of the characteristics, and the characteristic net over the supersonic core" style="width:100%">
+<img src="{{root}}img/cd_nozzle_moc_field.svg" alt="Mach field of the finest MUSCL run with its iso-Mach lines and those of the characteristics, and the characteristic net over the supersonic core">
 
 The upper panel draws the iso-Mach lines of the finest MUSCL run (solid) over its Mach field and those of the characteristics
 (dashed); the lower one draws the net of a coarse march from 9 points: each C+ characteristic leaves the axis, reflects at the wall

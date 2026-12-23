@@ -1,6 +1,6 @@
 ---
-title: IO - VTK output and checkpoints
-nav: IO
+title: Output and restart - VTK files and checkpoints
+nav: Output and checkpoints
 section: Methods
 order: 80
 ---

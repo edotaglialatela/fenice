@@ -1,21 +1,21 @@
-<div style="max-width: 650px; margin: 20px 0; padding: 15px; border: 1px solid #e1e4e8; border-radius: 6px; background-color: #fafbfc; font-family: sans-serif;">
-    <h4 style="margin-top: 0; color: #24292e;">Cut-cell explorer</h4>
-    <p style="font-size: 13px; color: #586069; margin-bottom: 10px;">
+<div class="w-panel">
+    <h4>Cut-cell explorer</h4>
+    <p class="w-intro">
         <strong>Drag the body</strong> and change its radius. Every cell is clipped exactly by the body polygon (as the solver does with a circle's 256-gon; 64 sides here):
         its fluid fraction &alpha; decides how the wall treats it. The arrows are the wall vectors <b>L</b><sub>c</sub> = &minus;&Sigma; &beta;<sub>f</sub> A<sub>f</sub> <b>n</b><sub>f</sub>.
     </p>
-    <div style="display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; font-weight: bold;">
-        <span style="color: #8fc5cf;">&#9632; cut, &alpha; &ge; 1/2</span>
-        <span style="color: #f0a35e;">&#9632; small, &alpha; &lt; 1/2 (redistributed)</span>
-        <span style="color: #c0392b;">&#9632; sliver, &alpha; &lt; 0.05 (linked)</span>
-        <span style="color: #9aa3ae;">&#9632; solid</span>
+    <div class="w-legend">
+        <span><i style="background: #8fc5cf;"></i>cut, &alpha; &ge; 1/2</span>
+        <span><i style="background: #e3a75c;"></i>small, &alpha; &lt; 1/2 (redistributed)</span>
+        <span><i style="background: #b64e40;"></i>sliver, &alpha; &lt; 0.05 (linked)</span>
+        <span><i style="background: #9fb0b0;"></i>solid</span>
     </div>
-    <canvas id="cutCellCanvas" width="600" height="360" style="background: white; border: 1px solid #ccc; border-radius: 4px; cursor: grab; touch-action: none; max-width: 100%;"></canvas>
-    <div style="display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-top: 8px; font-size: 13px;">
-        <label>radius <input id="cutCellRadius" type="range" min="1.2" max="5.5" step="0.01" value="3.3" style="vertical-align: middle;"> <span id="cutCellRadiusVal"></span> cells</label>
+    <canvas id="cutCellCanvas" width="600" height="360" style="touch-action: none; cursor: grab;"></canvas>
+    <div class="w-row">
+        <label>radius <input id="cutCellRadius" type="range" min="1.2" max="5.5" step="0.01" value="3.3"> <span id="cutCellRadiusVal"></span> cells</label>
         <label><input id="cutCellVectors" type="checkbox" checked> wall vectors</label>
     </div>
-    <div id="cutCellInfo" style="margin-top: 6px; font-size: 13px; color: #24292e; font-family: monospace;"></div>
+    <div class="w-info" id="cutCellInfo"></div>
     <script>
         (function() {
             const canvas = document.getElementById('cutCellCanvas');
@@ -78,25 +78,25 @@
                         const a = 1 - Math.abs(area(clip(poly, i, i + 1, j, j + 1)));
                         solidVol += 1 - a;
                         let c = '#ffffff';
-                        if (a < 1e-12) c = '#9aa3ae';
-                        else if (a < 0.05) { c = '#c0392b'; nsliver++; }
-                        else if (a < 0.5) { c = '#f0a35e'; nsmall++; }
+                        if (a < 1e-12) c = '#9fb0b0';
+                        else if (a < 0.05) { c = '#b64e40'; nsliver++; }
+                        else if (a < 0.5) { c = '#e3a75c'; nsmall++; }
                         else if (a < 1 - 1e-12) { c = '#8fc5cf'; ncut++; }
                         ctx.fillStyle = c;
                         ctx.fillRect(i * h, canvas.height - (j + 1) * h, h, h);
                         if (a > 1e-12 && a < 1 - 1e-12) cells.push([i, j]);
                     }
                 }
-                ctx.strokeStyle = '#d0d5dc'; ctx.lineWidth = 1;
+                ctx.strokeStyle = '#d3dad6'; ctx.lineWidth = 1;
                 for (let i = 0; i <= nx; i++) { ctx.beginPath(); ctx.moveTo(i * h, 0); ctx.lineTo(i * h, canvas.height); ctx.stroke(); }
                 for (let j = 0; j <= ny; j++) { ctx.beginPath(); ctx.moveTo(0, j * h); ctx.lineTo(canvas.width, j * h); ctx.stroke(); }
                 ctx.fillStyle = 'rgba(213, 217, 223, 0.55)';
                 ctx.beginPath();
                 poly.forEach((p, k) => k ? ctx.lineTo(p[0] * h, canvas.height - p[1] * h) : ctx.moveTo(p[0] * h, canvas.height - p[1] * h));
                 ctx.closePath(); ctx.fill();
-                ctx.strokeStyle = '#1f3a5f'; ctx.lineWidth = 2.5; ctx.stroke();
+                ctx.strokeStyle = '#1b5361'; ctx.lineWidth = 2.5; ctx.stroke();
                 if (vectors.checked) {
-                    ctx.strokeStyle = '#c0392b'; ctx.fillStyle = '#c0392b'; ctx.lineWidth = 1.6;
+                    ctx.strokeStyle = '#b64e40'; ctx.fillStyle = '#b64e40'; ctx.lineWidth = 1.6;
                     for (const [i, j] of cells) {
                         const bw = wetted(i, j, i, j + 1, poly), be = wetted(i + 1, j, i + 1, j + 1, poly);
                         const bs = wetted(i, j, i + 1, j, poly), bn = wetted(i, j + 1, i + 1, j + 1, poly);

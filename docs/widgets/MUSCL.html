@@ -1,17 +1,17 @@
-<div style="max-width: 650px; margin: 20px 0; padding: 15px; border: 1px solid #e1e4e8; border-radius: 6px; background-color: #fafbfc; font-family: sans-serif;">
-    <h4 style="margin-top: 0; color: #24292e;">MUSCL Reconstruction Explorer</h4>
-    <p style="font-size: 13px; color: #586069; margin-bottom: 10px;">
+<div class="w-panel">
+    <h4>MUSCL Reconstruction Explorer</h4>
+    <p class="w-intro">
         Observe how the different schemes reconstruct the values from the cell averages. Note that the overshoot for the 2nd order unlimited are not bounded.
     </p>
     
-    <div style="display: flex; gap: 15px; margin-bottom: 15px;">
-        <select id="profileSelect" onchange="drawMUSCL()" style="padding: 5px; font-size: 14px; border-radius: 4px; border: 1px solid #ccc;">
+    <div class="w-row">
+        <select id="profileSelect" onchange="drawMUSCL()">
             <option value="step">Profile: Discontinuity (Shock)</option>
             <option value="sine">Profile: Smooth Wave</option>
             <option value="peak">Profile: Peak</option>
         </select>
         
-        <select id="schemeSelect" onchange="drawMUSCL()" style="padding: 5px; font-size: 14px; border-radius: 4px; border: 1px solid #ccc;">
+        <select id="schemeSelect" onchange="drawMUSCL()">
             <option value="first">1st Order (Piecewise constant)</option>
             <option value="central">2nd Order (Central, No Limiter)</option>
             <option value="minmod">MUSCL (Minmod Limiter)</option>
@@ -19,7 +19,7 @@
         </select>
     </div>
     
-    <canvas id="musclCanvas" width="600" height="300" style="background: white; border: 1px solid #ddd; border-radius: 4px;"></canvas>
+    <canvas id="musclCanvas" width="600" height="300"></canvas>
     
     <script>
         function drawMUSCL() {
@@ -50,7 +50,7 @@
             else if (profile === 'peak') U = [2, 2, 3, 8, 3, 2, 2, 2];
 
             // Draw the grid (cell edges)
-            ctx.strokeStyle = "#ddd"; ctx.lineWidth = 1;
+            ctx.strokeStyle = "#dcddd3"; ctx.lineWidth = 1;
             for(let i=0; i<=nCells; i++) {
                 ctx.beginPath(); ctx.moveTo(px(i), py(0)); ctx.lineTo(px(i), py(yMax)); ctx.stroke();
             }
@@ -82,7 +82,7 @@
             };
 
             // Compute and draw the MUSCL reconstruction
-            ctx.strokeStyle = "#005cc5"; // Blue
+            ctx.strokeStyle = "#217488"; // Blue
             ctx.lineWidth = 2.5;
             
             for(let i=0; i<nCells; i++) {
@@ -103,7 +103,7 @@
                 ctx.stroke();
                 
                 // Dots on the reconstructed face values
-                ctx.fillStyle = "#e74c3c";
+                ctx.fillStyle = "#b64e40";
                 ctx.beginPath(); ctx.arc(px(i), py(u_L), 3, 0, 2*Math.PI); ctx.fill();
                 ctx.beginPath(); ctx.arc(px(i+1), py(u_R), 3, 0, 2*Math.PI); ctx.fill();
             }
