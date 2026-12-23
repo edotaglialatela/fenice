@@ -29,7 +29,7 @@ def solver_exe() -> str:
 
 
 def _run(*args: str) -> str:
-    res = subprocess.run([solver_exe(), *args], capture_output=True, text=True)
+    res = subprocess.run([solver_exe(), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         raise RuntimeError(f"fenice {' '.join(args)} failed:\n{res.stderr or res.stdout}")
     return res.stdout
@@ -62,7 +62,8 @@ def check_run(params: dict) -> list[tuple[str, str]]:
     os.close(fd)
     try:
         write_config(params, cfg)
-        res = subprocess.run([solver_exe(), "--config", cfg, "--check-case", "--no-logo"], capture_output=True, text=True)
+        res = subprocess.run([solver_exe(), "--config", cfg, "--check-case", "--no-logo"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace")
     except (SolverNotFound, OSError):
         return []
     finally:

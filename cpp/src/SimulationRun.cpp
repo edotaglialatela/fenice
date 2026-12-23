@@ -29,10 +29,6 @@
 #include "fv/MPIDecomposition.hpp"
 #endif
 
-#ifndef FV_PROJECT_ROOT
-#define FV_PROJECT_ROOT "."
-#endif
-
 namespace fs = std::filesystem;
 
 #include "SimulationInternal.hpp"

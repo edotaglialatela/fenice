@@ -13,10 +13,6 @@
 #include <stdexcept>
 #include <utility>
 
-#ifndef FV_PROJECT_ROOT
-#define FV_PROJECT_ROOT "."
-#endif
-
 namespace fv {
 
 namespace {
@@ -98,6 +94,7 @@ void Params::load_file(const std::string& path) {
 // The one table of the parameters: key, case-file section, baseline default. A new parameter is added here (in the order a case file
 // writes it) and in docs/source/guide/parameters.md (docs/build.py fails when a key is missing there); the typed view is SimParams::from.
 const std::vector<ParamSpec>& parameter_table() {
+    static const std::string results_root = project_root() + "/results";
     static const std::vector<ParamSpec> t = {
     // test_case is the case itself (no section, never in a file); a null default means no baseline value
     {"test_case", "", "Sod Shock Tube"},
@@ -173,7 +170,7 @@ const std::vector<ParamSpec>& parameter_table() {
     {"monitor_interval", "run", "0"},
     {"max_steps", "run", "0"},
     {"resume", "run", "false"},
-    {"output_root", "run", FV_PROJECT_ROOT "/results"},
+    {"output_root", "run", results_root.c_str()},
     {"dump_state", "run", ""},
     {"vtk_format", "run", "binary"},
 

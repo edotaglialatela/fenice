@@ -6,9 +6,10 @@
 #   .\cpp\build.ps1 -Config Debug        # unoptimised build in build\debug
 #   .\cpp\build.ps1 -MpiSdk "C:\Program Files (x86)\Microsoft SDKs\MPI"
 #   .\cpp\build.ps1 -NoMpi               # OpenMP only
+#   .\cpp\build.ps1 -Config Package    # what cpp\package.ps1 ships: no MPI, no tests, build\package
 #   .\cpp\build.ps1 -Werror              # compiler warnings are errors (what CI builds)
 param(
-    [ValidateSet("Release", "Debug")]
+    [ValidateSet("Release", "Debug", "Package")]
     [string]$Config = "Release",
     [string]$MpiSdk = "",
     [switch]$NoMpi,
@@ -33,7 +34,7 @@ if ($MpiSdk) {
     $env:MSMPI_INC   = (Join-Path $MpiSdk "Include") + "\"
     $env:MSMPI_LIB64 = (Join-Path $MpiSdk "Lib\x64") + "\"
 }
-$mpi = if ($NoMpi) { "OFF" } else { "ON" }
+$mpi = if ($NoMpi -or $Config -eq "Package") { "OFF" } else { "ON" }
 $wx = if ($Werror) { "ON" } else { "OFF" }
 
 Push-Location $root

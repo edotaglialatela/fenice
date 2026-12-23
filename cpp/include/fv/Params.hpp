@@ -39,6 +39,13 @@ private:
     std::map<std::string, std::string> values_;
 };
 
+// Folder that holds cases/ and results/: the nearest folder above the running executable with a cases/ folder and cpp/logo.txt (the
+// repository, or an unpacked release), else the repository the solver was built from.
+const std::string& project_root();
+
+// The search behind project_root, starting from the path of an executable.
+std::string find_project_root(const std::string& executable);
+
 // One parameter: its key, the case-file section it is written in ("" = not in a file) and its baseline default (null = none).
 struct ParamSpec {
     const char* key;

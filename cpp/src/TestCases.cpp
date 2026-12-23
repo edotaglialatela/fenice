@@ -13,10 +13,6 @@
 #include <random>
 #include <stdexcept>
 
-#ifndef FV_PROJECT_ROOT
-#define FV_PROJECT_ROOT "."
-#endif
-
 namespace fs = std::filesystem;
 
 namespace fv {
@@ -236,7 +232,7 @@ std::vector<TestCase> load_registry() {
 std::string cases_directory() {
     const std::string env = switch_value("FENICE_CASES");
     if (!env.empty()) return env;
-    return std::string(FV_PROJECT_ROOT) + "/cases";
+    return project_root() + "/cases";
 }
 
 const std::vector<TestCase>& test_registry() {

@@ -66,7 +66,8 @@ def run(case, *sets, out_root=None, mpi=0, dump=None, threads=None, check=True, 
     else:
         cmd += ["--set", "use_mpi=false"]
     flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if polite and os.name == "nt" else 0
-    res = subprocess.run(cmd, check=False, capture_output=capture, text=True, creationflags=flags)
+    res = subprocess.run(cmd, check=False, capture_output=capture, text=True, encoding="utf-8", errors="replace",
+                         creationflags=flags)
     if check and res.returncode != 0:   # the captured output is what says why: show its tail before raising
         for name, text in (("stdout", res.stdout), ("stderr", res.stderr)):
             if text:

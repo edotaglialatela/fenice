@@ -872,3 +872,23 @@ TEST(saved_file_mesh_case_keeps_its_patches) {
         }
     CHECK(patches > 0);
 }
+
+// The files are looked for above the executable (a release is unpacked anywhere), and in the build's own repository if nothing is there.
+TEST(project_root_is_the_folder_above_the_executable) {
+    const fs::path base = tmp_dir() / "a release";
+    fs::remove_all(base);
+    fs::create_directories(base / "cases");
+    fs::create_directories(base / "cpp");
+    fs::create_directories(base / "bin");
+    const std::string exe = (base / "bin" / "fenice").string();
+    CHECK(find_project_root(exe) != base.generic_string());   // cases/ alone is not enough
+    std::ofstream(base / "cpp" / "logo.txt") << "logo";
+    CHECK(find_project_root(exe) == base.generic_string());
+    CHECK(fs::is_directory(fs::path(project_root()) / "cases"));
+}
+
+// A case in a folder whose name is not plain ASCII is read and saved (on Windows this needs the UTF-8 manifest of the program).
+TEST(case_in_a_folder_with_an_accent_loads) {
+    const std::string dir = write_case("cartella pr\xC3\xB3va", kMinimalCase);
+    CHECK(load_case_file(dir).name == "Minimal");
+}

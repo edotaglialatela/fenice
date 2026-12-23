@@ -27,7 +27,7 @@ struct TestCase {
     std::function<Field(const Mesh& mesh, const EOS& eos, const Params& run)> initialize;
 };
 
-// Folder holding the case folders: $FENICE_CASES if set, otherwise <repository>/cases.
+// Folder holding the case folders: $FENICE_CASES if set, otherwise project_root()/cases.
 std::string cases_directory();
 
 // All cases of cases_directory(), sorted by [case] order, then name (the GUI order).

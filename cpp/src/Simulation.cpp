@@ -29,10 +29,6 @@
 #include "fv/MPIDecomposition.hpp"
 #endif
 
-#ifndef FV_PROJECT_ROOT
-#define FV_PROJECT_ROOT "."
-#endif
-
 namespace fs = std::filesystem;
 
 #include "SimulationInternal.hpp"
@@ -70,7 +66,7 @@ std::string ansi_rgb(int colors, int r, int g, int b) {
 }   // namespace
 
 void print_logo(int colors) {
-    std::ifstream in(std::string(FV_PROJECT_ROOT) + "/cpp/logo.txt", std::ios::binary);
+    std::ifstream in(project_root() + "/cpp/logo.txt", std::ios::binary);
     if (!in) return;
     std::vector<std::string> lines;
     for (std::string line; std::getline(in, line);) {

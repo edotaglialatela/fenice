@@ -31,12 +31,21 @@
       "inherits": "base",
       "binaryDir": "${sourceDir}/build/sanitize",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "FV_USE_MPI": "OFF", "FV_SANITIZE": "ON" }
+    },
+    {
+      "name": "package",
+      "displayName": "Windows package (build/package)",
+      "description": "Optimised build without MPI or tests, with the start program: what cpp/package.ps1 puts in the Windows package.",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/package",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "FV_USE_MPI": "OFF", "FV_BUILD_TESTS": "OFF", "FV_BUILD_LAUNCHER": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
     { "name": "debug", "configurePreset": "debug" },
-    { "name": "sanitize", "configurePreset": "sanitize" }
+    { "name": "sanitize", "configurePreset": "sanitize" },
+    { "name": "package", "configurePreset": "package" }
   ],
   "testPresets": [
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } }

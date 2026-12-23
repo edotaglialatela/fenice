@@ -10,6 +10,7 @@ endif()
 option(FV_USE_OPENMP "Multi-threaded kernels (OpenMP)" ON)
 option(FV_USE_MPI    "MPI domain decomposition (needs an MPI SDK, e.g. MS-MPI)" ON)
 option(FV_BUILD_TESTS "Build the C++ unit tests" ON)
+option(FV_BUILD_LAUNCHER "Build the start program of the Windows package" OFF)
 option(FV_WERROR     "Treat compiler warnings as errors (CI turns it on)" OFF)
 option(FV_SANITIZE   "Address and undefined-behaviour checks (GCC / Clang; MSVC: address only)" OFF)
 
@@ -55,6 +56,7 @@ add_library(fenice_core STATIC
   src/SimulationRestart.cpp
   src/SimulationRun.cpp
   src/Version.cpp
+  src/ProjectRoot.cpp
 )
 # The commit of the sources, for --version and the run record (see cmake/version.cmake)
 find_package(Git QUIET)
@@ -174,6 +176,15 @@ endif()
 
 add_executable(fenice apps/main.cpp)
 target_link_libraries(fenice PRIVATE fenice_core)
+if(MSVC)
+  target_sources(fenice PRIVATE apps/utf8.manifest)   # file names and arguments in UTF-8
+endif()
+
+# Fenice.exe of the Windows package (cpp/package.ps1): starts the workbench with the package's own Python
+if(WIN32 AND FV_BUILD_LAUNCHER)
+  add_executable(fenice_launcher WIN32 apps/launcher.cpp apps/launcher.rc)
+  set_target_properties(fenice_launcher PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 # Wall-time gate of the cell-based AMR (residual cost per cell, face engine vs uniform)
 add_executable(bench_cellflux apps/bench_cellflux.cpp)
@@ -193,5 +204,8 @@ if(FV_BUILD_TESTS)
     tests/test_amr_octree_physics.cpp tests/test_amr_octree_remesh.cpp
     tests/test_amr_octree_distributed.cpp tests/test_amr_octree_io.cpp tests/test_cutcell.cpp tests/test_surface.cpp)
   target_link_libraries(fenice_tests PRIVATE fenice_core)
+  if(MSVC)
+    target_sources(fenice_tests PRIVATE apps/utf8.manifest)
+  endif()
   add_test(NAME fenice_unit_tests COMMAND fenice_tests)
 endif()

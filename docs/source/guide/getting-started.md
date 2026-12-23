@@ -144,6 +144,9 @@ workload (it provides `cl`, CMake and Ninja).
 .\cpp\build.ps1 -NoMpi   # build without MPI
 ```
 
+`.\cpp\package.ps1` makes a zip for a PC with no compiler, Python or MPI: unpack it anywhere and start `Fenice.exe`, the workbench.
+The solver in it (`bin\fenice.exe`) runs on OpenMP threads; the cases and the results are in the same folder.
+
 `build.ps1` loads the Visual Studio x64 environment, configures CMake with Ninja
 and builds two targets: `fenice` and the unit-test runner `fenice_tests`.
 

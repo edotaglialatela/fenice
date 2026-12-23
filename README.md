@@ -71,6 +71,7 @@ SDK: `winget install Microsoft.msmpi Microsoft.msmpisdk`.
 ```powershell
 .\cpp\build.ps1 -Test        # Release build + unit tests -> build\release\fenice.exe
 .\cpp\build.ps1 -NoMpi       # OpenMP only
+.\cpp\package.ps1            # one zip with the solver and the workbench, for a PC without a compiler, Python or MPI
 ```
 
 ### Linux

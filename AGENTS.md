@@ -42,6 +42,7 @@ build\release\fenice_tests.exe --list      # unit test names; `fenice_tests NAME
 python cases\validation\check_all.py       # every check CI runs, in one command
 build\release\fenice.exe --case "Sod Shock Tube"     # --print-config, --print-parameters, --print-switches
 python docs\build.py                       # build the docs (fails on an undocumented parameter)
+.\cpp\package.ps1                          # Windows package (zip): solver without MPI, workbench, its own Python; checks itself
 ```
 
 Linux / macOS: `cmake --preset release && cmake --build build/release` (add `-DFV_USE_MPI=OFF` without an MPI SDK).
