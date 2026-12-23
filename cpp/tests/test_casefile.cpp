@@ -423,7 +423,8 @@ TEST(start_state_reads_an_inlet_speed_that_is_an_expression) {
         CHECK_NEAR(W[3], 3.5, 1e-13);
     }
     // through the case loader, which checks every formula: the channel template starts from its inlet, at Mach 0.3
-    const TestCase& channel = get_test_case("template:channel");
+    const std::string key = "template:channel";
+    const TestCase& channel = get_test_case(key);
     Params resolved = baseline_defaults();
     resolved.merge(channel.defaults);
     const State C = eos.cons_to_prim(channel.initialize(m, eos, resolved)[5]);
