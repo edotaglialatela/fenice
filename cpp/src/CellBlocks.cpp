@@ -10,9 +10,10 @@ namespace fv {
 
 namespace {
 
-constexpr int kMinRegular = 8;  // a block may hold irregular leaves, less than 1 / 8 of it: the face list solves them again
-constexpr int kPart = 16;       // ... and less than 1 / 4 of every part of this edge: threads cut a block into tiles, and one with a body's wall across it is work lost
-constexpr int kMinShare = 10;   // no blocks on a level where they hold less than this fraction (1 / 10) of its leaves
+constexpr int kMaxIrregular = 3; // a block may hold irregular leaves, less than 1 / 3 of it: the face list solves them again (in 3-D a block of 16 in a
+                                 // corner of the domain holds 0.33 of them; 1 / 8 left most of a mesh with walls to the face list, more than 1 / 3 gains nothing)
+constexpr int kPart = 16;        // ... and less than 1 / 2 of every part of this edge: threads cut a block into tiles, and one with a body's wall across it is work lost
+constexpr int kMinShare = 10;    // no blocks on a level where they hold less than this fraction (1 / 10) of its leaves
 
 }   // namespace
 
@@ -35,9 +36,9 @@ int CellMesh::choose_blocks(int b, int e, int largest, const std::vector<char>& 
     const auto cells = [&](int edge) { return dim == 3 ? edge * edge * edge : edge * edge; };
     const auto mostly_regular = [&](int c, int edge) {
         const int count = cells(edge), part = cells(std::min(edge, kPart));   // (the parts are runs of the leaf list)
-        if ((count - held(c, count)) * kMinRegular >= count) return false;
-        for (int q = c; q < c + count; q += part)   // (the leaves along a side of the domain are at most 3 / 16 of a part)
-            if ((part - held(q, part)) * 4 >= part) return false;
+        if ((count - held(c, count)) * kMaxIrregular >= count) return false;
+        for (int q = c; q < c + count; q += part)
+            if ((part - held(q, part)) * 2 >= part) return false;
         return true;
     };
     int leaves = 0;
