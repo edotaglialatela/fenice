@@ -245,12 +245,12 @@ struct Gradients {
 
 // Preserve global summation order for either strip direction. Each column has one owner.
 using Fit = std::array<double, 7>;
-Fit sum_columns(const Box& box, const std::vector<Fit>& columns) {
+Fit sum_columns(const StripLink* part, const std::vector<Fit>& columns) {
     std::vector<double> all;
-    const double* v = columns[0].data();
+    const double* v = columns.empty() ? nullptr : columns[0].data();
     size_t count = columns.size();
-    if (box.part) {
-        box.part->columns(std::vector<double>(v, v + count * 7), all, 7);
+    if (part) {
+        part->columns(std::vector<double>(v, v + count * 7), all, 7);
         v = all.data();
         count = all.size() / 7;
     }
@@ -269,6 +269,16 @@ struct DynamicLES::Work {
 };
 
 void DynamicLES::compute(const Mesh& m, const State* prim, double* const (*G)[3], double delta2, const StripLink* part) {
+    const auto fit = [&](const std::vector<Fit>& columns) {
+        const auto f = sum_columns(part, columns);
+        viscosity = f[1] > 0 ? std::max(0.0, f[0]/f[1]) : 0;
+        diffusivity = f[3] > 0 ? std::max(0.0, f[2]/f[3]) : 0;
+        diffusion = f[6] > 0 ? (f[4]-viscosity*f[5])/f[6] : 0;
+    };
+    if (m.ny == 0) {   // a rank without a strip: the fit alone
+        cells.clear();
+        return fit({});
+    }
     Box box{m, part};
     if (part) box.split = part->dir == 'x' ? 0 : 1;
     const int n = box.n;
@@ -332,10 +342,7 @@ void DynamicLES::compute(const Mesh& m, const State* prim, double* const (*G)[3]
                     f[6] += P*P;
                 }
             }
-    const auto f = sum_columns(box, columns);
-    viscosity = f[1] > 0 ? std::max(0.0, f[0]/f[1]) : 0;
-    diffusivity = f[3] > 0 ? std::max(0.0, f[2]/f[3]) : 0;
-    diffusion = f[6] > 0 ? (f[4]-viscosity*f[5])/f[6] : 0;
+    fit(columns);
     exchange(m, part, cells, lo, hi);
 }
 
@@ -355,8 +362,8 @@ void DynamicLES::add_flux(State& flux, int d, double area, double cp, double sca
 void LeafDynamicLES::plan(const CellMesh& m, int b, int e, int rank, int ranks, const Exchange& exchange) {
     const int nx = m.nx, ny = m.ny, nl = m.num_leaves();
     if (m.max_level != 0 || m.dim != 3) throw std::logic_error("LeafDynamicLES: the model filters an unrefined 3-D mesh");
-    if (ny < ranks) throw std::invalid_argument("les_model = dmm1 needs at least one row of cells (ny) per rank");
-    const auto first_row = [&](int r) { return static_cast<int>(static_cast<long long>(ny) * r / ranks); };
+    const int strips = std::min(ranks, ny);   // (with fewer rows than ranks the last ranks hold none)
+    const auto first_row = [&](int r) { return static_cast<int>(static_cast<long long>(ny) * std::min(r, strips) / strips); };
     y0_ = first_row(rank);
     h_ = first_row(rank + 1) - y0_;
     leaves.resize(static_cast<size_t>(nl));
@@ -384,7 +391,10 @@ void LeafDynamicLES::plan(const CellMesh& m, int b, int e, int rank, int ranks, 
     };
     const auto numbers = [&](std::vector<std::vector<int>>& to) {
         to.resize(R);
-        for (size_t r = 0; r < R; ++r) to[r].assign(got[r].begin(), got[r].end());
+        for (size_t r = 0; r < R; ++r) {
+            to[r].clear();
+            for (const double v : got[r]) to[r].push_back(static_cast<int>(v));
+        }
     };
     // the states: an owned leaf goes to the strip that has its row, and to a strip its row lies beside
     send_leaf_.assign(R, {});
@@ -484,8 +494,10 @@ void LeafDynamicLES::update(const CellMesh& m, const Field& U, const EOS& eos, i
     }
     StripLink link;
     if (ranks > 1) {
-        const size_t prev = static_cast<size_t>((rank + ranks - 1) % ranks), next = static_cast<size_t>((rank + 1) % ranks);
+        const int strips = std::min(ranks, m.ny);
+        const size_t prev = static_cast<size_t>((rank + strips - 1) % strips), next = static_cast<size_t>((rank + 1) % strips);
         link.swap = [&, prev, next](const double* first, const double* last, double* lo, double* hi, size_t count) {
+            if (h == 0) return;   // (no strip: nobody sends here)
             // (two ranks: the same neighbour on both sides, `first` ahead of `last` in one message)
             for (size_t r = 0; r < out_.size(); ++r) {
                 out_[r].clear();

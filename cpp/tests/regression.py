@@ -241,6 +241,8 @@ CASES = {
                                                            ibm_vx=8.0, ibm_vy=0.5, ibm_omega=4.0, ibm_omega_x=3.0)),
     "tgv3d_dmm1":          ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, max_steps=12, use_viscous=True, use_les=True, les_model="dmm1",
                                                            boundary_order=2)),
+    "tgv3d_dmm1_thin":     ("Taylor-Green Vortex 3D", dict(nx=32, ny=3, nz=12, max_steps=6, use_viscous=True, use_les=True, les_model="dmm1",
+                                                           boundary_order=2)),   # (on 4 ranks: fewer rows than ranks)
     "channel3d_wall_model": ("LES Turbulent Channel", dict(nx=24, ny=12, nz=12, max_steps=16, boundary_order=2)),
     "poiseuille_massflow_fourth": ("Poiseuille Flow", dict(nx=40, ny=12, max_steps=40, bc_xmin="massflow_inlet", reconstruction="weno5",
                                                            flux_quadrature="fourth", time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
@@ -259,7 +261,7 @@ MPI_CASES = ["unstructured_wedge", "unstructured_wedge_muscl", "unstructured_wed
              "blast_waves_100", "kelvin_helmholtz_32", "noh_40", "riemann2d_c3_32", "riemann2d_c6_32",
              "vortex_weno5_rk3", "tgv3d_weno5_rk3", "cavity_weno5_b2", "cavity3d_weno5_b2", "cavity_xdecomp_weno5_b2", "vortex_fourth_weno5", "tgv3d_fourth_weno5", "cavity_fourth_weno5_b2", "cavity_xdecomp_fourth_b2", "cavity3d_fourth_b2", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
              "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere", "amr_forced_rk2",
-             "cylinder_moving_weno5", "cylinder_driven", "cylinder_fallback_weno5", "sphere3d_moving_wale", "surface3d_free", "tgv3d_dmm1", "channel3d_wall_model"]
+             "cylinder_moving_weno5", "cylinder_driven", "cylinder_fallback_weno5", "sphere3d_moving_wale", "surface3d_free", "tgv3d_dmm1", "tgv3d_dmm1_thin", "channel3d_wall_model"]
 
 
 def riemann_case_file(k, tmp):

@@ -52,7 +52,8 @@ struct LeafDynamicLES {
 private:
     void plan(const CellMesh& m, int b, int e, int rank, int ranks, const Exchange& exchange);
     const CellMesh* mesh_ = nullptr;   // the mesh of the plan, and its version
-    int version_ = -1, b_ = -1, e_ = -1;
+    long long version_ = -1;
+    int b_ = -1, e_ = -1;
     int y0_ = 0, h_ = 0;               // the strip: its first row and its rows
     std::vector<int> row_;             // one rank: the cell of each leaf in the box
     // Several ranks: owned leaves to the entries of the strips (a row beside a strip too), cells of the strip to the leaves of the shares

@@ -173,7 +173,7 @@ public:
                             const double dev[3], const double vf[3], double dT) const;
 
     // Use equilibrium tangential stress at the two stationary y walls of a periodic channel.
-    void set_channel_wall_model(bool on) { channel_wall_ = on; }
+    void set_channel_wall_model(bool on);   // (on: the table of the wall shear is made here, not in the first step)
     bool channel_wall_model() const { return channel_wall_; }
     // That stress on a face of a wall: the model's shear for the primitive state w of the sampled cell, along its velocity, no work and no
     // heat; the normal momentum flux stays. Cells of height dy; signed_area: the face's area, negative at the upper wall. Returns the

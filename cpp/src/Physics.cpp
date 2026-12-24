@@ -544,9 +544,11 @@ double NavierStokes::add_closure_flux(State& flux, int d, double area, double rh
     return mu_t;
 }
 
-// 3-D viscous residual.  For a face normal to axis d the velocity-gradient tensor
-// G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
-// face averages of the cell-centre gradients otherwise (the "cross" terms).
+void NavierStokes::set_channel_wall_model(bool on) {
+    channel_wall_ = on;
+    if (on) CutWall3::equilibrium_shear(1.0, 1.0, 1.0, 1.0, 1e-3, 1.0, 0.7);
+}
+
 double NavierStokes::channel_wall_flux(State& flux, const State& w, double dy, double signed_area) const {
     const auto wall = CutWall3::channel_sample(w, channel_sample_height(dy), mu_, eos_.transport_law().thermal_conductivity(1.0, 1.0), Pr_);
     const double u = std::hypot(w[1], w[4]);
@@ -583,6 +585,9 @@ static detail::StripLink strip_link(const MPIDecomposition* part) {
     return link;
 }
 
+// 3-D viscous residual.  For a face normal to axis d the velocity-gradient tensor
+// G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
+// face averages of the cell-centre gradients otherwise (the "cross" terms).
 double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const PaddedFrame3& ghosts, Field& Rv, const CrossGhosts* cg,
                                          double length, bool accumulate, const std::array<std::vector<std::vector<int>>, 3>* skip,
                                          const SweepBox* box) const {
