@@ -9,15 +9,18 @@
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 
-// Advance `U0` with the run's scheme until `t_end` (or `max_steps`); case BCs applied.
-Field run_to(const SimParams& sp, Field U0, double t_end, int max_steps = 1 << 30) {
+// Advance `U0` with the run's scheme until `t_end` (or `max_steps`); case BCs applied. `taken`: gets the time steps.
+Field run_to(const SimParams& sp, Field U0, double t_end, int max_steps = 1 << 30, std::vector<double>* taken = nullptr) {
     Simulation sim;
     sim.setup(sp, false);
     sim.U = std::move(U0);
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
-    const double md = std::min(sim.mesh.dx, sim.mesh.dy);
+    FlatRun run(sim);
     double t = 0.0;
-    for (int k = 0; k < max_steps && t < t_end; ++k) t += sim.scheme->step(sim.U, res, md, t, t_end).dt;
+    for (int k = 0; k < max_steps && t < t_end; ++k) {
+        const double dt = run.step(sim.U, t, t_end).dt;
+        if (taken) taken->push_back(dt);
+        t += dt;
+    }
     return sim.U;
 }
 
@@ -166,7 +169,7 @@ TEST(source_terms_enter_the_residual) {
     sim.setup(sp, false);
     const Field U0 = uniform_field(sim.fluid, sim.mesh.num_cells(), 1.0, 0.0, 0.0, 1.0);
     sim.U = U0;
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
+    const ResidualFn res = [&](const Field& U, Field& R) { return flat_residual(sim, U, R); };
     const double dt = sim.scheme->step(sim.U, res, std::min(sim.mesh.dx, sim.mesh.dy), 0.0, 1e9).dt;
     const Mesh& m = sim.mesh;
     double err = 0.0;
@@ -193,7 +196,7 @@ TEST(source_terms_3d_slots) {
     const Mesh& m = sim.mesh;
     const Field U0(static_cast<size_t>(m.num_cells()), sim.fluid.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0}));
     sim.U = U0;
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
+    const ResidualFn res = [&](const Field& U, Field& R) { return flat_residual(sim, U, R); };
     const double dt = sim.scheme->step(sim.U, res, sim.dt_length, 0.0, 1e9).dt;
     double err = 0.0, other = 0.0;
     for (int k = 0; k < m.nz; ++k)
@@ -261,7 +264,7 @@ double density_after_step(const char* scheme, const char* f, double t0, double* 
     Simulation sim;
     sim.setup(sp, false);
     sim.U = uniform_field(sim.fluid, sim.mesh.num_cells(), 1.0, 0.0, 0.0, 1.0);
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
+    const ResidualFn res = [&](const Field& U, Field& R) { return flat_residual(sim, U, R); };
     double t = t0;
     for (int n = 0; n < steps; ++n) {
         const StepResult r = sim.scheme->step(sim.U, res, std::min(sim.mesh.dx, sim.mesh.dy), t, 1e9);
@@ -308,7 +311,7 @@ TEST(time_dependent_boundary_stage_times) {
         sim.U = uniform_field(sim.fluid, sim.mesh.num_cells(), 1.0, 0.0, 0.0, 1.0);
         std::vector<BCParams> seen;
         const ResidualFn res = [&](const Field& U, Field& R) {
-            const double speed = sim.residual(U, R);
+            const double speed = flat_residual(sim, U, R);
             seen.push_back(sim.boundaries.params());
             return speed;
         };
@@ -361,18 +364,19 @@ TEST(isentropic_vortex_convergence) {
 
 namespace {
 // Full run setup (initial field, IBM forcing, case BCs) advanced by `steps` steps.
-// `dt_length` > 0 overrides the CFL length scale (to step a 3-D run exactly like a 2-D one).
-Simulation run_case(const SimParams& sp, int steps, double dt_length = 0.0) {
+// `taken`: gets the time steps; `dts`: the time steps to take instead of the run's own (to step a 3-D run exactly like a 2-D one).
+Simulation run_case(const SimParams& sp, int steps, std::vector<double>* taken = nullptr, const std::vector<double>* dts = nullptr) {
     Simulation sim;
     sim.setup(sp, false);
-    if (dt_length > 0.0) sim.dt_length = dt_length;
-    sim.initialize_field();
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
-    const double md = sim.dt_length;
+    sim.U = flat_start(sim);
+    FlatRun run(sim);
     double t = 0.0;
     for (int k = 0; k < steps && t < sp.t_end; ++k) {
-        t += sim.scheme->step(sim.U, res, md, t, sp.t_end).dt;
-        if (sp.use_ibm) sim.ibm->apply_solid_reset(sim.U, sim.fluid);
+        double dt = dts ? (*dts)[static_cast<size_t>(k)] : 0.0;
+        if (dts) run.fixed_step(sim.U, dt, t);
+        else dt = run.step(sim.U, t, sp.t_end).dt;
+        t += dt;
+        if (taken) taken->push_back(dt);
     }
     return sim;
 }
@@ -384,15 +388,17 @@ double rel_diff(const State& a, const State& b) {
 }
 
 // Advance an explicit 3-D field (periodic box, case defaults + overrides) by `steps` steps.
-// `dt_length` > 0 overrides the CFL length scale.
-Field run_field_3d(const SimParams& sp, Field U0, int steps, double dt_length = 0.0) {
+// `dts`: the time steps to take instead of the run's own.
+Field run_field_3d(const SimParams& sp, Field U0, int steps, const std::vector<double>* dts = nullptr) {
     Simulation sim;
     sim.setup(sp, false);
-    if (dt_length > 0.0) sim.dt_length = dt_length;
     sim.U = std::move(U0);
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
+    FlatRun run(sim);
     double t = 0.0;
-    for (int k = 0; k < steps; ++k) t += sim.scheme->step(sim.U, res, sim.dt_length, t, 1e9).dt;
+    for (int k = 0; k < steps; ++k) {
+        if (dts) run.fixed_step(sim.U, (*dts)[static_cast<size_t>(k)], t);
+        t += dts ? (*dts)[static_cast<size_t>(k)] : run.step(sim.U, t, 1e9).dt;
+    }
     return sim.U;
 }
 
@@ -463,8 +469,9 @@ TEST(extrusion_matches_2d) {
         Params p3 = p2;
         p3.set("nz", "3");
         p3.set("Lz", "3.0e5");   // deep cells: dz must neither set the CFL step nor add to the viscous one
-        const Simulation a = run_case(SimParams::from(p2), c.steps);
-        const Simulation b = run_case(SimParams::from(p3), c.steps, a.dt_length);
+        std::vector<double> dts;
+        const Simulation a = run_case(SimParams::from(p2), c.steps, &dts);
+        const Simulation b = run_case(SimParams::from(p3), static_cast<int>(dts.size()), nullptr, &dts);
         const bool body = std::string(c.name).rfind("IBM", 0) == 0;
         double diff = 0.0, wmax = 0.0;
         for (int k = 0; k < 3; ++k)
@@ -488,8 +495,8 @@ TEST(taylor_green_rotated_planes) {
     const SimParams p2 = params_for("Taylor-Green Vortex", {{"nx", "16"}, {"ny", "16"}, {"mu", "0.05"}});
     Simulation s2;
     s2.setup(p2, false);
-    const Field A =
-        run_to(p2, get_test_case("Taylor-Green Vortex").initialize(s2.mesh, s2.fluid, s2.p.source), 1e9, 12);
+    std::vector<double> dts;
+    const Field A = run_to(p2, get_test_case("Taylor-Green Vortex").initialize(s2.mesh, s2.fluid, s2.p.source), 1e9, 12, &dts);
     for (int plane = 0; plane < 2; ++plane) {   // 0: x-z plane, 1: y-z plane
         const char* nx = plane == 0 ? "16" : "3";
         const char* ny = plane == 0 ? "3" : "16";
@@ -519,7 +526,7 @@ TEST(taylor_green_rotated_planes) {
                         plane == 0 ? State{W[0], W[1], 0.0, W[3], W[2]} : State{W[0], 0.0, W[1], W[3], W[2]};
                     U0[m.cell(i, j, k)] = s3.fluid.prim_to_cons(W3);
                 }
-        const Field B = run_field_3d(p3, U0, 12, std::min(s2.mesh.dx, s2.mesh.dy));   // same steps as the 2-D run
+        const Field B = run_field_3d(p3, U0, 12, &dts);   // same steps as the 2-D run
         double diff = 0.0;
         for (int k = 0; k < n; ++k)
             for (int a = 0; a < n; ++a) {
@@ -605,7 +612,7 @@ TEST(uniform_flow_is_preserved_3d) {
                       false);
             const Field U(sim.mesh.num_cells(), sim.fluid.prim_to_cons({1.3, 0.4, -0.2, 2.0, 0.3}));
             Field R;
-            sim.residual(U, R);
+            flat_residual(sim, U, R);
             CHECK(max_abs(R) < 1e-11);
         }
 }
@@ -799,7 +806,7 @@ TEST(les_channel_wall_flux_matches_integrated_momentum_and_energy) {
     const Mesh& m = s.mesh;
     const State w{1.0, 0.8, 0.0, 15.0, -0.6};
     Field u(m.num_cells(), s.fluid.prim_to_cons(w)), r;
-    s.residual(u, r);
+    flat_residual(s, u, r);
     State sum{};
     for (const State& row : r)
         for (int a = 0; a < kNVar; ++a) sum[a] += row[a] * m.cell_volume();
@@ -817,7 +824,7 @@ TEST(les_channel_wall_flux_matches_integrated_momentum_and_energy) {
     for (int k = 0; k < m.nz; ++k)
         for (int j = 0; j < m.ny; ++j)
             for (int i = 0; i < m.nx; ++i) u[m.cell(i, j, k)] = s.fluid.prim_to_cons(State{1.0, speed_of_row(j), 0.0, 15.0, 0.0});
-    s.residual(u, r);
+    flat_residual(s, u, r);
     double fx = 0;
     for (const State& row : r) fx += row[1] * m.cell_volume();
     double expected = 0;
@@ -892,8 +899,8 @@ TEST(taylor_green_3d_default_is_stable) {
     const SimParams sp = params_for("Taylor-Green Vortex 3D", {{"t_end", "1e9"}});
     Simulation sim;
     sim.setup(sp, false);
-    sim.initialize_field();
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
+    sim.U = flat_start(sim);
+    const ResidualFn res = [&](const Field& U, Field& R) { return flat_residual(sim, U, R); };
     auto ke = [&] {
         double e = 0.0;
         for (const State& c : sim.U) e += 0.5 * (c[1] * c[1] + c[2] * c[2] + c[4] * c[4]) / c[0];
@@ -951,11 +958,10 @@ TEST(positivity_fallback_is_exact_across_a_periodic_seam) {
         Simulation sim;
         sim.setup(sp, false);
         sim.U = std::move(U0);
-        const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-        const double md = std::min(sim.mesh.dx, sim.mesh.dy);
+        FlatRun loop(sim);
         double t = 0.0;
-        for (int k = 0; k < steps; ++k) t += sim.scheme->step(sim.U, res, md, t, 1e9).dt;
-        *repairs = sim.positivity_repairs();
+        for (int k = 0; k < steps; ++k) t += loop.step(sim.U, t, 1e9).dt;
+        *repairs = loop.repairs();
         return sim.U;
     };
     long long ra = 0, rb = 0;
@@ -999,11 +1005,12 @@ TEST(positivity_fallback_extruded_3d_equals_2d) {
             for (int j = 0; j < ny; ++j)
                 for (int i = 0; i < nx; ++i)
                     sim.U[(static_cast<size_t>(k) * ny + j) * nx + i] = sim.fluid.prim_to_cons({1.0, i < nx / 2 ? 80.0 : -64.0, 0.0, i < nx / 2 ? 0.4 : 0.45, 0.0});
-        const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
-        if (layers == 1) *md = std::min(sim.mesh.dx, sim.mesh.dy);
+        if (layers == 1) *md = sim.dt_length;
+        sim.dt_length = *md;
+        FlatRun loop(sim);
         double t = 0.0;
-        for (int k = 0; k < nsteps; ++k) t += sim.scheme->step(sim.U, res, *md, t, 1e9).dt;
-        *repairs = sim.positivity_repairs();
+        for (int k = 0; k < nsteps; ++k) t += loop.step(sim.U, t, 1e9).dt;
+        *repairs = loop.repairs();
         return sim.U;
     };
     long long r2 = 0, r3 = 0;
@@ -1054,11 +1061,11 @@ TEST(positivity_fallback_leaves_a_smooth_flow_untouched) {
                 sim.setup(SimParams::from(pr), false);
                 sim.U = sim.initial_field();
                 const Field start = sim.U;
-                const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                FlatRun loop(sim);
                 double t = 0.0;
-                for (int k = 0; k < 10; ++k) t += sim.scheme->step(sim.U, res, sim.dt_length, t, 1e9).dt;
+                for (int k = 0; k < 10; ++k) t += loop.step(sim.U, t, 1e9).dt;
                 CHECK(sim.U != start);   // the run did something
-                if (std::string(fb) == "true") repairs = sim.positivity_repairs();
+                if (std::string(fb) == "true") repairs = loop.repairs();
                 return sim.U;
             };
             const Field off = run("false"), on = run("true");

@@ -203,7 +203,7 @@ TEST(cutcell_wall_keeps_a_gas_at_rest) {
                                                        {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
         Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0})), R;
-        s.residual(U, R);
+        flat_residual(s, U, R);
         const Mesh& m = s.mesh;
         double worst = 0.0;
         int near = 0;
@@ -270,9 +270,9 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
             const double f = gam * d + kap * (d * d + nxi * nxi * Mxx + 2.0 * nxi * nyi * Mxy + nyi * nyi * Myy);
             U[c] = s.fluid.prim_to_cons({1.0, f * tx, f * ty, 100.0, 0.0});
         }
-        s.residual(U, R[run]);
+        flat_residual(s, U, R[run]);
         if (run) continue;
-        linear = s.cut_wall_->num_linear();
+        linear = flat_wall2(s).num_linear();
         h = std::min(m.dx, m.dy);
         alpha = g.alpha;
         std::vector<int> members(static_cast<size_t>(m.num_cells()), 0);
@@ -315,10 +315,10 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
                                                    {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
             false);
     const Mesh& m = s.mesh;
-    // the wall on the whole mesh (the solver's runs on a window round the body: its post stage below)
+    // the wall on the whole mesh (a run's lies on a window round the body: its post stage below)
     const auto gsh = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon()));
     const CutGeometry& g = *gsh;
-    CutWall2 wall(m, gsh, *s.ibm, s.fluid, s.riemann, s.cut_options());
+    CutWall2 wall(m, gsh, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options);
     CHECK(wall.num_small() > 0);
     const auto inventory = [&](const Field& U) {
         State t{};
@@ -375,7 +375,7 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
     Field W = U;
     wall.link_states(W);
     const State w0 = inventory(W);
-    s.scheme->post_stage(W);
+    flat_post_stage(s, W);
     const State w1 = inventory(W);
     double worst_l = 0.0, worst_s = 0.0;
     for (int q = 0; q < kNVar; ++q) worst_l = std::max(worst_l, std::abs(w1[q] - w0[q]) / (std::abs(w0[q]) + 1.0));
@@ -409,7 +409,7 @@ TEST(cutcell_state_redistribution_keeps_density_and_pressure) {
                 false);
         const Mesh& m = s.mesh;
         const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon()));
-        CutWall2 wall(m, g, *s.ibm, s.fluid, s.riemann, s.cut_options());
+        CutWall2 wall(m, g, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options);
         CHECK(wall.num_small() > 0);
         long long bad = 0;
         for (int sample = 0; sample < 5; ++sample) {
@@ -456,8 +456,8 @@ TEST(cutcell_state_redistribution_keeps_density_and_pressure) {
 TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     // The wall on a window of the mesh round the body (the adaptive mesh's finest level uses one) against the wall on the whole mesh: the
     // same cut cells, fractions, walls, centroids and merge roots bit for bit (the window's positions are the mesh's), the same band, small
-    // cells and slivers, and the same redistributed states (cylinder; airfoil with its trailing-edge slivers). The uniform solver's static
-    // wall is on that window.
+    // cells and slivers, and the same redistributed states (cylinder; airfoil with its trailing-edge slivers). A run's static wall is on
+    // that window.
     for (const char* name : {"IBM Flow over Cylinder", "IBM Airfoil"}) {
         const bool airfoil = std::string(name) == "IBM Airfoil";
         Simulation s;
@@ -470,7 +470,8 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
         int i0 = 0, j0 = 0;
         const Mesh w = cut_window(m, poly, i0, j0);
         CHECK(w.nx < m.nx && w.ny < m.ny);
-        CHECK(s.cut_->i0 == i0 && s.cut_->j0 == j0 && s.cut_wall_->mesh().nx == w.nx && s.cut_wall_->mesh().ny == w.ny);
+        const CutWall2& own = flat_wall2(s);
+        CHECK(own.geometry().i0 == i0 && own.geometry().j0 == j0 && own.mesh().nx == w.nx && own.mesh().ny == w.ny);
         const auto gw = std::make_shared<const CutGeometry>(build_cut_geometry(w, poly, i0, j0));
         const auto global = [&](int c) { return m.cell(i0 + c % w.nx, j0 + c / w.nx); };
         bool same_cells = gw->cut.size() == g.cut.size();
@@ -563,9 +564,14 @@ TEST(cutcell_moving_wall_does_not_depend_on_its_window) {
             pose.u = 0.3;
             pose.v = -0.2;
             pose.omega = 0.7;
-            s.cut_move(pose, nullptr);   // the body (and its ghost table) at the pose
-            const Polygon2D poly = s.ibm->boundary_polygon();
-            const CutWall2::Options opt = s.cut_options();
+            flat_place(s, pose);
+            const ImmersedBoundary& body = *s.cell_engine->ghost_table();   // the body (and its ghost table) at the pose
+            const Polygon2D poly = body.boundary_polygon();
+            CutWall2::Options opt = s.cell_physics.cut_options;
+            opt.moving = true;
+            opt.round = s.cell_physics.cut_round;
+            opt.cx += pose.x;
+            opt.cy += pose.y;
             int a0 = 0, b0 = 0;
             const Mesh wa = cut_window(m, poly, a0, b0);
             // the second window: shifted and wider (more cells on every side, unequally)
@@ -603,7 +609,7 @@ TEST(cutcell_moving_wall_does_not_depend_on_its_window) {
             next.x += 0.27 * m.dx;
             next.y -= 0.19 * m.dy;
             next.angle += airfoil ? 0.11 * m.dx / s.ibm->rotation_reach() : 0.0;
-            ImmersedBoundary moved = *s.ibm;
+            ImmersedBoundary moved = body;
             moved.set_pose(m, next);
             const Polygon2D poly2 = moved.boundary_polygon();
             struct Out {
@@ -639,7 +645,7 @@ TEST(cutcell_moving_wall_does_not_depend_on_its_window) {
                     }
                     o.geo[gcell(v, c)] = e;
                 }
-                CutWall2 w(v.w, g, *s.ibm, s.fluid, s.riemann, opt);
+                CutWall2 w(v.w, g, body, s.fluid, s.riemann, opt);
                 for (const int c : w.zone()) o.zone.push_back(gcell(v, c));
                 for (const int c : w.band_cells()) o.band.push_back(gcell(v, c));
                 for (const int c : w.touched()) o.touched.push_back(gcell(v, c));
@@ -707,9 +713,9 @@ void amr_cut_setup(Simulation& s, const char* name, std::initializer_list<std::p
 }  // namespace
 
 TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
-    // The adaptive mesh at level 0 is the uniform mesh: on a smooth state its residual with the cut-cell wall (the wall's faces, the band
-    // cells' residuals, the sliver links, viscous terms) equals the uniform solver's to roundoff (the adaptive engine's body forcing rounds
-    // the state through the primitive variables), and so do the loads. Slip cylinder, airfoil with slivers, no-slip cylinder (also first order,
+    // An adaptive run whose mesh stays at level 0 is on the uniform mesh: on a smooth state its residual with the cut-cell wall (the wall's
+    // faces, the band cells' residuals, the sliver links, viscous terms) equals the uniform run's to roundoff (its body forcing makes a copy of
+    // the state, rounded through the primitive variables; a uniform run forces the state in place), and so do the loads. Slip cylinder, airfoil with slivers, no-slip cylinder (also first order,
     // where the wall's fit is made for the viscous terms alone).
     struct Case {
         const char* name;
@@ -730,18 +736,19 @@ TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
         for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(u.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
         CellMesh& cm = *a.cells;
         for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l]))];
-        u.residual(U, Ru);
+        flat_residual(u, U, Ru);
         a.cell_engine->residual(cm, cm.U, Ra);
+        const std::vector<double> alpha = flat_alpha(u);
         double big = 0.0, diff = 0.0;
         for (int l = 0; l < cm.num_leaves(); ++l) {
             const int c = m.cell(cm.ci[l], cm.cj[l]);
-            if (u.cut_alpha(c) == 0.0) continue;   // the body's cells (reset, no balance)
+            if (alpha[static_cast<size_t>(c)] == 0.0) continue;   // the body's cells (reset, no balance)
             for (int q = 0; q < 4; ++q) {
                 big = std::max(big, std::abs(Ru[c][q]));
                 diff = std::isfinite(Ra[l][q]) ? std::max(diff, std::abs(Ru[c][q] - Ra[l][q])) : HUGE_VAL;
             }
         }
-        const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();
+        const std::array<double, 3> lu = u.cell_engine->cut_loads(), la = a.cell_engine->cut_loads();
         const double dl = std::max({std::abs(lu[0] - la[0]), std::abs(lu[1] - la[1]), std::abs(lu[2] - la[2])}) / (std::abs(lu[0]) + std::abs(lu[1]) + 1e-300);
         std::printf("    %s%s: residual difference %.2e of max |R| %.2e; loads %.2e relative\n", k.name, std::string(k.viscous) == "true" ? " (no-slip)" : "",
                     diff / big, big, dl);
@@ -794,7 +801,7 @@ TEST(cutcell_wall_does_not_depend_on_the_thread_count) {
             Simulation s;
             s.setup(sp, false);
             if (amr) s.initialize_field();
-            const CutWall2& w = amr ? *s.cell_engine->cut_wall2() : *s.cut_wall_;
+            const CutWall2& w = amr ? *s.cell_engine->cut_wall2() : flat_wall2(s);
             CHECK(static_cast<int>(w.num_cut()) >= kOmpMinHeavyWork);   // (else this test runs the serial loops)
             Field U;
             if (amr) {
@@ -814,7 +821,7 @@ TEST(cutcell_wall_does_not_depend_on_the_thread_count) {
                 omp_set_num_threads(threads);
 #endif
                 Field R;
-                const double S = amr ? s.cell_engine->residual(*s.cells, U, R) : s.residual(U, R);
+                const double S = amr ? s.cell_engine->residual(*s.cells, U, R) : flat_residual(s, U, R);
                 const std::array<double, 3> l = w.loads();
                 if (threads == 1) {
                     R1 = R;
@@ -835,9 +842,9 @@ TEST(cutcell_wall_does_not_depend_on_the_thread_count) {
 }
 
 TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
-    // A moving body's wall on the adaptive mesh at level 0 (the uniform mesh): one move after a residual (its transpiration given back, its
-    // swept volume exchanged, the remap, the links and the redistribution) gives the uniform solver's fluid fractions, ghost table and states
-    // (to the roundoff of the adaptive engine's forcing), and the loads of the next residual. Cylinder and airfoil, slip and no-slip.
+    // A moving body's wall in an adaptive run at level 0 (the uniform mesh): one move after a residual (its transpiration given back, its
+    // swept volume exchanged, the remap, the links and the redistribution) gives the uniform run's fluid fractions, ghost table and states
+    // (to the roundoff of the adaptive run's forced copy), and the loads of the next residual. Cylinder and airfoil, slip and no-slip.
     for (const bool viscous : {false, true})
         for (const bool airfoil : {false, true}) {
             const SimParams sp = moving_cut_params(airfoil, viscous, "wall", airfoil ? "192" : "160", airfoil ? "96" : "80");
@@ -856,33 +863,23 @@ TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
             for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l]))];
             const double dt = 0.4 * m.dx;
             const ImmersedBoundary::BodyPose pose = u.prescribed_pose(dt);
-            // the uniform solver: a residual (its records), the transpiration of a step of one stage, the move
-            u.cut_powers_.clear();
-            u.cut_convs_.clear();
-            u.residual(U, R);
-            u.cut_added_.clear();
-            for (size_t k = 0; k < u.cut_->cut.size(); ++k) {
-                State t{};
-                for (int q = 0; q < kNVar; ++q) t[q] = (1.0 * u.cut_convs_[0][k][q]) * dt;
-                u.cut_added_.push_back({u.cut_mcell(u.cut_->cut[k]), t});
-            }
-            u.cut_step_dt_ = dt;
-            u.cut_move(pose, &U);
+            flat_move(u, pose, dt, U);
+            const std::vector<double> alpha = flat_alpha(u);
             amr_cut_move(a, pose, dt);
             bool same_alpha = true;
             double worst = 0.0;
             for (int l = 0; l < cm.num_leaves(); ++l) {
                 const int c = m.cell(cm.ci[l], cm.cj[l]);
-                same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == u.cut_alpha(c);
-                if (u.cut_alpha(c) == 0.0) continue;
+                same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == alpha[static_cast<size_t>(c)];
+                if (alpha[static_cast<size_t>(c)] == 0.0) continue;
                 for (int q = 0; q < 4; ++q) worst = std::max(worst, std::abs(U[c][q] - cm.U[l][q]) / (std::abs(U[c][q]) + 1.0));
             }
-            const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.ibm->ghost_cell_list();
+            const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.cell_engine->ghost_table()->ghost_cell_list();
             // the loads of a residual at the new pose
             Field Ra;
-            u.residual(U, R);
+            flat_residual(u, U, R);
             a.cell_engine->residual(cm, cm.U, Ra);
-            const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();
+            const std::array<double, 3> lu = u.cell_engine->cut_loads(), la = a.cell_engine->cut_loads();
             const double dl = std::max({std::abs(lu[0] - la[0]), std::abs(lu[1] - la[1]), std::abs(lu[2] - la[2])}) / (std::abs(lu[0]) + std::abs(lu[1]) + 1e-300);
             std::printf("    %s, %s: fluid fractions %s, ghost table %s, states after the move %.2e, loads %.2e relative\n", airfoil ? "airfoil" : "cylinder",
                         viscous ? "no-slip" : "slip", same_alpha ? "same" : "DIFFERENT", same_ghosts ? "same" : "DIFFERENT", worst, dl);
@@ -1059,8 +1056,8 @@ TEST(cellcut_moving_wall_after_moves_equals_a_fresh_start_at_the_pose) {
 }
 
 TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
-    // The octree at level 0 is the uniform 3-D mesh: on a smooth state its residual with the cut-cell wall equals the uniform solver's to
-    // roundoff, and so do the loads. A sphere (z walls; slip and no-slip) and a cylinder extruded along z (periodic z; no-slip z walls).
+    // An adaptive run whose octree stays at level 0 is on the uniform 3-D mesh: on a smooth state its residual with the cut-cell wall equals
+    // the uniform run's to roundoff, and so do the loads. A sphere (z walls; slip and no-slip) and a cylinder extruded along z (periodic z; no-slip z walls).
     struct Case {
         const char* what;
         std::vector<std::pair<const char*, const char*>> kv;
@@ -1113,14 +1110,14 @@ TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
         }
         CellMesh& cm = *a.cells;
         for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))];
-        const double Su = u.residual(U, Ru), Sa = a.cell_engine->residual(cm, cm.U, Ra);
+        const double Su = flat_residual(u, U, Ru), Sa = a.cell_engine->residual(cm, cm.U, Ra);
         CHECK(std::abs(Su - Sa) < 1e-10 * Su);
         if (u.p.use_les) {   // the wall's samples of the snapshot files
-            const SnapshotScalars fu = u.les_scalars(U), fa = a.les_scalars_leaves(*a.cell_engine, cm);
+            const SnapshotScalars fu = u.les_scalars_leaves(*u.cell_engine, *u.cells), fa = a.les_scalars_leaves(*a.cell_engine, cm);
             double worst = 0.0, top = 0.0;
             for (const char* key : {"WallMask", "WallShear", "WallShearX", "FrictionVelocity", "MatchingYPlus", "WallModelFallback"})
                 for (int l = 0; l < cm.num_leaves(); ++l) {
-                    const double x = fu.at(key)[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))], y = fa.at(key)[static_cast<size_t>(l)];
+                    const double x = fu.at(key)[static_cast<size_t>(l)], y = fa.at(key)[static_cast<size_t>(l)];
                     worst = std::max(worst, std::abs(x - y) / (1.0 + std::abs(x)));
                     if (std::string(key) == "WallShear") top = std::max(top, y);
                 }
@@ -1135,7 +1132,7 @@ TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
                 diff = std::isfinite(Ra[l][q]) ? std::max(diff, std::abs(Ru[c][q] - Ra[l][q])) : HUGE_VAL;
             }
         }
-        const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();
+        const std::array<double, 3> lu = u.cell_engine->cut_loads(), la = a.cell_engine->cut_loads();
         const double dl = std::max({std::abs(lu[0] - la[0]), std::abs(lu[1] - la[1]), std::abs(lu[2] - la[2])}) / (std::abs(lu[0]) + std::abs(lu[1]) + 1e-300);
         std::printf("    %s: residual difference %.2e of max |R| %.2e; loads %.2e relative\n", k.what, diff / big, big, dl);
         CHECK(diff < 1e-10 * big);
@@ -1273,35 +1270,40 @@ TEST(cutcell_moving_wall_window_and_mask_follow_the_body) {
         const Mesh& m = s.mesh;
         Field U(static_cast<size_t>(m.num_cells()));
         for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
-        ImmersedBoundary::BodyPose pose = s.ibm->built_pose();
-        int windows = 1, prev_i0 = s.cut_->i0, prev_j0 = s.cut_->j0;
+        ImmersedBoundary::BodyPose pose = s.prescribed_pose(0.0);
+        int windows = 1, prev_i0 = flat_wall2(s).geometry().i0, prev_j0 = flat_wall2(s).geometry().j0;
         bool holds = true, same_alpha = true, same_mask = true, same_ghosts = true;
         for (int step = 0; step < 14; ++step) {
             pose.x += 0.45 * m.dx;
             pose.y -= 0.2 * m.dy;
             if (airfoil) pose.angle += 0.03 * std::min(m.dx, m.dy) / s.ibm->rotation_reach();
-            s.cut_move(pose, &U);
-            if (s.cut_->i0 != prev_i0 || s.cut_->j0 != prev_j0) {
+            flat_move(s, pose, 0.45 * m.dx, U);
+            const CutGeometry& g = flat_wall2(s).geometry();
+            const ImmersedBoundary& body = *s.cell_engine->ghost_table();
+            if (g.i0 != prev_i0 || g.j0 != prev_j0) {
                 ++windows;
-                prev_i0 = s.cut_->i0;
-                prev_j0 = s.cut_->j0;
+                prev_i0 = g.i0;
+                prev_j0 = g.j0;
             }
-            const Polygon2D poly = s.ibm->boundary_polygon();
+            const Polygon2D poly = body.boundary_polygon();
             int a0 = 0, b0 = 0;
             const Mesh need = cut_window(m, poly, a0, b0);
-            const Mesh& w = s.cut_wall_->mesh();
-            holds = holds && a0 >= s.cut_->i0 && b0 >= s.cut_->j0 && a0 + need.nx <= s.cut_->i0 + w.nx && b0 + need.ny <= s.cut_->j0 + w.ny;
+            const Mesh& w = flat_wall2(s).mesh();
+            holds = holds && a0 >= g.i0 && b0 >= g.j0 && a0 + need.nx <= g.i0 + w.nx && b0 + need.ny <= g.j0 + w.ny;
             const CutGeometry whole = build_cut_geometry(m, poly);
-            std::vector<char> mask(static_cast<size_t>(m.num_cells()), 0);
+            const std::vector<double> alpha = flat_alpha(s);
+            std::vector<char> mask(static_cast<size_t>(m.num_cells()), 0), solid(mask);
+            for (int l = 0; l < s.cells->num_leaves(); ++l) solid[flat_cell(s, l)] = s.cell_engine->solid()[static_cast<size_t>(l)];
             for (int c = 0; c < m.num_cells(); ++c) {
                 mask[c] = whole.alpha[c] == 0.0 ? 1 : 0;
-                same_alpha = same_alpha && whole.alpha[c] == s.cut_alpha(c);
+                same_alpha = same_alpha && whole.alpha[c] == alpha[static_cast<size_t>(c)];
             }
-            same_mask = same_mask && mask == s.ibm->mask();
-            ImmersedBoundary ref = *s.ibm;
+            same_mask = same_mask && mask == solid;
+            ImmersedBoundary ref = s.ibm_factory(m);
+            ref.enable_ghost_cells(m, true, false);
             ref.rebuild_with_mask(m, mask);
-            same_ghosts = same_ghosts && ref.ghost_cell_list() == s.ibm->ghost_cell_list() && ref.ghost_ratios() == s.ibm->ghost_ratios() &&
-                          ref.ghost_reads() == s.ibm->ghost_reads() && ref.ghost_fallback_count() == s.ibm->ghost_fallback_count();
+            same_ghosts = same_ghosts && ref.ghost_cell_list() == body.ghost_cell_list() && ref.ghost_ratios() == body.ghost_ratios() &&
+                          ref.ghost_reads() == body.ghost_reads() && ref.ghost_fallback_count() == body.ghost_fallback_count();
         }
         std::printf("    %s: %d windows over 14 moves, window holds the body %s, fluid fractions %s, mask %s, ghost table %s\n",
                     airfoil ? "airfoil" : "cylinder", windows, holds ? "yes" : "NO", same_alpha ? "same" : "DIFFERENT", same_mask ? "same" : "DIFFERENT",
@@ -1327,10 +1329,11 @@ TEST(cutcell_viscous_wall_conserves_mass_and_energy) {
         const Mesh& m = s.mesh;
         Field U(static_cast<size_t>(m.num_cells())), R;
         for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
-        s.residual(U, R);
+        flat_residual(s, U, R);
+        const std::vector<double> alpha = flat_alpha(s);
         double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
         for (int c = 0; c < m.num_cells(); ++c) {
-            const double a = s.cut_alpha(c);
+            const double a = alpha[static_cast<size_t>(c)];
             sm += a * R[c][0];
             se += a * R[c][3];
             am += a * std::abs(R[c][0]);
@@ -1420,13 +1423,14 @@ TEST(cutcell_moving_wall_keeps_the_mass_and_does_its_work_on_the_energy) {
             pose.u = 0.3;
             pose.v = -0.2;
             pose.omega = 0.7;
-            s.cut_move(pose, nullptr);
+            flat_place(s, pose);
             Field U(static_cast<size_t>(m.num_cells())), R;
             for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
-            s.residual(U, R);
+            flat_residual(s, U, R);
+            const std::vector<double> alpha = flat_alpha(s);
             double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
             for (int c = 0; c < m.num_cells(); ++c) {
-                const double a = s.cut_alpha(c) * m.cell_area();
+                const double a = alpha[static_cast<size_t>(c)] * m.cell_area();
                 sm += a * R[c][0];
                 se += a * R[c][3];
                 am += a * std::abs(R[c][0]);
@@ -1434,11 +1438,11 @@ TEST(cutcell_moving_wall_keeps_the_mass_and_does_its_work_on_the_energy) {
             }
             // the frozen wall's transpiration takes its convected part out (given back by the remap)
             double cm = 0.0, ce = 0.0;
-            for (const State& t : s.cut_wall_->wall_convected()) {
+            for (const State& t : flat_wall2(s).wall_convected()) {
                 cm += t[0];
                 ce += t[3];
             }
-            const double P = s.cut_wall_->wall_power();
+            const double P = flat_wall2(s).wall_power();
             std::printf("    %s, %s: mass residuals plus the convected part %.2e of their magnitudes, energy minus the wall's power %.2e "
                         "(power %.3e)\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip", std::abs(sm + cm) / am,
                         std::abs(se + ce - P) / ae, P);
@@ -1471,15 +1475,16 @@ TEST(cutcell_moving_wall_keeps_a_uniform_state_moving_with_the_body) {
             pose.y = -0.2 * m.dy;
             pose.u = 0.3;
             pose.v = -0.2;
-            s.cut_move(pose, nullptr);
+            flat_place(s, pose);
             const State U0 = s.fluid.prim_to_cons({1.3, 0.3, -0.2, 17.0, 0.0});
             Field U(static_cast<size_t>(m.num_cells()), U0), R;
-            s.residual(U, R);
+            flat_residual(s, U, R);
+            const std::vector<double> alpha = flat_alpha(s);
             double worst = 0.0;
             for (int c = 0; c < m.num_cells(); ++c)
-                if (s.cut_alpha(c) > 0.0)
+                if (alpha[static_cast<size_t>(c)] > 0.0)
                     for (int q = 0; q < 4; ++q)   // the rate of the cell's amount per unit area and per cell (alpha R h), against the state
-                        worst = std::max(worst, s.cut_alpha(c) * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
+                        worst = std::max(worst, alpha[static_cast<size_t>(c)] * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
             std::printf("    %s, %s: largest residual of the uniform state %.2e\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip",
                         worst);
             CHECK(worst < 1e-11);
@@ -1504,23 +1509,22 @@ TEST(cutcell_moving_wall_speed_bound_sees_the_speed_relative_to_the_wall) {
             s.setup(sp, false);
             const State U0 = s.fluid.prim_to_cons({1.0, moving ? 0.0 : -3.0, 0.0, 1.0, 0.0});
             Field U(static_cast<size_t>(s.mesh.num_cells()), U0), R;
-            S[moving] = s.residual(U, R);
+            S[moving] = flat_residual(s, U, R);
         }
         std::printf("    %s: fixed %.12g, moving %.12g\n", viscous ? "no-slip" : "slip", S[0], S[1]);
         CHECK(std::abs(S[1] - S[0]) < 1e-12 * S[0]);
     }
 }
 
-TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
-    // ibm_wall = cut in 2-D: the fused residual takes the wall's face states in place of the reconstructed ones and keeps the fluxes the
-    // wall reads; it gives the two-pass residual and wave speed bit for bit (MUSCL with the viscous wall, WENO5-Z, first order; 1, 3, 7
-    // threads), and the same bits whatever the thread count
+TEST(cutcell_tiles_round_the_wall_equal_the_face_list_bit_for_bit) {
+    // The cut-cell wall in 2-D: the residual and wave speed of a uniform run, its regular leaves in tiles, are those of the face list on a mesh
+    // with every face bit for bit (MUSCL with the viscous wall, WENO5-Z with and without viscosity; 1, 3, 7 threads), whatever the thread count
     struct Run {
         const char* recon;
         const char* visc;
         const char* scheme;
     };
-    for (const Run run : {Run{"muscl", "true", "SSP Runge-Kutta 2"}, Run{"weno5", "false", "SSP Runge-Kutta 3"}, Run{"none", "false", "SSP Runge-Kutta 2"}}) {
+    for (const Run run : {Run{"muscl", "true", "SSP Runge-Kutta 2"}, Run{"weno5", "false", "SSP Runge-Kutta 3"}, Run{"weno5", "true", "SSP Runge-Kutta 3"}}) {
         Simulation s;
         s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
                                                        {"use_viscous", run.visc}, {"reconstruction", run.recon}, {"time_scheme", run.scheme}}),
@@ -1542,12 +1546,9 @@ TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
             (void)threads;
 #endif
             Field Rf, Rt;
-            s.cut_fused_ = true;
-            const double Sf = s.residual(U, Rf);
-            given = given || !s.cut_ovr_set_.empty();
-            s.cut_fused_ = false;
-            const double St = s.residual(U, Rt);
-            s.cut_fused_ = true;
+            const double Sf = flat_residual(s, U, Rf);
+            given = given || s.cell_engine->tiled_leaves(*s.cells, 0) > 0;
+            const double St = flat_faces(s, U, Rt);
             if (Rref.empty()) {
                 Rref = Rt;
                 Sref = St;
@@ -1559,16 +1560,15 @@ TEST(cutcell_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
 #ifdef _OPENMP
         omp_set_num_threads(omp_get_num_procs());
 #endif
-        std::printf("    %s%s: fused == two passes %s\n", run.recon, run.visc[0] == 't' ? " (viscous)" : "", same ? "yes" : "NO");
+        std::printf("    %s%s: tiles == face list %s\n", run.recon, run.visc[0] == 't' ? " (viscous)" : "", same ? "yes" : "NO");
         CHECK(same);
         CHECK(given);
     }
 }
 
-TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
-    // ibm_wall = cut in 3-D: as in 2-D, the fused residual with the wall's face states gives the two-pass residual and wave speed bit for
-    // bit (a sphere with the viscous wall and MUSCL, an extruded cylinder on a periodic z axis with WENO5-Z, a sphere with WENO5-Z; 1, 3, 7
-    // threads, so the planes of a seam are solved by two threads)
+TEST(cutcell3d_tiles_round_the_wall_equal_the_face_list_bit_for_bit) {
+    // The same in 3-D (a sphere with the viscous wall and MUSCL, an extruded cylinder on a periodic z axis with WENO5-Z, a sphere with WENO5-Z; 1, 3, 7
+    // threads)
     struct Run {
         const char* name;
         std::vector<std::pair<std::string, std::string>> sets;
@@ -1578,7 +1578,7 @@ TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
                                                                      {"bc_zmax", "wall"}};
     std::vector<Run> runs = {{"sphere, MUSCL (viscous)", sphere}, {"sphere, WENO5-Z", sphere},
                              {"extruded, periodic z, WENO5-Z",
-                              {{"nx", "60"}, {"ny", "30"}, {"nz", "7"}, {"Lz", "0.1"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"use_viscous", "false"},
+                              {{"nx", "60"}, {"ny", "30"}, {"nz", "16"}, {"Lz", "0.64"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"use_viscous", "false"},
                                {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}}};
     runs[0].sets.push_back({"reconstruction", "muscl"});
     runs[1].sets.insert(runs[1].sets.end(), {{"use_viscous", "false"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}});
@@ -1608,12 +1608,9 @@ TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
             (void)threads;
 #endif
             Field Rf, Rt;
-            s.cut_fused_ = true;
-            const double Sf = s.residual(U, Rf);
-            given = given || !s.cut_ovr_set_.empty();
-            s.cut_fused_ = false;
-            const double St = s.residual(U, Rt);
-            s.cut_fused_ = true;
+            const double Sf = flat_residual(s, U, Rf);
+            given = given || s.cell_engine->tiled_leaves(*s.cells, 0) > 0;
+            const double St = flat_faces(s, U, Rt);
             if (Rref.empty()) {
                 Rref = Rt;
                 Sref = St;
@@ -1625,7 +1622,7 @@ TEST(cutcell3d_fused_residual_equals_the_two_pass_residual_bit_for_bit) {
 #ifdef _OPENMP
         omp_set_num_threads(omp_get_num_procs());
 #endif
-        std::printf("    %s: fused == two passes %s\n", run.name, same ? "yes" : "NO");
+        std::printf("    %s: tiles == face list %s\n", run.name, same ? "yes" : "NO");
         CHECK(same);
         CHECK(given);
     }
@@ -1656,14 +1653,16 @@ TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_sche
                                                                10.0 + std::cos(x + 2.0 * z), sphere ? 0.2 * std::cos(x + y) : 0.0});
         }
         Field Rh, Rl, Rq;
-        hi->residual(U, Rq);
-        hi->set_positivity_flags(std::vector<char>(static_cast<size_t>(m.num_cells()), 1));
-        hi->residual(U, Rh);
-        hi->set_positivity_flags({});
-        lo->residual(U, Rl);
+        flat_residual(*hi, U, Rq);
+        hi->cell_engine->fallback_flags.assign(static_cast<size_t>(m.num_cells()), 1);
+        hi->cell_engine->fallback_on = true;
+        flat_residual(*hi, U, Rh);
+        hi->cell_engine->fallback_on = false;
+        flat_residual(*lo, U, Rl);
+        const std::vector<double> alpha = flat_alpha(*hi);
         long long differ = 0, moved = 0;
         for (int c = 0; c < m.num_cells(); ++c) {
-            if (hi->ibm->mask()[static_cast<size_t>(c)]) continue;
+            if (alpha[static_cast<size_t>(c)] == 0.0) continue;
             differ += Rh[static_cast<size_t>(c)] != Rl[static_cast<size_t>(c)] ? 1 : 0;
             moved += Rq[static_cast<size_t>(c)] != Rl[static_cast<size_t>(c)] ? 1 : 0;
         }
@@ -1671,7 +1670,7 @@ TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_sche
                     sphere ? "sphere" : "cylinder", differ, moved);
         CHECK(differ == 0);
         CHECK(moved > 0);   // (the flags made the difference)
-        CHECK(hi->cut_first_order() > 0);
+        CHECK(hi->cell_engine->cut_first_order() > 0);
     }
 }
 
@@ -1707,7 +1706,7 @@ TEST(cutcell3d_wall_keeps_a_gas_at_rest) {
                                                        {"use_mpi", "false"}, {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
         Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0})), R;
-        s.residual(U, R);
+        flat_residual(s, U, R);
         const Mesh& m = s.mesh;
         double worst = 0.0;
         int near = 0;
@@ -1731,7 +1730,7 @@ TEST(cutcell3d_wall_keeps_a_gas_at_rest) {
                                                        {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
         Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0})), R;
-        s.residual(U, R);
+        flat_residual(s, U, R);
         const Mesh& m = s.mesh;
         // the fluid cells (those of the body are refilled from the ghost rule and reset, not part of the balance)
         const CutGeometry3 gg = build_cut_geometry3(m, sphere_tri_mesh(1.0, 1.0, 0.2037, 0.1013, 0.25 * m.dx));
@@ -1766,9 +1765,9 @@ TEST(cutcell3d_extruded_flow_stays_uniform_along_z) {
             U[static_cast<size_t>(c)] = s.fluid.prim_to_cons({1.0 + 0.1 * std::sin(3.0 * x) * std::cos(2.0 * y), 0.4 + 0.1 * std::cos(5.0 * y),
                                                               0.05 * std::sin(4.0 * x + y), 100.0 + 2.0 * std::cos(x - 2.0 * y), 0.0});
         }
-        s.residual(U, R);
+        flat_residual(s, U, R);
         Field Us = U;
-        s.scheme->post_stage(Us);
+        flat_post_stage(s, Us);
         bool same = true;
         double wmax = 0.0;
         for (int c = nxy; c < m.num_cells(); ++c)
@@ -1973,7 +1972,7 @@ TEST(cutcell_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
         Polygon2D slab;   // (a block, three cells from the sides: its other walls are not the one tested)
         slab.pts = {{xw, 0.1501}, {0.8501, 0.1501}, {0.8501, 0.8501}, {xw, 0.8501}};
         const auto gsh = std::make_shared<const CutGeometry>(build_cut_geometry(m, slab));
-        CutWall2 wall(m, gsh, *s.ibm, s.fluid, s.riemann, s.cut_options());
+        CutWall2 wall(m, gsh, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options);
         CHECK(wall.num_small() > 0);
         Field U(static_cast<size_t>(m.num_cells()));
         for (int c = 0; c < m.num_cells(); ++c) {
@@ -2082,7 +2081,7 @@ TEST(cutcell_two_slivers_of_one_root_keep_the_viscous_wall_finite) {
                     false);
             const Mesh& m = s.mesh;
             Field U(static_cast<size_t>(m.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0})), R;
-            s.residual(U, R);
+            flat_residual(s, U, R);
             size_t bad = 0;
             for (const State& r : R)
                 for (const double v : r) bad += std::isfinite(v) ? 0 : 1;
@@ -2187,7 +2186,7 @@ void move_the_sphere(Simulation& s, bool spin) {
         pose.omega_y = -0.3;
         pose.omega = 0.5;
     }
-    s.cut3_move(pose, nullptr);
+    flat_place(s, pose);
 }
 }  // namespace
 
@@ -2249,17 +2248,20 @@ TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
             st[3] += 0.5 * st[4] * st[4] / st[0];
             U[c] = st;
         }
-        s.residual(U, R);
-        const CutGeometry3& g = s.cut3_->geometry();
+        flat_residual(s, U, R);
+        const CutGeometry3& g = flat_wall3(s).geometry();
+        const std::vector<double> alpha = flat_alpha(s);
         if (mode == 3) {
-            const auto fields = s.les_scalars(U);
+            const SnapshotScalars fields = s.les_scalars_leaves(*s.cell_engine, *s.cells);   // (by leaf)
+            std::vector<int> leaf(static_cast<size_t>(m.num_cells()));
+            for (int l = 0; l < s.cells->num_leaves(); ++l) leaf[flat_cell(s, l)] = l;
             const auto& shear = fields.at("WallShear");
             const auto& ut = fields.at("FrictionVelocity");
             const auto& yp = fields.at("MatchingYPlus");
             const auto& fallback = fields.at("WallModelFallback");
             int sampled = 0;
             for (size_t kc = 0; kc < g.cut.size(); ++kc) {
-                const int c = g.cut[kc];
+                const int c = leaf[static_cast<size_t>(flat_wall_cell(s, g.cut[kc]))];
                 if (fallback[c] || ut[c] == 0.0) continue;
                 const double h = yp[c] * s.p.mu * ut[c] / shear[c];
                 const auto& n = g.wall_vec[kc];
@@ -2272,18 +2274,18 @@ TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
         }
         double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
         for (int c = 0; c < m.num_cells(); ++c) {
-            const double a = g.alpha_of(c) * m.cell_volume();
+            const double a = alpha[static_cast<size_t>(c)] * m.cell_volume();
             sm += a * R[c][0];
             se += a * R[c][3];
             am += a * std::abs(R[c][0]);
             ae += a * std::abs(R[c][3]);
         }
         double cm = 0.0, ce = 0.0;
-        for (const State& t : s.cut3_->wall_convected()) {
+        for (const State& t : flat_wall3(s).wall_convected()) {
             cm += t[0];
             ce += t[3];
         }
-        const double P = s.cut3_->wall_power();
+        const double P = flat_wall3(s).wall_power();
         std::printf("    %s: mass residuals plus the convected part %.2e of their magnitudes, energy minus the wall's power %.2e (power %.3e)\n",
                     viscous ? "no-slip" : "slip", std::abs(sm + cm) / am, std::abs(se + ce - P) / ae, P);
         CHECK(std::abs(sm + cm) < 1e-13 * am);
@@ -2296,7 +2298,8 @@ TEST(cutcell3d_moving_sphere_keeps_the_mass_and_does_its_work_on_the_energy) {
             if (mode == 2) CHECK(P == molecular_power);
             else CHECK(std::abs(P - molecular_power) > 1e-8);
             double change = 0.0;
-            for (int c : g.cut) {
+            for (const int w : g.cut) {
+                const int c = flat_wall_cell(s, w);
                 CHECK(R[c][0] == molecular[c][0]);
                 change = std::max(change, std::abs(R[c][1] - molecular[c][1]));
             }
@@ -2320,7 +2323,7 @@ TEST(cutcell3d_moving_sphere_speed_bound_sees_the_speed_relative_to_the_wall) {
             s.setup(sp, false);
             const State U0 = s.fluid.prim_to_cons({1.0, moving ? 0.0 : -0.5, 0.0, 1.0, 0.0});
             Field U(static_cast<size_t>(s.mesh.num_cells()), U0), R;
-            S[moving] = s.residual(U, R);
+            S[moving] = flat_residual(s, U, R);
         }
         std::printf("    %s: fixed %.12g, moving %.12g\n", mode == 0 ? "slip" : mode == 1 ? "no-slip" : "LES", S[0], S[1]);
         CHECK(std::abs(S[1] - S[0]) < 1e-12 * S[0]);
@@ -2338,13 +2341,13 @@ TEST(cutcell3d_moving_sphere_keeps_a_uniform_state_moving_with_it) {
         const Mesh& m = s.mesh;
         const State U0 = s.fluid.prim_to_cons({1.3, 0.3, -0.2, 17.0, 0.1});
         Field U(static_cast<size_t>(m.num_cells()), U0), R;
-        s.residual(U, R);
-        const CutGeometry3& g = s.cut3_->geometry();
+        flat_residual(s, U, R);
+        const std::vector<double> alpha = flat_alpha(s);
         double worst = 0.0;
         for (int c = 0; c < m.num_cells(); ++c)
-            if (g.alpha_of(c) > 0.0)
+            if (alpha[static_cast<size_t>(c)] > 0.0)
                 for (int q = 0; q < kNVar; ++q)
-                    worst = std::max(worst, g.alpha_of(c) * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
+                    worst = std::max(worst, alpha[static_cast<size_t>(c)] * std::abs(R[c][q]) * m.dx / std::max(1.0, std::abs(U0[q])));
         std::printf("    %s: largest residual of the uniform state %.2e\n", viscous ? "no-slip" : "slip, spinning", worst);
         CHECK(worst < 1e-11);
     }
@@ -2449,7 +2452,7 @@ TEST(cutcell3d_residual_and_redistribution_do_not_depend_on_the_thread_count) {
         for (const bool viscous : {false, true}) {
             Simulation s;
             s.setup(moving_cut3_params(viscous, viscous ? "no_slip" : "wall", "64", "32", "32", box), false);
-            CutWall3& wall = *s.cut3_;
+            CutWall3& wall = flat_wall3(s);
             const Mesh& m = s.mesh;
             CHECK(static_cast<int>(wall.num_small()) >= kOmpMinHeavyWork);
             const auto state_at = [&](int c) { return test_state3(s.fluid, m.xc(c % m.nx), m.yc((c / m.nx) % m.ny), m.zc(c / (m.nx * m.ny))); };
@@ -2461,8 +2464,8 @@ TEST(cutcell3d_residual_and_redistribution_do_not_depend_on_the_thread_count) {
                 omp_set_num_threads(threads);
 #endif
                 Field R;
-                s.residual(U, R);
-                for (size_t t = 0; t < wall.zone().size(); ++t) wall.states()[t] = state_at(wall.zone()[t]);
+                flat_residual(s, U, R);
+                for (size_t t = 0; t < wall.zone().size(); ++t) wall.states()[t] = state_at(flat_wall_cell(s, wall.zone()[t]));
                 const Field before = wall.states();
                 wall.post_stage();
                 if (threads == 1) {
@@ -2484,9 +2487,9 @@ TEST(cutcell3d_residual_and_redistribution_do_not_depend_on_the_thread_count) {
 }
 
 TEST(cellcut3d_moving_wall_level0_move_equals_the_uniform_move) {
-    // The wall of a moving sphere and of a turning box on the octree at level 0 (the uniform 3-D mesh): one move after a residual (its transpiration given back, its swept
-    // volume exchanged, the remap, the links and the redistribution) gives the uniform solver's fluid fractions, ghost table and states (to the
-    // roundoff of the adaptive engine's forcing), and the loads of the next residual. Slip and no-slip.
+    // The wall of a moving sphere and of a turning box in an adaptive run at level 0 (the uniform 3-D mesh): one move after a residual (its transpiration given back, its swept
+    // volume exchanged, the remap, the links and the redistribution) gives the uniform run's fluid fractions, ghost table and states (to the
+    // roundoff of the adaptive run's forced copy), and the loads of the next residual. Slip and no-slip.
     for (const bool box : {false, true})
         for (const bool viscous : {false, true}) {
             const SimParams sp = moving_cut3_params(viscous, "wall", "32", "16", "16", box);
@@ -2506,33 +2509,23 @@ TEST(cellcut3d_moving_wall_level0_move_equals_the_uniform_move) {
             for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))];
             const double dt = 0.4 * m.dx;
             const ImmersedBoundary::BodyPose pose = u.prescribed_pose(dt);
-            u.cut_powers_.clear();
-            u.cut_convs_.clear();
-            u.residual(U, R);
-            u.cut_added_.clear();
-            const std::vector<int>& cc = u.cut3_->geometry().cut;
-            for (size_t k = 0; k < cc.size(); ++k) {
-                State t{};
-                for (int q = 0; q < kNVar; ++q) t[q] = (1.0 * u.cut_convs_[0][k][q]) * dt;
-                u.cut_added_.push_back({cc[k], t});
-            }
-            u.cut_step_dt_ = dt;
-            u.cut3_move(pose, &U);
+            flat_move(u, pose, dt, U);
+            const std::vector<double> alpha = flat_alpha(u);
             amr_cut_move(a, pose, dt);
             bool same_alpha = true;
             double worst = 0.0;
             for (int l = 0; l < cm.num_leaves(); ++l) {
                 const int c = m.cell(cm.ci[l], cm.cj[l], cm.ck[l]);
-                const double al = u.cut3_->geometry().alpha_of(c);
+                const double al = alpha[static_cast<size_t>(c)];
                 same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == al;
                 if (al == 0.0) continue;
                 for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(U[c][q] - cm.U[l][q]) / (std::abs(U[c][q]) + 1.0));
             }
-            const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.ibm->ghost_cell_list();
+            const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.cell_engine->ghost_table()->ghost_cell_list();
             Field Ra;
-            u.residual(U, R);
+            flat_residual(u, U, R);
             a.cell_engine->residual(cm, cm.U, Ra);
-            const std::array<double, 6>& lu = u.cut3_->loads6();
+            const std::array<double, 6>& lu = u.cell_engine->cut_loads6();
             const std::array<double, 6>& la = a.cell_engine->cut_loads6();
             double dl = 0.0, big = 1e-300;
             for (int q = 0; q < 6; ++q) {
@@ -2577,29 +2570,29 @@ TEST(cutcell3d_moving_extruded_body_is_the_2d_wall_in_every_layer_and_keeps_the_
             pose.u = 0.3;
             pose.v = -0.2;
             pose.omega = 0.7;
-            s.cut3_move(pose, nullptr);
-            s2.cut_move(pose, nullptr);
-            const CutGeometry3& g = s.cut3_->geometry();
+            flat_place(s, pose);
+            flat_place(s2, pose);
+            const std::vector<double> alpha = flat_alpha(s), layer = flat_alpha(s2);
             bool same_alpha = true;
-            for (int c = 0; c < m.num_cells(); ++c) same_alpha = same_alpha && g.alpha_of(c) == s2.cut_alpha(c % nxy);
+            for (int c = 0; c < m.num_cells(); ++c) same_alpha = same_alpha && alpha[static_cast<size_t>(c)] == layer[static_cast<size_t>(c % nxy)];
             Field U(static_cast<size_t>(m.num_cells())), R;
             for (int c = 0; c < m.num_cells(); ++c)
                 U[c] = test_state3(s.fluid, m.xc(c % m.nx), m.yc((c / m.nx) % m.ny), m.zc(c / nxy));
-            s.residual(U, R);
+            flat_residual(s, U, R);
             double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
             for (int c = 0; c < m.num_cells(); ++c) {
-                const double a = g.alpha_of(c) * m.cell_volume();
+                const double a = alpha[static_cast<size_t>(c)] * m.cell_volume();
                 sm += a * R[c][0];
                 se += a * R[c][3];
                 am += a * std::abs(R[c][0]);
                 ae += a * std::abs(R[c][3]);
             }
             double cm = 0.0, ce = 0.0;
-            for (const State& t : s.cut3_->wall_convected()) {
+            for (const State& t : flat_wall3(s).wall_convected()) {
                 cm += t[0];
                 ce += t[3];
             }
-            const double P = s.cut3_->wall_power();
+            const double P = flat_wall3(s).wall_power();
             std::printf("    %s, %s: layers' fluid fractions %s the 2-D wall's; mass residuals plus the convected part %.2e of their magnitudes, "
                         "energy minus the wall's power %.2e (power %.3e)\n", airfoil ? "airfoil" : "cylinder", viscous ? "no-slip" : "slip",
                         same_alpha ? "equal" : "DIFFER FROM", std::abs(sm + cm) / am, std::abs(se + ce - P) / ae, P);
@@ -2611,8 +2604,8 @@ TEST(cutcell3d_moving_extruded_body_is_the_2d_wall_in_every_layer_and_keeps_the_
 }
 
 TEST(cellcut3d_moving_extruded_wall_level0_move_equals_the_uniform_move) {
-    // A turning airfoil extruded along z on the octree at level 0 (the uniform 3-D mesh): one move after a residual gives the uniform solver's
-    // fluid fractions, ghost table and states (to the roundoff of the adaptive engine's forcing), and the loads of the next residual. Slip and no-slip.
+    // A turning airfoil extruded along z in an adaptive run at level 0 (the uniform 3-D mesh): one move after a residual gives the uniform run's
+    // fluid fractions, ghost table and states (to the roundoff of the adaptive run's forced copy), and the loads of the next residual. Slip and no-slip.
     for (const bool viscous : {false, true}) {
         const SimParams sp = moving_extruded_params(true, viscous, "wall");
         SimParams sa = sp;
@@ -2631,33 +2624,23 @@ TEST(cellcut3d_moving_extruded_wall_level0_move_equals_the_uniform_move) {
         for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = U[static_cast<size_t>(m.cell(cm.ci[l], cm.cj[l], cm.ck[l]))];
         const double dt = 0.4 * m.dx;
         const ImmersedBoundary::BodyPose pose = u.prescribed_pose(dt);
-        u.cut_powers_.clear();
-        u.cut_convs_.clear();
-        u.residual(U, R);
-        u.cut_added_.clear();
-        const std::vector<int>& cc = u.cut3_->geometry().cut;
-        for (size_t k = 0; k < cc.size(); ++k) {
-            State t{};
-            for (int q = 0; q < kNVar; ++q) t[q] = (1.0 * u.cut_convs_[0][k][q]) * dt;
-            u.cut_added_.push_back({cc[k], t});
-        }
-        u.cut_step_dt_ = dt;
-        u.cut3_move(pose, &U);
+        flat_move(u, pose, dt, U);
+        const std::vector<double> alpha = flat_alpha(u);
         amr_cut_move(a, pose, dt);
         bool same_alpha = true;
         double worst = 0.0;
         for (int l = 0; l < cm.num_leaves(); ++l) {
             const int c = m.cell(cm.ci[l], cm.cj[l], cm.ck[l]);
-            const double al = u.cut3_->geometry().alpha_of(c);
+            const double al = alpha[static_cast<size_t>(c)];
             same_alpha = same_alpha && a.cell_engine->fluid_fraction(cm, l) == al;
             if (al == 0.0) continue;
             for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(U[c][q] - cm.U[l][q]) / (std::abs(U[c][q]) + 1.0));
         }
-        const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.ibm->ghost_cell_list();
+        const bool same_ghosts = a.cell_engine->ghost_table()->ghost_cell_list() == u.cell_engine->ghost_table()->ghost_cell_list();
         Field Ra;
-        u.residual(U, R);
+        flat_residual(u, U, R);
         a.cell_engine->residual(cm, cm.U, Ra);
-        const std::array<double, 6>& lu = u.cut3_->loads6();
+        const std::array<double, 6>& lu = u.cell_engine->cut_loads6();
         const std::array<double, 6>& la = a.cell_engine->cut_loads6();
         double dl = 0.0, big = 1e-300;
         for (int q = 0; q < 6; ++q) {
@@ -2772,7 +2755,7 @@ TEST(cutcell3d_geometry_and_wall_do_not_depend_on_the_thread_count) {
             Field U(static_cast<size_t>(sm.num_cells())), R;
             for (int q = 0; q < sm.num_cells(); ++q)
                 U[static_cast<size_t>(q)] = test_state3(s.fluid, sm.xc(q % sm.nx), sm.yc((q / sm.nx) % sm.ny), sm.zc(q / (sm.nx * sm.ny)));
-            s.residual(U, R);
+            flat_residual(s, U, R);
             if (threads == 1)
                 R1 = R;
             else
@@ -3155,20 +3138,19 @@ TEST(cutcell_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) {
             Simulation s1, s2;
             s1.setup(square_in_box_params(f, 0.1, 1, file), false);
             s2.setup(square_in_box_params(f, 0.2, 1, file), false);
-            CutWall2& wall = *s1.cut_wall_;
-            wall.implicit_setup(*s1.ns);
+            const CutWall2& wall = flat_wall2(s1);
             const Mesh& m = s1.mesh;
             const Field U0(static_cast<size_t>(m.num_cells()), s1.fluid.prim_to_cons({rho, 0.0, 0.0, 1.0, 0.0}));
             const auto viscous_part = [&](const Field& U) {
                 Field Ra, Rb;
-                s1.residual(U, Ra);
-                s2.residual(U, Rb);
+                flat_residual(s1, U, Ra);
+                flat_residual(s2, U, Rb);
                 for (size_t c = 0; c < Ra.size(); ++c)
                     for (int q = 0; q < kNVar; ++q) Rb[c][q] -= Ra[c][q];
                 return Rb;
             };
             for (const CutWall2::ImplicitCell& e : wall.implicit_cells()) {
-                const int c = s1.cut_mcell(e.cell);
+                const int c = flat_wall_cell(s1, e.cell);
                 for (int a = 0; a < 2; ++a) {
                     Field Up = U0, Um = U0;
                     Up[c][1 + a] += eps;
@@ -3215,32 +3197,33 @@ TEST(cutcell3d_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) 
             Simulation s1, s2;
             s1.setup(make(0.1), false);
             s2.setup(make(0.2), false);
-            s1.cut3_->implicit_setup(*s1.ns);
+            const CutWall3& wall = flat_wall3(s1);
             const Mesh& m = s1.mesh;
             const Field U0(static_cast<size_t>(m.num_cells()), s1.fluid.prim_to_cons({rho, 0.0, 0.0, 1.0, 0.0}));
             const auto viscous_part = [&](const Field& U) {
                 Field Ra, Rb;
-                s1.residual(U, Ra);
-                s2.residual(U, Rb);
+                flat_residual(s1, U, Ra);
+                flat_residual(s2, U, Rb);
                 for (size_t c = 0; c < Ra.size(); ++c)
                     for (int q = 0; q < kNVar; ++q) Rb[c][q] -= Ra[c][q];
                 return Rb;
             };
             int cells = 0;
-            for (const CutWall3::ImplicitCell& e : s1.cut3_->implicit_cells()) {
+            for (const CutWall3::ImplicitCell& e : wall.implicit_cells()) {
+                const int c = flat_wall_cell(s1, e.cell);
                 if (cells++ >= 12) break;   // (a dozen cells of each wall, each two residual pairs)
                 for (int a = 0; a < 3; ++a) {
                     Field Up = U0, Um = U0;
-                    Up[e.cell][kMom[a]] += eps;
-                    Um[e.cell][kMom[a]] -= eps;
-                    const double fd = (viscous_part(Up)[e.cell][kMom[a]] - viscous_part(Um)[e.cell][kMom[a]]) / (2.0 * eps);
+                    Up[c][kMom[a]] += eps;
+                    Um[c][kMom[a]] -= eps;
+                    const double fd = (viscous_part(Up)[c][kMom[a]] - viscous_part(Um)[c][kMom[a]]) / (2.0 * eps);
                     const double mine = e.d[a] / rho;
                     worst = std::max(worst, std::abs(fd - mine) / (std::abs(mine) + 1.0));
                     ++compared;
                 }
             }
             std::printf("    %s f = %.2f, rho = %.1f: %zu small cells, worst difference so far %.2e\n", row.name, row.f, rho,
-                        s1.cut3_->implicit_cells().size(), worst);
+                        wall.implicit_cells().size(), worst);
         }
     }
     CHECK(compared > 0);
@@ -3250,7 +3233,7 @@ TEST(cutcell3d_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) 
 namespace {
 // The amplitude of the gas at rest in a no-slip box with a square body, after `steps` of the solver's own step (the full CFL step: the
 // viscous budget), from a random 1e-8 perturbation of the cut and band cells; infinity when it is lost.
-double implicit_amplitude(Simulation& s, int steps, double* mean_dt = nullptr) {
+double implicit_amplitude(Simulation& s, int steps, bool implicit, double* mean_dt = nullptr) {
     const Mesh& m = s.mesh;
     const State rest = s.fluid.prim_to_cons({1.0, 0.0, 0.0, 1.0, 0.0});
     Field U(static_cast<size_t>(m.num_cells()), rest);
@@ -3262,14 +3245,18 @@ double implicit_amplitude(Simulation& s, int steps, double* mean_dt = nullptr) {
         return static_cast<double>(st >> 11) / 9007199254740992.0 - 0.5;
     };
     std::vector<int> idx;
+    const std::vector<double> alpha = flat_alpha(s);
     for (int c = 0; c < m.num_cells(); ++c)
-        if (s.cut_alpha(c) > 0.0 && s.cut_alpha(c) < 1.0) idx.push_back(c);
+        if (alpha[static_cast<size_t>(c)] > 0.0 && alpha[static_cast<size_t>(c)] < 1.0) idx.push_back(c);
     for (const int c : idx)
         for (int q = 1; q < 3; ++q) U[c][q] += 1e-8 * rnd();
-    const ResidualFn res = [&](const Field& V, Field& R) { return s.residual(V, R); };
+    // the run's own steps, or (explicit) the same stages without the scaling of the residual
+    const ResidualFn res = [&](const Field& V, Field& R) { return flat_residual(s, V, R); };
+    FlatRun run(s);
+    if (!implicit) s.scheme->post_stage = [&](Field& V) { flat_post_stage(s, V); };
     double t = 0.0;
     for (int k = 0; k < steps; ++k) {
-        const StepResult r = s.scheme->step(U, res, s.dt_length, t, 1e9);
+        const StepResult r = implicit ? run.step(U, t, 1e9) : s.scheme->step(U, res, s.dt_length, t, 1e9);
         t += r.dt;
         double a = 0.0;
         for (const int c : idx)
@@ -3287,7 +3274,7 @@ double implicit_amplitude(Simulation& s, int steps, double* mean_dt = nullptr) {
 TEST(cutcell_implicit_small_cells_are_stable_at_the_full_viscous_step_and_the_explicit_control_is_not) {
     // A square in a closed no-slip box (the narrow-gap reproducers' geometry: the faces' fluid fraction f in the edge cells, 0.05 .. 0.2,
     // all under redistribution): from a 1e-8 perturbation the gas at rest must stay at rest for 3000 steps of the solver's own step with
-    // the small cells' viscous own-cell diagonal implicit; with the term explicit (the scheme's hook removed) it grows without bound.
+    // the small cells' viscous own-cell diagonal implicit; with the term explicit (the residual not scaled) it grows without bound.
     const fs::path file = tmp_dir() / "cut_square_unit_stab.dat";
     std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
     for (const double f : {0.05, 0.12, 0.2}) {
@@ -3295,11 +3282,10 @@ TEST(cutcell_implicit_small_cells_are_stable_at_the_full_viscous_step_and_the_ex
         Simulation s, c;
         s.setup(square_in_box_params(f, 0.1, 1, file), false);
         c.setup(square_in_box_params(f, 0.1, 1, file), false);
-        c.scheme->scale_residual = nullptr;
-        const double a_imp = implicit_amplitude(s, 3000, &dt_imp);
-        const double a_exp = implicit_amplitude(c, 3000);
+        const double a_imp = implicit_amplitude(s, 3000, true, &dt_imp);
+        const double a_exp = implicit_amplitude(c, 3000, false);
         std::printf("    f = %.2f: step %.3e, amplitude after 3000 steps %.2e (implicit), %.2e (explicit control)\n", f, dt_imp, a_imp, a_exp);
-        CHECK(s.cut_wall_->implicit_cells().size() > 0);
+        CHECK(flat_wall2(s).implicit_cells().size() > 0);
         CHECK(a_imp < 1e-6);
         CHECK(!(a_exp < 1e-4));
     }
@@ -3307,62 +3293,65 @@ TEST(cutcell_implicit_small_cells_are_stable_at_the_full_viscous_step_and_the_ex
 
 TEST(cutcell_implicit_step_conserves_mass_and_energy_and_leaves_the_inviscid_wall_alone) {
     // The scaling touches only the momentum of the small cells: a step of the viscous wall in a closed box keeps the fluid-fraction weighted
-    // mass and energy to roundoff (with the hook and with it removed, the same sums), and an inviscid wall has no hook at all.
+    // mass and energy to roundoff, and the residual of an inviscid wall is not scaled at all.
     const fs::path file = tmp_dir() / "cut_square_unit_cons.dat";
     std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
     Simulation s;
     s.setup(square_in_box_params(0.1, 0.1, 1, file), false);
-    CHECK(static_cast<bool>(s.scheme->scale_residual));
+    const std::vector<double> alpha = flat_alpha(s);
     const Mesh& m = s.mesh;
     Field U(static_cast<size_t>(m.num_cells())), R;
     for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
     const auto totals = [&](const Field& V, double& mass, double& energy) {
         mass = energy = 0.0;
         for (int c = 0; c < m.num_cells(); ++c) {
-            mass += s.cut_alpha(c) * V[c][0];
-            energy += s.cut_alpha(c) * V[c][3];
+            mass += alpha[static_cast<size_t>(c)] * V[c][0];
+            energy += alpha[static_cast<size_t>(c)] * V[c][3];
         }
     };
     double m0, e0, m1, e1;
     totals(U, m0, e0);
     Field V = U;
-    const ResidualFn res = [&](const Field& W, Field& Rr) { return s.residual(W, Rr); };
+    FlatRun run(s);
     double t = 0.0;
-    for (int k = 0; k < 20; ++k) t += s.scheme->step(V, res, s.dt_length, t, 1e9).dt;
+    for (int k = 0; k < 20; ++k) t += run.step(V, t, 1e9).dt;
     totals(V, m1, e1);
     std::printf("    20 steps: mass change %.2e, energy change %.2e of their totals\n", std::abs(m1 - m0) / m0, std::abs(e1 - e0) / e0);
     CHECK(std::abs(m1 - m0) < 1e-12 * m0);
     CHECK(std::abs(e1 - e0) < 1e-12 * e0);
-    // the hook touches only the momentum of the small cells: the mass and energy rows of a residual are its own, bit for bit
+    // the scaling touches only the momentum of the small cells: the mass and energy rows of a residual are its own, bit for bit
     {
         Field Rr;
-        s.residual(U, Rr);
+        flat_residual(s, U, Rr);
         Field Rs = Rr;
-        s.scheme->scale_residual(Rs, 1e-3);
+        flat_scale(s, Rs, 1e-3);
         int changed = 0;
         bool rows = true, small_only = true;
         for (size_t c = 0; c < Rr.size(); ++c) {
             rows = rows && Rs[c][0] == Rr[c][0] && Rs[c][3] == Rr[c][3];
             if (Rs[c][1] != Rr[c][1] || Rs[c][2] != Rr[c][2]) {
                 ++changed;
-                small_only = small_only && s.cut_alpha(static_cast<int>(c)) < 0.5;
+                small_only = small_only && alpha[c] < 0.5;
             }
         }
         CHECK(rows);
         CHECK(small_only);
         CHECK(changed > 0);
     }
-    // a wall without viscosity has no hook
+    // a wall without viscosity
     Simulation inv;
     SimParams ip = square_in_box_params(0.1, 0.1, 1, file);
     ip.use_viscous = false;
     inv.setup(ip, false);
-    CHECK(!static_cast<bool>(inv.scheme->scale_residual));
+    flat_residual(inv, U, R);
+    const Field before = R;
+    flat_scale(inv, R, 1e-3);
+    CHECK(R == before);
 }
 
 TEST(cutcell_implicit_moving_wall_energy_change_is_still_the_work_of_the_wall) {
     // A no-slip cylinder on a prescribed path in a closed box, small cells included: the residual the time scheme scales has the mass and
-    // energy sums of the unscaled one (the energy sum equals the wall's power minus the convected part, as without the hook) and the scaling
+    // energy sums of the unscaled one (the energy sum equals the wall's power minus the convected part) and the scaling
     // leaves those two rows alone bit for bit, so a step's energy change is the work of the wall.
     SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}});
     sp.bc_xmin = sp.bc_xmax = sp.bc_ymin = sp.bc_ymax = "no_slip";
@@ -3375,7 +3364,6 @@ TEST(cutcell_implicit_moving_wall_energy_change_is_still_the_work_of_the_wall) {
     sp.ibm_omega = 0.7;
     Simulation s;
     s.setup(sp, false);
-    CHECK(static_cast<bool>(s.scheme->scale_residual));
     const Mesh& m = s.mesh;
     ImmersedBoundary::BodyPose pose;
     pose.x = 0.3 * m.dx;
@@ -3383,17 +3371,18 @@ TEST(cutcell_implicit_moving_wall_energy_change_is_still_the_work_of_the_wall) {
     pose.u = 0.3;
     pose.v = -0.2;
     pose.omega = 0.7;
-    s.cut_move(pose, nullptr);
+    flat_place(s, pose);
     Field U(static_cast<size_t>(m.num_cells())), R;
     for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
-    s.residual(U, R);
+    flat_residual(s, U, R);
     Field Rs = R;
-    s.scheme->scale_residual(Rs, 1e-3);
+    flat_scale(s, Rs, 1e-3);
+    const std::vector<double> alpha = flat_alpha(s);
     double sm = 0.0, se = 0.0, am = 0.0, ae = 0.0;
     int changed = 0;
     bool rows = true;
     for (int c = 0; c < m.num_cells(); ++c) {
-        const double a = s.cut_alpha(c) * m.cell_area();
+        const double a = alpha[static_cast<size_t>(c)] * m.cell_area();
         sm += a * Rs[c][0];
         se += a * Rs[c][3];
         am += a * std::abs(Rs[c][0]);
@@ -3402,11 +3391,11 @@ TEST(cutcell_implicit_moving_wall_energy_change_is_still_the_work_of_the_wall) {
         changed += Rs[c][1] != R[c][1] || Rs[c][2] != R[c][2];
     }
     double cm = 0.0, ce = 0.0;
-    for (const State& t : s.cut_wall_->wall_convected()) {
+    for (const State& t : flat_wall2(s).wall_convected()) {
         cm += t[0];
         ce += t[3];
     }
-    const double P = s.cut_wall_->wall_power();
+    const double P = flat_wall2(s).wall_power();
     std::printf("    %d small cells scaled; mass residuals plus the convected part %.2e, energy minus the wall's power %.2e (power %.3e)\n", changed,
                 std::abs(sm + cm) / am, std::abs(se + ce - P) / ae, P);
     CHECK(rows);

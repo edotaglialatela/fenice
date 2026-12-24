@@ -340,6 +340,8 @@ public:
     // The immersed body's part of the adaptive engine's physics, from the parameters: the body factory, the slip rule and the options of the
     // cut-cell wall (2-D and the octree's 3-D wall); nothing without use_ibm. Setup uses it, and so may a caller that builds its own engine.
     void fill_body_physics(CellPhysics& ph) const;
+    // Whether a state has a density and a pressure (stiffened gas: p + p_inf) above zero: what positivity_fallback asks of every cell.
+    bool admissible(const State& u) const;
     CellIndicator cell_indicator;
     std::unique_ptr<CellAdaptor> cell_adaptor;
     CellComm cell_comm;                       // rank and size (1 without MPI)
@@ -350,7 +352,7 @@ public:
 
     // Runs on a uniform mesh go through the leaf engine too, with nothing refined (set before setup(); the command line sets it). Their files
     // are those of a uniform mesh: row-major states, .vtr snapshots. False: the separate uniform loops, which the tests still compare with.
-    bool one_engine = false;
+    bool one_engine = true;
     static bool leaf_engine_takes(const SimParams& sp);                      // a uniform run the leaf engine can do
     bool on_leaves() const { return p.use_amr || (one_engine && leaf_engine_takes(p)); }
     bool flat() const { return cells && !p.use_amr; }                          // on leaves, none ever refined

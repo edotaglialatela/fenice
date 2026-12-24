@@ -47,7 +47,7 @@ TEST(cellflux3d_level0_matches_uniform_residual_bitwise) {
                 cm.U.resize(static_cast<size_t>(cm.num_leaves()));
                 for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[u.cell(cm.ci[c], cm.cj[c], cm.ck[c])];
                 Field Ru, Rc;
-                const double Su = sim.residual(Uu, Ru);
+                const double Su = flat_residual(sim, Uu, Ru);
                 CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
                 eng.build(cm);
                 const double Sc = eng.residual(cm, cm.U, Rc);
@@ -77,7 +77,7 @@ TEST(cellflux3d_level0_matches_uniform_residual_bitwise) {
         cm.U.resize(static_cast<size_t>(cm.num_leaves()));
         for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[u.cell(cm.ci[c], cm.cj[c], cm.ck[c])];
         Field Ru, Rc, Rperm(Uu.size());
-        const double Su = sim.residual(Uu, Ru);
+        const double Su = flat_residual(sim, Uu, Ru);
         CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
         eng.build(cm);
         const double Sc = eng.residual(cm, cm.U, Rc);

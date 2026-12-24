@@ -165,7 +165,7 @@ TEST(cellio3d_hot_start_from_a_uniform_and_from_an_adaptive_checkpoint) {
     {
         KV kv = {{"use_amr", "false"}, {"nx", "6"}, {"ny", "6"}, {"nz", "6"}, {"Lx", "1.2"}, {"Ly", "1.2"}, {"Lz", "1.2"}, {"output_root", r.c_str()}};
         setup_3d(u, kPeriodic, kv);
-        u.initialize_field();
+        u.U = flat_start(u);
         for (int k = 0; k < 6; ++k)
             for (int j = 0; j < 6; ++j)
                 for (int i = 0; i < 6; ++i) u.U[static_cast<size_t>(u.mesh.cell(i, j, k))] = test_state3(u.fluid, u.mesh.xc(i), u.mesh.yc(j), u.mesh.zc(k));

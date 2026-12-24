@@ -33,7 +33,7 @@ bool viscous_level0_equal(const BCs& bc, const KV& kv, bool& visc_wins) {
     cm.U.resize(static_cast<size_t>(cm.num_leaves()));
     for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[u.cell(cm.ci[c], cm.cj[c], cm.ck[c])];
     Field Ru, Rc, Rx;
-    const double Su = sim.residual(Uu, Ru);
+    const double Su = flat_residual(sim, Uu, Ru);
     CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries), inv(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
     eng.set_physics(viscous_physics(sim));
     eng.build(cm);
@@ -288,7 +288,7 @@ TEST(celladvance3d_viscous_level0_steps_match_uniform_steps_bitwise) {
                 eng.build(cm);
                 std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK3, 0.4);
                 CellAdvance adv(cm, eng, *ts);
-                const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
                 const double dt = 1e-3;
                 bool same = true;
                 for (int k = 0; k < 3; ++k) same = same && sim.scheme->advance_fixed_dt(Uw, res, dt) == adv.step(dt, k * dt);
@@ -456,7 +456,7 @@ TEST(cellflux3d_body_force_and_sources_level0_match_uniform_bitwise) {
             const double t = 0.37;
             sim.scheme->stage_time = t;
             Field Ru, Rc;
-            const double Su = sim.residual(Uu, Ru);
+            const double Su = flat_residual(sim, Uu, Ru);
             CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
             eng.set_physics(physics_3d(sim, rhs != 0));
             eng.build(cm);

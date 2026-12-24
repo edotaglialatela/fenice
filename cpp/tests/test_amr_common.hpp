@@ -391,7 +391,7 @@ struct ParityRig {
         sim.scheme->stage_time = t;
         eng->stage_time = t;
         Field Ru, Rc;
-        const double Su = sim.residual(Uu, Ru);
+        const double Su = flat_residual(sim, Uu, Ru);
         const double Sc = eng->residual(*cm, cm->U, Rc);
         Field perm(Ru.size());
         const Mesh& u = sim.mesh;

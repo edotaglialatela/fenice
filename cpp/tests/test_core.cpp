@@ -194,7 +194,7 @@ TEST(nonreflecting_outlet) {
                                                 {"t_end", "30"}}),
                   false);
         sim.U = uniform_field(sim.fluid, sim.mesh.num_cells(), 1.0, 0.0, 0.0, 1.1);
-        const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+        const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
         double t = 0.0;
         while (t < 30.0) t += sim.scheme->step(sim.U, res, sim.dt_length, t, 30.0).dt;
         const double p_mid = sim.fluid.cons_to_prim(sim.U[50])[3];
@@ -291,8 +291,8 @@ TEST(reynolds_and_ibm_loads) {
         sim.initialize_field();
         sim.solve();
         Field R;
-        sim.residual(sim.U, R);
-        const auto loads = sim.ibm_loads();
+        flat_residual(sim, sim.U, R);
+        const auto loads = sim.cell_engine->cut_loads();
         std::printf("    cylinder after 200 steps, %s rows: Fx %.4f, Fy %.2e, Mz %.2e\n", ny, loads[0], loads[1], loads[2]);
         CHECK(loads[0] > 0.0);
         CHECK(std::abs(loads[1]) < 1e-9 * loads[0]);
@@ -473,7 +473,7 @@ TEST(uniform_flow_is_preserved) {
                           false);
                 const Field U = uniform_field(sim.fluid, sim.mesh.num_cells(), 1.3, 0.4, -0.2, 2.0);
                 Field R;
-                const double s = sim.residual(U, R);
+                const double s = flat_residual(sim, U, R);
                 CHECK(max_abs(R) < 1e-12);
                 CHECK(s > 0.0);
             }
@@ -483,7 +483,7 @@ TEST(sod_50_steps_physical) {
     Simulation sim;
     sim.setup(params_for("Sod Shock Tube", {{"nx", "100"}, {"ny", "5"}, {"cfl", "0.4"}}), false);
     sim.U = get_test_case("Sod Shock Tube").initialize(sim.mesh, sim.fluid, sim.p.source);
-    const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
+    const ResidualFn res = [&](const Field& U, Field& R) { return flat_residual(sim, U, R); };
     const double min_delta = std::min(sim.mesh.Lx / sim.mesh.nx, sim.mesh.Ly / sim.mesh.ny);
     double t = 0.0;
     for (int k = 0; k < 50; ++k) t += sim.scheme->step(sim.U, res, min_delta, t, 0.2).dt;
@@ -2747,18 +2747,17 @@ TEST(positivity_fallback_keeps_the_vacuum_at_a_cylinder_admissible) {
     const auto run = [&](const char* fallback, long long* repairs) {
         Simulation sim;
         sim.setup(jets_cylinder_params(fallback), false);
-        sim.initialize_field();
-        const ResidualFn res = [&](const Field& U, Field& R) { return sim.residual(U, R); };
+        Field U = flat_start(sim);
+        FlatRun loop(sim);
         double t = 0.0;
         int steps = 0;
         while (t < sim.p.t_end) {
-            t += sim.scheme->step(sim.U, res, sim.dt_length, t, sim.p.t_end).dt;
-            sim.ibm->apply_solid_reset(sim.U, sim.fluid);
+            t += loop.step(U, t, sim.p.t_end).dt;
             ++steps;
         }
         CHECK(steps < 200);   // the faces at the edge of the vacuum are kept positive: their floored speed (1e9) no longer sets the time step
-        if (repairs) *repairs = sim.positivity_repairs();
-        return admissible(sim.U, sim.fluid);
+        if (repairs) *repairs = loop.repairs();
+        return admissible(U, sim.fluid);
     };
     long long repairs = 0;
     CHECK(run("true", &repairs));
@@ -2776,12 +2775,13 @@ TEST(a_spinning_sphere_carries_the_rigid_rotation_velocity_in_its_deep_cells) {
               false);
     const ImmersedBoundary::BodyPose pose = sim.prescribed_pose(0.0);
     CHECK(pose.omega == 0.9 && pose.omega_x == 0.4 && pose.omega_y == -0.7);
-    sim.ibm->set_velocity(pose.u, pose.v, pose.w);   // the wall velocities of the pose
-    sim.ibm->set_angular_velocity(pose.omega, pose.omega_x, pose.omega_y);
     const double rho = 1.3;
     Field U(static_cast<size_t>(sim.mesh.num_cells()), sim.fluid.prim_to_cons({rho, 0.0, 0.0, 1.0, 0.0}));
     const Field before = U;
-    sim.ibm->apply_solid_reset(U, sim.fluid);
+    flat_ready(sim);
+    flat_put(sim, U);
+    sim.cell_engine->solid_reset(*sim.cells, sim.cells->U);
+    flat_rows(sim, sim.cells->U, U);
     int deep = 0;
     double worst = 0.0;
     for (int c = 0; c < sim.mesh.num_cells(); ++c) {

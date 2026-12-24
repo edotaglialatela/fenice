@@ -759,6 +759,13 @@ static void mem_trace(const char* where) {
     std::fprintf(stderr, "MEMTRACE %s: resident %.0f MB, peak %.0f MB\n", where, m.current * 1e-6, m.peak * 1e-6);
 }
 
+bool Simulation::admissible(const State& u) const {
+    const double rho = u[0];
+    if (!(rho > 0.0)) return false;
+    const double ke = 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / rho;
+    return fluid.pressure_law().from_internal_energy_density(u[3] - ke) + (fluid.type == EOS::Type::StiffenedGas ? fluid.p_inf : 0.0) > 0.0;
+}
+
 void Simulation::initialize_field() {
     if (unstructured) {
         const auto& c = unstructured->grid.centre;

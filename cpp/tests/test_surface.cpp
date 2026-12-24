@@ -250,7 +250,7 @@ TEST(surface_body_keeps_a_gas_at_rest_uniform_and_octree) {
                         for (const double q : R[static_cast<size_t>(l)]) worst = std::max(worst, std::abs(q));
             } else {
                 Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.0, 0.0, 100.0, 0.0}));
-                s.residual(U, R);
+                flat_residual(s, U, R);
                 const CutGeometry3 g = build_cut_geometry3(s.mesh, s.ibm->surface()->mesh());
                 for (int c = 0; c < s.mesh.num_cells(); ++c)
                     if (!g.solid[static_cast<size_t>(c)])

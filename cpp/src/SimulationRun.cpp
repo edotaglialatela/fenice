@@ -699,13 +699,7 @@ void Simulation::solve_amr() {
     } history_link{ckpt_adv_};
     ckpt_adv_ = &adv;
     if (p.positivity_fallback) {
-        const double p_inf = fluid.type == EOS::Type::StiffenedGas ? fluid.p_inf : 0.0;
-        adv.enable_positivity_fallback([this, p_inf](const State& u) {
-            const double rho = u[0];
-            if (!(rho > 0.0)) return false;
-            const double ke = 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / rho;
-            return fluid.pressure_law().from_internal_energy_density(u[3] - ke) + p_inf > 0.0;
-        });
+        adv.enable_positivity_fallback([this](const State& u) { return admissible(u); });
     }
     adv.stage_hook = [this](int, double stage_time) { update_boundary_values(stage_time, boundaries); };
     // each rank keeps only its leaves and their halo (CellParallel::localize), unless FENICE_REPLICATED_REMESH=1

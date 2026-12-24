@@ -37,7 +37,7 @@ bool level0_steps_equal(Simulation& sim, int max_level, int nsteps) {
     std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(sim.p.time_scheme), 0.4);
     CellAdvance adv(cm, eng, *ts);
     const double dt = 2e-3;
-    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+    const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
     double Su = 0.0, Sc = 0.0;
     for (int k = 0; k < nsteps; ++k) {
         Su = sim.scheme->advance_fixed_dt(Uu, res, dt);

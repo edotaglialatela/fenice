@@ -195,7 +195,7 @@ TEST(cellflux_level0_matches_uniform_residual_bitwise) {
             for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[cm.cj[c] * u.nx + cm.ci[c]];
 
             Field Ru;
-            const double Su = sim.residual(Uu, Ru);
+            const double Su = flat_residual(sim, Uu, Ru);
             CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
             eng.build(cm);
             Field Rc;
@@ -224,7 +224,7 @@ TEST(cellflux_level0_matches_uniform_residual_bitwise) {
         cm.U.resize(cm.num_leaves());
         for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[cm.cj[c] * u.nx + cm.ci[c]];
         Field Ru, Rc, Rperm(Uu.size());
-        const double Su = sim.residual(Uu, Ru);
+        const double Su = flat_residual(sim, Uu, Ru);
         CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
         eng.build(cm);
         const double Sc = eng.residual(cm, cm.U, Rc);
@@ -323,7 +323,7 @@ TEST(celladvance_level0_steps_match_uniform_steps_bitwise) {
                     std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[sc]), 0.4);
                     CellAdvance adv(cm, eng, *ts);
                     const double dt = 2e-3;
-                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                    const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
                     bool same = true;
                     for (int k = 0; k < 4; ++k) {
                         sim.scheme->advance_fixed_dt(Uu, res, dt);
@@ -369,7 +369,7 @@ TEST(celladvance_level0_second_order_boundary_steps_match_uniform_steps_bitwise)
                     std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[sc]), 0.4);
                     CellAdvance adv(cm, eng, *ts);
                     const double dt = 2e-3;
-                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                    const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
                     bool same = true;
                     for (int k = 0; k < 4; ++k) {
                         sim.scheme->advance_fixed_dt(Uu, res, dt);
@@ -422,7 +422,7 @@ TEST(celladvance_level0_weno5_steps_match_uniform_steps_bitwise) {
                     std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[sc]), 0.4);
                     CellAdvance adv(cm, eng, *ts);
                     const double dt = 2e-3;
-                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                    const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
                     bool same = true;
                     for (int k = 0; k < 4; ++k) {
                         sim.scheme->advance_fixed_dt(Uu, res, dt);
@@ -474,10 +474,10 @@ TEST(celladvance_level0_fourth_flux_steps_match_uniform_steps_bitwise) {
                     std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(kSchemeNames[2]), 0.4);
                     CellAdvance adv(cm, eng, *ts);
                     const double dt = 2e-3;
-                    const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+                    const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
                     // the residual and the wave speed of the first state, then four steps
                     Field Ru, Rc;
-                    const double su = sim.residual(Uu, Ru), scell = eng.residual(cm, cm.U, Rc);
+                    const double su = flat_residual(sim, Uu, Ru), scell = eng.residual(cm, cm.U, Rc);
                     bool same = su == scell;
                     for (int c = 0; c < cm.num_leaves(); ++c)
                         for (int q = 0; q < kNVar; ++q) same = same && Rc[c][q] == Ru[cm.cj[c] * u.nx + cm.ci[c]][q];
@@ -976,8 +976,8 @@ static State jets_state(const EOS& eos, double x, double Lx) {
 }
 
 TEST(positivity_fallback_level0_steps_equal_the_uniform_steps_bitwise) {
-    // The same fixed dt on both solvers (the time loops differ in the age of the wave-speed bound, so a CFL run is not comparable): the
-    // guarded stages repeat the same way, every state bit for bit, and the repair fires.
+    // The same fixed dt, on the uniform run's mesh and on one that could refine (a CFL run takes its wave-speed bound at another moment
+    // there): the guarded stages repeat the same way, every state bit for bit, and the repair fires.
     for (int max_level : {0, 2}) {
         Simulation sim;
         sim.setup(cell_flux_params({{"nx", "120"}, {"ny", "4"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"},
@@ -997,17 +997,21 @@ TEST(positivity_fallback_level0_steps_equal_the_uniform_steps_bitwise) {
         CellAdvance adv(cm, eng, *ts);
         adv.enable_positivity_fallback([&](const State& s) { return jets_admissible(sim.fluid, s); });
         const double dt = 0.95 * std::min(u.dx, u.dy) / 82.0;
-        const ResidualFn res = [&](const Field& Uin, Field& R) { return sim.residual(Uin, R); };
+        flat_ready(sim);
+        flat_put(sim, Uu);
+        CellAdvance flat(*sim.cells, *sim.cell_engine, *sim.scheme);
+        flat.enable_positivity_fallback([&](const State& s) { return jets_admissible(sim.fluid, s); });
         for (int k = 0; k < 12; ++k) {
-            sim.scheme->advance_fixed_dt(Uu, res, dt);
+            flat.step(dt, k * dt);
             adv.step(dt, k * dt);
         }
+        flat_rows(sim, sim.cells->U, Uu);
         bool same = true;
         for (int c = 0; c < cm.num_leaves(); ++c)
             for (int q = 0; q < kNVar; ++q) same = same && cm.U[c][q] == Uu[cm.cj[c] * u.nx + cm.ci[c]][q];
         CHECK(same);
         CHECK(adv.positivity_repairs() > 0);
-        CHECK(adv.positivity_repairs() == sim.positivity_repairs());
+        CHECK(adv.positivity_repairs() == flat.positivity_repairs());
         if (!same) std::printf("    max_level %d: the guarded steps differ from the uniform ones\n", max_level);
     }
 }
