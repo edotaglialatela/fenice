@@ -1421,7 +1421,8 @@ static void check_blocks_against_all_faces(const CellMesh& m, const CellMesh& al
             beside = beside && a.kind == b.kind && a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d;
         }
     CHECK(beside);
-    // the rule itself, leaf by leaf: an inner leaf finds leaves of its level in reach, straight and (diagonal) across its edges
+    // the rule itself, leaf by leaf: an inner leaf finds leaves of its level in reach, or the ghost layers of a side of the domain
+    // (one of the rule's if it touches it), straight and (diagonal) across its edges
     bool regular = true;
     for (int c = 0; c < m.num_leaves(); ++c) {
         if (!m.inner[static_cast<size_t>(c)]) continue;
@@ -1429,10 +1430,13 @@ static void check_blocks_against_all_faces(const CellMesh& m, const CellMesh& al
             int g = c;
             for (int d = 1; d <= m.block_rule.reach && regular; ++d) {
                 const CellNeighbour n = all.neighbour(g, static_cast<Face>(s));
+                if ((d > 1 || (m.block_rule.sides >> s & 1)) && n.kind == CellNeighbour::Kind::Boundary) break;   // (ghost layers)
                 regular = n.kind == CellNeighbour::Kind::Same;
                 g = n.a;
-                for (int t = (s / 2 + 1) * 2; m.block_rule.diagonal && d == 1 && regular && t < m.sides(); ++t)
-                    regular = all.neighbour(g, static_cast<Face>(t)).kind == CellNeighbour::Kind::Same;
+                for (int t = (s / 2 + 1) * 2; m.block_rule.diagonal && d == 1 && regular && t < m.sides(); ++t) {
+                    const CellNeighbour::Kind k = all.neighbour(g, static_cast<Face>(t)).kind;
+                    regular = k == CellNeighbour::Kind::Same || k == CellNeighbour::Kind::Boundary;
+                }
             }
         }
     }
@@ -1451,7 +1455,7 @@ TEST(cellmesh_blocks_drop_only_the_faces_between_their_leaves) {
     int partial = 0, adapts = 0;
     for (const int dim : {2, 3})
         for (const bool periodic : {true, false})
-            for (const BlockRule& rule : {BlockRule{2, false}, BlockRule{3, true}}) {
+            for (const BlockRule& rule : {BlockRule{2, false}, BlockRule{3, true}, BlockRule{2, true, {}, 0b110101}, BlockRule{3, false, {}, 0b111111}}) {
                 const int nx = dim == 2 ? 72 : 24, ny = dim == 2 ? 64 : 24;
                 const auto make = [&](BlockRule r) {
                     return dim == 2 ? CellMesh(1.5, 1.0, nx, ny, 2, periodic, periodic, 0.0, 0.0, r)

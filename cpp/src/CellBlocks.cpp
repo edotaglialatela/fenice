@@ -105,6 +105,10 @@ void CellMesh::find_blocks() {
             int i = x[0] + di, j = x[1] + dj, k = x[2] + dk;
             return wrap(l, i, j, k) ? find(l, i, j, k) : -1;
         };
+        const auto outside = [&](const int* x, int di, int dj, int dk) {
+            int i = x[0] + di, j = x[1] + dj, k = x[2] + dk;
+            return !wrap(l, i, j, k);
+        };
         const auto block_at = [&](const int* x, int di, int dj, int dk) {
             const int c = leaf_at(x, di * kMinBlock, dj * kMinBlock, dk * kMinBlock);
             return c >= 0 && plain[static_cast<size_t>(c - b)];
@@ -139,8 +143,12 @@ void CellMesh::find_blocks() {
                 const int y[3] = {ci[c + q], cj[c + q], ck[c + q]};
                 r[q] = mark(c + q) == BlockMark::None && around([&](const int(&d)[3]) {
                     const bool across = std::abs(d[0]) + std::abs(d[1]) + std::abs(d[2]) == 1;
+                    int side = 0;   // (of a step across a side)
+                    while (d[side / 2] != (side % 2 ? 1 : -1)) ++side;
                     for (int t = 1; t <= (across ? reach : 1); ++t) {
                         const int o = leaf_at(y, t * d[0], t * d[1], t * d[2]);
+                        // the ghost layers of a side of the domain (across an edge: the steps across its two sides decide)
+                        if (o < 0 && (t > 1 || !across || (block_rule.sides >> side & 1)) && outside(y, t * d[0], t * d[1], t * d[2])) break;
                         if (o < 0 || (across && (mark(o) == BlockMark::Reach || (t == 1 && mark(o) == BlockMark::Beside)))) return false;
                     }
                     return true;

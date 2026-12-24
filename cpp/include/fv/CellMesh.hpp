@@ -70,12 +70,14 @@ enum class BlockMark : char {
 };
 
 // Which leaves form regular blocks (CellMesh::blocks): those with every cell within `reach` straight across each side, and with `diagonal` the
-// cells across its edges (the corners in 2-D), a leaf of their own level. reach = 0: no blocks, a face between any two leaves.
+// cells across its edges (the corners in 2-D), a leaf of their own level or beyond a side of the domain (its ghost layers): any side for
+// a leaf that is not beside it, one of `sides` (bit 2 axis + upper) for a leaf beside it too. reach = 0: no blocks, a face between any two leaves.
 struct BlockRule {
     int reach = 0;
     bool diagonal = false;
     // What the leaves alone do not show, asked for whenever the blocks are looked for (one mark per leaf; left empty: none). Without a body: not set.
     std::function<void(const CellMesh&, std::vector<BlockMark>&)> marks = {};
+    int sides = 0;
     bool on() const { return reach > 0; }
 };
 

@@ -16,6 +16,7 @@
 #include <omp.h>
 #endif
 
+#include "DynamicLES.hpp"
 #include "SchemesSimd.hpp"
 #include "fv/MemoryBytes.hpp"
 #include "fv/ParallelScan.hpp"
@@ -29,7 +30,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             [[maybe_unused]] const bool par = tiles->leaves >= kOmpMinWork;
 #pragma omp parallel if (par)
             {
-                const double local = tiles_of_thread(m, *tiles, R);
+                const double local = tiles_of_thread(m, *tiles, u_target, R);
 #pragma omp critical(fv_cellflux_max)
                 if (local > s_max) s_max = local;
             }
@@ -516,7 +517,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         flush();
         flush_muscl();
         if (tiles) {
-            local = std::max(local, tiles_of_thread(m, *tiles, R));
+            local = std::max(local, tiles_of_thread(m, *tiles, u_target, R));
         }
 #pragma omp critical(fv_cellflux_max)
         if (local > smax_all) smax_all = local;
@@ -524,7 +525,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     return smax_all;
 }
 
-double CellFluxEngine::tiles_of_thread(const CellMesh& m, const LevelTiles& tiles, Field* R) const {
+double CellFluxEngine::tiles_of_thread(const CellMesh& m, const LevelTiles& tiles, const double* u_target, Field* R) const {
     int threads = 1, id = 0;
 #ifdef _OPENMP
     threads = omp_get_num_threads();
@@ -535,7 +536,7 @@ double CellFluxEngine::tiles_of_thread(const CellMesh& m, const LevelTiles& tile
         const long long at = tiles.cost * t / threads;
         return static_cast<int>(std::partition_point(tiles.tiles.begin(), tiles.tiles.end(), [&](const LevelTiles::Tile& x) { return x.middle < at; }) - tiles.tiles.begin());
     };
-    return tile_fluxes(m, tiles, from(id), from(id + 1), R);
+    return tile_fluxes(m, tiles, from(id), from(id + 1), u_target, R);
 }
 
 double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& faces, const double* u_target) {
@@ -1036,6 +1037,22 @@ void CellFluxEngine::cell_quantities_3d(const CellMesh& m, const std::vector<int
     }
 }
 
+void CellFluxEngine::update_dynamic_model(const CellMesh& m, const Field& U) {
+    ProfileScope profile(Section::AmrDynamicModel);
+    if (!dynamic_) dynamic_ = std::make_shared<detail::LeafDynamicLES>();
+    const bool ranks = cut_ranks > 1 && !lown_b_.empty();
+    dynamic_->update(m, U, eos_, ranks ? lown_b_[0] : 0, ranks ? lown_e_[0] : m.num_leaves(), cut_rank, ranks ? cut_ranks : 1, cut_exchange, cut_allgather);
+}
+
+// The leaf whose state the channel wall model takes at the wall face of leaf c on `side`.
+int CellFluxEngine::channel_sample_leaf(int c, Face side) const {
+    for (int q = 0; q < NavierStokes::kChannelSampleCell; ++q) {
+        c = nbr_[static_cast<size_t>(ns_) * c + (static_cast<int>(side) ^ 1)];
+        if (c < 0 || c >= nleaf_) throw std::logic_error("CellFluxEngine: the sampled cell of the channel wall model is not in the mesh");
+    }
+    return c;
+}
+
 double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces) {
     const int nlist = static_cast<int>(faces.size());
     const NavierStokes& ns = *phys_.ns;
@@ -1054,8 +1071,10 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
     static const int kShear[3][2][2] = {{{2, 1}, {1, 2}}, {{2, 0}, {0, 2}}, {{1, 0}, {0, 1}}};
     const auto hsz = [&](int axis, int l) { return axis == 0 ? m.dx(l) : (axis == 1 ? m.dy(l) : m.dz(l)); };
     // Eddy-viscosity closure (use_les): the filter width of a face is that of its level, at a coarse-fine face the fine one, as its gradients are
-    const bool les = ns.eddy_viscosity();
+    const bool les = ns.closure();
     const double heat = les ? ns.turbulent_heat_factor() : 0.0;
+    const bool dynamic = ns.dynamic_model();
+    const double cp = dynamic ? eos_.transport_law().thermal_conductivity(1.0, 1.0) : 0.0;
     const double gamma = eos_.gamma;
     // the time-step bound of a leaf with the eddy viscosity of one of its faces (NavierStokes::viscous_residual_3d, with the leaf's own sizes)
     const auto leaf_speed = [&](int c, double viscosity, double conductivity) {
@@ -1178,6 +1197,12 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
         const double area = face.length;
         Fv_[f] = {0.0, tau[0] * area, tau[1] * area, (vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] - q_d) * area, tau[2] * area};
         if (!les || (cut_ready_ && lv == m.max_level && cut_skip_.count(f))) continue;   // (a face the cut wall computes: no bound from the ghost values it reads)
+        if (face.kind == CellFaceKind::Boundary && d == 1 && ns.channel_wall_model()) {
+            const int c = face.left >= 0 ? face.left : face.right;
+            const double mu_wall = ns.channel_wall_flux(Fv_[f], eos_.cons_to_prim(U[channel_sample_leaf(c, face.side)]), m.dy(lv), face.left < 0 ? area : -area);
+            local = std::max(local, leaf_speed(c, mu_wall, k_cond));
+            continue;
+        }
         // the closure, in the expressions of the uniform solver
         const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
         double dev[3];
@@ -1187,6 +1212,13 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
         const auto sq = [](double x) { return x * x; };
         const double s2 = 2.0 * (sq(Gn[d]) + sq(Gc[b][b]) + sq(Gc[c][c])) + sq(dev[b]) + sq(dev[c]) + sq(shear);
         const double width = std::cbrt(m.dx(lv) * m.dy(lv) * m.dz(lv));
+        if (dynamic) {   // (an unrefined periodic box: leaves on both sides)
+            const detail::DynamicLES& model = dynamic_->model;
+            const double scale = 0.5 * (rhoL + rhoR) * width * width * std::sqrt(s2);
+            model.add_flux(Fv_[f], d, area, cp, scale, dev, vf, dT, dynamic_->leaves[static_cast<size_t>(face.left)], dynamic_->leaves[static_cast<size_t>(face.right)]);
+            for (const int side : {face.left, face.right}) local = std::max(local, leaf_speed(side, mu + model.viscosity * scale, k_cond + cp * model.diffusivity * scale));
+            continue;
+        }
         const double mu_t = ns.add_closure_flux(Fv_[f], d, area, 0.5 * (rhoL + rhoR), width * width, heat, s2, Gc, dev, vf, dT);
         for (const int side : {face.left, face.right})
             if (side >= 0) local = std::max(local, leaf_speed(side, mu + mu_t, k_cond + mu_t * heat));
@@ -1369,6 +1401,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         return s_max;
     }
     prepare(m, U, -1);
+    if (phys_.ns && phys_.ns->dynamic_model()) update_dynamic_model(m, U);
     double u_target[6];
     mass_flow_targets(m, u_target);
     if (cut_ready_ && fallback_on) cut_fallback_flags();
@@ -1378,7 +1411,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         for (int c = 0; c < N; ++c) all[c] = c;
         cell_quantities(m, all);
         const double s_les = viscous_fluxes(m, all_faces_);
-        s = std::max(s, phys_.ns->eddy_viscosity() ? s_les : viscous_speed(m, 0, N));
+        s = std::max(s, phys_.ns->closure() ? s_les : viscous_speed(m, 0, N));
     }
     if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
@@ -1421,15 +1454,22 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
     if (unforce.U) force_solid(m, *unforce.U);
     prepare(m, U, l, T ? &T->need : nullptr);
     ps_prep.stop();
+    if (phys_.ns && phys_.ns->dynamic_model()) update_dynamic_model(m, U);
     if (cut_ready_ && l == m.max_level) cut_gather_inputs();
     double u_target[6];
     mass_flow_targets(m, u_target);
     if (cut_ready_ && fallback_on && l == m.max_level) cut_fallback_flags();   // (before the faces: a flagged link group's faces are first order)
-    ProfileScope ps_conv(Section::AmrConvective);
     const std::vector<int>& mine = lface_[static_cast<size_t>(l)];
     static const bool check = switch_on("FENICE_CHECK_HALO");
     if (T && check) poison_fluxes(m, l);   // (a read of a face left out shows)
-    double s = fluxes(m, T ? T->faces : mine, u_target, T, R);
+    double s_side = 0.0;
+    if (T && !T->wall_faces.empty()) {   // the viscous fluxes of the tiles' faces on the sides of the domain
+        ProfileScope profile(Section::AmrViscousFaces);
+        cell_quantities(m, T->wall_cells);
+        s_side = viscous_fluxes(m, T->wall_faces);
+    }
+    ProfileScope ps_conv(Section::AmrConvective);
+    double s = std::max(s_side, fluxes(m, T ? T->faces : mine, u_target, T, R));
     ps_conv.stop();
     if (phys_.ns) {
         ProfileScope ps_cells(Section::AmrViscousCells);
@@ -1437,7 +1477,7 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
         const double s_les = viscous_fluxes(m, T ? T->faces : mine);
-        s = std::max(s, phys_.ns->eddy_viscosity() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr));
+        s = std::max(s, phys_.ns->closure() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr));
     }
     if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
     return s;

@@ -36,6 +36,10 @@
 
 namespace fv {
 
+namespace detail {
+struct LeafDynamicLES;
+}
+
 // Optional physics of the residual (all pointers / functions must outlive the engine).
 struct CellPhysics {
     const NavierStokes* ns = nullptr;          // viscous terms (needs the cell sizes of the leaves)
@@ -174,6 +178,8 @@ public:
     int tiled_leaves(const CellMesh& mesh, int l);
     // The tiles of level l that hold irregular leaves too, left to the face list (tests).
     int partial_tiles(const CellMesh& mesh, int l);
+    // Those that read ghost layers beyond a side of the domain.
+    int side_tiles(const CellMesh& mesh, int l);
     // R of the leaves of level l (Rl[k] is leaf level_begin[l] + k).  A face of level l + 1 on a side of such a leaf
     // is a coarse-fine face seen from its coarse side: with `replace` it contributes the time-averaged flux of the
     // register, without it the flux of the last compute_level_fluxes (test hook: breaks conservation).
@@ -265,6 +271,9 @@ public:
     // The remesh trigger of a moving cut-cell wall: true if every finest cell the wall and its ghost table read, dilated by one finest cell (the
     // travel of a coarse step), is a finest leaf of `mesh` (a function of the leaves and the pose alone).
     bool cut_band_holds(const CellMesh& mesh);
+    // The sides of the domain (bit 2 axis + upper) whose faces the uniform sweeps give the fluxes of the face list, from the ghost layers beyond
+    // (BlockRule::sides): every reconstructed one with boundary_order = 2, the first-order faces without a reconstruction; not a non-reflecting one.
+    static int swept_sides(const BoundaryManager& bc, const MusclReconstruction* muscl);
     // The marks of a run with a body (BlockRule::marks): the leaves whose faces the wall computes and, with WENO5-Z, the solid leaves; round a
     // moving wall kCutMoveSlack finest cells more. A mesh with regular blocks and a body needs them.
     void mark_wall(const CellMesh& mesh, std::vector<BlockMark>& marks);
@@ -375,12 +384,18 @@ private:
             long long middle;   // the cost of the tiles before it and half its own
             size_t ghosts;      // where its part of the list below begins
             bool partial;       // some of its leaves are left to the face list
+            bool beyond = false;   // it reads ghost layers beyond a side of the domain
+            std::array<int, 6> wall = {-1, -1, -1, -1, -1, -1};   // per side that is one of the domain: where its faces begin in wall_faces_of
         };
         std::vector<Tile> tiles;
-        // the leaves beyond the sides of the tiles; of a partial tile ~leaf, the leaf inside, where there is none of its level (never read for a kept leaf)
+        // the leaves beyond the sides of the tiles, a ghost layer beyond a side of the domain as the number of leaves + 6 (the leaf it mirrors)
+        // + the side; of a partial tile ~leaf, the leaf inside, where there is none of its level (never read for a kept leaf)
         std::vector<int> ghosts;
         std::vector<char> in;           // per leaf from `begin` on: its residual comes from a tile
         std::vector<int> rest;          // the leaves this rank advances outside the tiles
+        // viscous terms: the faces of the tiles on the sides of the domain (-1: of a leaf not kept), their fluxes made by the face list before the
+        // sweeps; the same without the -1, and their leaves
+        std::vector<int> wall_faces_of, wall_faces, wall_cells;
         std::vector<int> faces, need, cells;   // the faces left to the face list, the W entries and the viscous cell quantities they read
         int level = 0, begin = 0, leaves = 0;
         long long cost = 0;             // of all tiles
@@ -402,6 +417,10 @@ private:
     // 3-D versions (scalar; the expressions of NavierStokes::viscous_residual_3d, so a level-0 octree gives its bits)
     void cell_quantities_3d(const CellMesh& m, const std::vector<int>& cells);
     double viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces);
+    // les_model = dmm1: the model's coefficients and similarity terms for the states U (an unrefined mesh; collective)
+    void update_dynamic_model(const CellMesh& m, const Field& U);
+    std::shared_ptr<detail::LeafDynamicLES> dynamic_;
+    int channel_sample_leaf(int c, Face side) const;
     double viscous_speed_3d(const CellMesh& m, int cb, int ce, const char* in = nullptr) const;
     // `T`: R holds the balance of the fluxes of its tiled leaves already (null: of none)
     void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const LevelTiles* T = nullptr);
@@ -530,8 +549,9 @@ private:
     bool tiles_allowed() const;
     LevelTiles& level_tiles(const CellMesh& m, int l);
     void find_tiles(const CellMesh& m, int l, LevelTiles& T);
-    double tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, Field* R) const;   // the tiles first .. last - 1
-    double tiles_of_thread(const CellMesh& m, const LevelTiles& T, Field* R) const;   // in a parallel region: this thread's share of them
+    int swept_sides() const { return fourth_flux && !tnb_.empty() ? 0 : swept_sides(bc_, muscl_); }
+    double tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, const double* u_target, Field* R) const;   // the tiles first .. last - 1
+    double tiles_of_thread(const CellMesh& m, const LevelTiles& T, const double* u_target, Field* R) const;   // in a parallel region: this thread's share of them
     void poison_fluxes(const CellMesh& m, int l);   // FENICE_CHECK_HALO: the fluxes of the level set to NaN before a pass with tiles
     double level_fluxes(const CellMesh& m, const Field& U, int l, bool tiles, Field* R);
     // per level: the faces this rank computes, the leaves whose forced state it keeps, the owned range; all faces

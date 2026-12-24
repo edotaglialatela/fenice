@@ -764,12 +764,19 @@ TEST(a_block_with_dropped_cells_keeps_their_speed_out) {
 }
 
 TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
-    // One level with four sides: the tiles along them hold the leaves beside the side, which the face list solves again. On 1 and 3 threads
-    // (tiles of 64 and 32 leaves a side; with smaller ones no tile reaches a side).
-    for (const int scheme : {0, 1, 2, 3})
-        for (const bool viscous : {false, true}) {
+    // One level with four sides: the tiles along them read ghost layers (with fourth-order fluxes, and with a
+    // reconstruction and boundary_order = 1, they hold the leaves beside the side, which the
+    // face list solves again). On 1 and 3 threads (tiles of 64 and 32 leaves a side).
+    for (const int order : {1, 2})
+        for (const int run : {0, 1, 2, 3, 4, 5, 6, 7}) {
+            const int scheme = run % 4, v = run / 4;
+            const bool viscous = v != 0;
             const Reconstruction rec = scheme >= 2 ? Reconstruction::Weno5 : Reconstruction::Muscl;   // (0: first order, 3: fourth-order fluxes)
             CellSetup su(false, Limiter::VanLeer, rec);
+            BCParams bp = su.bm.params();
+            bp.boundary_order = order;
+            su.bm.set_params(bp);
+            const bool ghosts = scheme == 0 || (scheme < 3 && order == 2);   // the tiles take every leaf
             const MusclReconstruction* const mu = scheme == 0 ? nullptr : &su.mu;
             NavierStokes ns(su.eos, 0.05, 0.72);
             CellMesh m(1.5, 1.0, 192, 128, 1);
@@ -790,9 +797,9 @@ TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
                 eng.build(m);
                 int tiled = 0;
                 CHECK(tiled_levels_equal(eng, m, R, S, tiled));
-                const int partial = eng.partial_tiles(m, 0);
-                std::printf("    %s%s, %d threads: %d of %d leaves in tiles, %d tiles along the sides\n", kTiled[scheme], viscous ? ", viscous" : "", threads, tiled, m.num_leaves(), partial);
-                CHECK(partial >= 6);
+                const int along = ghosts ? eng.side_tiles(m, 0) : eng.partial_tiles(m, 0);
+                std::printf("    %s%s, %d threads: %d of %d leaves in tiles, %d tiles along the sides\n", kTiled[scheme], viscous ? ", viscous" : "", threads, tiled, m.num_leaves(), along);
+                CHECK(along >= 6 && (tiled == m.num_leaves()) == ghosts);
             }
 #ifdef _OPENMP
             omp_set_num_threads(omp_get_num_procs());
@@ -869,11 +876,14 @@ TEST(cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
             for (const bool periodic : {true, false}) {
                 const Reconstruction rec = scheme == 2 ? Reconstruction::Weno5 : Reconstruction::Muscl;   // (0: first order)
                 CellSetup su(periodic, Limiter::VanLeer, rec);
+                BCParams bp = su.bm.params();
+                bp.boundary_order = scheme == 1 && viscous ? 1 : 2;
+                su.bm.set_params(bp);
                 const MusclReconstruction* const mu = scheme == 0 ? nullptr : &su.mu;
                 NavierStokes ns(su.eos, 0.05, 0.72);
                 CellPhysics ph;
                 if (viscous) ph.ns = &ns;
-                const BlockRule rule{rec == Reconstruction::Weno5 ? 3 : 2, viscous};
+                const BlockRule rule{rec == Reconstruction::Weno5 ? 3 : 2, viscous, {}, CellFluxEngine::swept_sides(su.bm, mu)};
                 CellMesh all(1.5, 1.0, 96, 72, 2, periodic, periodic), m(1.5, 1.0, 96, 72, 2, periodic, periodic, 0.0, 0.0, rule);
                 CellFluxEngine ref(su.eos, su.rs, mu, su.bm), eng(su.eos, su.rs, mu, su.bm);
                 ref.set_physics(ph);

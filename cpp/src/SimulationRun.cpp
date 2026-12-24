@@ -796,6 +796,7 @@ void Simulation::solve_amr() {
         if (uniform) {
             SnapshotScalars wall = les_scalars_leaves(eng, cm), out;   // of the leaves this rank holds
             gather_rows(st);
+            if (root && p.use_channel_wall_model) out = les_scalars(U);
             if (p.use_les && eng.cut_wall3()) {
                 std::vector<std::string> names;
                 for (const auto& entry : wall) names.push_back(entry.first);

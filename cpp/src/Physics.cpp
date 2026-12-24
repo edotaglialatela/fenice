@@ -14,6 +14,7 @@
 
 #include "fv/CutCell.hpp"
 #include "fv/CutWall.hpp"
+#include "fv/MPIDecomposition.hpp"
 #include "fv/MemoryBytes.hpp"
 #include "fv/Profile.hpp"
 #include "fv/Surface.hpp"
@@ -290,6 +291,7 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
         const State* north = j + 1 < ny ? cur + nx : &F.top[1];
         const State* south = j > 0 ? cur - nx : &F.bottom[1];
         // twin of detail::viscous_row_cells_simd (change them together)
+        double beyond = 0.0;   // (the cells beside a box count nowhere: they may be ghost states)
         const auto scalar_cells = [&](int ib, int ie) {
             for (int i = ib; i < ie; ++i) {
                 const State w = eos_.cons_to_prim(cur[i]);
@@ -310,13 +312,14 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
                 r.dvdy[i] = (gy2 - v * dry) / rho;
                 const double nu_eff = viscous_nu_eff(mu_, k_cond, gamma, rho);
                 const double s = viscous_speed_bound(std::max(std::abs(w[1]), std::abs(w[2])), eos_.sound_speed(w[3], rho), L, inv_h2, nu_eff);
-                local = std::max(local, s);
+                double& most = i >= ca && i < cb ? local : beyond;
+                most = std::max(most, s);
             }
         };
 #ifdef FV_SIMD
         if (simd) {
             // the columns 1 .. nx-2 have both neighbours in the row: four at a time; the ends and the leftovers are scalar
-            const int v0 = std::max(c0, 1), nv = ((std::min(c1, nx - 1) - v0) / 4) * 4;
+            const int v0 = box ? ca : std::max(c0, 1), nv = ((std::min(box ? cb : c1, nx - 1) - v0) / 4) * 4;
             double* const out[7] = {r.u, r.v, r.T, r.dudx, r.dudy, r.dvdx, r.dvdy};
             scalar_cells(c0, v0);
             local = std::max(local, detail::viscous_row_cells_simd(eos_, mu_, k_cond, L, inv_h2, dx, dy, cur, north, south, v0, nv, out));
@@ -429,14 +432,20 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
         const double zero_slot = ((0.0 + (0.0 - 0.0)) + (0.0 - 0.0)) * inv_area;   // slots 0 and 4 of the balance (all fluxes zero there)
         // the y-faces under the first row: the row below, or at the bottom of the domain the first row (the opposite
         // edge row on a periodic axis)
+        double seam = 0.0;
         fill(j0, cur, local, true);
-        fill(j0 == 0 ? (py ? ny - 1 : 0) : j0 - 1, first_below, local, false);
+        fill(j0 == 0 ? (py ? ny - 1 : 0) : j0 - 1, first_below, box ? seam : local, false);
         y_faces(j0, first_below, cur, gb);
+        const auto wall_y = [&](int side, double* const* g) {
+            if (!box || !box->wall[side]) return;
+            for (int i = ca; i < cb; ++i) put_y(g, i, box->wall[side][i - ca]);
+        };
+        wall_y(2, gb);
         for (int j = j0; j < j1; ++j) {
             // the row above (or, at the top of the domain, the last row, the first one on a periodic axis)
             const Row* top = &cur;
             if (j + 1 < ny) {
-                fill(j + 1, nxt, local, j + 1 < j1);
+                fill(j + 1, nxt, box && j + 1 == j1 ? seam : local, j + 1 < j1);
                 top = &nxt;
             } else if (py) {
                 fill(0, top_wrap, local, false);
@@ -454,7 +463,10 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
             }
 #endif
             for (int i = i0; i < f1; ++i) put_x(i, xflux(j, i, cur));
+            if (box && box->wall[0]) put_x(ca, box->wall[0][j - j0]);
+            if (box && box->wall[1]) put_x(cb, box->wall[1][j - j0]);
             y_faces(j + 1, cur, *top, gt);
+            if (j + 1 == j1) wall_y(3, gt);
             for (int i = ca; i < cb; ++i) {
                 State& r = Rv[j * nx + i];
                 double bal[3];
@@ -535,6 +547,42 @@ double NavierStokes::add_closure_flux(State& flux, int d, double area, double rh
 // 3-D viscous residual.  For a face normal to axis d the velocity-gradient tensor
 // G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
 // face averages of the cell-centre gradients otherwise (the "cross" terms).
+double NavierStokes::channel_wall_flux(State& flux, const State& w, double dy, double signed_area) const {
+    const auto wall = CutWall3::channel_sample(w, channel_sample_height(dy), mu_, eos_.transport_law().thermal_conductivity(1.0, 1.0), Pr_);
+    const double u = std::hypot(w[1], w[4]);
+    const double drag = u > 0 ? wall.tau / u : mu_ / wall.h;
+    const double scale = signed_area * drag;
+    flux[1] = scale * w[1];
+    flux[4] = scale * w[4];
+    flux[3] = 0.0;
+    return std::max(mu_, drag * wall.h);
+}
+
+// What the dynamic model needs of the other ranks of a strip decomposition (null: nothing).
+static detail::StripLink strip_link(const MPIDecomposition* part) {
+    detail::StripLink link;
+#ifdef FV_USE_MPI
+    if (!part) return link;
+    link.dir = part->dir;
+    link.swap = [part](const double* first, const double* last, double* lo, double* hi, size_t count) {
+        const int prev = (part->rank + part->n_ranks - 1) % part->n_ranks, next = (part->rank + 1) % part->n_ranks, n = static_cast<int>(count);
+        MPI_Sendrecv(first, n, MPI_DOUBLE, prev, 71, hi, n, MPI_DOUBLE, next, 71, part->comm, MPI_STATUS_IGNORE);
+        MPI_Sendrecv(last, n, MPI_DOUBLE, next, 72, lo, n, MPI_DOUBLE, prev, 72, part->comm, MPI_STATUS_IGNORE);
+    };
+    link.columns = [part](const std::vector<double>& mine, std::vector<double>& all, int width) {
+        const size_t w = static_cast<size_t>(width);
+        all.assign(static_cast<size_t>(part->nx) * part->ny * w, 0.0);
+        for (int j = 0; j < part->ny_local; ++j)
+            std::copy_n(mine.data() + static_cast<size_t>(j) * part->nx_local * w, part->nx_local * w,
+                        all.data() + (static_cast<size_t>(j + part->j_start) * part->nx + part->i_start) * w);
+        MPI_Allreduce(MPI_IN_PLACE, all.data(), static_cast<int>(all.size()), MPI_DOUBLE, MPI_SUM, part->comm);
+    };
+#else
+    (void)part;
+#endif
+    return link;
+}
+
 double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const PaddedFrame3& ghosts, Field& Rv, const CrossGhosts* cg,
                                          double length, bool accumulate, const std::array<std::vector<std::vector<int>>, 3>* skip,
                                          const SweepBox* box) const {
@@ -624,8 +672,8 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                 row[13 * Q + i] = w[i][0];
                 row[14 * Q + i] = w[i][3];
             }
-        else
-            for (int i = c0; i < c1; ++i) local = std::max(local, speed(w[i], mu_, k_cond));
+        else   // (not the cells beside a box: they may be ghost states)
+            for (int i = ca; i < cb; ++i) local = std::max(local, speed(w[i], mu_, k_cond));
     };
 
     double s_max = 0.0;
@@ -644,21 +692,22 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
         }
     }
     const double filter_width = les_ ? std::cbrt(m.cell_volume()) : 0.0;
-    if (dmm_) {
+    if (dmm_ && !box) {
         {
             ProfileScope profile(Section::ViscousConversion);
-            W_pad_.resize(static_cast<size_t>(nz + 2) * (ny + 2) * (nx + 2));
+            W_.resize(static_cast<size_t>(n));
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-            for (int kj = 0; kj < (ny + 2) * (nz + 2); ++kj)
-                for (int ii = 0; ii < nx + 2; ++ii) W_pad_[static_cast<size_t>(kj) * (nx + 2) + ii] = padded(ii, kj % (ny + 2), kj / (ny + 2));
+            for (int c = 0; c < n; ++c) W_[c] = eos_.cons_to_prim(U[c]);
         }
         double* G[3][3];
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) G[a][b] = scratch_.data() + grad_at(a, b) * n;
         if (!dynamic_) dynamic_ = std::make_shared<detail::DynamicLES>();
-        dynamic_->compute(m, W_pad_, G, filter_width * filter_width, cg ? cg->decomposition : nullptr);
+        const MPIDecomposition* const part = cg ? cg->decomposition : nullptr;
+        const detail::StripLink link = strip_link(part);
+        dynamic_->compute(m, W_.data(), G, filter_width * filter_width, part ? &link : nullptr);
     }
-    const detail::DynamicLES* model = dynamic_.get();
+    const detail::DynamicLES* model = box ? box->model : dynamic_.get();
     const double cp = dmm_ ? eos_.transport_law().thermal_conductivity(1.0, 1.0) : 0.0;
     const double cp_over_prt = turbulent_heat_factor();
 
@@ -780,15 +829,8 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                         // The model's shear for the sampled cell's velocity, along that velocity. On a strip two cells high
                         // the sampled cell is the neighbouring rank's, one layer into the padded state.
                         const State w = padded(i + 1, (lo ? kChannelSampleCell : ny - 1 - kChannelSampleCell) + 1, k + 1);
-                        const auto wall = CutWall3::channel_sample(w, channel_sample_height(m.dy), mu_,
-                                                                   eos_.transport_law().thermal_conductivity(1.0, 1.0), Pr_);
-                        const double u = std::hypot(w[1], w[4]);
-                        const double drag = u > 0 ? wall.tau / u : mu_ / wall.h;
-                        const double scale = (lo ? area : -area) * drag;
-                        out[i][1] = scale * w[1];
-                        out[i][4] = scale * w[4];
-                        out[i][3] = 0.0;
-                        local = std::max(local, speed(padded(i + 1, lo ? 1 : ny, k + 1), std::max(mu_, drag * wall.h), k_cond));
+                        const double mu_wall = channel_wall_flux(out[i], w, m.dy, lo ? area : -area);
+                        local = std::max(local, speed(padded(i + 1, lo ? 1 : ny, k + 1), mu_wall, k_cond));
                         return;
                     }
                     // Only the shear in the tangential plane is missing from 2 S:S.
@@ -806,8 +848,15 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     double mu_t, conductivity;
                     if (dmm_) {
                         const double scale = rho * filter_width * filter_width * std::sqrt(s2);
-                        const int xL = static_cast<int>(A - scratch_.data()) + cL, xR = static_cast<int>(B - scratch_.data()) + cR;   // cells
-                        model->add_flux(out[i], d, area, cp, scale, dev, vf, dT, xL, xR, slab, mpi_ax && lo, mpi_ax && hi);
+                        const detail::Similarity *sL, *sR;
+                        if (box) {
+                            sR = box->similar + m.cell(i, j, k);
+                            sL = sR - (d == 0 ? 1 : (d == 1 ? nx : nx * ny));
+                        } else {
+                            sL = mpi_ax && lo && !model->lo.empty() ? &model->lo[slab] : &model->cells[static_cast<int>(A - scratch_.data()) + cL];
+                            sR = mpi_ax && hi && !model->hi.empty() ? &model->hi[slab] : &model->cells[static_cast<int>(B - scratch_.data()) + cR];
+                        }
+                        model->add_flux(out[i], d, area, cp, scale, dev, vf, dT, *sL, *sR);
                         mu_t = model->viscosity * scale;
                         conductivity = k_cond + cp * model->diffusivity * scale;
                     } else {
@@ -815,6 +864,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                         conductivity = k_cond + mu_t * cp_over_prt;
                     }
                     // Each cell uses the largest diffusivity of its six faces, including across rank boundaries.
+                    if (box && ((idx[d] == box->lo[d] && box->wall[2 * d]) || (idx[d] == box->hi[d] && box->wall[2 * d + 1]))) return;   // (its flux and bound are the caller's)
                     if (box && box->keep) {
                         const int right_cell = m.cell(i, j, k);
                         if (!box->keep[right_cell] && !box->keep[right_cell - (d == 0 ? 1 : (d == 1 ? nx : nx * ny))]) return;
@@ -900,7 +950,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
             const auto load = [&](int k, int s, bool own) {
                 if (whole) return;
                 for (int r = own ? 0 : 1; r < rows + (own ? 2 : 1); ++r)
-                    fill_row(wrap(j0 + r - 1, ny, 1), wrap(k, nz, 2), &store[s * slot + static_cast<size_t>(r) * nx], Q, own ? local : seam, r > 0 && r <= rows && own);
+                    fill_row(wrap(j0 + r - 1, ny, 1), wrap(k, nz, 2), &store[s * slot + static_cast<size_t>(r) * nx], Q, own && (!box || (r > 0 && r <= rows)) ? local : seam, r > 0 && r <= rows && own);
             };
             // the quantities of row j0 + r - 1 of plane k
             const auto row_of = [&](int k, int s, int r) -> const double* {
@@ -911,16 +961,29 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
             load(k0, 0, true);
             for (int r = 1; r <= rows; ++r)
                 face_row(2, j0 + r - 1, k0, row_of(k0 - 1, 1, r), row_of(k0, 0, r), Q, &zlow[static_cast<size_t>(r - 1) * nx], local);
+            const int wide = cb - ca;
+            const auto wall_z = [&](int side, std::vector<State>& f) {
+                for (int r = 0; box && box->wall[side] && r < rows; ++r) std::copy_n(box->wall[side] + r * wide, wide, &f[static_cast<size_t>(r) * nx + ca]);
+            };
+            const auto wall_y = [&](int side, int k, std::vector<State>& f) {
+                if (box && box->wall[side]) std::copy_n(box->wall[side] + (k - k0) * wide, wide, &f[static_cast<size_t>(ca)]);
+            };
+            wall_z(4, zlow);
             for (int k = k0; k < k1; ++k) {
                 load(k + 1, 1 - s, k + 1 < k1);
                 for (int r = 1; r <= rows; ++r)
                     face_row(2, j0 + r - 1, k + 1, row_of(k, s, r), row_of(k + 1, 1 - s, r), Q, &zhigh[static_cast<size_t>(r - 1) * nx], local);
+                if (k + 1 == k1) wall_z(5, zhigh);
                 face_row(1, j0, k, row_of(k, s, 0), row_of(k, s, 1), Q, below.data(), local);
+                wall_y(2, k, below);
                 for (int r = 1; r <= rows; ++r) {
                     const int j = j0 + r - 1;
                     const double* row = row_of(k, s, r);
                     face_row(0, j, k, row, row, Q, fx.data(), local);
                     face_row(1, j + 1, k, row, row_of(k, s, r + 1), Q, above.data(), local);
+                    if (box && box->wall[0]) fx[static_cast<size_t>(ca)] = box->wall[0][(k - k0) * rows + r - 1];
+                    if (box && box->wall[1]) fx[static_cast<size_t>(cb)] = box->wall[1][(k - k0) * rows + r - 1];
+                    if (r == rows) wall_y(3, k, above);
                     const State *zl = &zlow[static_cast<size_t>(r - 1) * nx], *zh = &zhigh[static_cast<size_t>(r - 1) * nx];
                     State* res = &Rv[m.cell(0, j, k)];
                     for (int i = ca; i < cb; ++i) balance(fx[i], fx[static_cast<size_t>(i) + 1], below[i], above[i], zl[i], zh[i], res[i]);
@@ -1000,7 +1063,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
 }
 
 double NavierStokes::viscous_residual_box(const Field& U, const Mesh& m, const SweepBox& box, Field& R) const {
-    if (dmm_) throw std::logic_error("NavierStokes::viscous_residual_box: not for the dynamic model");
+    if (dmm_ && !(box.model && box.similar)) throw std::logic_error("NavierStokes::viscous_residual_box: the dynamic model needs its terms");
     static const PaddedFrame no_frame;
     static const PaddedFrame3 no_ghosts;
     return m.is3d() ? viscous_residual_3d(U, m, no_ghosts, R, nullptr, 0.0, true, nullptr, &box) : viscous_residual_rows(U, no_frame, m, R, nullptr, true, &box);

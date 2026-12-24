@@ -18,6 +18,7 @@ enum class Section {
     AmrTiles,           // AMR (nested in AmrFluxes): the search for the blocks of leaves the uniform sweeps take, after a remesh
     AmrPrepare,         // AMR (nested in AmrFluxes): the primitive state of the cells a level reads, the virtual cells
     AmrConvective,      // AMR (nested in AmrFluxes): reconstruction and Riemann solver on the faces of a level
+    AmrDynamicModel,    // AMR (nested in AmrFluxes): the coefficients and similarity terms of the dynamic model (les_model = dmm1)
     AmrViscousCells,    // AMR (nested in AmrFluxes): the velocity gradients and temperature of the cells
     AmrViscousFaces,    // AMR (nested in AmrFluxes): the viscous face fluxes and the viscous time-step bound
     AmrRegisters,       // AMR: the flux registers of the coarse-fine faces

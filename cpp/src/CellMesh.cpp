@@ -690,11 +690,13 @@ void CellMesh::build_from(const CellMesh& whole, const std::vector<char>& keep_l
         const size_t q = static_cast<size_t>(k);
         const bool cl = track && !topo_dirty[q], in_block = !inner.empty() && inner[q];
         for (int s = 0; s < ns; ++s) {
-            if (in_block) {   // leaves of its level on every side: the lower one makes the face, none if both are inner leaves
+            int x[3] = {ci[q], cj[q], ck[q]};
+            x[s / 2] += (s & 1) ? 1 : -1;
+            // an inner leaf: a side of the domain (its face as any other), or a leaf of its level: the lower one makes the face, none if both
+            // are inner leaves
+            if (in_block && wrap(level[q], x[0], x[1], x[2])) {
                 if (!(s & 1)) continue;
-                int x[3] = {ci[q], cj[q], ck[q]};
-                ++x[s / 2];
-                const int o = wrap(level[q], x[0], x[1], x[2]) ? find(level[q], x[0], x[1], x[2]) : -1;
+                const int o = find(level[q], x[0], x[1], x[2]);
                 if (o < 0) throw std::logic_error("CellMesh::build_from: an inner leaf of a regular block without a neighbour");
                 if (inner[static_cast<size_t>(o)]) continue;
             }

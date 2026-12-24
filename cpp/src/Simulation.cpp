@@ -222,11 +222,6 @@ static CellComm mpi_cell_comm() {
 
 bool Simulation::leaf_engine_takes(const SimParams& sp) {
     if (!sp.source.str("mesh_file").empty()) return false;
-    if (sp.use_les && sp.les_model == "dmm1") return false;   // (filters on the whole uniform mesh)
-    if (sp.use_channel_wall_model) return false;
-    if (sp.reconstruction == "weno5")   // (the stencil of the leaves wraps once around a periodic axis)
-        for (const auto& [side, n] : {std::pair<std::string, int>{sp.bc_xmin, sp.nx}, {sp.bc_ymin, sp.ny}, {sp.bc_zmin, sp.nz > 1 ? sp.nz : 3}})
-            if (lower(side) == "periodic" && n < 3) return false;
     return true;
 }
 
@@ -589,7 +584,10 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         // load_checkpoint). Several ranks cut their shares from this mesh, which itself is never advanced: its blocks need no marks.
         BlockRule rule;
         if ((size == 1 || !replicated_storage()) && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
+        {
             rule = {muscl && muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
+            rule.sides = CellFluxEngine::swept_sides(boundaries, muscl.get());
+        }
         const BlockRule first = p.use_ibm && size == 1 ? BlockRule{} : rule;
         if (mesh.is3d())   // an octree
             cells = std::make_unique<CellMesh>(CellMesh::make_3d(p.Lx, p.Ly, p.Lz, p.nx, p.ny, p.nz, p.amr_max_level, per_x, per_y,

@@ -1,8 +1,10 @@
 #include "DynamicLES.hpp"
-#include "fv/MPIDecomposition.hpp"
+#include "fv/CellMesh.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <type_traits>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -15,26 +17,18 @@ constexpr int ij(int i, int j) { return i == j ? i : 6 - i - j; }
 
 // One plane to each neighbouring rank: `first` goes to the previous one and arrives there as its `hi`, `last` to the next as its `lo`.
 template<class Row>
-void swap_planes(const MPIDecomposition* part, const std::vector<Row>& first, const std::vector<Row>& last,
+void swap_planes(const StripLink* part, const std::vector<Row>& first, const std::vector<Row>& last,
                  std::vector<Row>& lo, std::vector<Row>& hi) {
+    static_assert(sizeof(Row) % sizeof(double) == 0 && std::is_trivially_copyable<Row>::value, "rows of doubles");
     lo.resize(first.size());
     hi.resize(first.size());
-#ifdef FV_USE_MPI
-    const int prev = (part->rank + part->n_ranks - 1) % part->n_ranks;
-    const int next = (part->rank + 1) % part->n_ranks;
-    const int bytes = static_cast<int>(first.size() * sizeof(Row));
-    MPI_Sendrecv(first.data(), bytes, MPI_BYTE, prev, 71, hi.data(), bytes, MPI_BYTE, next, 71, part->comm, MPI_STATUS_IGNORE);
-    MPI_Sendrecv(last.data(), bytes, MPI_BYTE, next, 72, lo.data(), bytes, MPI_BYTE, prev, 72, part->comm, MPI_STATUS_IGNORE);
-#else
-    (void)part; (void)last;
-#endif
+    part->swap(reinterpret_cast<const double*>(first.data()), reinterpret_cast<const double*>(last.data()), reinterpret_cast<double*>(lo.data()),
+               reinterpret_cast<double*>(hi.data()), first.size() * (sizeof(Row) / sizeof(double)));
 }
 
 // The planes of `v` next to the strip boundaries, to the neighbouring ranks.
 template<class Row>
-void exchange(const Mesh& m, const MPIDecomposition* part, const std::vector<Row>& v,
-              std::vector<Row>& lo, std::vector<Row>& hi) {
-#ifdef FV_USE_MPI
+void exchange(const Mesh& m, const StripLink* part, const std::vector<Row>& v, std::vector<Row>& lo, std::vector<Row>& hi) {
     if (!part) return;
     const bool x = part->dir == 'x';
     const int count = (x ? m.ny : m.nx) * m.nz;
@@ -46,9 +40,6 @@ void exchange(const Mesh& m, const MPIDecomposition* part, const std::vector<Row
         last[s] = v[c + offset];
     }
     swap_planes(part, first, last, lo, hi);
-#else
-    (void)m; (void)part; (void)v; (void)lo; (void)hi;
-#endif
 }
 
 // out[i] = centre[i] + w ((left[i] - centre[i]) + (right[i] - centre[i])): one direction of the three-point filter.
@@ -58,7 +49,7 @@ void filter_line(const double* left, const double* centre, const double* right, 
 
 struct Box {
     const Mesh& m;
-    const MPIDecomposition* part;
+    const StripLink* part;
     int split = -1;
     int n = m.num_cells();
     int stride[3] = {1, m.nx, m.nx * m.ny};
@@ -254,22 +245,18 @@ struct Gradients {
 
 // Preserve global summation order for either strip direction. Each column has one owner.
 using Fit = std::array<double, 7>;
-Fit sum_columns(const Box& box, std::vector<Fit>& columns) {
-#ifdef FV_USE_MPI
-    if (const auto* p = box.part) {
-        std::vector<Fit> global(p->nx*p->ny);
-        for (int j = 0; j < box.m.ny; ++j)
-            for (int i = 0; i < box.m.nx; ++i)
-                global[(j+p->j_start)*p->nx+i+p->i_start] = columns[j*box.m.nx+i];
-        MPI_Allreduce(MPI_IN_PLACE, global.data(), static_cast<int>(global.size()*7), MPI_DOUBLE, MPI_SUM, p->comm);
-        columns.swap(global);
+Fit sum_columns(const Box& box, const std::vector<Fit>& columns) {
+    std::vector<double> all;
+    const double* v = columns[0].data();
+    size_t count = columns.size();
+    if (box.part) {
+        box.part->columns(std::vector<double>(v, v + count * 7), all, 7);
+        v = all.data();
+        count = all.size() / 7;
     }
-#else
-    (void)box;
-#endif
     Fit sum{};
-    for (const auto& col : columns)
-        for (int q = 0; q < 7; ++q) sum[q] += col[q];
+    for (size_t c = 0; c < count; ++c)
+        for (size_t q = 0; q < 7; ++q) sum[q] += v[c * 7 + q];
     return sum;
 }
 }  // namespace
@@ -281,11 +268,9 @@ struct DynamicLES::Work {
     std::vector<std::vector<double>> scratch;
 };
 
-void DynamicLES::compute(const Mesh& m, const Field& padded, double* const (*G)[3], double delta2, const MPIDecomposition* part) {
+void DynamicLES::compute(const Mesh& m, const State* prim, double* const (*G)[3], double delta2, const StripLink* part) {
     Box box{m, part};
-#ifdef FV_USE_MPI
     if (part) box.split = part->dir == 'x' ? 0 : 1;
-#endif
     const int n = box.n;
     cells.resize(n);
     if (!work) work = std::make_shared<Work>();
@@ -300,8 +285,7 @@ void DynamicLES::compute(const Mesh& m, const Field& padded, double* const (*G)[
     twice.resize(n);
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
     for (int c = 0; c < n; ++c) {
-        const int i = c%m.nx, j = (c/m.nx)%m.ny, k = c/box.stride[2];
-        const State& w = padded[((k+1)*(m.ny+2)+j+1)*(m.nx+2)+i+1];
+        const State& w = prim[c];
         raw[c] = moments(w[0], {w[1], w[2], w[4]}, w[3]/w[0]);
     }
     box.filter<17>([&](int c) -> const Raw& { return raw[c]; },
@@ -356,9 +340,7 @@ void DynamicLES::compute(const Mesh& m, const Field& padded, double* const (*G)[
 }
 
 void DynamicLES::add_flux(State& flux, int d, double area, double cp, double scale, const double dev[3],
-                          const double vf[3], double dT, int left, int right, int slab, bool low, bool high) const {
-    const auto& l = low && !lo.empty() ? lo[slab] : cells[left];
-    const auto& r = high && !hi.empty() ? hi[slab] : cells[right];
+                          const double vf[3], double dT, const Similarity& l, const Similarity& r) const {
     double energy = cp*(diffusivity*scale*dT - 0.5*(l.heat[d]+r.heat[d]))
                     - 0.25*diffusion*(l.triple[d]+r.triple[d]);
     for (int i = 0; i < 3; ++i) {
@@ -368,5 +350,180 @@ void DynamicLES::add_flux(State& flux, int d, double area, double cp, double sca
         energy += vf[i]*traction;
     }
     flux[3] += area*energy;
+}
+
+void LeafDynamicLES::plan(const CellMesh& m, int b, int e, int rank, int ranks, const Exchange& exchange) {
+    const int nx = m.nx, ny = m.ny, nl = m.num_leaves();
+    if (m.max_level != 0 || m.dim != 3) throw std::logic_error("LeafDynamicLES: the model filters an unrefined 3-D mesh");
+    if (ny < ranks) throw std::invalid_argument("les_model = dmm1 needs at least one row of cells (ny) per rank");
+    const auto first_row = [&](int r) { return static_cast<int>(static_cast<long long>(ny) * r / ranks); };
+    y0_ = first_row(rank);
+    h_ = first_row(rank + 1) - y0_;
+    leaves.resize(static_cast<size_t>(nl));
+    mesh_ = &m;
+    version_ = m.version;
+    b_ = b;
+    e_ = e;
+    if (ranks == 1) {
+        row_.resize(static_cast<size_t>(nl));
+        for (int c = 0; c < nl; ++c) row_[c] = (m.ck[c] * ny + m.cj[c]) * nx + m.ci[c];
+        return;
+    }
+    const size_t R = static_cast<size_t>(ranks);
+    std::vector<int> owner(static_cast<size_t>(ny));
+    for (int r = 0; r < ranks; ++r)
+        for (int j = first_row(r); j < first_row(r + 1); ++j) owner[static_cast<size_t>(j)] = r;
+    std::vector<std::vector<double>> ask(R), got(R);
+    // lists of numbers to every rank: their lengths first
+    const auto send_lists = [&] {
+        std::vector<std::vector<double>> n(R, std::vector<double>(1)), k(R, std::vector<double>(1));
+        for (size_t r = 0; r < R; ++r) n[r][0] = static_cast<double>(ask[r].size());
+        exchange(n, k);
+        for (size_t r = 0; r < R; ++r) got[r].assign(static_cast<size_t>(k[r][0]), 0.0);
+        exchange(ask, got);
+    };
+    const auto numbers = [&](std::vector<std::vector<int>>& to) {
+        to.resize(R);
+        for (size_t r = 0; r < R; ++r) to[r].assign(got[r].begin(), got[r].end());
+    };
+    // the states: an owned leaf goes to the strip that has its row, and to a strip its row lies beside
+    send_leaf_.assign(R, {});
+    for (int c = b; c < e; ++c) {
+        const auto to = [&](int j, int shift) {   // row j + shift of the strip of row j
+            const size_t r = static_cast<size_t>(owner[static_cast<size_t>(j)]);
+            const int y = j + shift - first_row(static_cast<int>(r)) + 1, h = first_row(static_cast<int>(r) + 1) - first_row(static_cast<int>(r));
+            if (shift != 0 && y >= 1 && y <= h) return;   // (a row of that strip itself)
+            send_leaf_[r].push_back(c);
+            ask[r].push_back(static_cast<double>((m.ck[c] * (h + 2) + y) * nx + m.ci[c]));
+        };
+        const int j = m.cj[c];
+        to(j, 0);
+        to((j + 1) % ny, -1);
+        to((j + ny - 1) % ny, 1);
+    }
+    send_lists();
+    numbers(recv_slot_);
+    // the similarity terms: every leaf of the share asks the strip of its row
+    recv_leaf_.assign(R, {});
+    for (auto& a : ask) a.clear();
+    for (int c = 0; c < nl; ++c) {
+        const size_t r = static_cast<size_t>(owner[static_cast<size_t>(m.cj[c])]);
+        const int f = first_row(static_cast<int>(r)), h = first_row(static_cast<int>(r) + 1) - f;
+        recv_leaf_[r].push_back(c);
+        ask[r].push_back(static_cast<double>((m.ck[c] * h + m.cj[c] - f) * nx + m.ci[c]));
+    }
+    send_lists();
+    numbers(send_cell_);
+}
+
+void LeafDynamicLES::update(const CellMesh& m, const Field& U, const EOS& eos, int b, int e, int rank, int ranks, const Exchange& exchange,
+                            const Gather& gather) {
+    if (mesh_ != &m || version_ != m.version || b_ != b || e_ != e || leaves.size() != static_cast<size_t>(m.num_leaves()))
+        plan(m, b, e, rank, ranks, exchange);
+    const int nx = m.nx, h = h_, nz = m.nz, nl = m.num_leaves();
+    Mesh box;
+    box.nx = nx;
+    box.ny = h;
+    box.nz = nz;
+    box.dx = m.dx(0);
+    box.dy = m.dy(0);
+    box.dz = m.dz(0);
+    const int n = nx * h * nz, line = (h + 2) * nx;
+    rows_.resize(static_cast<size_t>(line) * nz);
+    constexpr size_t kTerms = sizeof(Similarity) / sizeof(double);
+    out_.resize(static_cast<size_t>(ranks));
+    in_.resize(static_cast<size_t>(ranks));
+    if (ranks == 1) {
+#pragma omp parallel for schedule(static) if (nl >= kOmpMinWork)
+        for (int c = 0; c < nl; ++c) rows_[static_cast<size_t>(row_[c] + (2 * m.ck[c] + 1) * nx)] = U[c];
+        for (int k = 0; k < nz; ++k) {
+            State* const plane = rows_.data() + static_cast<size_t>(k) * line;
+            std::copy(plane + h * nx, plane + (h + 1) * nx, plane);
+            std::copy(plane + nx, plane + 2 * nx, plane + (h + 1) * nx);
+        }
+    } else {
+        for (size_t r = 0; r < out_.size(); ++r) {
+            out_[r].resize(send_leaf_[r].size() * kNVar);
+            in_[r].resize(recv_slot_[r].size() * kNVar);
+            double* to = out_[r].data();
+            for (const int c : send_leaf_[r]) to = std::copy(U[c].begin(), U[c].end(), to);
+        }
+        exchange(out_, in_);
+        for (size_t r = 0; r < in_.size(); ++r) {
+            const double* from = in_[r].data();
+            for (const int s : recv_slot_[r]) {
+                std::copy(from, from + kNVar, rows_[s].begin());
+                from += kNVar;
+            }
+        }
+    }
+    // primitive states and velocity gradients, the expressions of NavierStokes::viscous_residual_3d
+    prim_.resize(static_cast<size_t>(n));
+    grad_.resize(static_cast<size_t>(n) * 9);
+    double* G[3][3];
+    for (int a = 0; a < 3; ++a)
+        for (int d = 0; d < 3; ++d) G[a][d] = grad_.data() + static_cast<size_t>(3 * a + d) * n;
+    const double size[3] = {box.dx, box.dy, box.dz};
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int kj = 0; kj < h * nz; ++kj) {
+        const int k = kj / h, j = kj % h;
+        const State* const cur = rows_.data() + static_cast<size_t>(k) * line + (j + 1) * nx;
+        const State* const front = rows_.data() + static_cast<size_t>((k + nz - 1) % nz) * line + (j + 1) * nx;
+        const State* const back = rows_.data() + static_cast<size_t>((k + 1) % nz) * line + (j + 1) * nx;
+        for (int i = 0; i < nx; ++i) {
+            const int c = kj * nx + i;
+            const State w = eos.cons_to_prim(cur[i]);
+            prim_[c] = w;
+            const State* const nb[3][2] = {{cur + (i > 0 ? i - 1 : nx - 1), cur + (i + 1 < nx ? i + 1 : 0)}, {cur + i - nx, cur + i + nx}, {front + i, back + i}};
+            double grad[3][5];
+            for (int d = 0; d < 3; ++d)
+                for (int q : {0, 1, 2, 4}) grad[d][q] = ((*nb[d][1])[q] - (*nb[d][0])[q]) / (2.0 * size[d]);
+            for (int a = 0; a < 3; ++a)
+                for (int d = 0; d < 3; ++d) G[a][d][c] = (grad[d][kMom[a]] - w[kMom[a]] * grad[d][0]) / w[0];
+        }
+    }
+    StripLink link;
+    if (ranks > 1) {
+        const size_t prev = static_cast<size_t>((rank + ranks - 1) % ranks), next = static_cast<size_t>((rank + 1) % ranks);
+        link.swap = [&, prev, next](const double* first, const double* last, double* lo, double* hi, size_t count) {
+            // (two ranks: the same neighbour on both sides, `first` ahead of `last` in one message)
+            for (size_t r = 0; r < out_.size(); ++r) {
+                out_[r].clear();
+                in_[r].clear();
+            }
+            out_[prev].insert(out_[prev].end(), first, first + count);
+            out_[next].insert(out_[next].end(), last, last + count);
+            in_[prev].resize(out_[prev].size());
+            in_[next].resize(out_[next].size());
+            exchange(out_, in_);
+            std::copy(in_[next].begin(), in_[next].begin() + static_cast<std::ptrdiff_t>(count), hi);
+            std::copy(in_[prev].end() - static_cast<std::ptrdiff_t>(count), in_[prev].end(), lo);
+        };
+        link.columns = [&](const std::vector<double>& mine, std::vector<double>& all, int) { gather(mine, all); };   // (the strips in rank order)
+    }
+    const double width = std::cbrt(box.cell_volume());
+    model.compute(box, prim_.data(), G, width * width, ranks > 1 ? &link : nullptr);
+    if (ranks == 1) {
+#pragma omp parallel for schedule(static) if (nl >= kOmpMinWork)
+        for (int c = 0; c < nl; ++c) leaves[c] = model.cells[row_[c]];
+        return;
+    }
+    for (size_t r = 0; r < out_.size(); ++r) {
+        out_[r].resize(send_cell_[r].size() * kTerms);
+        in_[r].resize(recv_leaf_[r].size() * kTerms);
+        double* to = out_[r].data();
+        for (const int c : send_cell_[r]) {
+            const double* const v = reinterpret_cast<const double*>(&model.cells[c]);
+            to = std::copy(v, v + kTerms, to);
+        }
+    }
+    exchange(out_, in_);
+    for (size_t r = 0; r < in_.size(); ++r) {
+        const double* from = in_[r].data();
+        for (const int c : recv_leaf_[r]) {
+            std::copy(from, from + kTerms, reinterpret_cast<double*>(&leaves[c]));
+            from += kTerms;
+        }
+    }
 }
 }  // namespace fv::detail

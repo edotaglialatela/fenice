@@ -10,6 +10,7 @@
 // Where the mesh has found the blocks (CellMesh::BlockRule) it holds no face inside them, and the tiles are cut from those. A body's wall is kept
 // out of them by mark_wall (CellCut.cpp), and a wall that comes to one all the same is an error here.
 #include "fv/CellFlux.hpp"
+#include "DynamicLES.hpp"
 #include "fv/CellKey.hpp"
 #include "fv/ParallelScan.hpp"
 #include "fv/Profile.hpp"
@@ -150,6 +151,15 @@ const std::vector<BlockShape>& shapes(int dim, int pad, int reads) {
 
 }   // namespace
 
+int CellFluxEngine::swept_sides(const BoundaryManager& bc, const MusclReconstruction* muscl) {
+    int sides = 0;
+    for (int s = 0; s < 6; ++s) {
+        const BCType t = bc.type(static_cast<Face>(s));
+        if (t != BCType::Periodic && t != BCType::NonReflecting && (!muscl || bc.params().boundary_order == 2)) sides |= 1 << s;
+    }
+    return sides;
+}
+
 bool CellFluxEngine::tiles_allowed() const {
     static const bool off = switch_on("FENICE_NO_FUSED");
     return use_tiles && !off && !fallback_on;
@@ -161,6 +171,12 @@ int CellFluxEngine::partial_tiles(const CellMesh& m, int l) {
     if (!tiles_allowed()) return 0;
     const std::vector<LevelTiles::Tile>& tiles = level_tiles(m, l).tiles;
     return static_cast<int>(std::count_if(tiles.begin(), tiles.end(), [](const LevelTiles::Tile& t) { return t.partial; }));
+}
+
+int CellFluxEngine::side_tiles(const CellMesh& m, int l) {
+    if (!tiles_allowed()) return 0;
+    const std::vector<LevelTiles::Tile>& tiles = level_tiles(m, l).tiles;
+    return static_cast<int>(std::count_if(tiles.begin(), tiles.end(), [](const LevelTiles::Tile& t) { return t.beyond; }));
 }
 
 CellFluxEngine::LevelTiles& CellFluxEngine::level_tiles(const CellMesh& m, int l) {
@@ -216,10 +232,12 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     std::vector<CellBlock> found;
     const CellBlock *first = nullptr, *last = nullptr;
     const bool no_solid = pad == 3 && !solid_.empty();
+    const int swept = swept_sides();
     const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
     const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
     if (m.block_rule.on()) {   // the mesh has found the blocks, and has no face inside them
         if (fourth || m.block_rule.reach < pad || (phys_.ns && !m.block_rule.diagonal)) throw std::logic_error("CellFluxEngine: the blocks of the mesh do not suit the reconstruction or the viscous terms");
+        if (m.block_rule.sides & ~swept) throw std::logic_error("CellFluxEngine: the blocks of the mesh reach sides of the domain the sweeps cannot take");
         if (m.inner.size() != static_cast<size_t>(m.num_leaves())) throw std::logic_error("CellFluxEngine: the blocks of the mesh were not looked for after its rule was set");
         if (!leaf_cut_.empty() || no_solid) {   // the blocks must know the wall of the body as it is now (BlockRule::marks)
             int bad = 0;
@@ -230,6 +248,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                 for (int s = 0; s < ns_ && ok; ++s)
                     for (int d = 1, g = c; d <= (no_solid ? pad : 1) && ok; ++d) {
                         g = beside(g, s);
+                        if (g == -1) break;   // (a side of the domain)
                         ok = !solid(g) && !(d == 1 && band(g));
                     }
                 bad += !ok;
@@ -276,14 +295,15 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                 int g = c;
                 for (int d = 1; d <= pad && ok; ++d) {
                     g = beside(g, s);
+                    if (g == -1 && (d > 1 || (swept >> s & 1))) break;   // beyond a side of the domain: its ghost layers, the mirror of the leaves passed
                     ok = g >= lb && g < le && !solid(g) && !(d == 1 && band(g));
                 }
             }
             if (phys_.ns)   // the velocity gradients of a cell beside the tile read the cells beside that one
                 for (int s = 0; s < ns_ && ok; ++s)
-                    for (int t = (s / 2 + 1) * 2; t < ns_ && ok; ++t) {
+                    for (int t = (s / 2 + 1) * 2; t < ns_ && ok && beside(c, s) != -1; ++t) {
                         const int g = beside(beside(c, s), t);
-                        ok = g >= lb && g < le;
+                        ok = g == -1 || (g >= lb && g < le);
                     }
             regular[static_cast<size_t>(c - b)] = ok ? 1 : 0;
         }
@@ -327,6 +347,17 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
         const int edge = shape[static_cast<size_t>(tile.shape)].edge;
         size_t g = tile.ghosts;
         const auto leaf_here = [&](int code) { return code >= lb && code < le; };
+        // the ghost layers 1 .. pad beyond the side `s` of the domain, which leaf `last` touches: the leaves inwards from it, or that leaf again
+        // where the reconstruction replicates it (as the faces of the face list)
+        const auto wall_code = [&](int last, int s, int layer) {
+            if (!(swept >> s & 1)) return last;
+            int leaf = last;
+            for (int d = 1; d < layer; ++d) {
+                leaf = beside(leaf, s ^ 1);
+                if (!leaf_here(leaf)) return ~last;
+            }
+            return nleaf_ + 6 * leaf + s;
+        };
         if (fourth) {   // (every cell on the way to one that a leaf kept by the tile reads is read by it too)
             for (const std::array<int, 4>& w : shape[static_cast<size_t>(tile.shape)].way) {
                 int leaf = tile.first + w[0];
@@ -350,22 +381,60 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                         int leaf = tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2]));
                         for (int d = 1; d <= pad; ++d) {
                             const int next = leaf >= 0 ? beside(leaf, 2 * a + side) : leaf;
+                            if (next == -1 && leaf >= 0) {
+                                for (int layer = 1; d <= pad; ++d, ++layer) T.ghosts[g++] = wall_code(leaf, 2 * a + side, layer);
+                                break;
+                            }
                             leaf = leaf < 0 || leaf_here(next) ? next : ~leaf;
                             T.ghosts[g++] = leaf;
                         }
                     }
         if (phys_.ns) each_edge_cell(dim_, edge, [&](const int (&c)[3], int a, int sa, int o, int so) {
-            const int leaf = tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2])), one = beside(leaf, 2 * a + sa);
-            const int two = leaf_here(one) ? beside(one, 2 * o + so) : -1;
-            T.ghosts[g++] = leaf_here(two) ? two : ~leaf;
+            const int leaf = tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2])), one = beside(leaf, 2 * a + sa), other = beside(leaf, 2 * o + so);
+            const int two = leaf_here(one) ? beside(one, 2 * o + so) : kOutside;
+            int code = leaf_here(two) ? two : ~leaf;
+            // beyond a side of the domain, next to the tile along the other axis: the viscous ghost state of that leaf
+            if (two == -1 && (swept >> (2 * o + so) & 1)) code = nleaf_ + 6 * one + 2 * o + so;
+            else if (one == -1 && leaf_here(other) && (swept >> (2 * a + sa) & 1)) code = nleaf_ + 6 * other + 2 * a + sa;
+            T.ghosts[g++] = code;
         });
     }
+    T.wall_faces_of.clear();
+    T.wall_faces.clear();
+    T.wall_cells.clear();
+    for (LevelTiles::Tile& tile : T.tiles) {
+        const BlockShape& s = shape[static_cast<size_t>(tile.shape)];
+        const int edge = s.edge;
+        for (size_t q = 0; q < s.ghost.size() && !tile.beyond; ++q) tile.beyond = T.ghosts[tile.ghosts + q] >= nleaf_;
+        if (!phys_.ns || !tile.beyond) continue;
+        for (int side = 0; side < ns_; ++side) {
+            const int a = side / 2;
+            int c[3] = {0, 0, 0};
+            c[a] = side % 2 ? edge - 1 : 0;
+            if (!(swept >> side & 1) || beside(tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2])), side) != -1) continue;   // (the whole side is one of the domain, or none of it)
+            tile.wall[static_cast<size_t>(side)] = static_cast<int>(T.wall_faces_of.size());
+            for (int v = 0; v < (dim_ == 3 ? edge : 1); ++v)
+                for (int u = 0; u < edge; ++u) {
+                    c[a == 0 ? 1 : 0] = u;
+                    if (dim_ == 3) c[a == 2 ? 1 : 2] = v;
+                    const int leaf = tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2]));
+                    const bool kept = T.in[static_cast<size_t>(leaf - b)] != 0;
+                    const int f = kept ? m.side_face[static_cast<size_t>(m.side_ptr[static_cast<size_t>(ns_) * leaf + side])] : -1;
+                    T.wall_faces_of.push_back(f);
+                    if (!kept) continue;
+                    T.wall_faces.push_back(f);
+                    T.wall_cells.push_back(leaf);
+                }
+        }
+    }
+    std::sort(T.wall_cells.begin(), T.wall_cells.end());
+    T.wall_cells.erase(std::unique(T.wall_cells.begin(), T.wall_cells.end()), T.wall_cells.end());
     collect_indices(b, e, [&](int c) { return !T.in[static_cast<size_t>(c - b)]; }, T.rest);
     // the faces left to the face list: those a leaf this rank advances outside the tiles reads
     const auto free = [&](int c) { return c >= b && c < e && !T.in[static_cast<size_t>(c - b)]; };
     for (const int f : lface_[static_cast<size_t>(l)]) {
         const CellFace& face = m.faces[static_cast<size_t>(f)];
-        if (face.kind != CellFaceKind::Interior || free(face.left) || free(face.right)) T.faces.push_back(f);
+        if (face.kind == CellFaceKind::CoarseFine || free(face.left) || free(face.right)) T.faces.push_back(f);
     }
     if (phys_.ns) {   // the cells whose gradients those faces read
         std::vector<char>& read = tile_read_;
@@ -382,14 +451,17 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     level_need(m, T.faces, T.need, tile_read_);
 }
 
-double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, Field* R) const {
+double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, const double* u_target, Field* R) const {
     const Field& U = *us_;
     const int pad = six_cell_stencil() ? 3 : 2;
     const bool fourth = fourth_flux && !tnb_.empty();
     const std::vector<BlockShape>& shape = shapes(dim_, pad, fourth ? kFourth : (phys_.ns ? kDiagonal : kStraight));
     static const bool check = switch_on("FENICE_CHECK_HALO");
     thread_local Field Ub, Rb;
+    const bool dynamic = phys_.ns && phys_.ns->dynamic_model();
+    thread_local std::vector<detail::Similarity> Sb;   // its similarity terms in the block
     thread_local std::vector<char> keep_cells;
+    thread_local Field wall_flux;
     double s_max = 0.0;
     for (int t = first; t < last; ++t) {
         const LevelTiles::Tile& tile = T.tiles[static_cast<size_t>(t)];
@@ -411,15 +483,22 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
         for (int q = 0; q < count; ++q) Ub[static_cast<size_t>(s.inner[static_cast<size_t>(q)])] = leaf[q];
         const int* const from = T.ghosts.data() + tile.ghosts;
         const char* keep = nullptr;
+        const auto beyond = [&](int code) -> State {   // a leaf, or a ghost layer beyond a side of the domain (find_tiles)
+            if (code < nleaf_) return U[static_cast<size_t>(code)];
+            const int side = (code - nleaf_) % 6;
+            return bc_.ghost_state(static_cast<Face>(side), U[static_cast<size_t>((code - nleaf_) / 6)], u_target[side]);
+        };
         if (tile.partial) {
             keep_cells.assign(cells, 0);
             const char* const in = T.in.data() + (tile.first - T.begin);
             for (int q = 0; q < count; ++q) keep_cells[static_cast<size_t>(s.inner[static_cast<size_t>(q)])] = in[q];
             keep = keep_cells.data();
+        }
+        if (tile.partial || tile.beyond) {
             for (int q = 0; q < ng; ++q) {
                 State& u = Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])];
-                if (from[q] >= 0) u = U[static_cast<size_t>(from[q])];
-                else if (!check) u = U[static_cast<size_t>(~from[q])];
+                if (from[q] >= 0) u = beyond(from[q]);
+                else if (!check) u = U[static_cast<size_t>(~from[q])];   // (nothing kept reads it)
             }
         } else {
             for (int q = 0; q < ng; ++q) Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])] = U[static_cast<size_t>(from[q])];
@@ -427,7 +506,35 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
         s_max = std::max(s_max, fourth ? muscl_->fourth_block_residual(riemann_, Ub, block, Rb, keep) : muscl_ ? muscl_->block_residual(riemann_, Ub, block, Rb, keep) : riemann_.block_residual(Ub, block, Rb, keep));
         if (phys_.ns) {
             const int e = pad + s.edge;
-            s_max = std::max(s_max, phys_.ns->viscous_residual_box(Ub, block, {{pad, pad, dim_ == 3 ? pad : 0}, {e, e, dim_ == 3 ? e : 1}, keep}, Rb));
+            SweepBox box{{pad, pad, dim_ == 3 ? pad : 0}, {e, e, dim_ == 3 ? e : 1}, keep};
+            if (tile.beyond) {   // the sides of the domain: the diffusive ghost states, and the fluxes of its faces
+                for (int q = 0; q < ng; ++q) {
+                    if (from[q] < nleaf_) continue;
+                    const Face side = static_cast<Face>((from[q] - nleaf_) % 6);
+                    const State& u = U[static_cast<size_t>((from[q] - nleaf_) / 6)];
+                    Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])] = dim_ == 3 ? bc_.viscous_ghost_3d(side, u) : bc_.viscous_ghost(side, u);
+                }
+                const size_t faces = static_cast<size_t>(dim_ == 3 ? s.edge * s.edge : s.edge);
+                wall_flux.resize(6 * faces);
+                for (size_t side = 0; side < 6; ++side) {
+                    if (tile.wall[side] < 0) continue;
+                    State* const f = wall_flux.data() + side * faces;
+                    for (size_t q = 0; q < faces; ++q) {
+                        const int face = T.wall_faces_of[static_cast<size_t>(tile.wall[side]) + q];
+                        f[q] = face >= 0 ? Fv_[static_cast<size_t>(face)] : State{};
+                    }
+                    box.wall[side] = f;
+                }
+            }
+            if (dynamic) {
+                Sb.resize(cells);
+                const detail::Similarity* const own = dynamic_->leaves.data();
+                for (int q = 0; q < count; ++q) Sb[static_cast<size_t>(s.inner[static_cast<size_t>(q)])] = own[tile.first + q];
+                for (int q = 0; q < ng; ++q) Sb[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])] = own[from[q] >= 0 ? from[q] : ~from[q]];
+                box.model = &dynamic_->model;
+                box.similar = Sb.data();
+            }
+            s_max = std::max(s_max, phys_.ns->viscous_residual_box(Ub, block, box, Rb));
         }
         if (!R) continue;
         State* const out = R->data() + (tile.first - (residual_by_leaf ? 0 : T.begin));

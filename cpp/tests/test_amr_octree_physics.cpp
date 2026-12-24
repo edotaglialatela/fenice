@@ -867,8 +867,8 @@ static const std::vector<std::vector<std::pair<const char*, const char*>>> kTile
     {{"reconstruction", "weno5"}, {"flux_quadrature", "fourth"}, {"use_viscous", "true"}, {"mu", "0.05"}}};
 
 TEST(cellflux3d_tiles_along_sides_equal_the_face_list_bit_for_bit) {
-    // One level of 64^3 leaves between two sides normal to z, on 1 thread: tiles of 32 leaves a side, half of them along a side, with leaves the face
-    // list solves again. The eddy viscosities take their speed bound at the faces.
+    // One level of 64^3 leaves between two sides normal to z, on 1 thread: tiles of 32 leaves a side, half of them along a side, with ghost
+    // layers (fourth-order fluxes: with leaves the face list solves again). The eddy viscosities take their speed bound at the faces.
     for (const auto& kind : kTiledKinds) {
         Simulation sim;
         auto kv = kind;
@@ -890,7 +890,7 @@ TEST(cellflux3d_tiles_along_sides_equal_the_face_list_bit_for_bit) {
         eng.build(m);
         int tiled = 0;
         CHECK(tiled_levels_equal(eng, m, R, S, tiled));
-        const int partial = eng.partial_tiles(m, 0);
+        const int partial = eng.fourth_flux ? eng.partial_tiles(m, 0) : eng.side_tiles(m, 0);
         std::printf("    %d of %d leaves in tiles, %d tiles along a side\n", tiled, m.num_leaves(), partial);
         CHECK(partial == 8);
 #ifdef _OPENMP
@@ -943,7 +943,7 @@ TEST(cellflux3d_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
             for (const auto& e : std::vector<std::pair<const char*, const char*>>{{"nx", "32"}, {"ny", "32"}, {"nz", "24"}, {"boundary_order", "2"}}) kv.push_back(e);
             setup_3d(sim, bc, kv);
             if (sim.p.fourth_flux()) continue;   // (its meshes keep all faces)
-            const BlockRule rule{sim.muscl && sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.ns != nullptr};
+            const BlockRule rule{sim.muscl && sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.ns != nullptr, {}, CellFluxEngine::swept_sides(sim.boundaries, sim.muscl.get())};
             const Mesh& u = sim.mesh;
             CellMesh all = octree_of(sim, 1);
             CellMesh m = CellMesh::make_3d(u.Lx, u.Ly, u.Lz, u.nx, u.ny, u.nz, 1, periodic_axis(sim, 0), periodic_axis(sim, 1), periodic_axis(sim, 2), u.x0, u.y0, u.z0, rule);

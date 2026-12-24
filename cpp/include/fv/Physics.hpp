@@ -22,6 +22,7 @@ class Surface;
 struct TriMesh;
 namespace detail {
 struct DynamicLES;
+struct Similarity;
 }
 
 // Contribution to the right-hand side of dU/dt = R.  A term is called once per mesh/range; its implementation owns the cell loop,
@@ -87,10 +88,16 @@ struct CrossGhosts {
 };
 
 // The cells lo <= (i, j, k) < hi of a mesh. `keep`: per cell of the mesh, whether its residual is wanted (null: all of them); the speed
-// bound an eddy viscosity gives at a face between two others does not count.
+// bound an eddy viscosity gives at a face between two others does not count. The dynamic model (dmm1): its coefficients and the similarity
+// terms of the cells of the mesh.
 struct SweepBox {
     int lo[3], hi[3];
     const char* keep = nullptr;
+    const detail::DynamicLES* model = nullptr;
+    const detail::Similarity* similar = nullptr;
+    // Per side of the box (2 axis + upper) that lies on a side of the domain: the viscous fluxes of its faces, row by row in the order x, y, z
+    // of the other axes (null: a side between cells). The cells beyond it hold the viscous ghost states.
+    const State* wall[6] = {};
 };
 
 // Viscous (parabolic) part of the compressible Navier-Stokes residual: Newtonian
@@ -154,6 +161,10 @@ public:
 
     // True with a closure that is a local eddy viscosity (Smagorinsky, WALE): these also run on the octree and at immersed walls.
     bool eddy_viscosity() const { return les_ && !dmm_; }
+    // True with a closure; its viscosity enters the time step bound of the cells beside each face.
+    bool closure() const { return les_; }
+    // True with the dynamic mixed model.
+    bool dynamic_model() const { return dmm_; }
     // Heat capacity divided by the turbulent Prandtl number.
     double turbulent_heat_factor() const { return eos_.transport_law().thermal_conductivity(1.0, 0.71); }
     // Add the subgrid momentum and energy fluxes of that closure on a face normal to axis d and return the eddy viscosity. s2 = 2 S:S and G
@@ -163,6 +174,11 @@ public:
 
     // Use equilibrium tangential stress at the two stationary y walls of a periodic channel.
     void set_channel_wall_model(bool on) { channel_wall_ = on; }
+    bool channel_wall_model() const { return channel_wall_; }
+    // That stress on a face of a wall: the model's shear for the primitive state w of the sampled cell, along its velocity, no work and no
+    // heat; the normal momentum flux stays. Cells of height dy; signed_area: the face's area, negative at the upper wall. Returns the
+    // viscosity that bounds the time step of the cell at the wall.
+    double channel_wall_flux(State& flux, const State& w, double dy, double signed_area) const;
 
     // Dynamic viscosity.
     double mu() const { return mu_; }
