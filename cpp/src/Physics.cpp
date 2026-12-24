@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <string>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -231,7 +232,7 @@ double NavierStokes::viscous_residual(const Field& /*U*/, const Field& gX, const
 // the opposite edge row; at a physical or MPI boundary the first / last row, whose velocity and temperature are replaced by the
 // ghost values there. The wave-speed maximum is taken in the same sweep.
 double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F, const Mesh& mesh, Field& Rv,
-                                           const CrossGhosts* cg, bool accumulate) const {
+                                           const CrossGhosts* cg, bool accumulate, const SweepBox* box) const {
     constexpr double MU_DIAG = 4.0 / 3.0;
     constexpr double MU_OFF = 2.0 / 3.0;
 
@@ -240,7 +241,9 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
     const double gamma = eos_.gamma;
     const double k_cond = eos_.transport_law().thermal_conductivity(mu_, Pr_);
 
-    ProfileScope sweep_profile(Section::ViscousSweep);
+    std::optional<ProfileScope> sweep_profile;   // (a box is a small part of a section of its caller)
+    if (!box) sweep_profile.emplace(Section::ViscousSweep);
+    const int ca = box ? box->lo[0] : 0, cb = box ? box->hi[0] : nx;   // the columns of the residual
     // Primitive state of the ghost ring (O(nx + ny)); a cell's own primitive state is computed with its row.
     Field Wb(F.bottom.size()), Wt(F.top.size()), Wl(F.left.size()), Wr(F.right.size());
     for (size_t k = 0; k < Wb.size(); ++k) {
@@ -280,7 +283,9 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
     const bool simd = detail::simd_available() && nx >= 6;
 #endif
     // `local` receives the largest wave-speed bound of the cells of the row (a maximum is order independent)
-    auto fill = [&](int j, const Row& r, double& local) {
+    // `beside`: a box needs the cells beside its columns too (the rows of the residual, whose x faces read them)
+    auto fill = [&](int j, const Row& r, double& local, bool beside) {
+        const int c0 = box && beside ? ca - 1 : ca, c1 = box && beside ? cb + 1 : cb;
         const State* cur = &U[static_cast<size_t>(j) * nx];
         const State* north = j + 1 < ny ? cur + nx : &F.top[1];
         const State* south = j > 0 ? cur - nx : &F.bottom[1];
@@ -311,15 +316,15 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
 #ifdef FV_SIMD
         if (simd) {
             // the columns 1 .. nx-2 have both neighbours in the row: four at a time; the ends and the leftovers are scalar
-            const int nv = ((nx - 2) / 4) * 4;
+            const int v0 = std::max(c0, 1), nv = ((std::min(c1, nx - 1) - v0) / 4) * 4;
             double* const out[7] = {r.u, r.v, r.T, r.dudx, r.dudy, r.dvdx, r.dvdy};
-            scalar_cells(0, 1);
-            local = std::max(local, detail::viscous_row_cells_simd(eos_, mu_, k_cond, L, inv_h2, dx, dy, cur, north, south, 1, nv, out));
-            scalar_cells(1 + nv, nx);
+            scalar_cells(c0, v0);
+            local = std::max(local, detail::viscous_row_cells_simd(eos_, mu_, k_cond, L, inv_h2, dx, dy, cur, north, south, v0, nv, out));
+            scalar_cells(v0 + nv, c1);
             return;
         }
 #endif
-        scalar_cells(0, nx);
+        scalar_cells(c0, c1);
     };
 
     const bool px = cg && cg->periodic_x, py = cg && cg->periodic_y;
@@ -379,7 +384,102 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
     };
 
     const double inv_area = 1.0 / mesh.cell_area();
+    // the rows j0 .. j1 - 1 of the residual
+    const auto sweep = [&](int j0, int j1, double& local) {
+        thread_local std::vector<double> store, fstore;
+        store.resize(static_cast<size_t>(4) * 7 * nx);
+        auto row_at = [&](int k) {
+            double* b = store.data() + static_cast<size_t>(k) * 7 * nx;
+            return Row{b, b + nx, b + 2 * nx, b + 3 * nx, b + 4 * nx, b + 5 * nx, b + 6 * nx};
+        };
+        Row cur = row_at(0), nxt = row_at(1);
+        const Row first_below = row_at(2), top_wrap = row_at(3);
+        // The face fluxes of the row, components 1..3 (0 and 4 are zero): x faces 0..nx, the y faces below and above the row.
+        // The interior faces come from the vector kernels, the faces at the ends of the row and at the domain boundary
+        // (ghost values, periodic seams, ...) from the lambdas above.
+        fstore.resize(static_cast<size_t>(3) * (nx + 1) + static_cast<size_t>(6) * nx);
+        double* fx[3] = {fstore.data(), fstore.data() + (nx + 1), fstore.data() + 2 * (nx + 1)};
+        double* gbuf = fstore.data() + static_cast<size_t>(3) * (nx + 1);
+        double* gb[3] = {gbuf, gbuf + nx, gbuf + 2 * nx};
+        double* gt[3] = {gbuf + 3 * nx, gbuf + 4 * nx, gbuf + 5 * nx};
+        const auto put_x = [&](int i, const State& f) {
+            for (int q = 0; q < 3; ++q) fx[q][i] = f[q + 1];
+        };
+        const auto put_y = [&](double* const* g, int i, const State& f) {
+            for (int q = 0; q < 3; ++q) g[q][i] = f[q + 1];
+        };
+        const int f0 = std::max(ca, 1), f1 = box ? cb + 1 : nx;   // the x faces between two cells of the mesh
+#ifdef FV_SIMD
+        const int nvx = ((f1 - f0) / 4) * 4;
+        const int nvy = ((cb - ca) / 4) * 4;   // y faces ca .. cb-1
+#endif
+        // the y faces under row j+1 .. (rows B below, T above); `interior`: the face is neither at the bottom nor at the top of the domain
+        const auto y_faces = [&](int jface, const Row& B, const Row& T, double* const* g) {
+            int i0 = ca;
+#ifdef FV_SIMD
+            if (simd && jface > 0 && jface < ny) {
+                const double* const bq[5] = {B.u, B.v, B.T, B.dudx, B.dvdx};
+                const double* const tq[5] = {T.u, T.v, T.T, T.dudx, T.dvdx};
+                detail::viscous_row_yfaces_simd(mu_, k_cond, dx, dy, bq, tq, ca, nvy, g[0], g[1], g[2]);
+                i0 = ca + nvy;
+            }
+#endif
+            for (int i = i0; i < cb; ++i) put_y(g, i, yflux(jface, i, B, T));
+        };
+        const double zero_slot = ((0.0 + (0.0 - 0.0)) + (0.0 - 0.0)) * inv_area;   // slots 0 and 4 of the balance (all fluxes zero there)
+        // the y-faces under the first row: the row below, or at the bottom of the domain the first row (the opposite
+        // edge row on a periodic axis)
+        fill(j0, cur, local, true);
+        fill(j0 == 0 ? (py ? ny - 1 : 0) : j0 - 1, first_below, local, false);
+        y_faces(j0, first_below, cur, gb);
+        for (int j = j0; j < j1; ++j) {
+            // the row above (or, at the top of the domain, the last row, the first one on a periodic axis)
+            const Row* top = &cur;
+            if (j + 1 < ny) {
+                fill(j + 1, nxt, local, j + 1 < j1);
+                top = &nxt;
+            } else if (py) {
+                fill(0, top_wrap, local, false);
+                top = &top_wrap;
+            }
+            if (!box) {
+                put_x(0, xflux(j, 0, cur));
+                put_x(nx, xflux(j, nx, cur));
+            }
+            int i0 = f0;
+#ifdef FV_SIMD
+            if (simd) {
+                detail::viscous_row_xfaces_simd(mu_, k_cond, dx, dy, cur.u, cur.v, cur.T, cur.dudy, cur.dvdy, f0, nvx, fx[0], fx[1], fx[2]);
+                i0 = f0 + nvx;
+            }
+#endif
+            for (int i = i0; i < f1; ++i) put_x(i, xflux(j, i, cur));
+            y_faces(j + 1, cur, *top, gt);
+            for (int i = ca; i < cb; ++i) {
+                State& r = Rv[j * nx + i];
+                double bal[3];
+                for (int q = 0; q < 3; ++q) bal[q] = ((0.0 + (fx[q][i + 1] - fx[q][i])) + (gt[q][i] - gb[q][i])) * inv_area;
+                if (accumulate) {
+                    r[0] += zero_slot;
+                    for (int q = 0; q < 3; ++q) r[q + 1] += bal[q];
+                    r[4] += zero_slot;
+                } else {
+                    r[0] = zero_slot;
+                    for (int q = 0; q < 3; ++q) r[q + 1] = bal[q];
+                    r[4] = zero_slot;
+                }
+            }
+            std::swap(gb[0], gt[0]);
+            std::swap(gb[1], gt[1]);
+            std::swap(gb[2], gt[2]);
+            if (j + 1 < ny) std::swap(cur, nxt);
+        }
+    };
     double s_max = 0.0;
+    if (box) {
+        sweep(box->lo[1], box->hi[1], s_max);
+        return s_max;
+    }
 #pragma omp parallel if (n >= kOmpMinWork)
     {
         int nthreads = 1, tid = 0;
@@ -390,92 +490,7 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
         const int j0 = static_cast<int>(static_cast<long long>(ny) * tid / nthreads);
         const int j1 = static_cast<int>(static_cast<long long>(ny) * (tid + 1) / nthreads);
         double local = 0.0;   // thread-local maximum (OpenMP 2.0 has no max reduction); a max is order independent
-        if (j0 < j1) {
-            std::vector<double> store(static_cast<size_t>(4) * 7 * nx);
-            auto row_at = [&](int k) {
-                double* b = store.data() + static_cast<size_t>(k) * 7 * nx;
-                return Row{b, b + nx, b + 2 * nx, b + 3 * nx, b + 4 * nx, b + 5 * nx, b + 6 * nx};
-            };
-            Row cur = row_at(0), nxt = row_at(1);
-            const Row first_below = row_at(2), top_wrap = row_at(3);
-            // The face fluxes of the row, components 1..3 (0 and 4 are zero): x faces 0..nx, the y faces below and above the row.
-            // The interior faces come from the vector kernels, the faces at the ends of the row and at the domain boundary
-            // (ghost values, periodic seams, ...) from the lambdas above.
-            std::vector<double> fstore(static_cast<size_t>(3) * (nx + 1) + static_cast<size_t>(6) * nx);
-            double* fx[3] = {fstore.data(), fstore.data() + (nx + 1), fstore.data() + 2 * (nx + 1)};
-            double* gbuf = fstore.data() + static_cast<size_t>(3) * (nx + 1);
-            double* gb[3] = {gbuf, gbuf + nx, gbuf + 2 * nx};
-            double* gt[3] = {gbuf + 3 * nx, gbuf + 4 * nx, gbuf + 5 * nx};
-            const auto put_x = [&](int i, const State& f) {
-                for (int q = 0; q < 3; ++q) fx[q][i] = f[q + 1];
-            };
-            const auto put_y = [&](double* const* g, int i, const State& f) {
-                for (int q = 0; q < 3; ++q) g[q][i] = f[q + 1];
-            };
-#ifdef FV_SIMD
-            const int nvx = ((nx - 1) / 4) * 4;   // x faces 1 .. nx-1
-            const int nvy = (nx / 4) * 4;         // y faces 0 .. nx-1
-#endif
-            // the y faces under row j+1 .. (rows B below, T above); `interior`: the face is neither at the bottom nor at the top of the domain
-            const auto y_faces = [&](int jface, const Row& B, const Row& T, double* const* g) {
-                int i0 = 0;
-#ifdef FV_SIMD
-                if (simd && jface > 0 && jface < ny) {
-                    const double* const bq[5] = {B.u, B.v, B.T, B.dudx, B.dvdx};
-                    const double* const tq[5] = {T.u, T.v, T.T, T.dudx, T.dvdx};
-                    detail::viscous_row_yfaces_simd(mu_, k_cond, dx, dy, bq, tq, 0, nvy, g[0], g[1], g[2]);
-                    i0 = nvy;
-                }
-#endif
-                for (int i = i0; i < nx; ++i) put_y(g, i, yflux(jface, i, B, T));
-            };
-            const double zero_slot = ((0.0 + (0.0 - 0.0)) + (0.0 - 0.0)) * inv_area;   // slots 0 and 4 of the balance (all fluxes zero there)
-            // the y-faces under the first row: the row below, or at the bottom of the domain the first row (the opposite
-            // edge row on a periodic axis)
-            fill(j0, cur, local);
-            fill(j0 == 0 ? (py ? ny - 1 : 0) : j0 - 1, first_below, local);
-            y_faces(j0, first_below, cur, gb);
-            for (int j = j0; j < j1; ++j) {
-                // the row above (or, at the top of the domain, the last row, the first one on a periodic axis)
-                const Row* top = &cur;
-                if (j + 1 < ny) {
-                    fill(j + 1, nxt, local);
-                    top = &nxt;
-                } else if (py) {
-                    fill(0, top_wrap, local);
-                    top = &top_wrap;
-                }
-                put_x(0, xflux(j, 0, cur));
-                put_x(nx, xflux(j, nx, cur));
-                int i0 = 1;
-#ifdef FV_SIMD
-                if (simd) {
-                    detail::viscous_row_xfaces_simd(mu_, k_cond, dx, dy, cur.u, cur.v, cur.T, cur.dudy, cur.dvdy, 1, nvx, fx[0], fx[1], fx[2]);
-                    i0 = 1 + nvx;
-                }
-#endif
-                for (int i = i0; i < nx; ++i) put_x(i, xflux(j, i, cur));
-                y_faces(j + 1, cur, *top, gt);
-                for (int i = 0; i < nx; ++i) {
-                    State& r = Rv[j * nx + i];
-                    double bal[3];
-                    for (int q = 0; q < 3; ++q) bal[q] = ((0.0 + (fx[q][i + 1] - fx[q][i])) + (gt[q][i] - gb[q][i])) * inv_area;
-                    if (accumulate) {
-                        r[0] += zero_slot;
-                        for (int q = 0; q < 3; ++q) r[q + 1] += bal[q];
-                        r[4] += zero_slot;
-                    } else {
-                        r[0] = zero_slot;
-                        for (int q = 0; q < 3; ++q) r[q + 1] = bal[q];
-                        r[4] = zero_slot;
-                    }
-                }
-                std::swap(gb[0], gt[0]);
-                std::swap(gb[1], gt[1]);
-                std::swap(gb[2], gt[2]);
-                if (j + 1 < ny) std::swap(cur, nxt);
-            }
-        }
+        if (j0 < j1) sweep(j0, j1, local);
 #pragma omp critical(fv_viscous_speed_rows)
         s_max = std::max(s_max, local);
     }
@@ -521,7 +536,8 @@ double NavierStokes::add_closure_flux(State& flux, int d, double area, double rh
 // G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
 // face averages of the cell-centre gradients otherwise (the "cross" terms).
 double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const PaddedFrame3& ghosts, Field& Rv, const CrossGhosts* cg,
-                                         double length, bool accumulate, const std::array<std::vector<std::vector<int>>, 3>* skip) const {
+                                         double length, bool accumulate, const std::array<std::vector<std::vector<int>>, 3>* skip,
+                                         const SweepBox* box) const {
     constexpr double MU_DIAG = 4.0 / 3.0;
     constexpr double MU_OFF = 2.0 / 3.0;
     const int nx = m.nx, ny = m.ny, nz = m.nz, n = nx * ny * nz;
@@ -529,7 +545,9 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
     const double gamma = eos_.gamma;
     const double k_cond = eos_.transport_law().thermal_conductivity(mu_, Pr_);
 
-    ProfileScope sweep_profile(Section::ViscousSweep);
+    std::optional<ProfileScope> sweep_profile;   // (a box is a small part of a section of its caller)
+    if (!box) sweep_profile.emplace(Section::ViscousSweep);
+    const int ca = box ? box->lo[0] : 0, cb = box ? box->hi[0] : nx;   // the columns of the residual
     // The primitive state at padded (ii, jj, kk), by value: the boundary faces only
     const auto padded = [&](int ii, int jj, int kk) -> State {
         const bool inside = ii > 0 && ii <= nx && jj > 0 && jj <= ny && kk > 0 && kk <= nz;
@@ -558,7 +576,9 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
 #ifdef FV_SIMD
     const bool simd_cells = detail::simd_available();
 #endif
-    const auto fill_row = [&](int j, int k, double* row, size_t Q, double& local) {
+    // `beside`: a box needs the cells beside its columns too (the rows of the residual, whose x faces read them).
+    const auto fill_row = [&](int j, int k, double* row, size_t Q, double& local, bool beside) {
+        const int c0 = box && beside ? ca - 1 : ca, c1 = box && beside ? cb + 1 : cb;
         thread_local std::vector<State> wrow;
         wrow.resize(static_cast<size_t>(nx));
         State* const w = wrow.data();
@@ -567,7 +587,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
         // the rows on the four sides across the row, and the ghost entries at its two ends
         const State* const side[4] = {j > 0 ? cur - nx : &ghosts.at(1, 0, k + 1), j + 1 < ny ? cur + nx : &ghosts.at(1, ny + 1, k + 1),
                                       k > 0 ? cur - plane : &ghosts.at(1, j + 1, 0), k + 1 < nz ? cur + plane : &ghosts.at(1, j + 1, nz + 1)};
-        for (int i = 0; i < nx; ++i) w[i] = eos_.cons_to_prim(cur[i]);
+        for (int i = c0; i < c1; ++i) w[i] = eos_.cons_to_prim(cur[i]);
         const auto cells = [&](int i0, int i1) {
             for (int i = i0; i < i1; ++i) {
                 const double rho = w[i][0];
@@ -585,40 +605,40 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                 }
             }
         };
-        int i0 = 0;
+        int i0 = c0;
 #ifdef FV_SIMD
         // the cells 1 .. nx - 2 have both neighbours in the row: four at a time
-        const int nv = nx > 2 ? ((nx - 2) / 4) * 4 : 0;
+        const int v0 = std::max(c0, 1), nv = std::min(c1, nx - 1) > v0 ? ((std::min(c1, nx - 1) - v0) / 4) * 4 : 0;
         if (simd_cells && nv > 0) {
             double *op[4], *gp[9];
-            for (size_t q = 0; q < 4; ++q) op[q] = row + q * Q + 1;
-            for (size_t q = 0; q < 9; ++q) gp[q] = row + (4 + q) * Q + 1;
-            cells(0, 1);
-            detail::viscous_cells3d_simd(m.dx, m.dy, m.dz, w + 1, cur, cur + 2, side[0] + 1, side[1] + 1, side[2] + 1, side[3] + 1, nv, op, gp);
-            i0 = 1 + nv;
+            for (size_t q = 0; q < 4; ++q) op[q] = row + q * Q + v0;
+            for (size_t q = 0; q < 9; ++q) gp[q] = row + (4 + q) * Q + v0;
+            cells(c0, v0);
+            detail::viscous_cells3d_simd(m.dx, m.dy, m.dz, w + v0, cur + v0 - 1, cur + v0 + 1, side[0] + v0, side[1] + v0, side[2] + v0, side[3] + v0, nv, op, gp);
+            i0 = v0 + nv;
         }
 #endif
-        cells(i0, nx);
+        cells(i0, c1);
         if (les_)
-            for (int i = 0; i < nx; ++i) {
+            for (int i = c0; i < c1; ++i) {
                 row[13 * Q + i] = w[i][0];
                 row[14 * Q + i] = w[i][3];
             }
         else
-            for (int i = 0; i < nx; ++i) local = std::max(local, speed(w[i], mu_, k_cond));
+            for (int i = c0; i < c1; ++i) local = std::max(local, speed(w[i], mu_, k_cond));
     };
 
     double s_max = 0.0;
     // The quantities of the whole mesh are stored for the dynamic model, which filters them, and for the passes below (the reference of the
     // tests); the sweep keeps two planes of a tile.
-    const bool whole = dmm_ || !fused3d_;
+    const bool whole = !box && (dmm_ || !fused3d_);
     if (whole) {
         scratch_.resize(static_cast<size_t>(nq) * n);
 #pragma omp parallel if (n >= kOmpMinWork)
         {
             double local = 0.0;
 #pragma omp for schedule(static) nowait
-            for (int kj = 0; kj < ny * nz; ++kj) fill_row(kj % ny, kj / ny, &scratch_[static_cast<size_t>(kj) * nx], static_cast<size_t>(n), local);
+            for (int kj = 0; kj < ny * nz; ++kj) fill_row(kj % ny, kj / ny, &scratch_[static_cast<size_t>(kj) * nx], static_cast<size_t>(n), local, true);
 #pragma omp critical(fv_viscous_speed)
             s_max = std::max(s_max, local);
         }
@@ -648,7 +668,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
     // row outside is the opposite one of a periodic axis, else the row inside: only its cross derivatives are read, the ghost entry gives
     // the values.
     const auto face_row = [&](int d, int j, int k, const double* A, const double* B, size_t Q, State* out, double& local) {
-        const int ni = nx + (d == 0);
+        const int first = ca, ni = cb + (d == 0);   // the faces first .. ni - 1
         const int n_d = d == 0 ? nx : (d == 1 ? ny : nz);
         const double area = m.face_area(d);
         const size_t row = static_cast<size_t>(d == 1 ? k * (ny + 1) + j : k * ny + j);
@@ -801,15 +821,15 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
             };
             // faces with a cell on both sides and no boundary rule: four at a time (detail::viscous_faces3d_simd, the arithmetic of
             // `face` for such a face); the others (ends of an x row, the first and last y / z row, leftovers) go through `face`
-            int v0 = 0, vn = 0;
+            int v0 = first, vn = 0;
 #ifdef FV_SIMD
             if (simd3) {
                 const int t_row = d == 1 ? j : (d == 2 ? k : -1);
                 if (d == 0) {
-                    v0 = 1;
-                    vn = ((nx - 1) / 4) * 4;
+                    v0 = std::max(first, 1);
+                    vn = (((box ? ni : nx) - v0) / 4) * 4;   // (the last face of a row of the mesh has a ghost entry)
                 } else if (t_row > 0 && t_row < n_d) {
-                    vn = (nx / 4) * 4;
+                    vn = ((ni - v0) / 4) * 4;
                 }
                 if (vn > 0) {
                     const long delta = d == 0 ? 1 : static_cast<long>(B - A);   // the two rows lie in the same arrays
@@ -824,15 +844,15 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                 }
             }
 #endif
-            for (int i = 0; i < v0; ++i) face(i);
+            for (int i = first; i < v0; ++i) face(i);
             if (omitted && les_) {
                 // A discarded Cartesian face must not contribute a ghost-state CFL bound.
-                int first = 0;
+                int next = 0;
                 for (int end : *omitted) {
-                    for (int i = first; i < end; ++i) face(i);
-                    first = end + 1;
+                    for (int i = next; i < end; ++i) face(i);
+                    next = end + 1;
                 }
-                for (int i = first; i < ni; ++i) face(i);
+                for (int i = next; i < ni; ++i) face(i);
             } else {
                 for (int i = v0 + vn; i < ni; ++i) face(i);
             }
@@ -854,15 +874,65 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
     // the row outside the first / last cell row or plane: the opposite one of a periodic axis, else the row inside
     const auto wrap = [&periodic](int c, int nc, int axis) { return c < 0 ? (periodic[axis] ? nc - 1 : 0) : (c >= nc ? (periodic[axis] ? 0 : nc - 1) : c); };
 
-    if (fused3d_) {
+    if (fused3d_ || box) {
         // The sweep: a thread takes a block of planes and goes through it in tiles of a few rows, plane by plane. It keeps the cell
         // quantities of two planes of the tile (the plane it works on and the next one, with the rows next to the tile) and the z
         // fluxes below and above the plane; the x and y fluxes live in rows, and a cell is balanced at once. What lies on the seam of two
         // tiles or blocks is computed on both sides (the same bits). No array of the whole mesh is stored.
         constexpr int kRows = 16;   // two planes of a tile stay in a core's own cache up to some hundred cells along x
+        const auto sweep = [&](int j0, int j1, int k0, int k1, double& local) {
+            thread_local std::vector<double> store;
+            thread_local std::vector<State> zlow, zhigh, fx, below, above;
+            double seam = 0.0;
+            const int rows = j1 - j0;
+            const size_t slot = static_cast<size_t>(rows + 2) * nx, Q = whole ? static_cast<size_t>(n) : 2 * slot;
+            if (!whole) store.resize(static_cast<size_t>(nq) * Q);
+            zlow.resize(static_cast<size_t>(rows) * nx);
+            zhigh.resize(zlow.size());
+            fx.resize(static_cast<size_t>(nx) + 1);
+            below.resize(static_cast<size_t>(nx));
+            above.resize(static_cast<size_t>(nx));
+            // plane k (wrapped) in slot s: the rows of the tile and, for the plane of x and y faces (`own`), the row on each side
+            const auto load = [&](int k, int s, bool own) {
+                if (whole) return;
+                for (int r = own ? 0 : 1; r < rows + (own ? 2 : 1); ++r)
+                    fill_row(wrap(j0 + r - 1, ny, 1), wrap(k, nz, 2), &store[s * slot + static_cast<size_t>(r) * nx], Q, own ? local : seam, r > 0 && r <= rows && own);
+            };
+            // the quantities of row j0 + r - 1 of plane k
+            const auto row_of = [&](int k, int s, int r) -> const double* {
+                return whole ? &scratch_[m.cell(0, wrap(j0 + r - 1, ny, 1), wrap(k, nz, 2))] : &store[s * slot + static_cast<size_t>(r) * nx];
+            };
+            int s = 0;   // the slot of plane k; the other one holds plane k + 1
+            load(k0 - 1, 1, false);
+            load(k0, 0, true);
+            for (int r = 1; r <= rows; ++r)
+                face_row(2, j0 + r - 1, k0, row_of(k0 - 1, 1, r), row_of(k0, 0, r), Q, &zlow[static_cast<size_t>(r - 1) * nx], local);
+            for (int k = k0; k < k1; ++k) {
+                load(k + 1, 1 - s, k + 1 < k1);
+                for (int r = 1; r <= rows; ++r)
+                    face_row(2, j0 + r - 1, k + 1, row_of(k, s, r), row_of(k + 1, 1 - s, r), Q, &zhigh[static_cast<size_t>(r - 1) * nx], local);
+                face_row(1, j0, k, row_of(k, s, 0), row_of(k, s, 1), Q, below.data(), local);
+                for (int r = 1; r <= rows; ++r) {
+                    const int j = j0 + r - 1;
+                    const double* row = row_of(k, s, r);
+                    face_row(0, j, k, row, row, Q, fx.data(), local);
+                    face_row(1, j + 1, k, row, row_of(k, s, r + 1), Q, above.data(), local);
+                    const State *zl = &zlow[static_cast<size_t>(r - 1) * nx], *zh = &zhigh[static_cast<size_t>(r - 1) * nx];
+                    State* res = &Rv[m.cell(0, j, k)];
+                    for (int i = ca; i < cb; ++i) balance(fx[i], fx[static_cast<size_t>(i) + 1], below[i], above[i], zl[i], zh[i], res[i]);
+                    below.swap(above);
+                }
+                zlow.swap(zhigh);
+                s = 1 - s;
+            }
+        };
+        if (box) {
+            sweep(box->lo[1], box->hi[1], box->lo[2], box->hi[2], s_max);
+            return s_max;
+        }
 #pragma omp parallel if (n >= kOmpMinWork)
         {
-            double local = 0.0, seam = 0.0;
+            double local = 0.0;
             int threads = 1;
 #ifdef _OPENMP
             threads = omp_get_num_threads();
@@ -872,54 +942,12 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
             int tiles = (ny + kRows - 1) / kRows;
             if (blocks == 1) tiles = std::min(ny, (tiles + threads - 1) / threads * threads);
             const int items = blocks * tiles;
-            thread_local std::vector<double> store;
-            thread_local std::vector<State> zlow, zhigh, fx, below, above;
 #pragma omp for schedule(static) nowait
             for (int item = 0; item < items; ++item) {
                 const int block = item / tiles, tile = item % tiles;
                 const int k0 = static_cast<int>(static_cast<long long>(nz) * block / blocks), k1 = static_cast<int>(static_cast<long long>(nz) * (block + 1) / blocks);
                 const int j0 = static_cast<int>(static_cast<long long>(ny) * tile / tiles), j1 = static_cast<int>(static_cast<long long>(ny) * (tile + 1) / tiles);
-                const int rows = j1 - j0;
-                const size_t slot = static_cast<size_t>(rows + 2) * nx, Q = whole ? static_cast<size_t>(n) : 2 * slot;
-                if (!whole) store.resize(static_cast<size_t>(nq) * Q);
-                zlow.resize(static_cast<size_t>(rows) * nx);
-                zhigh.resize(zlow.size());
-                fx.resize(static_cast<size_t>(nx) + 1);
-                below.resize(static_cast<size_t>(nx));
-                above.resize(static_cast<size_t>(nx));
-                // plane k (wrapped) in slot s: the rows of the tile and, for the plane of x and y faces (`own`), the row on each side
-                const auto load = [&](int k, int s, bool own) {
-                    if (whole) return;
-                    for (int r = own ? 0 : 1; r < rows + (own ? 2 : 1); ++r)
-                        fill_row(wrap(j0 + r - 1, ny, 1), wrap(k, nz, 2), &store[s * slot + static_cast<size_t>(r) * nx], Q, own ? local : seam);
-                };
-                // the quantities of row j0 + r - 1 of plane k
-                const auto row_of = [&](int k, int s, int r) -> const double* {
-                    return whole ? &scratch_[m.cell(0, wrap(j0 + r - 1, ny, 1), wrap(k, nz, 2))] : &store[s * slot + static_cast<size_t>(r) * nx];
-                };
-                int s = 0;   // the slot of plane k; the other one holds plane k + 1
-                load(k0 - 1, 1, false);
-                load(k0, 0, true);
-                for (int r = 1; r <= rows; ++r)
-                    face_row(2, j0 + r - 1, k0, row_of(k0 - 1, 1, r), row_of(k0, 0, r), Q, &zlow[static_cast<size_t>(r - 1) * nx], local);
-                for (int k = k0; k < k1; ++k) {
-                    load(k + 1, 1 - s, k + 1 < k1);
-                    for (int r = 1; r <= rows; ++r)
-                        face_row(2, j0 + r - 1, k + 1, row_of(k, s, r), row_of(k + 1, 1 - s, r), Q, &zhigh[static_cast<size_t>(r - 1) * nx], local);
-                    face_row(1, j0, k, row_of(k, s, 0), row_of(k, s, 1), Q, below.data(), local);
-                    for (int r = 1; r <= rows; ++r) {
-                        const int j = j0 + r - 1;
-                        const double* row = row_of(k, s, r);
-                        face_row(0, j, k, row, row, Q, fx.data(), local);
-                        face_row(1, j + 1, k, row, row_of(k, s, r + 1), Q, above.data(), local);
-                        const State *zl = &zlow[static_cast<size_t>(r - 1) * nx], *zh = &zhigh[static_cast<size_t>(r - 1) * nx];
-                        State* res = &Rv[m.cell(0, j, k)];
-                        for (int i = 0; i < nx; ++i) balance(fx[i], fx[static_cast<size_t>(i) + 1], below[i], above[i], zl[i], zh[i], res[i]);
-                        below.swap(above);
-                    }
-                    zlow.swap(zhigh);
-                    s = 1 - s;
-                }
+                sweep(j0, j1, k0, k1, local);
             }
 #pragma omp critical(fv_viscous_speed)
             s_max = std::max(s_max, local);
@@ -965,6 +993,13 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     Rv[m.cell(i, j, k)]);
     }
     return s_max;
+}
+
+double NavierStokes::viscous_residual_box(const Field& U, const Mesh& m, const SweepBox& box, Field& R) const {
+    if (dmm_) throw std::logic_error("NavierStokes::viscous_residual_box: not for the dynamic model");
+    static const PaddedFrame no_frame;
+    static const PaddedFrame3 no_ghosts;
+    return m.is3d() ? viscous_residual_3d(U, m, no_ghosts, R, nullptr, 0.0, true, nullptr, &box) : viscous_residual_rows(U, no_frame, m, R, nullptr, true, &box);
 }
 
 // ---------------------------------------------------------------------------

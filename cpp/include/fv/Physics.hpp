@@ -85,6 +85,11 @@ struct CrossGhosts {
     const MPIDecomposition* decomposition = nullptr;  // filter halos and global averages
 };
 
+// The cells lo <= (i, j, k) < hi of a mesh.
+struct SweepBox {
+    int lo[3], hi[3];
+};
+
 // Viscous (parabolic) part of the compressible Navier-Stokes residual: Newtonian
 // stress tensor (Stokes hypothesis) and Fourier heat flux, k = mu gamma / (Pr (gamma-1)).
 class NavierStokes {
@@ -107,7 +112,7 @@ public:
     // (BoundaryManager::get_padded_frame): the padded state and its primitive copy are never built, a cell's primitive
     // state is converted with its row. The 2-D solver uses this one; the gradient version is the reference of the tests.
     double viscous_residual_rows(const Field& U, const PaddedFrame& frame, const Mesh& mesh, Field& R_visc,
-                                 const CrossGhosts* cross = nullptr, bool accumulate = false) const;
+                                 const CrossGhosts* cross = nullptr, bool accumulate = false, const SweepBox* box = nullptr) const;
     // 3-D version: full stress tensor tau_ij = mu (du_i/dx_j + du_j/dx_i) - 2/3 mu delta_ij div u. `length`
     // is the time-step length L of the solver (0: 2 / sum(1/h)). `ghosts` are the ghost entries of the padded state
     // (BoundaryManager::get_padded_frame), its interior is U; the cell-centre gradients are the central differences of it, computed in the
@@ -116,7 +121,11 @@ public:
     // computes those faces itself).
     double viscous_residual_3d(const Field& U, const Mesh& mesh, const PaddedFrame3& ghosts, Field& R_visc,
                                const CrossGhosts* cross = nullptr, double length = 0.0, bool accumulate = false,
-                               const std::array<std::vector<std::vector<int>>, 3>* skip = nullptr) const;
+                               const std::array<std::vector<std::vector<int>>, 3>* skip = nullptr, const SweepBox* box = nullptr) const;
+    // The same sweeps over a box of cells only (`box` above), on the calling thread, added to R. The box ends at least two cells inside the
+    // sides of `mesh`: no ghost entry is read, but the two cells beyond each of its faces and the cells next to its edges are.
+    // Not for the dynamic model, which filters the whole mesh.
+    double viscous_residual_box(const Field& U, const Mesh& mesh, const SweepBox& box, Field& R) const;
 
     // Second-order physical-boundary faces (boundary_order = 2): the cross derivatives on a face on a physical
     // boundary are the tangential differences of the face values (ghost and cell average) instead of the

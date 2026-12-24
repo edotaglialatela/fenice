@@ -79,8 +79,8 @@ On a smooth solution the seam, not the reconstruction, limits the adaptive error
 
 ## Faces and the residual
 
-The solver does not sweep cells; it works on a **face list** (`CellFluxEngine`). Every face
-is one of
+The solver works on a **face list** (`CellFluxEngine`), except for regular blocks of leaves, which the sweeps of the uniform solver take
+(below). Every face is one of
 
 * an **interior** face between two leaves of the same level,
 * a **coarse-fine** face between a leaf and the finer leaves on its other side (one face
@@ -102,6 +102,22 @@ solver.
 <img src="{{root}}img/amr_coarse_fine.svg" class="w-80">
 
 *A coarse-fine face in 2-D: the coarse leaf meets two fine leaves, so the face is two faces, each computed once by the owner of its fine leaf. The fine side accumulates the flux in a register, and the coarse leaf uses that accumulated flux instead of its own.*
+
+### Blocks of regular leaves
+
+Away from the level jumps, the sides and an immersed body a level of the mesh is a uniform mesh. The leaves are sorted along a Morton curve, so an
+aligned block of 8, 16, 32 or 64 leaves a side (in 3-D 8, 16 or 32) is one run of the list. Such a **tile** is copied into a small row-major block
+with two (WENO5-Z: three) more cells on each side, the tile sweep of the uniform solver computes its convective terms and the viscous sweep its
+viscous terms, and the residual is copied back (`CellTiles.cpp`). No face of the tile is stored, and the vector kernels run along whole rows.
+
+A leaf can be in a tile when every cell its fluxes read is a leaf of its own level, when neither it nor a leaf beside it belongs to the band of the
+cut-cell wall, whose fluxes the wall replaces, and with WENO5-Z when none of those cells is solid. On a rank a tile holds only leaves the rank
+owns. The tiles are found again after a remesh, and when the band of a moving body comes next to one. A level where tiles would hold less than a tenth of the leaves has none.
+
+The other leaves stay on the face list. A face between a tile and such a leaf is computed by both, from the same expressions in the same order, so
+both leaves see the same bits: the scheme stays conservative, and neither the tiles nor their number show in the results
+(`cellflux_tiles_equal_the_face_list_bit_for_bit`, `cellcut_tiles_keep_clear_of_a_moving_wall`, `cellparallel_with_tiles_equals_serial_bitwise`).
+First-order runs, the fourth-order face flux and a stage repeated by the positivity fallback use the face list alone; `FENICE_NO_FUSED=1` does so for every run.
 
 ### Jump closure
 

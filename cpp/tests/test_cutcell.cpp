@@ -888,6 +888,40 @@ TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
         }
 }
 
+TEST(cellcut_tiles_keep_clear_of_a_moving_wall) {
+    // The blocks of leaves the uniform solver's sweeps take beside a moving cylinder and airfoil: the bits of the whole face list after every
+    // move, while the wall's band travels into cells that were in tiles (they are found again then). MUSCL and WENO5-Z, slip and no-slip.
+    for (const char* recon : {"muscl", "weno5"})
+        for (const bool airfoil : {false, true}) {
+            SimParams sa = moving_cut_params(airfoil, airfoil, "wall", airfoil ? "192" : "160", airfoil ? "96" : "80");
+            sa.reconstruction = recon;
+            sa.use_amr = true;
+            sa.amr_max_level = 0;
+            Simulation a;
+            a.setup(sa, false);
+            a.initialize_field();
+            CellMesh& cm = *a.cells;
+            CellFluxEngine& eng = *a.cell_engine;
+            const double h = cm.dx(0);
+            int changed = 0, before = -1;
+            bool same = true;
+            for (int k = 1; k <= 24; ++k) {
+                for (int l = 0; l < cm.num_leaves(); ++l) cm.U[static_cast<size_t>(l)] = test_state(a.fluid, 3.0 * cm.xc(l), 3.0 * cm.yc(l));
+                Field R;
+                const double S = eng.residual(cm, cm.U, R);
+                int tiled = 0;
+                same = same && tiled_levels_equal(eng, cm, R, S, tiled);
+                CHECK(tiled > cm.num_leaves() / 4);
+                changed += before >= 0 && tiled != before;
+                before = tiled;
+                amr_cut_move(a, a.prescribed_pose(0.45 * h * k), 0.45 * h);
+            }
+            std::printf("    %s, %s: %d of %d leaves in tiles, their number changed %d times\n", airfoil ? "airfoil" : "cylinder", recon, before, cm.num_leaves(), changed);
+            CHECK(same);
+            CHECK(changed > 0);
+        }
+}
+
 TEST(cellcut_moving_wall_conserves_across_level_jumps) {
     // A moving body's wall on an adaptive mesh with level jumps (two levels below the band): after a move, whatever the state, the residuals
     // weighted by the fluid volumes sum to minus the transpiration's convected part for the mass and to the wall's power minus it for the

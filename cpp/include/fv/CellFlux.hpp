@@ -159,7 +159,13 @@ public:
     // --- per-level pieces for the subcycled advance (CellAdvance) ---
     // Fluxes of the faces of level l (all of them: interior, coarse-fine whose fine side is level l, boundary), read
     // from U, the state of every leaf (the other levels as they are); returns their largest wave speed.
-    double compute_level_fluxes(const CellMesh& mesh, const Field& U, int l);
+    // With `R` the leaves in tiles (CellTiles.cpp) are left out of the face list: the uniform solver's sweeps write their convective and
+    // viscous residual into R (sized to the leaves of the level this rank advances), and gather_level has to be given the same R. The same bits.
+    double compute_level_fluxes(const CellMesh& mesh, const Field& U, int l, Field* R = nullptr);
+    // False: every leaf on the face list (tests).
+    bool use_tiles = true;
+    // The leaves of level l in tiles (0 for a scheme without them: first order, the fourth-order flux, a repeated stage).
+    int tiled_leaves(const CellMesh& mesh, int l);
     // R of the leaves of level l (Rl[k] is leaf level_begin[l] + k).  A face of level l + 1 on a side of such a leaf
     // is a coarse-fine face seen from its coarse side: with `replace` it contributes the time-averaged flux of the
     // register, without it the flux of the last compute_level_fluxes (test hook: breaks conservation).
@@ -348,23 +354,40 @@ public:
     const State& interpolated_state(int k) const { return Wint_[static_cast<size_t>(k)]; }
 
 private:
+    // The tiles of a level (CellTiles.cpp), found at the first pass after a change of the lists.
+    struct LevelTiles {
+        struct Tile {
+            int first, shape;   // its first leaf and its size (an index)
+            long long middle;   // the cost of the tiles before it and half its own
+            size_t ghosts;      // where its part of the list below begins
+        };
+        std::vector<Tile> tiles;
+        std::vector<int> ghosts;        // the leaves beyond the sides of the tiles
+        std::vector<char> in;           // per leaf from `begin` on: in a tile
+        std::vector<int> faces, need, cells;   // the faces left to the face list, the W entries and the viscous cell quantities they read
+        int level = 0, begin = 0, leaves = 0;
+        long long cost = 0;             // of all tiles
+        bool found = false, wall_moved = false;
+    };
     State eval(const Field& U, int code) const;
     State cell_state(int code) const;   // conservative state of a leaf or virtual cell (of the forced state)
-    // level < 0: everything
-    void prepare(const CellMesh& m, const Field& U, int level);
+    // level < 0: everything; `need`: the primitive states to evaluate instead of the level's list
+    void prepare(const CellMesh& m, const Field& U, int level, const std::vector<int>* need = nullptr);
     void refresh_all(int N);
     void refresh_some(int N, const std::vector<int>& idx);
     void mass_flow_targets(const CellMesh& m, double* u_target) const;
-    double fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target);
+    // `tiles`: the tiles of the level too, their residual (with the viscous terms) into *R (null: not kept), by the same threads
+    double fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target, const LevelTiles* tiles = nullptr, Field* R = nullptr);
     void cell_quantities(const CellMesh& m, const std::vector<int>& cells);
     // Returns the time-step bound of the leaves at these faces with the eddy viscosity (use_les; 0 without a closure, see viscous_speed)
     double viscous_fluxes(const CellMesh& m, const std::vector<int>& faces);
-    double viscous_speed(const CellMesh& m, int cb, int ce) const;
+    double viscous_speed(const CellMesh& m, int cb, int ce, const char* in = nullptr) const;
     // 3-D versions (scalar; the expressions of NavierStokes::viscous_residual_3d, so a level-0 octree gives its bits)
     void cell_quantities_3d(const CellMesh& m, const std::vector<int>& cells);
     double viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces);
-    double viscous_speed_3d(const CellMesh& m, int cb, int ce) const;
-    void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R);
+    double viscous_speed_3d(const CellMesh& m, int cb, int ce, const char* in = nullptr) const;
+    // `in`: per leaf from cb on, whether R holds the balance of its fluxes already (null: none)
+    void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const char* in = nullptr);
     void update_source(const CellMesh& m, int cb, int ce);
 
     EOS eos_;
@@ -471,7 +494,8 @@ private:
     void force_all(const CellMesh& m, const Field& U);   // every leaf (the full residual, whatever the partition)
     void size_work_arrays(const CellMesh& m);   // registers, viscous fluxes and cell quantities, sized for the mesh
     // need_[l] from lface_[l] (the W entries its faces' stencils read); refresh_need: every level, after the wide faces changed
-    void level_need(const CellMesh& m, size_t sl, std::vector<char>& seen);
+    void level_need(const CellMesh& m, size_t sl, std::vector<char>& seen) { level_need(m, lface_[sl], need_[sl], seen); }
+    void level_need(const CellMesh& m, const std::vector<int>& faces, std::vector<int>& need, std::vector<char>& seen);
     void refresh_need(const CellMesh& m);
     void rebuild_lists(const CellMesh& m, const Partition* part);
     void rebuild_lists_whole(const CellMesh& m);   // rebuild_lists without a partition (parallel)
@@ -479,6 +503,20 @@ private:
     template <class Mark> void mark_code(int code, const Mark& mark) const;
     template <class Mark> void mark_tree(int code, const Mark& mark) const;
     template <class Mark> void mark_face(const CellMesh& m, int f, const Mark& mark) const;
+    std::vector<LevelTiles> tiles_;
+    std::vector<int> tile_run_;            // work arrays of find_tiles
+    std::vector<char> tile_read_;
+    void drop_tiles() {   // to be found again; the arrays are kept
+        for (LevelTiles& t : tiles_) t.found = false;
+    }
+    std::vector<char> tiled_pass_;           // per level: the last flux pass had tiles
+    std::vector<const State*> tiled_out_;   // and the residual it wrote (null: none)
+    bool tiles_allowed() const;
+    LevelTiles& level_tiles(const CellMesh& m, int l);
+    void find_tiles(const CellMesh& m, int l, LevelTiles& T);
+    double tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, Field* R) const;   // the tiles first .. last - 1
+    void poison_fluxes(const CellMesh& m, int l);   // FENICE_CHECK_HALO: the fluxes of the level set to NaN before a pass with tiles
+    double level_fluxes(const CellMesh& m, const Field& U, int l, bool tiles, Field* R);
     // per level: the faces this rank computes, the leaves whose forced state it keeps, the owned range; all faces
     std::vector<std::vector<int>> lface_, lheld_;
     std::vector<int> lown_b_, lown_e_, all_faces_;

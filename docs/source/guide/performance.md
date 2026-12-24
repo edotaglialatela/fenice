@@ -57,6 +57,9 @@ The edge of the tiles is the largest of 64, 32, 16 and 8 cells (32, 16, 8 and 4 
 between two tiles is solved by both, with the same bits, so the tiles do not show in the results
 (`tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall`).
 
+* On an adaptive mesh the same sweeps, convective and viscous, take the [blocks of regular leaves]({{root}}modules/AMR.html); the leaves beside a level jump, a side or a body stay on the face list.
+How much this saves depends on how many leaves lie in such blocks: most of them in a smooth region refined as a whole, none in a thin refined layer round a body.
+
 * The 2-D viscous
 residual is one sweep over rows as well: the velocity, temperature and their derivatives of a row and of the row above stay in a
 small per-thread buffer, a cell's primitive state is converted with its row, and the padded state of the diffusive ghosts is never
@@ -201,7 +204,7 @@ The table of every run, with the time split by section, is `results/validation/w
 * Sections are timed once per step or remesh, never per face.
 * Nested sections are inclusive, so the total and its children must not be summed together.
 * With the switch off, profile sections only take the cached flag check.
-* An AMR time step is also split into the stage copy, the face fluxes (primitive state and virtual cells, convective faces, viscous cell quantities, viscous faces), the flux registers, the gather into the cell residuals, the forcing and the halo exchanges (`amr: ...`), and `fetch_leaves` into its frontier, classification, exchange, serving and collection (`fetch: ...`).
+* An AMR time step is also split into the stage copy, the face fluxes (primitive state and virtual cells, convective faces with the blocks of regular leaves, viscous cell quantities, viscous faces), the search for those blocks, the flux registers, the gather into the cell residuals, the forcing and the halo exchanges (`amr: ...`), and `fetch_leaves` into its frontier, classification, exchange, serving and collection (`fetch: ...`).
 * On one node a single process on all threads is faster than MPI ranks: on the octree sphere of the scaling table, 16 threads take 1.17 s against 2.16 s on 8 ranks (the remesh is 16 % of the first and 57 % of the second). Use MPI to go beyond one node, not within it.
 
 ## Adaptive meshes

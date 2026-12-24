@@ -613,10 +613,9 @@ void sort_unique(std::vector<int>& v, std::vector<char>& seen) {
 }
 }   // namespace
 
-// The W entries read by the stencils of the faces of level l (lface_[l]), into need_[l].
-void CellFluxEngine::level_need(const CellMesh& m, size_t sl, std::vector<char>& seen) {
+// The W entries read by the stencils of `faces` (of one level), into v.
+void CellFluxEngine::level_need(const CellMesh& m, const std::vector<int>& faces, std::vector<int>& v, std::vector<char>& seen) {
     if (!muscl_) return;
-    std::vector<int>& v = need_[sl];
     v.clear();
     const auto need_face = [&](int f) {
         if (m.faces[f].kind == CellFaceKind::Boundary) return;
@@ -631,11 +630,13 @@ void CellFluxEngine::level_need(const CellMesh& m, size_t sl, std::vector<char>&
         }
     };
     if (tnb_.empty()) {
-        for (const int f : lface_[sl]) need_face(f);
+        for (const int f : faces) need_face(f);
     } else {
         // The extra faces only reconstruct states. They do not contribute a flux to this rank's registers.
+        if (faces.empty()) return;
+        const size_t sl = static_cast<size_t>(m.faces[static_cast<size_t>(faces.front())].level);
         std::vector<char> used(static_cast<size_t>(m.face_level_begin[sl + 1] - m.face_level_begin[sl]), 0);
-        for (const int f : lface_[sl])
+        for (const int f : faces)
             flux_stencil(f, [&](int g, bool) {
                 char& flag = used[static_cast<size_t>(g - m.face_level_begin[sl])];
                 if (!flag) need_face(g);
@@ -646,11 +647,13 @@ void CellFluxEngine::level_need(const CellMesh& m, size_t sl, std::vector<char>&
 }
 
 void CellFluxEngine::refresh_need(const CellMesh& m) {
+    drop_tiles();
     std::vector<char> seen(static_cast<size_t>(nleaf_) + vroot_.size() + interp_.size() + 1, 0);
     for (size_t l = 0; l < need_.size(); ++l) level_need(m, l, seen);
 }
 
 void CellFluxEngine::rebuild_lists(const CellMesh& m, const Partition* part) {
+    drop_tiles();
     if (!part) {
         rebuild_lists_whole(m);
         return;
@@ -938,6 +941,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     }
     for (std::vector<int>* a : {&nbr_raw_spare_, &nbr_spare_}) std::vector<int>().swap(*a);
     std::vector<std::array<int, 4>>().swap(stencil_spare_);
+    tiles_.clear();
     for (Field* a : {&W_, &F_, &Fv_, &Vc_, &Wint_, &forced_}) Field().swap(*a);
     if (has_body()) forced_.resize(static_cast<size_t>(new_n));
     far_cells(m);   // from the tables of the kept leaves and faces, as a build of the share gives them
@@ -1064,6 +1068,8 @@ void CellFluxEngine::memory_bytes(double& per_leaf, double& uniform) const {
                container_bytes(dvdy_) + container_bytes(sw_) + container_bytes(dudz_) + container_bytes(dvdz_) + container_bytes(dwdx_) +
                container_bytes(dwdy_) + container_bytes(dwdz_) + container_bytes(solid_) + container_bytes(fine_leaf_) + container_bytes(ghost_reads_leaf_) +
                container_bytes(ghost_leaf_mask_) + container_bytes(held_mask_) + container_bytes(src_);
+    for (const LevelTiles& t : tiles_)
+        per_leaf += container_bytes(t.tiles) + container_bytes(t.ghosts) + container_bytes(t.in) + container_bytes(t.faces) + container_bytes(t.need) + container_bytes(t.cells);
     for (int s = 0; s < 6; ++s) per_leaf += container_bytes(mf_face_[s]) + container_bytes(mf_weight_[s]);
     uniform = container_bytes(level_mask_) + (ghost_ib_ ? ghost_ib_->memory_bytes() : 0.0) + (ibm_geo_ ? ibm_geo_->memory_bytes() : 0.0);
 }
@@ -1351,7 +1357,7 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
         out, eos_);
 }
 
-void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level) {
+void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const std::vector<int>* need) {
     if (has_body()) {
         if (level < 0)
             force_all(m, U);
@@ -1381,6 +1387,7 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level) {
                                std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
             std::fill(Vc_.begin(), Vc_.end(), nan);
             std::fill(Wint_.begin(), Wint_.end(), nan);
+            std::fill(W_.begin(), W_.end(), nan);
         }
     }
 #pragma omp parallel for schedule(static) if (v1 - v0 >= kOmpMinWork)
@@ -1392,7 +1399,7 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level) {
         if (level < 0)
             refresh_all(nleaf_);
         else
-            refresh_some(nleaf_, need_[static_cast<size_t>(level)]);
+            refresh_some(nleaf_, need ? *need : need_[static_cast<size_t>(level)]);
     }
 }
 

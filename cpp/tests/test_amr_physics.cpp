@@ -713,3 +713,59 @@ TEST(cellflux_interpolated_jump_values_are_exact_for_a_linear_field) {
     }
 }
 
+TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
+    // The blocks of leaves the uniform solver's sweeps take against the face list: residual and speed of every level, for MUSCL and WENO5-Z,
+    // inviscid and viscous, periodic (tiles across the seam) and with sides, refined in the middle and at random, on 1, 3 and 7 threads.
+    int n = 0;
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+        for (const bool viscous : {false, true})
+            for (const bool periodic : {true, false}) {
+                CellSetup su(periodic, Limiter::VanLeer, rec);
+                NavierStokes ns(su.eos, 0.05, 0.72);
+                CellMesh m(1.5, 1.0, 96, 72, 2, periodic, periodic);
+                refine_middle(m, 0.3, 2);
+                random_adapt(m, 5u, 1, 1, 0);
+                CHECK(m.level_begin[1] > 0 && m.level_begin[2] > m.level_begin[1] && m.num_leaves() > m.level_begin[2]);
+                m.U.resize(static_cast<size_t>(m.num_leaves()));
+                for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+                CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+                CellPhysics ph;
+                if (viscous) ph.ns = &ns;
+                eng.set_physics(ph);
+                eng.build(m);
+                Field R;
+                const double S = eng.residual(m, m.U, R);
+                CHECK(std::isfinite(S) && S > 0.0);
+                for (const int threads : {1, 3, 7}) {
+#ifdef _OPENMP
+                    omp_set_num_threads(threads);
+#endif
+                    eng.build(m);   // (the largest tile depends on the thread count)
+                    int tiled = 0;
+                    CHECK(tiled_levels_equal(eng, m, R, S, tiled));
+                    std::printf("    %s%s%s, %d threads: %d of %d leaves in tiles\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", viscous ? ", viscous" : "", periodic ? ", periodic" : "", threads, tiled, m.num_leaves());
+                    CHECK(tiled > m.num_leaves() / 4);
+                    ++n;
+                }
+#ifdef _OPENMP
+                omp_set_num_threads(omp_get_num_procs());
+#endif
+                eng.use_tiles = false;
+                int none = 0;
+                CHECK(tiled_levels_equal(eng, m, R, S, none));
+                CHECK(none == 0);
+                // the residual of a pass with tiles is the one that pass was given
+                eng.use_tiles = true;
+                Field Rl;
+                eng.compute_level_fluxes(m, m.U, 2, &Rl);
+                Field other(Rl.size());
+                bool refused = false;
+                try {
+                    eng.gather_level(m, 2, false, other);
+                } catch (const std::logic_error&) {
+                    refused = true;
+                }
+                CHECK(refused);
+            }
+    CHECK(n == 24);
+}

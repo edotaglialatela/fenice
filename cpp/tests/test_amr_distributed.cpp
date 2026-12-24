@@ -3,6 +3,8 @@
 #include "test_amr_common.hpp"
 #include "fake_hub.hpp"
 
+#include <array>
+#include <atomic>
 #include <map>
 
 // ---------------------------------------------------------------------------
@@ -21,7 +23,11 @@ struct DistSpec {
     int boundary_order = 1;   // 2: second-order boundary faces (ghost layers); inviscid only
     Reconstruction rec = Reconstruction::Muscl;
     bool cut = false;       // the body with the cut-cell wall (ibm_wall = cut: slip when inviscid, no-slip with viscosity)
+    int fine_base = 1;      // > 1: a base mesh this many times finer with one level, refined in the middle (room for tiles)
 };
+
+// The leaves in tiles at the end of the last run_distributed, over the ranks.
+std::atomic<int> g_tiled{0};
 
 // Everything one rank (or the serial reference) needs, built from the spec.
 struct DistEnv {
@@ -35,8 +41,8 @@ struct DistEnv {
     Mesh base;
     CellPhysics ph;
     explicit DistEnv(const DistSpec& sp)
-        : rs(eos, RiemannType::HLLC), mu(eos, Limiter::VanLeer, sp.rec), bm(generate_cartesian_mesh(1.5, 1.0, 6, 5), eos),
-          ns(eos, 0.03, 0.72), bf{0.3, -0.5, 0.0}, base(generate_cartesian_mesh(1.5, 1.0, 6, 5)) {
+        : rs(eos, RiemannType::HLLC), mu(eos, Limiter::VanLeer, sp.rec), bm(generate_cartesian_mesh(1.5, 1.0, 6 * sp.fine_base, 5 * sp.fine_base), eos),
+          ns(eos, 0.03, 0.72), bf{0.3, -0.5, 0.0}, base(generate_cartesian_mesh(1.5, 1.0, 6 * sp.fine_base, 5 * sp.fine_base)) {
         bm.set_boundary_types(sp.bc[0], sp.bc[1], sp.bc[2], sp.bc[3]);
         BCParams bp;
         bp.u_in = 0.6;
@@ -82,7 +88,9 @@ std::function<int(int level, int i, int j, int k)> g_weight;
 // rank sees it after gather_state (all identical, checked), and the held / halo counts of the last rank.
 Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>* counts = nullptr, bool local = false,
                       bool dist_remesh = false) {
-    CellMesh base = random_adapted_mesh(sp.px, sp.py, sp.seed, 6);
+    CellMesh base = sp.fine_base > 1 ? CellMesh(1.5, 1.0, 6 * sp.fine_base, 5 * sp.fine_base, 1, sp.px, sp.py) : random_adapted_mesh(sp.px, sp.py, sp.seed, 6);
+    if (sp.fine_base > 1) refine_middle(base, 0.35, 1);
+    g_tiled = 0;
     const int Nranks = std::max(ranks, 1);
     FakeHub hub(Nranks);
     std::vector<Field> result(static_cast<size_t>(Nranks));
@@ -161,6 +169,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                     if (changed) adv.follow_mesh();
                 }
             }
+            for (int l = 0; l <= m.max_level; ++l) g_tiled += eng.tiled_leaves(m, l);
             if (par) {
                 held[static_cast<size_t>(rank)] = par->held_count();
                 halo[static_cast<size_t>(rank)] = par->halo_count();
@@ -224,6 +233,31 @@ TEST(cellparallel_equals_serial_bitwise_for_any_rank_count) {
             if (ranks >= 5) CHECK(counts[0] < static_cast<int>(serial.size()));   // a rank does not hold everything
             if (ranks >= 2) CHECK(counts[1] > 0);                                  // and it does have a halo
         }
+    }
+}
+
+TEST(cellparallel_with_tiles_equals_serial_bitwise) {
+    // Ranks large enough to hold blocks of leaves for the uniform solver's sweeps (each finds them in its own leaves, so they differ from the
+    // serial run's), with replicated and localized storage and the distributed remesh; the halos a rank does not hold are NaN.
+    const BCType per = BCType::Periodic;
+    const std::array<DistSpec, 4> specs = {{
+        {"euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 11u, true, 1, Reconstruction::Muscl, false, 12},
+        {"viscous + force + source", false, false, {BCType::NoSlip, BCType::Outlet, BCType::MovingWall, BCType::Wall}, true, true, true, false, false, 12u, true, 1, Reconstruction::Muscl, false, 12},
+        {"weno5, viscous", true, true, {per, per, per, per}, true, false, false, false, false, 13u, true, 1, Reconstruction::Weno5, false, 12},
+        {"cut wall, viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 16u, true, 1, Reconstruction::Muscl, true, 12},
+    }};
+    for (const DistSpec& sp : specs) {
+        const Field serial = run_distributed(sp, 0, 4);
+        const int alone = g_tiled;
+        CHECK(alone > 0);
+        for (const int ranks : {1, 2, 3, 5})
+            for (const int mode : {0, 1, 2}) {
+                const bool same = bits_equal(serial, run_distributed(sp, ranks, 4, nullptr, mode >= 1, mode == 2 && ranks > 1));
+                CHECK(same);
+                if (!same) std::printf("    %s on %d ranks (mode %d) differs from the serial run\n", sp.name, ranks, mode);
+                CHECK(g_tiled > 0);
+                if (mode == 2) std::printf("    %s: %zu leaves, in tiles %d serial, %d on %d ranks\n", sp.name, serial.size(), alone, g_tiled.load(), ranks);
+            }
     }
 }
 

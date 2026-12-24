@@ -37,6 +37,7 @@ add_library(fenice_core STATIC
   src/CellMesh.cpp
   src/CellFlux.cpp
   src/CellFluxResidual.cpp
+  src/CellTiles.cpp
   src/CellAdvance.cpp
   src/CellRemesh.cpp
   src/CellParallel.cpp

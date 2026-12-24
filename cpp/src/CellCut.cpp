@@ -468,6 +468,7 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int
     cut_bface_all_.clear();
     cut_bface_.clear();
     cut_wface_.clear();
+    if (!tiles_.empty()) tiles_.back().wall_moved = true;
     if (cut_wall3_) {
         map_cut_cells3(m, whole, known);
         return;

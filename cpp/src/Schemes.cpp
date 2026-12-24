@@ -1337,6 +1337,20 @@ double MusclReconstruction::muscl_residual(const RiemannSolver& riemann, const F
     return fused_residual(g, mesh_tiles(m, threads, tile), threads, U, &h, R);
 }
 
+double MusclReconstruction::block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R) const {
+    static const FaceField no_sides;   // (no face of the tile lies on a side)
+    const FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, no_sides, no_sides, m, Halos{});
+    const int p = g.pad, pz = m.is3d() ? p : 0;
+    FusedGrid tile = tile_grid(g, {{p, p, pz}, {m.nx - p, m.ny - p, m.nz - pz}});
+    thread_local std::vector<double> W;
+    thread_local std::vector<char> S;
+    FusedScratch scratch;
+    pad_tile(tile, U, Halos{}, nullptr, W, S);
+    double local = 0.0;
+    fused_tile(tile, R, local, scratch);
+    return local;
+}
+
 double RiemannSolver::first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
                                               const FaceOverride* ov) const {
     FusedGrid g = make_grid(*this, eos_, Limiter::Minmod, Reconstruction::Muscl, 0.0, UL, UR, m, Halos{});

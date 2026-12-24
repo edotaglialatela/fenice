@@ -115,3 +115,27 @@ inline double max_abs(const Field& R) {
         for (double x : r) m = std::max(m, std::abs(x));
     return m;
 }
+
+inline bool bits_equal(const Field& a, const Field& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t c = 0; c < a.size(); ++c)
+        for (int q = 0; q < kNVar; ++q)
+            if (!(a[c][q] == b[c][q])) return false;
+    return true;
+}
+
+// The level passes with tiles against the residual R and speed S of the whole face list (CellFluxEngine::residual, which has no tiles), bit
+// for bit; `tiled` is raised by the leaves in tiles. With FENICE_CHECK_HALO, on in the tests, a read of a flux left out gives NaN.
+inline bool tiled_levels_equal(CellFluxEngine& eng, const CellMesh& m, const Field& R, double S, int& tiled) {
+    double s = 0.0;
+    bool same = true;
+    for (int l = 0; l <= m.max_level; ++l) {
+        if (m.level_begin[l + 1] == m.level_begin[l]) continue;
+        Field Rl;
+        s = std::max(s, eng.compute_level_fluxes(m, m.U, l, &Rl));
+        eng.gather_level(m, l, false, Rl);
+        same = same && bits_equal(Rl, Field(R.begin() + m.level_begin[l], R.begin() + m.level_begin[l + 1]));
+        tiled += eng.tiled_leaves(m, l);
+    }
+    return same && s == S && eng.wave_speed(m, m.U) == S;
+}

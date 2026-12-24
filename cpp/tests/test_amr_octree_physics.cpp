@@ -854,3 +854,43 @@ TEST(ibm_sparse_ghost_table_equals_the_uniform_table) {
         }
 }
 
+TEST(cellflux3d_tiles_equal_the_face_list_bit_for_bit) {
+    // cellflux_tiles_equal_the_face_list_bit_for_bit on an octree of two levels, with the eddy viscosities too.
+    const std::vector<std::vector<std::pair<const char*, const char*>>> kinds = {
+        {{"reconstruction", "muscl"}},
+        {{"reconstruction", "weno5"}},
+        {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.05"}},
+        {{"reconstruction", "weno5"}, {"use_viscous", "true"}, {"mu", "0.05"}},
+        {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "smagorinsky"}},
+        {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "wale"}}};
+    for (const auto& kind : kinds)
+        for (const BCs& bc : {kPeriodic, BCs{"moving_wall", "no_slip", "periodic", "periodic", "wall", "moving_wall"}}) {
+            Simulation sim;
+            auto kv = kind;
+            for (const auto& e : std::vector<std::pair<const char*, const char*>>{{"nx", "32"}, {"ny", "32"}, {"nz", "24"}, {"boundary_order", "2"}}) kv.push_back(e);
+            setup_3d(sim, bc, kv);
+            CellMesh m = octree_of(sim, 1);
+            refine_middle(m, 0.26, 1);
+            m.U.resize(static_cast<size_t>(m.num_leaves()));
+            for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
+            CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+            if (sim.ns) eng.set_physics(viscous_physics(sim));
+            eng.build(m);
+            Field R;
+            const double S = eng.residual(m, m.U, R);
+            CHECK(std::isfinite(S) && S > 0.0);
+            for (const int threads : {1, 7}) {
+#ifdef _OPENMP
+                omp_set_num_threads(threads);
+#endif
+                eng.build(m);
+                int tiled = 0;
+                CHECK(tiled_levels_equal(eng, m, R, S, tiled));
+                std::printf("    %d of %d leaves in tiles\n", tiled, m.num_leaves());
+                CHECK(tiled >= 4096);   // (the refined block of 32 x 32 x 32 leaves holds the 16 x 16 x 16 away from its rim)
+            }
+#ifdef _OPENMP
+            omp_set_num_threads(omp_get_num_procs());
+#endif
+        }
+}

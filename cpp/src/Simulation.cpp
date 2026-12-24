@@ -941,7 +941,7 @@ Field Simulation::initial_field() const {
 // Residuals
 // ---------------------------------------------------------------------------
 
-// Reconstruction and Riemann solver in one pass (MusclReconstruction::muscl_fluxes): MUSCL, WENO3-Z and WENO5-Z on the vector kernels; the
+// Reconstruction and Riemann solver in one pass (MusclReconstruction::muscl_fluxes, muscl_residual): MUSCL, WENO3-Z and WENO5-Z on the vector kernels; the
 // results are the same as with the two passes (FENICE_NO_FUSED=1 takes those, for A/B timing).
 static bool fused_enabled() {
     static const bool off = switch_on("FENICE_NO_FUSED");

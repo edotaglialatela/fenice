@@ -272,13 +272,6 @@ inline SimParams cell_flux_params(std::initializer_list<std::pair<const char*, c
     return SimParams::from(p);
 }
 
-inline bool bits_equal(const Field& a, const Field& b) {
-    if (a.size() != b.size()) return false;
-    for (size_t c = 0; c < a.size(); ++c)
-        for (int q = 0; q < kNVar; ++q)
-            if (!(a[c][q] == b[c][q])) return false;
-    return true;
-}
 
 
 
@@ -518,6 +511,16 @@ inline void random_adapt(CellMesh& m, unsigned seed, int rounds, int pr = 15, in
             c[k] = static_cast<int>(rng() % 100) < pc;
         }
         m.adapt(r, c);
+    }
+}
+
+// Refine every leaf of `m` whose centre lies within `r` (in units of the box) of the middle of the box, once per round.
+inline void refine_middle(CellMesh& m, double r, int rounds) {
+    for (int round = 0; round < rounds; ++round) {
+        std::vector<char> f(static_cast<size_t>(m.num_leaves()));
+        for (int c = 0; c < m.num_leaves(); ++c)
+            f[static_cast<size_t>(c)] = std::abs(m.xc(c) / m.Lx - 0.5) < r && std::abs(m.yc(c) / m.Ly - 0.5) < r && (m.dim == 2 || std::abs(m.zc(c) / m.Lz - 0.5) < r);
+        m.adapt(f, std::vector<char>(f.size(), 0));
     }
 }
 

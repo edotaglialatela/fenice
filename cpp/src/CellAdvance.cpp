@@ -275,7 +275,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
             if (stage_hook) stage_hook(l, scheme_.stage_time);
             ps_time.stop();
             ProfileScope ps(Section::AmrFluxes);
-            s = engine_.compute_level_fluxes(mesh_, mesh_.U, l);
+            s = engine_.compute_level_fluxes(mesh_, mesh_.U, l, &R);
         }
         if (l > 0) {
             ProfileScope ps(Section::AmrRegisters);

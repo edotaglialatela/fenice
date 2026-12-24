@@ -15,6 +15,7 @@ enum class Section {
     Output,             // the snapshot and checkpoint written at a save interval
     AmrStage,           // AMR (nested in Step): the stage state copied back and the stage time set
     AmrFluxes,          // AMR: the face fluxes of a level (convective and viscous)
+    AmrTiles,           // AMR (nested in AmrFluxes): the search for the blocks of leaves the uniform sweeps take, after a remesh
     AmrPrepare,         // AMR (nested in AmrFluxes): the primitive state of the cells a level reads, the virtual cells
     AmrConvective,      // AMR (nested in AmrFluxes): reconstruction and Riemann solver on the faces of a level
     AmrViscousCells,    // AMR (nested in AmrFluxes): the velocity gradients and temperature of the cells

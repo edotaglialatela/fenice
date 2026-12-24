@@ -12,13 +12,17 @@
 #include <map>
 #include <stdexcept>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "SchemesSimd.hpp"
 #include "fv/MemoryBytes.hpp"
 #include "fv/ParallelScan.hpp"
 
 namespace fv {
 
-double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target) {
+double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target, const LevelTiles* tiles, Field* R) {
     if (fourth_flux && !states_only_ && !tnb_.empty()) return fluxes_fourth(m, faces, u_target);
     const bool st4 = states_only_;   // the states pass of fluxes_fourth
     const int nlist = static_cast<int>(faces.size());
@@ -125,7 +129,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         return code >= 0 && code < nleaf_ && m.level[static_cast<size_t>(code)] == level &&
                (solid_.empty() || !solid_[static_cast<size_t>(code)]);
     };
-#pragma omp parallel if (nlist >= (collect ? kOmpMinHeavyWork : kOmpMinWork))
+#pragma omp parallel if (nlist + (tiles ? tiles->leaves : 0) >= (collect ? kOmpMinHeavyWork : kOmpMinWork))
     {
         double local = 0.0;
         // The Riemann problems of the faces go to the solver in chunks (four at a time with AVX2); the results are the same as
@@ -499,6 +503,19 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         flush_weno(true);
         flush();
         flush_muscl();
+        if (tiles) {
+            int threads = 1, id = 0;
+#ifdef _OPENMP
+            threads = omp_get_num_threads();
+            id = omp_get_thread_num();
+#endif
+            // a thread takes a run of tiles in the order of the leaves (much of their states is in its cache), the same cost for every thread
+            const auto from = [&](int t) {
+                const long long at = tiles->cost * t / threads;
+                return static_cast<int>(std::partition_point(tiles->tiles.begin(), tiles->tiles.end(), [&](const LevelTiles::Tile& x) { return x.middle < at; }) - tiles->tiles.begin());
+            };
+            local = std::max(local, tile_fluxes(m, *tiles, from(id), from(id + 1), R));
+        }
 #pragma omp critical(fv_cellflux_max)
         if (local > smax_all) smax_all = local;
     }
@@ -905,8 +922,8 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
 }
 
 #ifdef FV_SIMD
-double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce) const {
-    if (dim_ == 3) return viscous_speed_3d(m, cb, ce);
+double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce, const char* in) const {
+    if (dim_ == 3) return viscous_speed_3d(m, cb, ce, in);
     const NavierStokes& ns = *phys_.ns;
     const double mu = ns.mu();
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
@@ -922,7 +939,16 @@ double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce) const {
 #pragma omp for schedule(static) nowait
         for (int b = 0; b < nblock; ++b) {
             const int c0 = cb + b * kViscBlock, c1 = std::min(ce, c0 + kViscBlock);
-            local = std::max(local, viscous_speed_range(eos_, mu, k_cond, U.data(), m.level.data(), hs.dx.data(), hs.dy.data(), c0, c1));
+            for (int c = c0; c < c1;) {   // the runs of leaves outside the tiles
+                if (in && in[c - cb]) {
+                    ++c;
+                    continue;
+                }
+                int e = c + 1;
+                while (e < c1 && !(in && in[e - cb])) ++e;
+                local = std::max(local, viscous_speed_range(eos_, mu, k_cond, U.data(), m.level.data(), hs.dx.data(), hs.dy.data(), c, e));
+                c = e;
+            }
         }
 #pragma omp critical(fv_cellvisc_speed)
         s_max = std::max(s_max, local);
@@ -930,8 +956,8 @@ double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce) const {
     return s_max;
 }
 #else
-double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce) const {
-    if (dim_ == 3) return viscous_speed_3d(m, cb, ce);
+double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce, const char* in) const {
+    if (dim_ == 3) return viscous_speed_3d(m, cb, ce, in);
     const NavierStokes& ns = *phys_.ns;
     const double mu = ns.mu(), gamma = eos_.gamma;
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
@@ -942,6 +968,7 @@ double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce) const {
         double local = 0.0;
 #pragma omp for schedule(static) nowait
         for (int c = cb; c < ce; ++c) {
+            if (in && in[c - cb]) continue;   // (the tile sweep takes its bound)
             const int l = m.level[c];
             const double dx = m.dx(l), dy = m.dy(l);
             const double L = step_length_2d(dx, dy), inv_h2 = inv_h2_2d(dx, dy);
@@ -1154,7 +1181,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
     return s_max;
 }
 
-double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce) const {
+double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce, const char* in) const {
     const NavierStokes& ns = *phys_.ns;
     const double mu = ns.mu(), gamma = eos_.gamma;
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
@@ -1165,6 +1192,7 @@ double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce) const
         double local = 0.0;
 #pragma omp for schedule(static) nowait
         for (int c = cb; c < ce; ++c) {
+            if (in && in[c - cb]) continue;   // (the tile sweep takes its bound)
             const int l = m.level[c];
             const double dx = m.dx(l), dy = m.dy(l), dz = m.dz(l);
             // the time-step length of the leaf, 2 / sum 1/h (Simulation::dt_length), and sum 1/h^2 (viscous_residual_3d)
@@ -1182,18 +1210,26 @@ double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce) const
     return s_max;
 }
 
-void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R) {
+void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const char* in) {
     R.resize(static_cast<size_t>(ce - cb));
     const bool visc = phys_.ns != nullptr;
     const Field& U = *us_;
     if (phys_.source && phys_.source_unsteady) update_source(m, cb, ce);
+    int threads = 1;
+#ifdef _OPENMP
+    threads = omp_get_max_threads();
+#endif
+    // the leaves in tiles cost next to nothing here: short runs in turn, so that every thread gets its part of the others
+    // (a chunk size also without tiles: with MSVC the loop is three times faster than under a plain schedule(static))
+    const int chunk = in ? 128 : std::max(1, (ce - cb + threads - 1) / threads);
     if (dim_ == 3) {   // convective, viscous, body force, sources (the 2-D order of the terms)
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+#pragma omp parallel for schedule(static, chunk) if (ce - cb >= kOmpMinWork)
         for (int c = cb; c < ce; ++c) {
             // side integrals: sum of (face flux * face area), one face or four (summed in pairs, in slot order: a fixed order);
             // the viscous face fluxes are stored times the area already
             State G[6], H[6];
-            for (int s = 0; s < 6; ++s) {
+            const bool sum = !in || !in[c - cb];   // (else the tile sweep wrote the balance of the fluxes)
+            for (int s = 0; s < 6 && sum; ++s) {
                 const int b = m.side_ptr[6 * c + s], e = m.side_ptr[6 * c + s + 1];
                 State part[4], vpart[4];
                 for (int k = b; k < e; ++k) {
@@ -1215,9 +1251,9 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             }
             const double inv_vol = 1.0 / m.volume(c);   // the uniform solver's 1 / cell_volume()
             State& r = R[c - cb];
-            for (int q = 0; q < kNVar; ++q)
+            for (int q = 0; q < kNVar && sum; ++q)
                 r[q] = (((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) - (G[5][q] - G[4][q])) * inv_vol;
-            if (visc)   // NavierStokes::viscous_residual_3d, accumulated
+            if (visc && sum)   // NavierStokes::viscous_residual_3d, accumulated
                 for (int q = 0; q < kNVar; ++q)
                     r[q] += (((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) + (H[5][q] - H[4][q])) * inv_vol;
             if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
@@ -1237,11 +1273,12 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
         if (phys_.rhs_sources) phys_.rhs_sources->apply_adaptive(m, U, R, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
         return;
     }
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+#pragma omp parallel for schedule(static, chunk) if (ce - cb >= kOmpMinWork)
     for (int c = cb; c < ce; ++c) {
         // side integrals: sum of (face flux * face length), one or two faces per side
         State G[4], H[4];
-        for (int s = 0; s < 4; ++s) {
+        const bool sum = !in || !in[c - cb];   // (else the tile sweep wrote the balance of the fluxes)
+        for (int s = 0; s < 4 && sum; ++s) {
             const int b = m.side_ptr[4 * c + s], e = m.side_ptr[4 * c + s + 1];
             for (int k = b; k < e; ++k) {
                 const int fi = m.side_face[k];
@@ -1264,8 +1301,8 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
         }
         const double inv_area = 1.0 / m.area(c);   // the same multiplication by 1 / area as the uniform solver's
         State& r = R[c - cb];
-        for (int q = 0; q < kNVar; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
-        if (visc)
+        for (int q = 0; q < kNVar && sum; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
+        if (visc && sum)
             for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;
         if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
         if (!phys_.rhs_sources && phys_.body) {
@@ -1310,37 +1347,55 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
 double CellFluxEngine::wave_speed(const CellMesh& m, const Field& U) {
     double s = 0.0;
     for (int l = 0; l <= m.max_level; ++l)   // (several ranks with the cut-cell wall: its finest-level pass is collective, every rank runs it)
-        if (m.level_begin[l + 1] > m.level_begin[l] || (l == m.max_level && cut_ready_ && cut_allgather)) s = std::max(s, compute_level_fluxes(m, U, l));
+        if (m.level_begin[l + 1] > m.level_begin[l] || (l == m.max_level && cut_ready_ && cut_allgather)) s = std::max(s, level_fluxes(m, U, l, true, nullptr));
     return s;
 }
 
-double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, int l) {
+double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, int l, Field* R) { return level_fluxes(m, U, l, R != nullptr, R); }
+
+// `tiles`: the leaves in tiles are left to the tile sweep, their residual written into R (null: not kept, the speed alone is wanted)
+double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bool tiles, Field* R) {
     if (m.num_leaves() != nleaf_ || static_cast<int>(stencil_.size()) != static_cast<int>(m.faces.size()))
         throw std::logic_error("CellFluxEngine: build() was not called for this mesh");
+    const LevelTiles* T = tiles && tiles_allowed() ? &level_tiles(m, l) : nullptr;
+    if (T && T->tiles.empty()) T = nullptr;
     ProfileScope ps_prep(Section::AmrPrepare);
-    prepare(m, U, l);
+    if (tiled_pass_.size() != static_cast<size_t>(m.max_level) + 1) {
+        tiled_pass_.assign(static_cast<size_t>(m.max_level) + 1, 0);
+        tiled_out_.assign(static_cast<size_t>(m.max_level) + 1, nullptr);
+    }
+    if (T && R) R->resize(T->in.size());
+    tiled_pass_[static_cast<size_t>(l)] = T ? 1 : 0;
+    tiled_out_[static_cast<size_t>(l)] = T && R ? R->data() : nullptr;
+    prepare(m, U, l, T ? &T->need : nullptr);
     ps_prep.stop();
     if (cut_ready_ && l == m.max_level) cut_gather_inputs();
     double u_target[6];
     mass_flow_targets(m, u_target);
     if (cut_ready_ && fallback_on && l == m.max_level) cut_fallback_flags();   // (before the faces: a flagged link group's faces are first order)
     ProfileScope ps_conv(Section::AmrConvective);
-    double s = fluxes(m, lface_[static_cast<size_t>(l)], u_target);
+    const std::vector<int>& mine = lface_[static_cast<size_t>(l)];
+    static const bool check = switch_on("FENICE_CHECK_HALO");
+    if (T && check) poison_fluxes(m, l);   // (a read of a face left out shows)
+    double s = fluxes(m, T ? T->faces : mine, u_target, T, R);
     ps_conv.stop();
     if (phys_.ns) {
         ProfileScope ps_cells(Section::AmrViscousCells);
-        cell_quantities(m, vcells_[static_cast<size_t>(l)]);
+        cell_quantities(m, T ? T->cells : vcells_[static_cast<size_t>(l)]);
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
-        const double s_les = viscous_fluxes(m, lface_[static_cast<size_t>(l)]);
-        s = std::max(s, phys_.ns->eddy_viscosity() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]));
+        const double s_les = viscous_fluxes(m, T ? T->faces : mine);
+        s = std::max(s, phys_.ns->eddy_viscosity() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr));
     }
     if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
     return s;
 }
 
 void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field& Rl) {
-    gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl);
+    const bool tiled = static_cast<size_t>(l) < tiled_pass_.size() && tiled_pass_[static_cast<size_t>(l)];
+    const LevelTiles* T = tiled ? &tiles_.at(static_cast<size_t>(l)) : nullptr;
+    if (T && (Rl.size() != T->in.size() || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
+    gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T ? T->in.data() : nullptr);
     if (cut_ready_ && l == m.max_level) cut_links(Rl, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]);
 }
 
@@ -1352,7 +1407,9 @@ void CellFluxEngine::clear_registers(const CellMesh& /*m*/, int l) {
 }
 
 void CellFluxEngine::accumulate_registers(const CellMesh& m, int l, double w) {
-    const std::vector<int>& faces = lface_[static_cast<size_t>(l)];
+    // (the coarse-fine faces are all on the face list)
+    const bool tiled = static_cast<size_t>(l) < tiled_pass_.size() && tiled_pass_[static_cast<size_t>(l)];
+    const std::vector<int>& faces = tiled ? tiles_[static_cast<size_t>(l)].faces : lface_[static_cast<size_t>(l)];
     const int nlist = static_cast<int>(faces.size());
     const bool visc = phys_.ns != nullptr;
 #pragma omp parallel for schedule(static) if (nlist >= kOmpMinWork)
