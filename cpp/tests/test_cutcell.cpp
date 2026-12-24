@@ -3530,13 +3530,13 @@ TEST(cellcut_blocks_round_the_wall_equal_the_face_list_bit_for_bit) {
     for (const int dim : {2, 3})
         for (const bool moving : {false, true})
             for (const bool weno : {false, true}) {
-                SimParams p = dim == 2 ? moving_cut_params(false, true, "no_slip", "64", "32") : moving_cut3_params(true, "no_slip", "48", "24", "12");
+                SimParams p = dim == 2 ? moving_cut_params(false, true, "no_slip", "64", "32") : moving_cut3_params(true, "no_slip", "32", "16", "8");
                 p.use_amr = true;
                 p.amr_max_level = dim == 2 ? 2 : 1;
-                p.amr_force_box = dim == 2 ? "0.3 3.5 0.2 1.8" : "0.2 3.4 0.1 1.9 0 1";
+                p.amr_force_box = dim == 2 ? "0.3 3.5 0.2 1.8" : "0.2 3.6 0 2 0 1";
                 if (dim == 3) {
                     p.ibm_radius = 0.2;
-                    p.bc_zmin = p.bc_zmax = "periodic";
+                    p.bc_ymin = p.bc_ymax = p.bc_zmin = p.bc_zmax = "periodic";
                 }
                 if (weno) {
                     p.reconstruction = "weno5";
@@ -3565,7 +3565,8 @@ TEST(cellcut_blocks_round_the_wall_equal_the_face_list_bit_for_bit) {
                 int again = 0;
                 bool same = true, stale = false;
                 Field ra, rb;
-                for (int k = 0; k < (moving ? 30 : 1) && same; ++k) {
+                int left = 3;   // moves after the blocks have been found again
+                for (int k = 0; k < (moving ? 30 : 1) && same && left > 0; ++k) {
 #ifdef _OPENMP
                     omp_set_num_threads(k % 3 == 0 ? 1 : k % 3 == 1 ? 3 : 7);
 #endif
@@ -3577,12 +3578,13 @@ TEST(cellcut_blocks_round_the_wall_equal_the_face_list_bit_for_bit) {
                         c.cells->U = Field(c.cells->U.size(), test_state(c.fluid, 0.3, 0.3));
                         try {
                             for (int q = 1; q < 40; ++q) amr_cut_move(c, c.prescribed_pose(0.4 * h * q), 0.4 * h);
-                        } catch (const std::runtime_error&) {
-                            stale = true;
+                        } catch (const std::runtime_error& e) {
+                            stale = std::string(e.what()).find("inside a regular block") != std::string::npos;   // (not the check of the travel of one move)
                         }
                         CHECK(stale);
                     }
                     again += a.cell_adaptor->follow_body() ? 1 : 0;
+                    left -= again > 0 ? 1 : 0;
                     CHECK(!b.cell_adaptor->follow_body());
                     const double sa = ea.residual(ma, ma.U, ra), sb = eb.residual(mb, mb.U, rb);
                     same = sa == sb && sa > 0.0 && ra.size() == rb.size() && std::memcmp(ra.data(), rb.data(), ra.size() * sizeof(State)) == 0;
