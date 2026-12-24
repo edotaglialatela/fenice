@@ -236,7 +236,7 @@ CASES = {
     "cylinder_fallback_weno5": ("IBM Flow over Cylinder", dict(MOVES, ibm_vx=6.0, positivity_fallback=True, reconstruction="weno5",
                                                                time_scheme="SSP Runge-Kutta 3")),
     "sphere3d_moving_wale": ("IBM Flow over Cylinder", dict(MOVES3, ibm_shape="Sphere", ibm_radius=0.2, ibm_vx=8.0, ibm_vy=0.5, ibm_vz=0.2,
-                                                            use_les=True, les_model="wale")),
+                                                            ibm_cx=1.0113, ibm_cy=1.0171, ibm_cz=0.5093, use_les=True, les_model="wale")),
     "surface3d_free":      ("IBM Flow over Cylinder", dict(MOVES3, ibm_shape="Surface", ibm_file="{REF}/brick.stl", ibm_scale=0.6, ibm_density=1.0,
                                                            ibm_vx=8.0, ibm_vy=0.5, ibm_omega=4.0, ibm_omega_x=3.0)),
     "tgv3d_dmm1":          ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, max_steps=12, use_viscous=True, use_les=True, les_model="dmm1",

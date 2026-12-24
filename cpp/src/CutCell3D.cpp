@@ -178,10 +178,15 @@ std::vector<std::vector<P2>> slice(const TriMesh& b, const std::vector<int>& tri
         if (next.count(from)) throw std::runtime_error("build_cut_geometry3: the body is not a closed, consistently oriented surface");
         next[from] = to;
     }
+    // each loop from its smallest edge: the areas add up in an order (and round to bits) that no hash table chooses
+    std::vector<unsigned long long> starts;
+    starts.reserve(next.size());
+    for (const auto& e : next) starts.push_back(e.first);
+    std::sort(starts.begin(), starts.end());
     std::vector<std::vector<P2>> loops;
-    while (!next.empty()) {
+    for (const unsigned long long start : starts) {
+        if (!next.count(start)) continue;   // (in a loop already)
         std::vector<P2> loop;
-        const unsigned long long start = next.begin()->first;
         unsigned long long k = start;
         do {
             const auto it = next.find(k);
