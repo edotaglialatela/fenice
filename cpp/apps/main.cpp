@@ -400,7 +400,8 @@ int main(int argc, char** argv) {
     int rc = 0;
     try {
         fv::Simulation sim;
-        if (size > 1 && !sp.use_amr && sp.source.str("mesh_file").empty()) {
+        sim.one_engine = true;
+        if (size > 1 && !sp.use_amr && !fv::Simulation::leaf_engine_takes(sp) && sp.source.str("mesh_file").empty()) {
 #ifdef FV_USE_MPI
             sim.p = sp;
             sim.run_mpi(MPI_COMM_WORLD);

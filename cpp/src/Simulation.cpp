@@ -220,8 +220,22 @@ static CellComm mpi_cell_comm() {
 }
 #endif
 
+bool Simulation::leaf_engine_takes(const SimParams& sp) {
+    if (!sp.source.str("mesh_file").empty()) return false;
+    if (sp.use_les && sp.les_model == "dmm1") return false;   // (filters on the whole uniform mesh)
+    if (sp.use_channel_wall_model) return false;
+    if (sp.reconstruction == "weno5")   // (the stencil of the leaves wraps once around a periodic axis)
+        for (const auto& [side, n] : {std::pair<std::string, int>{sp.bc_xmin, sp.nx}, {sp.bc_ymin, sp.ny}, {sp.bc_zmin, sp.nz > 1 ? sp.nz : 3}})
+            if (lower(side) == "periodic" && n < 3) return false;
+    return true;
+}
+
 void Simulation::setup(const SimParams& params, bool verbose) {
     p = params;
+    if (!p.use_amr && on_leaves()) {   // nothing refines
+        p.amr_max_level = p.amr_init_levels = 0;
+        p.amr_force_box.clear();
+    }
     test_case = &get_test_case(p.test_case);
     if (!test_case->forces.empty() && !p.use_ibm)
         throw std::invalid_argument("[[force]] outputs need use_ibm = true");
@@ -358,7 +372,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         }
         if (ibm->solid_count() == 0)
             std::printf("[WARNING] The IBM body covers no cell: check its size and position\n");
-        if (p.ibm_cut() && !p.use_amr) {   // (on the adaptive mesh the engine holds the wall: CellPhysics::ibm_cut)
+        if (p.ibm_cut() && !on_leaves()) {   // (on the adaptive mesh the engine holds the wall: CellPhysics::ibm_cut)
             // the conservative wall: the cells the wall crosses keep their fluid part; only the cells with no fluid in them are solid,
             // so the ghost fill (the values the reconstruction stencils read inside the body) and the solid reset never touch them
             if (mesh.is3d()) {   // the 3-D wall (SimulationCut3.cpp): its own tables, the same operations
@@ -401,7 +415,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                         "stencil): they take the nearest fluid cell, first order there\n", ibm->ghost_fallback_count());
         if (p.ibm_moving()) {
             ibm->enable_motion(p.ibm_cx, p.ibm_cy, p.ibm_cz);
-            if (p.use_amr) {   // the adaptive mesh builds the body again at the pose of the moment (CellFluxEngine::body_changed)
+            if (on_leaves()) {   // the leaf engine builds the body again at the pose of the moment (CellFluxEngine::body_changed)
                 amr_body_ = std::make_shared<MovingBodyState>();
                 amr_body_->px = p.ibm_cx;
                 amr_body_->py = p.ibm_cy;
@@ -559,7 +573,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
     hot_interp_.reset();
     hot_interp3_.reset();
     cell_comm = CellComm{};
-    if (p.use_amr) {
+    if (on_leaves()) {
         const bool per_x = boundaries.type(Face::Left) == BCType::Periodic;
         const bool per_y = boundaries.type(Face::Bottom) == BCType::Periodic;
         const bool per_z = boundaries.type(Face::Front) == BCType::Periodic;
@@ -638,7 +652,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             // cut-cell wall reads cells up to 6.06 finest widths from the surface (three cells from a cut cell, diagonally): seven
             const int margin = 7 + (p.ibm_moving() ? kCutMoveSlack : 0);   // (as in 2-D)
             cell_adaptor->set_body(ibm_factory, margin);
-            if (verbose) std::printf("[AMR] Body band: %d finest-level cells on both sides of the surface\n", margin);
+            if (verbose && p.use_amr) std::printf("[AMR] Body band: %d finest-level cells on both sides of the surface\n", margin);
         } else if (p.use_ibm) {
             // every ghost cell and the cells it reads (and the load probes) at the finest level
             const int M = p.amr_max_level;
@@ -655,14 +669,14 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             // at least six cells round the cut cells keeps all of them at the finest level (a fixed width)
             // (a moving cut-cell wall: kCutMoveSlack cells more, so the band is remeshed only after the body has moved on that far)
             const int margin = std::max(6, ib.ghost_reach()) + (p.ibm_moving() ? kCutMoveSlack : 0);
-            if (verbose)
+            if (verbose && p.use_amr)
                 std::printf("[AMR] Cut-cell wall: finest-level band of %d cells around the body\n", margin);
             if (ib.ghost_fallback_count() > 0)
                 std::printf("[WARNING] %d ghost cells have no fluid around their image point (a part of the body thinner than the "
                             "stencil): they take the nearest fluid cell, first order there\n", ib.ghost_fallback_count());
             cell_adaptor->set_body(ibm_factory, margin);
         }
-        if (verbose)
+        if (verbose && p.use_amr)
             std::printf("[AMR] Enabled - %d levels, indicator %s (variation %g, refine at %g, join below %g, %d smoothing "
                         "iterations), subcycling active\n",
                         p.amr_max_level, p.amr_indicator.c_str(), p.amr_criterion, p.amr_refine_threshold,
@@ -675,7 +689,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
 #endif
     }
 
-    if (p.positivity_fallback && !p.use_amr) {
+    if (p.positivity_fallback && !on_leaves()) {
         // opt-in repair of a stage that leaves a cell with density or pressure <= 0: the cell joins the flagged set, the stage is repeated
         // with first-order faces around the set (Halos::fallback), until no new cell turns up. A run without the key never gets here.
         fb_cells_.assign(static_cast<size_t>(mesh.num_cells()), 0);
@@ -730,14 +744,14 @@ void Simulation::setup(const SimParams& params, bool verbose) {
 
 // FENICE_MEM_TRACE=1: the resident and peak memory of the process at a step of the setup (stderr)
 // The wall of an immersed body on the adaptive mesh: its ghost cells and the cells they read are leaves of the finest level.
-static void require_ghost_wall(const CellFluxEngine& engine) {
+static void require_ghost_wall(const CellFluxEngine& engine, bool adaptive) {
     if (!engine.ghost_ready())
         throw std::runtime_error("The ghost values of the immersed body could not be set up on the adaptive mesh: the cells around "
                                  "the body are not all at the finest level, or that level has more than 2^31 cells");
     if (engine.cut_wall() && !engine.cut_ready())
         throw std::runtime_error("The cut-cell wall of the immersed body could not be set up on the adaptive mesh: the cells it reads are "
                                  "not all at the finest level");
-    std::printf("[IBM] Cut-cell wall active on the finest-level band\n");
+    std::printf(adaptive ? "[IBM] Cut-cell wall active on the finest-level band\n" : "[IBM] Cut-cell wall active\n");
     if (const CutWall3* wall = engine.cut_wall3(); wall && engine.surface_body()) sim_detail::warn_thin_body(cut_thin_cells3(wall->geometry()));
 }
 
@@ -775,7 +789,8 @@ void Simulation::initialize_field() {
 
     mem_setup_ = memory_usage();
     // An adaptive run needs a global field only for a hot start (interpolated onto the leaves)
-    const bool global_field = !cells || p.use_hot_start;
+    const bool uniform = flat();   // a uniform run on the leaves: they take their cells of the whole field, as it is made or read
+    const bool global_field = !cells || p.use_hot_start || uniform;
     if (global_field) U = p.use_hot_start ? load_hot_start(p.hot_start_file) : initial_field();
     start_step = 0;
     if (p.resume) start_step = load_checkpoint();
@@ -786,7 +801,7 @@ void Simulation::initialize_field() {
     if (cut3_ && start_step == 0) cut3_link_states(U);
     if (!cells) return;
 
-    if (p.use_hot_start) {
+    if (p.use_hot_start && !uniform) {
         // Seed every leaf by sampling the hot-start field at the leaf's cell centre (bilinear, extrapolating at the edges)
         // (a source of another size than the base mesh is sampled at its own resolution)
         const bool own = hot_src_nx_ > 0;
@@ -805,7 +820,8 @@ void Simulation::initialize_field() {
     }
     // Several ranks with the shares kept separately: no rank ever holds the whole mesh (the topology is faceless, the share is built
     // from it, and the initial passes run through CellParallel::remesh with the initial condition filled on the share)
-    const bool distributed_init = start_step == 0 && cell_par && !replicated_storage();
+    const bool fresh = start_step == 0, make_leaves = fresh || uniform;   // (the checkpoint of a uniform run has no leaves)
+    const bool distributed_init = make_leaves && cell_par && !replicated_storage();
     if (distributed_init) {
         {   // the base topology is only needed to cut the first share
             CellMesh topo(*cells);
@@ -817,17 +833,17 @@ void Simulation::initialize_field() {
             mem_trace("base topology");
             cell_par->init_adapt(topo, *cell_adaptor, [this](CellMesh& m) { fill_cells(m); });
         }
-        if (p.use_ibm) require_ghost_wall(*cell_engine);
-        if (p.use_ibm) {
+        if (p.use_ibm) require_ghost_wall(*cell_engine, p.use_amr);
+        if (p.use_ibm && fresh) {
             cell_engine->solid_reset(*cells, cells->U);
             cell_par->exchange_solid();
         }
-        if (cell_engine->cut_ready()) cell_engine->cut_link_states(*cells, cells->U);   // (collective) a linked sliver starts from its control volume's average
+        if (cell_engine->cut_ready() && fresh) cell_engine->cut_link_states(*cells, cells->U);   // (collective) a linked sliver starts from its control volume's average
         mem_trace("init_adapt done");
         cell_par->reset_timers();   // the report of the remesh counts the time loop only
         if (switch_on("FENICE_HALO_REACH") && cell_comm.rank == 0)
             std::printf("[AMR] FENICE_HALO_REACH needs the whole mesh: use a serial run or FENICE_REPLICATED_REMESH=1\n");
-    } else if (start_step == 0) {
+    } else if (make_leaves) {
         // The initial condition is evaluated at each leaf's own resolution, so refined leaves see the exact initial
         // discontinuities rather than their interpolation from the base grid
         fill_cells(*cells);
@@ -841,9 +857,9 @@ void Simulation::initialize_field() {
         }
         mem_trace("init levels");
         cell_adaptor->init_adapt([this](CellMesh& m) { fill_cells(m); });
-        if (p.use_ibm) require_ghost_wall(*cell_engine);
-        if (p.use_ibm) cell_engine->solid_reset(*cells, cells->U);
-        if (cell_engine->cut_ready()) cell_engine->cut_link_states(*cells, cells->U);   // a linked sliver starts from its control volume's average
+        if (p.use_ibm) require_ghost_wall(*cell_engine, p.use_amr);
+        if (p.use_ibm && fresh) cell_engine->solid_reset(*cells, cells->U);
+        if (cell_engine->cut_ready() && fresh) cell_engine->cut_link_states(*cells, cells->U);   // a linked sliver starts from its control volume's average
         mem_trace("init_adapt done");
     }
     if (cell_par && !distributed_init && !share_resumed_) {
@@ -855,6 +871,7 @@ void Simulation::initialize_field() {
             mem_trace("after localize");
         }
     }
+    if (uniform) Field().swap(U);   // (the leaves hold the state now)
     mem_trace("init end");
     mem_init_ = memory_usage();
 }
@@ -887,6 +904,13 @@ void Simulation::print_halo_reach(const char* when) const {
 
 void Simulation::fill_cells(CellMesh& m) const {
     m.U.assign(static_cast<size_t>(m.num_leaves()), State{});
+    if (flat()) {
+        for (int c = 0; c < m.num_leaves(); ++c) {
+            const size_t q = static_cast<size_t>(c);
+            m.U[q] = U[static_cast<size_t>(mesh.cell(m.ci[q], m.cj[q], m.dim == 3 ? m.ck[q] : 0))];
+        }
+        return;
+    }
     if (hot_interp3_) {
         for (int c = 0; c < m.num_leaves(); ++c) m.U[static_cast<size_t>(c)] = (*hot_interp3_)(m.xc(c), m.yc(c), m.zc(c));
         return;

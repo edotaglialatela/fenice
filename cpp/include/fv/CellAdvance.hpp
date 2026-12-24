@@ -35,6 +35,17 @@ public:
     // Advance the whole hierarchy by dt from time t (dt is never split unevenly: clamp it before the call);
     // returns the largest wave speed seen by the first stage of every level.
     double step(double dt, double t);
+    // One step of a mesh that cannot refine (max_level 0), the CFL time step taken from the step's own first stage, as TimeScheme::step does
+    // (step() above is given its dt: a hierarchy's comes from the wave speed of the step before). Returns the time step and the largest
+    // wave speed of its stages, the same on every rank.
+    StepResult step_cfl(double min_delta, double t, double t_max, double dt_max);
+    // The residual of the state the next step_cfl() starts from, of the leaves this rank owns, and its wave speed over all ranks: the monitor
+    // has just evaluated it, the first stage takes it (swapped in). The same bits, one residual less. Not with a moving wall.
+    void offer_first_residual(Field& R, double s) {
+        offer_R_.swap(R);
+        offer_s_ = s;
+        offered_ = true;
+    }
 
     // Distributed run: set before the first step (after CellParallel::partition, which must be repeated after every
     // adapt). The recursion is the same on every rank: each level advances the owned leaves, the owners exchange the stage
@@ -92,7 +103,11 @@ private:
         Field fine[2];           // their states at the start of each half-step
     };
     std::vector<Extrap> ext_;
-    double advance_own(int level, double dt, double t, Extrap* fine);
+    double advance_own(int level, double dt, double t, Extrap* fine, StepResult* cfl = nullptr);
+    double min_delta_ = 0.0, t_max_ = 0.0, dt_max_ = 0.0;   // step_cfl: the limits of the step
+    Field offer_R_;
+    double offer_s_ = 0.0;
+    bool offered_ = false;
     // P per level, every owned leaf (a checkpoint holds it, whatever the rank count); with ranks, CellParallel moves it with the leaves
     LeafHistory hist_;
     void size_levels();

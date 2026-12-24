@@ -41,12 +41,10 @@ SnapshotScalars Simulation::les_scalars_leaves(CellFluxEngine& engine, const Cel
     return out;
 }
 
-SnapshotScalars Simulation::les_scalars(const Field& state) const {
-    SnapshotScalars out;
-    if (!p.use_les || p.les_model == "dmm1" || (!cut3_ && !p.use_channel_wall_model)) return out;
+void Simulation::add_les_ratio(SnapshotScalars& out, const Field& state, const std::vector<char>* solid, double& bulk, double& mean_mass) const {
     const Mesh& m = mesh;
     const int n = m.num_cells();
-    const auto* geometry = cut3_ ? &cut3_->geometry() : nullptr;
+    const auto in_body = [&](int c) { return solid && (*solid)[static_cast<size_t>(c)]; };
     auto& ratio = out["SGSViscosityRatio"];
     if (p.mu > 0) ratio.resize(n);
     const bool periodic[] = {parse_bc(p.bc_xmin) == BCType::Periodic, parse_bc(p.bc_ymin) == BCType::Periodic,
@@ -57,7 +55,7 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
     const double length = (wale ? NavierStokes::kWaleCw : NavierStokes::kSmagorinskyCs) * std::cbrt(m.cell_volume());
     double mass = 0, momentum = 0;
     for (int c = 0; c < n; ++c) {
-        if (geometry && geometry->solid[c]) continue;
+        if (in_body(c)) continue;
         mass += state[c][0];
         momentum += state[c][1];
         if (p.mu == 0) continue;
@@ -71,7 +69,7 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
                     if (!periodic[d]) return c;
                     next -= dir * stride[d] * dims[d];
                 }
-                return geometry && geometry->solid[next] ? c : next;
+                return in_body(next) ? c : next;
             };
             const int l = neighbour(-1), r = neighbour(1);
             if (l == r) continue;
@@ -88,8 +86,19 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
         ratio[c] = state[c][0] * length * length * (wale ? NavierStokes::wale_rate(grad) : std::sqrt(s2)) / p.mu;
     }
     if (p.mu == 0) out.erase("SGSViscosityRatio");
-    const double bulk = mass > 0 ? momentum / mass : 0;
-    const double q = geometry ? 0.5 * p.rho_in * p.u_in * p.u_in : 0.5 * mass / n * bulk * bulk;
+    bulk = mass > 0 ? momentum / mass : 0;
+    mean_mass = mass / n;
+}
+
+SnapshotScalars Simulation::les_scalars(const Field& state) const {
+    SnapshotScalars out;
+    if (!p.use_les || p.les_model == "dmm1" || (!cut3_ && !p.use_channel_wall_model)) return out;
+    const Mesh& m = mesh;
+    const int n = m.num_cells();
+    const auto* geometry = cut3_ ? &cut3_->geometry() : nullptr;
+    double bulk = 0, mean_mass = 0;
+    add_les_ratio(out, state, geometry ? &geometry->solid : nullptr, bulk, mean_mass);
+    const double q = geometry ? 0.5 * p.rho_in * p.u_in * p.u_in : 0.5 * mean_mass * bulk * bulk;
     const auto record = wall_fields(out, static_cast<size_t>(n), q);
     if (geometry) {
         // Refit on the gathered snapshot. No stale stage values or changes to the live MPI share.

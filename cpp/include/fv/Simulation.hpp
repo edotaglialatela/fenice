@@ -241,6 +241,8 @@ public:
     void cut3_setup(bool verbose);
     // Snapshot diagnostics on the assembled global state, including the initial frame.
     SnapshotScalars les_scalars(const Field& state) const;
+    // The same from a state in row-major order, the body's cells (null: no body) and the wall's fields, already in `out`.
+    void add_les_ratio(SnapshotScalars& out, const Field& state, const std::vector<char>* solid, double& bulk, double& mean_mass) const;
     // The wall's fields of an adaptive LES snapshot, a value per leaf held (collective on several ranks); empty without a body.
     SnapshotScalars les_scalars_leaves(CellFluxEngine& engine, const CellMesh& m) const;
     // Adds the wall's fields (n values each) to `out` and gives the function that writes a sample to a cell; q: the dynamic pressure of the skin friction.
@@ -346,7 +348,14 @@ public:
     const TestCase* test_case = nullptr;
     std::string file_prefix;   // test case name, lower case with underscores
 
-    Field U;              // global conservative state
+    // Runs on a uniform mesh go through the leaf engine too, with nothing refined (set before setup(); the command line sets it). Their files
+    // are those of a uniform mesh: row-major states, .vtr snapshots. False: the separate uniform loops, which the tests still compare with.
+    bool one_engine = false;
+    static bool leaf_engine_takes(const SimParams& sp);                      // a uniform run the leaf engine can do
+    bool on_leaves() const { return p.use_amr || (one_engine && leaf_engine_takes(p)); }
+    bool flat() const { return cells && !p.use_amr; }                          // on leaves, none ever refined
+
+    Field U;              // global conservative state (on leaves: only at the start and for the files of a uniform run)
     double t = 0.0;       // physical time [s]
     int start_step = 0;   // step to resume from
 

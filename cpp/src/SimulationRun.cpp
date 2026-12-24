@@ -722,6 +722,25 @@ void Simulation::solve_amr() {
         if (cell_par) cell_par->gather_state();
         return {&cm.level, &cm.ci, &cm.cj, &cm.U, octree ? &cm.ck : nullptr};
     };
+    // A uniform run (nothing refines): its files hold the cells row by row. `from` = the leaves of the whole mesh in their order (rank 0).
+    const bool uniform = flat();
+    const auto by_rows = [&](const LeafArrays& lf, const Field& from, Field& to) {
+        const int n = mesh.num_cells();
+        if (static_cast<int>(from.size()) != n) throw std::logic_error("a uniform run's leaves are not the cells of its mesh");
+        to.resize(from.size());
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+        for (int q = 0; q < n; ++q) {
+            const size_t c = static_cast<size_t>(q);
+            to[static_cast<size_t>(mesh.cell((*lf.ci)[c], (*lf.cj)[c], lf.ck ? (*lf.ck)[c] : 0))] = from[c];
+        }
+    };
+    int rows_step = -1;   // the step whose state U holds (rank 0)
+    const auto gather_rows = [&](int st) {   // (collective)
+        if (rows_step == st) return;
+        rows_step = st;
+        const LeafArrays lf = leaves();
+        if (root) by_rows(lf, *lf.U, U);
+    };
     std::unique_ptr<PostprocessWriter> post;
     if (root) post = std::make_unique<PostprocessWriter>(*test_case, exporter.output_dir(), file_prefix, start_step);
     const auto post_state = [&](int st, bool force, bool reset_average, bool emit) {
@@ -730,6 +749,14 @@ void Simulation::solve_amr() {
             return;
         if (!emit && test_case->averages.empty()) {
             if (root) post->skip_step(st);
+            return;
+        }
+        if (uniform) {
+            gather_rows(st);
+            if (!root) return;
+            if (emit) post->write_uniform(mesh, fluid, U, st, t, force);
+            else post->skip_step(st);
+            if (post->has_averages()) post->observe_averages(st, t, volume_primitive_means(fluid, mesh, U), force, emit);
             return;
         }
         const LeafArrays lf = leaves();
@@ -757,12 +784,46 @@ void Simulation::solve_amr() {
 
     Field R;
     // wave-speed bound the time step is taken from, one step old (a restart reads it from the checkpoint)
-    double S = start_step > 0 ? cell_speed_ : (local_run || !eng.cut_wall() ? wave_speed() : eng.residual(cm, cm.U, R));
+    // (a uniform run takes each step from that step's own first stage)
+    double S = uniform || start_step > 0 ? cell_speed_ : (local_run || !eng.cut_wall() ? wave_speed() : eng.residual(cm, cm.U, R));
     cell_speed_ = S;
     int step = start_step;
 
     // Every rank writes the leaves it owns (the whole mesh on one rank)
     const auto export_state = [&](int st) {
+        if (uniform) {
+            SnapshotScalars wall = les_scalars_leaves(eng, cm), out;   // of the leaves this rank holds
+            gather_rows(st);
+            if (p.use_les && eng.cut_wall3()) {
+                std::vector<std::string> names;
+                for (const auto& entry : wall) names.push_back(entry.first);
+                // five fields at a time, the body's cells first
+                std::vector<char> in_body;
+                for (size_t first = 0; first < names.size() + 1; first += kNVar) {
+                    Field mine(static_cast<size_t>(cm.num_leaves())), all, rows;
+                    const size_t count = std::min<size_t>(kNVar, names.size() + 1 - first);
+                    for (size_t v = 0; v < count; ++v)
+                        for (size_t c = 0; c < mine.size(); ++c)
+                            mine[c][v] = first + v == 0 ? static_cast<double>(eng.solid()[c]) : static_cast<double>(wall.at(names[first + v - 1])[c]);
+                    if (cell_par) cell_par->collect_field(mine, all, true);
+                    else all.swap(mine);
+                    if (!root) continue;
+                    by_rows({local_run ? &g_level : &cm.level, local_run ? &g_ci : &cm.ci, local_run ? &g_cj : &cm.cj, nullptr, local_run ? &g_ck : &cm.ck}, all, rows);
+                    for (size_t v = 0; v < count; ++v) {
+                        if (first + v == 0) {
+                            for (const State& s : rows) in_body.push_back(s[0] != 0.0 ? 1 : 0);
+                            continue;
+                        }
+                        auto& to = out[names[first + v - 1]];
+                        for (const State& s : rows) to.push_back(static_cast<typename std::decay_t<decltype(to)>::value_type>(s[v]));
+                    }
+                }
+                double bulk = 0.0, mean_mass = 0.0;
+                if (root) add_les_ratio(out, U, &in_body, bulk, mean_mass);
+            }
+            if (root) exporter.export_vtr(file_prefix, fluid, U, mesh, t, st, out);
+            return;
+        }
         std::vector<int> owned;
         for (int l = 0; l <= cm.max_level; ++l)
             for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) owned.push_back(c);
@@ -777,11 +838,10 @@ void Simulation::solve_amr() {
     arm_stop_file();
     const bool monitoring = p.monitor_interval > 0;
     // R of the current state of the leaves this rank owns (collective on several ranks): one evaluation of the whole mesh, no subcycling
-    const auto residual_of_state = [&](Field& Rl) {
-        if (!cell_par) {
-            eng.residual(cm, cm.U, Rl);
-            return;
-        }
+    // and its largest wave speed on this rank. `level0`: a uniform run on several ranks gets the residual of the owned leaves alone there too.
+    const auto residual_of_state = [&](Field& Rl, Field* level0) {
+        if (!cell_par) return eng.residual(cm, cm.U, Rl);
+        double speed = 0.0;
         // the partitioned engine: the fluxes of each level, the coarse-fine ones handed to the coarse owners through the
         // registers (set to the flux itself, as a weight 1 gives), then R of the owned leaves
         Field Rown(static_cast<size_t>(cm.num_leaves()));
@@ -789,7 +849,7 @@ void Simulation::solve_amr() {
         eng.force_state(cm, cm.U);   // as the first pass of a step does
         for (int l = 0; l <= cm.max_level; ++l) {
             if (!cell_par->level_present(l)) continue;
-            eng.compute_level_fluxes(cm, cm.U, l, &Rlevel[static_cast<size_t>(l)]);
+            speed = std::max(speed, eng.compute_level_fluxes(cm, cm.U, l, &Rlevel[static_cast<size_t>(l)]));
             if (l == 0) continue;
             eng.clear_registers(cm, l);
             eng.accumulate_registers(cm, l, 1.0);
@@ -802,7 +862,12 @@ void Simulation::solve_amr() {
             std::copy(Ro.begin(), Ro.end(), Rown.begin() + eng.owned_begin(l));
         }
         Rl.swap(Rown);
+        if (level0) level0->swap(Rlevel[0]);
+        return speed;
     };
+    // a uniform run: the residual of the monitor row is the first stage of the next step (not with a moving wall, which is remade before it)
+    const bool hand_over = uniform && !amr_body_;
+    const double to_monitor = uniform ? 1.0 : mesh.cell_volume();   // (an adaptive run's averages carry the volume of a base cell: IO.md)
     const bool cut = eng.cut_wall();   // the cut-cell wall: fluid-fraction weighted inventory, the wall's own loads
     const auto row = [&](int st, bool write_monitor, bool write_force, bool force_final) {
         scheme->stage_time = t;
@@ -831,8 +896,8 @@ void Simulation::solve_amr() {
         std::array<double, 3> loads{};
         ResSums rs{};
         {
-            Field Rl;
-            residual_of_state(Rl);
+            Field Rl, Rown0;
+            double speed = residual_of_state(Rl, hand_over ? &Rown0 : nullptr);
             if (cut) {
                 loads = eng.cut_loads();   // the wall pressures (and shear) of this residual, summed over the wall (every rank: the whole wall)
             } else if (p.use_ibm) {
@@ -873,13 +938,17 @@ void Simulation::solve_amr() {
             for (int l = 0; l <= cm.max_level; ++l)
                 for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c)
                     if (!p.use_ibm || !solid[static_cast<size_t>(c)]) add_residual(rs, Rl[static_cast<size_t>(c)], cm.volume(c));
+            if (hand_over) {
+                if (cell_par) speed = cell_par->reduce_max(speed);
+                adv.offer_first_residual(cell_par ? Rown0 : Rl, speed);
+            }
         }
         if (cell_par) {
             for (double& v : sums) v = cell_par->reduce_sum(v);
             for (double& v : rs) v = cell_par->reduce_sum(v);
         }
         if (write_monitor)
-            monitor_row(mon, st, {sums[0] / sums[3] * mesh.cell_volume(), sums[1] / sums[3] * mesh.cell_volume(), sums[2] / sums[3] * mesh.cell_volume()},
+            monitor_row(mon, st, {sums[0] / sums[3] * to_monitor, sums[1] / sums[3] * to_monitor, sums[2] / sums[3] * to_monitor},
                         p.use_ibm ? &loads : nullptr, residual_norms(rs));
     };
 
@@ -969,7 +1038,12 @@ void Simulation::solve_amr() {
             cut_sub = 0;
             cut_nsub = 1 << cm.max_level;
         }
-        {
+        if (cm.max_level == 0) {   // nothing can refine: the CFL step of the uniform solver, from its own first stage
+            ProfileScope ps(Section::Step);
+            const StepResult r = adv.step_cfl(dt_length, t, std::min(p.t_end, t_stop), p.dt_max);
+            dt = r.dt;
+            S = r.s_max;
+        } else {
             ProfileScope ps(Section::Step);
             S = adv.step(dt, t);
         }
@@ -994,7 +1068,7 @@ void Simulation::solve_amr() {
     };
     engine.after_step = [&](int st) {
         bool changed = false;
-        if (st % p.amr_refine_every == 0) {
+        if (!uniform && st % p.amr_refine_every == 0) {
             const auto r0 = Clock::now();
             // a moving cut-cell wall: the band round the pose of the moment (a function of the pose alone, so a resume remeshes the same)
             if (cut_moving) cell_adaptor->body_changed();
@@ -1029,6 +1103,19 @@ void Simulation::solve_amr() {
     };
     // (the wave speed printed is the bound of the next step: S, which a remesh has updated, not the one the step returned)
     engine.save = [&](int st, const StepResult& r, double wall) {
+        if (uniform) {
+            {
+                ProfileScope ps(Section::Snapshot);
+                export_state(st);
+            }
+            if (!root) return;
+            ProfileScope ps(Section::Checkpoint);
+            save_checkpoint(st);
+            std::printf("Step %05d | t = %.5f s | dt = %.3e s | S_max = %.2f m/s | wall = %s | Checkpoint saved\n", st, t, r.dt, r.s_max,
+                        format_elapsed(wall).c_str());
+            std::fflush(stdout);
+            return;
+        }
         ProfileScope ps(Section::Output);
         export_state(st);
         // (several ranks: rank 0 writes the leaves of each rank as they arrive, the whole mesh is never gathered)
@@ -1071,11 +1158,40 @@ void Simulation::solve_amr() {
     if (monitoring) {
         if (mon) std::fclose(mon);
     }
-    if (root && cut_moving)
+    if (root && uniform && cut_moving) std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e\n", eng.cut_work());
+    if (root && !uniform && cut_moving)
         std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e (body band remeshed %d times, regular blocks found again %d times)\n",
                     eng.cut_work(), cut_band_remeshes, block_changes);
     if (root && interrupted) std::printf("\n[INTERRUPTED] Stopping the simulation...\n");
     if (loop.snapshot_due) export_state(step);
+    if (uniform) {
+        gather_rows(step);
+        if (root) {
+            save_checkpoint(step);
+            exporter.write_pvd(file_prefix);
+        }
+        if (!loop.failure.empty()) {
+            if (cell_par) cell_par->reduce_sum(0.0);   // rank 0 has written: every rank now ends with the error
+            throw std::runtime_error(loop.failure);
+        }
+        if (root) dump_final_state(step);
+        if (root && p.positivity_fallback)
+            std::printf("[POSITIVITY] %lld repair passes%s, %lld cells flagged%s; %lld first-order band cells at the cut-cell wall\n", adv.positivity_repairs(),
+                        nranks > 1 ? " (the same on every rank)" : "", adv.positivity_flags(), nranks > 1 ? " on rank 0" : "", eng.cut_first_order());
+        std::vector<double> times = profile_values();
+        if (!times.empty() && cell_par) {
+            const int n = static_cast<int>(times.size());
+            std::vector<double> all(times.size() * static_cast<size_t>(nranks));
+            std::vector<int> counts(static_cast<size_t>(nranks), n), displs(static_cast<size_t>(nranks));
+            for (int k = 0; k < nranks; ++k) displs[static_cast<size_t>(k)] = n * k;
+            cell_comm.allgatherv(times.data(), n, all.data(), counts.data(), displs.data());
+            times.swap(all);
+        }
+        if (!root) return;
+        if (!times.empty()) print_profile(stdout, times, nranks);
+        std::printf("=== DONE  - open '%s.pvd' in ParaView ===  (time loop %.6f s, %d steps)\n", file_prefix.c_str(), loop_wall, step - start_step);
+        return;
+    }
     // resident memory of every rank (collective), before the whole mesh is gathered for the files
     const MemoryUsage mem_end = memory_usage();
     std::vector<double> mem = {mem_setup_.current, mem_init_.current, mem_end.current, mem_end.peak};

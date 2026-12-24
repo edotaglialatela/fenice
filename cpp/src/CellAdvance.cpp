@@ -86,6 +86,22 @@ double CellAdvance::step(double dt, double t) {
     return par ? par->reduce_max(S) : S;
 }
 
+StepResult CellAdvance::step_cfl(double min_delta, double t, double t_max, double dt_max) {
+    if (mesh_.max_level != 0) throw std::logic_error("CellAdvance::step_cfl: the mesh has more than one level");
+    if (static_cast<int>(mesh_.U.size()) != mesh_.num_leaves()) throw std::logic_error("CellAdvance::step: the mesh has no state");
+    {
+        ProfileScope ps(Section::AmrForce);
+        engine_.force_state(mesh_, mesh_.U);
+    }
+    min_delta_ = min_delta;
+    t_max_ = t_max;
+    dt_max_ = dt_max;
+    StepResult r;
+    advance_own(0, 0.0, t, nullptr, &r);
+    if (par) r.s_max = par->reduce_max(r.s_max);
+    return r;
+}
+
 double CellAdvance::advance(int l, double dt, double t) {
     const int max_l = mesh_.max_level;
     double S = 0.0;
@@ -222,7 +238,7 @@ void CellAdvance::time_band(int k, Extrap& X) {
         if (mask[static_cast<size_t>(X.b + i)]) X.band.push_back(i);
 }
 
-double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
+double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepResult* cfl) {
     const int b = engine_.owned_begin(l), e = engine_.owned_end(l);   // the leaves of this level this rank advances
     const std::vector<double> weights = scheme_.stage_weights(), offsets = scheme_.stage_offsets();
     if (weights.size() != offsets.size()) throw std::logic_error("CellAdvance: inconsistent stage tables");
@@ -248,6 +264,12 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
         if (again && stage == 0) throw std::logic_error("CellAdvance: a repeat before the first stage");
         const size_t st = again ? stage - 1 : stage;
         if (st >= weights.size()) throw std::logic_error("CellAdvance: the scheme made more stages than it declares");
+        if (st == 0 && !again && offered_) {   // (offer_first_residual)
+            R.swap(offer_R_);
+            offered_ = false;
+            ++stage;
+            return offer_s_;
+        }
         ProfileScope ps_stage(Section::AmrStage);
         // this level's stage state, seen by its neighbours (the first stage's is the state the mesh holds already)
         if (!whole && &Uin != &Ul) copy_states(Uin.data(), e - b, mesh_.U.data() + b);
@@ -259,7 +281,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
         ProfileScope ps_time(Section::AmrStage);
         // stage time as TimeScheme::step() sets it
         const double o = offsets[st];
-        scheme_.stage_time = o == 0.0 ? t : (o == 1.0 ? t + dt : t + o * dt);
+        if (!cfl) scheme_.stage_time = o == 0.0 ? t : (o == 1.0 ? t + dt : t + o * dt);   // (with cfl step() has set it)
         engine_.stage_time = scheme_.stage_time;
         extrapolate_coarser(l, scheme_.stage_time);
         // Both half-steps are complete. Supply the start or midpoint snapshot to the coarse stencil,
@@ -295,6 +317,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
             engine_.gather_level(mesh_, l, flux_replacement, R);
         }
         if (!again) ++stage;
+        if (cfl && par && st == 0) s = par->reduce_max(s);   // the time step comes from it
         return s;
     };
     scheme_.swap_work(work_[static_cast<size_t>(l)]);   // the work fields of this level's size
@@ -313,7 +336,13 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
     if (move) engine_.cut_record(true);
     double S;
     try {
-        S = scheme_.advance_fixed_dt(Ul, res, dt);
+        if (cfl) {
+            *cfl = scheme_.step(Ul, res, min_delta_, t, t_max_, dt_max_);
+            dt = cfl->dt;
+            S = cfl->s_max;
+        } else {
+            S = scheme_.advance_fixed_dt(Ul, res, dt);
+        }
     } catch (...) {
         if (cut) scheme_.post_stage = outer;
         if (cut) scheme_.scale_residual = outer_scale;

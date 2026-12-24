@@ -63,7 +63,7 @@ NpzArchive Simulation::checkpoint_header(int step) const {
         files.push_back(e.filename);
     }
     NpzArchive a;
-    if (cells) a["S"] = NpyArray::from_double(cell_speed_);   // the wave-speed bound the next time step is taken from
+    if (cells && !flat()) a["S"] = NpyArray::from_double(cell_speed_);   // the wave-speed bound the next time step is taken from
     a["format_version"] = NpyArray::from_int(kCheckpointFormat);
     a["t"] = NpyArray::from_double(t);
     a["step"] = NpyArray::from_int(step);
@@ -250,7 +250,7 @@ struct LeafFile {
 void Simulation::save_checkpoint(int step) {
     const std::string path = checkpoint_path();
     const std::string tmp = path.substr(0, path.size() - 4) + "_tmp.npz";
-    if (!cells) {
+    if (!cells || flat()) {   // (flat: U holds the leaves in row-major order, put there by the run loop)
         NpzArchive a = checkpoint_header(step);
         a["U"] = field_to_npy(U, mesh.is3d() ? kNVar : 4);
         write_npz(tmp, a);
@@ -381,7 +381,7 @@ int Simulation::load_checkpoint() {
     } else {
         a = read_npz(path);
     }
-    if (adaptive_file != (cells != nullptr))
+    if (adaptive_file != (cells && !flat()))
         throw std::runtime_error(std::string("The checkpoint ") + path + " is from " +
                                  (adaptive_file ? "an adaptive (AMR)" : "a uniform-mesh") + " run: resume it with use_amr " +
                                  (adaptive_file ? "on" : "off") + " (a uniform checkpoint can seed an AMR run with a hot start)");
@@ -453,7 +453,7 @@ int Simulation::load_checkpoint() {
         }
         share_resumed_ = true;
         cell_speed_ = a.count("S") ? a.at("S").scalar() : 0.0;
-    } else if (cells) {
+    } else if (adaptive_file) {
         const auto ints = [&](const char* key) {
             const std::vector<double> d = a.at(key).as_doubles();
             std::vector<int> v(d.size());
@@ -562,7 +562,7 @@ Field Simulation::load_hot_start(const std::string& path) {
         ny_c = nyf;
         nz_c = nzf;
     }
-    if (cells && a.count("leaf_level") && (nx_c != mesh.nx || ny_c != mesh.ny || nz_c != mesh.nz)) {
+    if (cells && !flat() && a.count("leaf_level") && (nx_c != mesh.nx || ny_c != mesh.ny || nz_c != mesh.nz)) {
         // an adaptive target samples the finest-level field of an adaptive source at the leaf centres: keep it at its own
         // resolution, not on the base mesh (a uniform source is mapped onto the base mesh first)
         hot_src_ = Uc;
@@ -641,7 +641,7 @@ void Simulation::dump_final_state(int step, const LeafArrays* leaves) const {
     NpzArchive a;
     a["t"] = NpyArray::from_double(t);
     a["step"] = NpyArray::from_int(step);
-    if (cells) {
+    if (cells && !flat()) {
         const bool octree = cells->dim == 3;
         const LeafArrays lf = leaves ? *leaves : LeafArrays{&cells->level, &cells->ci, &cells->cj, &cells->U, octree ? &cells->ck : nullptr};
         const size_t n = lf.level->size(), cols = octree ? 7 : 5;   // x0, x1, y0, y1[, z0, z1], level
