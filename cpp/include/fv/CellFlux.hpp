@@ -166,6 +166,8 @@ public:
     bool use_tiles = true;
     // The leaves of level l in tiles (0 for a scheme without them: first order, the fourth-order flux, a repeated stage).
     int tiled_leaves(const CellMesh& mesh, int l);
+    // The tiles of level l that hold irregular leaves too, left to the face list (tests).
+    int partial_tiles(const CellMesh& mesh, int l);
     // R of the leaves of level l (Rl[k] is leaf level_begin[l] + k).  A face of level l + 1 on a side of such a leaf
     // is a coarse-fine face seen from its coarse side: with `replace` it contributes the time-averaged flux of the
     // register, without it the flux of the last compute_level_fluxes (test hook: breaks conservation).

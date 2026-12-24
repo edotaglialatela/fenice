@@ -854,16 +854,50 @@ TEST(ibm_sparse_ghost_table_equals_the_uniform_table) {
         }
 }
 
+// The kinds of run with tiles: both reconstructions, inviscid and viscous, and the eddy viscosities.
+static const std::vector<std::vector<std::pair<const char*, const char*>>> kTiledKinds = {
+    {{"reconstruction", "muscl"}},
+    {{"reconstruction", "weno5"}},
+    {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.05"}},
+    {{"reconstruction", "weno5"}, {"use_viscous", "true"}, {"mu", "0.05"}},
+    {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "smagorinsky"}},
+    {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "wale"}}};
+
+TEST(cellflux3d_tiles_along_sides_equal_the_face_list_bit_for_bit) {
+    // One level of 64^3 leaves between two sides normal to z, on 1 thread: tiles of 32 leaves a side, half of them along a side, with leaves the face
+    // list solves again. The eddy viscosities take their speed bound at the faces.
+    for (const auto& kind : kTiledKinds) {
+        Simulation sim;
+        auto kv = kind;
+        for (const auto& e : std::vector<std::pair<const char*, const char*>>{{"nx", "64"}, {"ny", "64"}, {"nz", "64"}, {"boundary_order", "2"}}) kv.push_back(e);
+        setup_3d(sim, BCs{"periodic", "periodic", "periodic", "periodic", "no_slip", "moving_wall"}, kv);
+        CellMesh m = octree_of(sim, 1);
+        m.U.resize(static_cast<size_t>(m.num_leaves()));
+        for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
+        CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+        if (sim.ns) eng.set_physics(viscous_physics(sim));
+        eng.build(m);
+        Field R;
+        const double S = eng.residual(m, m.U, R);
+        CHECK(std::isfinite(S) && S > 0.0);
+#ifdef _OPENMP
+        omp_set_num_threads(1);
+#endif
+        eng.build(m);
+        int tiled = 0;
+        CHECK(tiled_levels_equal(eng, m, R, S, tiled));
+        const int partial = eng.partial_tiles(m, 0);
+        std::printf("    %d of %d leaves in tiles, %d tiles along a side\n", tiled, m.num_leaves(), partial);
+        CHECK(partial == 8);
+#ifdef _OPENMP
+        omp_set_num_threads(omp_get_num_procs());
+#endif
+    }
+}
+
 TEST(cellflux3d_tiles_equal_the_face_list_bit_for_bit) {
     // cellflux_tiles_equal_the_face_list_bit_for_bit on an octree of two levels, with the eddy viscosities too.
-    const std::vector<std::vector<std::pair<const char*, const char*>>> kinds = {
-        {{"reconstruction", "muscl"}},
-        {{"reconstruction", "weno5"}},
-        {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.05"}},
-        {{"reconstruction", "weno5"}, {"use_viscous", "true"}, {"mu", "0.05"}},
-        {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "smagorinsky"}},
-        {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "wale"}}};
-    for (const auto& kind : kinds)
+    for (const auto& kind : kTiledKinds)
         for (const BCs& bc : {kPeriodic, BCs{"moving_wall", "no_slip", "periodic", "periodic", "wall", "moving_wall"}}) {
             Simulation sim;
             auto kv = kind;

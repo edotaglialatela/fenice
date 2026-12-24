@@ -755,6 +755,40 @@ TEST(a_block_with_dropped_cells_keeps_their_speed_out) {
         }
 }
 
+TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
+    // One level with four sides: the tiles along them hold the leaves beside the side, which the face list solves again. On 1 and 3 threads
+    // (tiles of 64 and 32 leaves a side; with smaller ones no tile reaches a side).
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+        for (const bool viscous : {false, true}) {
+            CellSetup su(false, Limiter::VanLeer, rec);
+            NavierStokes ns(su.eos, 0.05, 0.72);
+            CellMesh m(1.5, 1.0, 192, 128, 1);
+            m.U.resize(static_cast<size_t>(m.num_leaves()));
+            for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+            CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+            CellPhysics ph;
+            if (viscous) ph.ns = &ns;
+            eng.set_physics(ph);
+            eng.build(m);
+            Field R;
+            const double S = eng.residual(m, m.U, R);
+            for (const int threads : {1, 3}) {
+#ifdef _OPENMP
+                omp_set_num_threads(threads);
+#endif
+                eng.build(m);
+                int tiled = 0;
+                CHECK(tiled_levels_equal(eng, m, R, S, tiled));
+                const int partial = eng.partial_tiles(m, 0);
+                std::printf("    %s%s, %d threads: %d of %d leaves in tiles, %d tiles along the sides\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", viscous ? ", viscous" : "", threads, tiled, m.num_leaves(), partial);
+                CHECK(partial >= 6);
+            }
+#ifdef _OPENMP
+            omp_set_num_threads(omp_get_num_procs());
+#endif
+        }
+}
+
 TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
     // The blocks of leaves the uniform solver's sweeps take against the face list: residual and speed of every level, for MUSCL and WENO5-Z,
     // inviscid and viscous, periodic (tiles across the seam) and with sides, refined in the middle and at random, on 1, 3 and 7 threads.

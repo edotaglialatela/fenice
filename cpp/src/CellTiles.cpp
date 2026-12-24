@@ -109,6 +109,12 @@ bool CellFluxEngine::tiles_allowed() const {
 
 int CellFluxEngine::tiled_leaves(const CellMesh& m, int l) { return tiles_allowed() ? level_tiles(m, l).leaves : 0; }
 
+int CellFluxEngine::partial_tiles(const CellMesh& m, int l) {
+    if (!tiles_allowed()) return 0;
+    const std::vector<LevelTiles::Tile>& tiles = level_tiles(m, l).tiles;
+    return static_cast<int>(std::count_if(tiles.begin(), tiles.end(), [](const LevelTiles::Tile& t) { return t.partial; }));
+}
+
 CellFluxEngine::LevelTiles& CellFluxEngine::level_tiles(const CellMesh& m, int l) {
     if (tiles_.size() != static_cast<size_t>(m.max_level) + 1) tiles_.assign(static_cast<size_t>(m.max_level) + 1, {});
     LevelTiles& T = tiles_[static_cast<size_t>(l)];
