@@ -416,7 +416,7 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
             s_max = std::max(s_max, phys_.ns->viscous_residual_box(Ub, block, {{pad, pad, dim_ == 3 ? pad : 0}, {e, e, dim_ == 3 ? e : 1}, keep}, Rb));
         }
         if (!R) continue;
-        State* const out = R->data() + (tile.first - T.begin);
+        State* const out = R->data() + (tile.first - (residual_by_leaf ? 0 : T.begin));
         for (int q = 0; q < count; ++q) out[q] = Rb[static_cast<size_t>(s.inner[static_cast<size_t>(q)])];
     }
     return s_max;

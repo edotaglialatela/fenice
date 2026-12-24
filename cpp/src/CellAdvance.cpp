@@ -71,6 +71,7 @@ void CellAdvance::size_levels() {
 }
 
 void CellAdvance::follow_mesh() {
+    halo_is_new_ = false;
     for (int l = 0; l < static_cast<int>(hist_.level.size()); ++l)
         if (hist_.level[static_cast<size_t>(l)].have) hist_.align(mesh_, l, engine_.owned_begin(l), engine_.owned_end(l));
 }
@@ -89,11 +90,7 @@ double CellAdvance::step(double dt, double t) {
 StepResult CellAdvance::step_cfl(double min_delta, double t, double t_max, double dt_max) {
     if (mesh_.max_level != 0) throw std::logic_error("CellAdvance::step_cfl: the mesh has more than one level");
     if (static_cast<int>(mesh_.U.size()) != mesh_.num_leaves()) throw std::logic_error("CellAdvance::step: the mesh has no state");
-    {
-        ProfileScope ps(Section::AmrForce);
-        engine_.force_state(mesh_, mesh_.U);
-    }
-    min_delta_ = min_delta;
+    min_delta_ = min_delta;   // (every stage forces the state it reads itself: no other level does)
     t_max_ = t_max;
     dt_max_ = dt_max;
     StepResult r;
@@ -251,7 +248,10 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     cur_b_ = b;
     // One level holds the whole mesh (one rank, no wall): the scheme works on the state of the mesh itself and the engine reads the stage
     // states where they are, without the copies that show a level's stage to its neighbours.
-    const bool whole = !par && b == 0 && e == mesh_.num_leaves() && !engine_.cut_wall();
+    // A rank's share of such a mesh: the same with the halo, which the exchange fills in the stage state itself.
+    const bool share = par && engine_.residual_by_leaf;
+    if (share && (l != 0 || mesh_.max_level != 0 || engine_.cut_wall() || admissible_)) throw std::logic_error("CellAdvance: residual_by_leaf needs one level, no wall and no positivity fallback");
+    const bool whole = share || (!par && b == 0 && e == mesh_.num_leaves() && !engine_.cut_wall());
     Field& Ul = whole ? mesh_.U : ul_[static_cast<size_t>(l)];
     if (!whole) {
         Ul.resize(static_cast<size_t>(e - b));
@@ -276,7 +276,9 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
         ps_stage.stop();
         if (par) {                                                // ... including the ones on other ranks
             ProfileScope ps(Section::AmrExchange);
-            par->exchange_stage(l);
+            if (st == 0 && !again && halo_is_new_) {}   // (the last step's result: exchange_final sent the same leaves)
+            else par->exchange_stage(l, whole ? const_cast<Field&>(Uin) : mesh_.U);   // (the scheme's own stage field)
+            halo_is_new_ = false;
         }
         ProfileScope ps_time(Section::AmrStage);
         // stage time as TimeScheme::step() sets it
@@ -358,9 +360,10 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     if (par) {
         ProfileScope ps(Section::AmrExchange);
         par->exchange_final(l);
+        halo_is_new_ = cfl != nullptr && !engine_.has_body();
     }
     if (move) finest_moved(t + dt, dt);   // the wall follows the body (before the forcing: the ghost fill of the new pose)
-    {
+    if (!cfl) {   // for the passes of the other levels
         ProfileScope ps(Section::AmrForce);
         engine_.force_level(mesh_, mesh_.U, l);
     }

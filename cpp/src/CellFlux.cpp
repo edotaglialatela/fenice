@@ -1114,6 +1114,7 @@ void CellFluxEngine::force_all(const CellMesh& m, const Field& U) {
 
 void CellFluxEngine::force_level(const CellMesh& m, const Field& U, int l) {
     if (!has_body()) return;
+    forced_.resize(static_cast<size_t>(m.num_leaves()));
     const std::vector<int>& held = lheld_[static_cast<size_t>(l)];
     const int nh = static_cast<int>(held.size());
 #pragma omp parallel for schedule(static) if (nh >= kOmpMinWork)

@@ -1227,7 +1227,8 @@ double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce, const
 }
 
 void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const LevelTiles* T) {
-    R.resize(static_cast<size_t>(ce - cb));
+    R.resize(static_cast<size_t>(residual_by_leaf ? nleaf_ : ce - cb));
+    State* const Rb = R.data() + (residual_by_leaf ? cb : 0);   // the entry of leaf cb
     const bool visc = phys_.ns != nullptr;
     const Field& U = *us_;
     if (phys_.source && phys_.source_unsteady) update_source(m, cb, ce);
@@ -1249,7 +1250,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             const int c = rest ? (*rest)[static_cast<size_t>(k0)] : cb + k0;
             // side integrals: sum of (face flux * face area), one face or four (summed in pairs, in slot order: a fixed order);
             // the viscous face fluxes are stored times the area already
-            State& r = R[c - cb];
+            State& r = Rb[c - cb];
             if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
                 State G[6], H[6];
                 for (int s = 0; s < 6; ++s) {
@@ -1293,14 +1294,14 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             if (!phys_.rhs_sources && phys_.source)
                 for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
         }
-        if (phys_.rhs_sources) phys_.rhs_sources->apply_adaptive(m, U, R, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
+        if (phys_.rhs_sources) phys_.rhs_sources->apply_adaptive(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
         return;
     }
 #pragma omp parallel for schedule(static, chunk) if (count >= least)
     for (int k0 = 0; k0 < count; ++k0) {
         const int c = rest ? (*rest)[static_cast<size_t>(k0)] : cb + k0;
         // side integrals: sum of (face flux * face length), one or two faces per side
-        State& r = R[c - cb];
+        State& r = Rb[c - cb];
         if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
             State G[4], H[4];
             for (int s = 0; s < 4; ++s) {
@@ -1344,7 +1345,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
     }
     if (phys_.rhs_sources)
-        phys_.rhs_sources->apply_adaptive(m, U, R, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
+        phys_.rhs_sources->apply_adaptive(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
 }
 
 double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
@@ -1406,7 +1407,7 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
         tiled_pass_.assign(static_cast<size_t>(m.max_level) + 1, 0);
         tiled_out_.assign(static_cast<size_t>(m.max_level) + 1, nullptr);
     }
-    if (T && R) R->resize(T->in.size());
+    if (T && R) R->resize(residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size());
     tiled_pass_[static_cast<size_t>(l)] = T ? 1 : 0;
     tiled_out_[static_cast<size_t>(l)] = T && R ? R->data() : nullptr;
     prepare(m, U, l, T ? &T->need : nullptr);
@@ -1436,7 +1437,7 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
 void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field& Rl) {
     const bool tiled = static_cast<size_t>(l) < tiled_pass_.size() && tiled_pass_[static_cast<size_t>(l)];
     const LevelTiles* T = tiled ? &tiles_.at(static_cast<size_t>(l)) : nullptr;
-    if (T && (Rl.size() != T->in.size() || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
+    if (T && (Rl.size() != (residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size()) || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
     if (cut_ready_ && l == m.max_level) cut_links(Rl, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]);
 }

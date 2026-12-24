@@ -710,6 +710,7 @@ void Simulation::solve_amr() {
     adv.stage_hook = [this](int, double stage_time) { update_boundary_values(stage_time, boundaries); };
     // each rank keeps only its leaves and their halo (CellParallel::localize), unless FENICE_REPLICATED_REMESH=1
     const bool local_run = cell_par && cell_par->localized();
+    eng.residual_by_leaf = flat() && local_run && !eng.cut_wall() && !p.positivity_fallback;
     // the leaves of the whole mesh and their state (collective; a localized run gives them to rank 0 only, the one that writes)
     std::vector<int> g_level, g_ci, g_cj, g_ck;
     Field g_U;
@@ -838,8 +839,16 @@ void Simulation::solve_amr() {
     arm_stop_file();
     const bool monitoring = p.monitor_interval > 0;
     // R of the current state of the leaves this rank owns (collective on several ranks): one evaluation of the whole mesh, no subcycling
-    // and its largest wave speed on this rank. `level0`: a uniform run on several ranks gets the residual of the owned leaves alone there too.
-    const auto residual_of_state = [&](Field& Rl, Field* level0) {
+    // and its largest wave speed on this rank.
+    // (`first`: the leaf of its first entry)
+    const auto residual_of_state = [&](Field& Rl, int& first) {
+        first = 0;
+        if (uniform) {   // one level: a stage of a step
+            if (!eng.residual_by_leaf) first = eng.owned_begin(0);
+            const double speed = eng.compute_level_fluxes(cm, cm.U, 0, &Rl);
+            eng.gather_level(cm, 0, true, Rl);
+            return speed;
+        }
         if (!cell_par) return eng.residual(cm, cm.U, Rl);
         double speed = 0.0;
         // the partitioned engine: the fluxes of each level, the coarse-fine ones handed to the coarse owners through the
@@ -862,89 +871,71 @@ void Simulation::solve_amr() {
             std::copy(Ro.begin(), Ro.end(), Rown.begin() + eng.owned_begin(l));
         }
         Rl.swap(Rown);
-        if (level0) level0->swap(Rlevel[0]);
         return speed;
     };
     // a uniform run: the residual of the monitor row is the first stage of the next step (not with a moving wall, which is remade before it)
     const bool hand_over = uniform && !amr_body_;
     const double to_monitor = uniform ? 1.0 : mesh.cell_volume();   // (an adaptive run's averages carry the volume of a base cell: IO.md)
     const bool cut = eng.cut_wall();   // the cut-cell wall: fluid-fraction weighted inventory, the wall's own loads
+    Field row_R;   // (kept between the rows)
     const auto row = [&](int st, bool write_monitor, bool write_force, bool force_final) {
         scheme->stage_time = t;
         eng.stage_time = t;
         update_boundary_values(t, boundaries);
-        double sums[4] = {0.0, 0.0, 0.0, 0.0};   // mass, kinetic energy, total energy, area
-        // compensated: a plain sum of 1e5 nearly equal leaves is off by up to 1e-12, which reads as a drift of a conserved mass
-        double carry[4] = {0.0, 0.0, 0.0, 0.0};
-        const auto add = [&](int q, double v) {
-            const double y = v - carry[q], z = sums[q] + y;
-            carry[q] = (z - sums[q]) - y;
-            sums[q] = z;
-        };
-        for (int l = 0; l <= cm.max_level; ++l)
-            for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) {
-                const State& u = cm.U[static_cast<size_t>(c)];
-                const double a = cm.volume(c);   // (the area in 2-D)
-                add(3, a);
-                // the cut-cell wall: the inventory it conserves, each leaf weighted by its fluid fraction (the body's leaves count zero)
-                const double af = cut ? a * eng.fluid_fraction(cm, c) : a;
-                if (cut && af == 0.0) continue;
-                add(0, u[0] * af);
-                add(1, 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] * af);
-                add(2, u[3] * af);
-            }
         std::array<double, 3> loads{};
-        ResSums rs{};
-        {
-            Field Rl, Rown0;
-            double speed = residual_of_state(Rl, hand_over ? &Rown0 : nullptr);
-            if (cut) {
-                loads = eng.cut_loads();   // the wall pressures (and shear) of this residual, summed over the wall (every rank: the whole wall)
-            } else if (p.use_ibm) {
-                loads = cell_loads(cm, Rl);
-                if (cell_par)
-                    for (double& v : loads) v = cell_par->reduce_sum(v);
+        int first = 0;
+        double speed = residual_of_state(row_R, first);
+        if (cut) loads = eng.cut_loads();   // the wall pressures (and shear) of this residual, summed over the wall (every rank: the whole wall)
+        if (write_force && root) post->write_forces(st, t, loads, mesh, force_final);
+        // Mass, kinetic energy, total energy, volume, and the squares of the residual: runs of leaves, each with compensated sums (a plain sum of
+        // 1e5 nearly equal leaves is off by up to 1e-12, which reads as a drift of a conserved mass), added in their order.
+        struct Sums {
+            double v[4] = {0.0, 0.0, 0.0, 0.0}, carry[4] = {0.0, 0.0, 0.0, 0.0};
+            ResSums res{};
+            void add(int q, double x) {
+                const double y = x - carry[q], z = v[q] + y;
+                carry[q] = (z - v[q]) - y;
+                v[q] = z;
             }
-            if (write_force) {
-                Field contributions(static_cast<size_t>(cm.num_leaves()));
-                const std::vector<char>& solid = eng.solid();
-                for (int l = 0; l <= cm.max_level; ++l)
-                    for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) {
-                        if (!solid[static_cast<size_t>(c)]) continue;
-                        double rx = Rl[static_cast<size_t>(c)][1], ry = Rl[static_cast<size_t>(c)][2];
-                        if (body_force) {
-                            rx -= cm.U[static_cast<size_t>(c)][0] * body_force->gx;
-                            ry -= cm.U[static_cast<size_t>(c)][0] * body_force->gy;
-                        }
-                        const double ex = rx * cm.volume(c), ey = ry * cm.volume(c);   // (the area in 2-D; Fx, Fy, Mz as the uniform solver's)
-                        contributions[static_cast<size_t>(c)] =
-                            {ex, ey, (cm.xc(c) - p.ibm_cx - (amr_body_ ? amr_body_->geo.x : 0.0)) * ey - (cm.yc(c) - p.ibm_cy - (amr_body_ ? amr_body_->geo.y : 0.0)) * ex, 0.0, 0.0};
-                    }
-                Field ordered;
-                if (cell_par) cell_par->collect_field(contributions, ordered, true);
-                else ordered = std::move(contributions);
-                if (root) {
-                    std::array<double, 3> deterministic{};
-                    for (const State& c : ordered) {
-                        deterministic[0] += c[0];
-                        deterministic[1] += c[1];
-                        deterministic[2] += c[2];
-                    }
-                    if (cut) deterministic = eng.cut_loads();
-                    post->write_forces(st, t, deterministic, mesh, force_final);
+        };
+        constexpr int run = 4096;
+        const std::vector<char>& solid = eng.solid();
+        Sums all;
+        for (int l = 0; l <= cm.max_level; ++l) {
+            const int b = eng.owned_begin(l), e = eng.owned_end(l), runs = (e - b + run - 1) / run;
+            std::vector<Sums> part(static_cast<size_t>(runs));
+            const double a = e > b ? cm.volume(b) : 0.0;   // (the area in 2-D)
+#pragma omp parallel for schedule(static) if (e - b >= kOmpMinWork)
+            for (int k = 0; k < runs; ++k) {
+                Sums s;
+                for (int c = b + k * run; c < std::min(e, b + (k + 1) * run); ++c) {
+                    const State& u = cm.U[static_cast<size_t>(c)];
+                    s.add(3, a);
+                    if (!p.use_ibm || !solid[static_cast<size_t>(c)]) add_residual(s.res, row_R[static_cast<size_t>(c - first)], a);
+                    // the cut-cell wall: the inventory it conserves, each leaf weighted by its fluid fraction (the body's leaves count zero)
+                    const double af = cut ? a * eng.fluid_fraction(cm, c) : a;
+                    if (cut && af == 0.0) continue;
+                    s.add(0, u[0] * af);
+                    s.add(1, 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] * af);
+                    s.add(2, u[3] * af);
                 }
+                part[static_cast<size_t>(k)] = s;
             }
-            const std::vector<char>& solid = eng.solid();
-            for (int l = 0; l <= cm.max_level; ++l)
-                for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c)
-                    if (!p.use_ibm || !solid[static_cast<size_t>(c)]) add_residual(rs, Rl[static_cast<size_t>(c)], cm.volume(c));
-            if (hand_over) {
-                if (cell_par) speed = cell_par->reduce_max(speed);
-                adv.offer_first_residual(cell_par ? Rown0 : Rl, speed);
-            }
+            for (const Sums& s : part)
+                for (int q = 0; q < 4; ++q) {
+                    all.add(q, s.v[q]);
+                    all.add(q, -s.carry[q]);
+                    all.res[static_cast<size_t>(q)] += s.res[static_cast<size_t>(q)];
+                }
+        }
+        double* const sums = all.v;
+        ResSums& rs = all.res;
+        if (hand_over) {
+            if (cell_par) speed = cell_par->reduce_max(speed);
+            adv.offer_first_residual(row_R, speed);
         }
         if (cell_par) {
-            for (double& v : sums) v = cell_par->reduce_sum(v);
+            for (double& v : all.v) v = cell_par->reduce_sum(v);
             for (double& v : rs) v = cell_par->reduce_sum(v);
         }
         if (write_monitor)

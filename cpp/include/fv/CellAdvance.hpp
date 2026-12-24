@@ -108,6 +108,7 @@ private:
     Field offer_R_;
     double offer_s_ = 0.0;
     bool offered_ = false;
+    bool halo_is_new_ = false;   // step_cfl: the last step left the halo of its result (no body changes it since)
     // P per level, every owned leaf (a checkpoint holds it, whatever the rank count); with ranks, CellParallel moves it with the leaves
     LeafHistory hist_;
     void size_levels();

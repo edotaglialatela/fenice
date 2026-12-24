@@ -404,8 +404,6 @@ private:
     // Initial state of the leaves of `m` at their centres: the initial condition of the case evaluated on the uniform mesh of
     // each leaf's level, or the hot-start field interpolated.
     void fill_cells(CellMesh& m) const;
-    // {Fx, Fy, Mz} of the immersed body from the residual of the leaves (the definition of ibm_loads).
-    std::array<double, 3> cell_loads(const CellMesh& m, const Field& R) const;
     std::unique_ptr<GridInterp2D> hot_interp_;   // hot-start field of an AMR run
     std::unique_ptr<GridInterp3D> hot_interp3_;  // the same on an octree (3-D)
     Field hot_src_;                              // the hot-start source at its own resolution (set by load_hot_start)

@@ -29,7 +29,7 @@ struct DynamicLES;
 struct RhsSourceTerm {
     using UniformApply = std::function<void(const Mesh&, const Field&, Field&, double stage_time)>;
     using AdaptiveApply =
-        std::function<void(const CellMesh&, const Field&, Field&, int begin, int end, double stage_time, const Field* cached)>;
+        std::function<void(const CellMesh&, const Field&, State* R, int begin, int end, double stage_time, const Field* cached)>;   // R: the entry of leaf `begin`
     UniformApply uniform;
     AdaptiveApply adaptive;
 };
@@ -46,7 +46,8 @@ public:
         for (const RhsSourceTerm& term : terms_)
             if (term.uniform) term.uniform(mesh, U, R, stage_time);
     }
-    void apply_adaptive(const CellMesh& mesh, const Field& U, Field& R, int begin, int end, double stage_time,
+    // Adds every term to the leaves [begin, end) of an adaptive mesh; R points to the entry of leaf `begin`.
+    void apply_adaptive(const CellMesh& mesh, const Field& U, State* R, int begin, int end, double stage_time,
                         const Field* cached = nullptr) const {
         for (const RhsSourceTerm& term : terms_)
             if (term.adaptive) term.adaptive(mesh, U, R, begin, end, stage_time, cached);

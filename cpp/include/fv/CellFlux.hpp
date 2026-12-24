@@ -164,6 +164,9 @@ public:
     double compute_level_fluxes(const CellMesh& mesh, const Field& U, int l, Field* R = nullptr);
     // False: every leaf on the face list (tests).
     bool use_tiles = true;
+    // The residual of a level has an entry for every leaf of the mesh, not for the owned leaves of the level alone (a rank's share with one level:
+    // CellAdvance then works on the state of the share where it is). The entries of the other leaves are not set.
+    bool residual_by_leaf = false;
     // The leaves of level l in tiles (0 for a scheme without them: first order, the fourth-order flux, a repeated stage).
     int tiled_leaves(const CellMesh& mesh, int l);
     // The tiles of level l that hold irregular leaves too, left to the face list (tests).

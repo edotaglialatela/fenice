@@ -312,24 +312,27 @@ void CellParallel::partition_exchange() {
             if (!held_[static_cast<size_t>(c)]) mesh_.U[static_cast<size_t>(c)].fill(std::numeric_limits<double>::quiet_NaN());
 }
 
-void CellParallel::push_leaves(const Lists& lists) {
+void CellParallel::push_leaves(const Lists& lists, Field& U) {
     if (comm_.size <= 1) return;
-    std::vector<std::vector<double>> send(static_cast<size_t>(comm_.size)), recv(static_cast<size_t>(comm_.size));
-    for (int r = 0; r < comm_.size; ++r) {
-        for (const int c : lists.send[static_cast<size_t>(r)])
-            send[static_cast<size_t>(r)].insert(send[static_cast<size_t>(r)].end(), mesh_.U[static_cast<size_t>(c)].begin(),
-                                                mesh_.U[static_cast<size_t>(c)].end());
-        recv[static_cast<size_t>(r)].resize(lists.recv[static_cast<size_t>(r)].size() * kNVar);
+    push_send_.resize(static_cast<size_t>(comm_.size));
+    push_recv_.resize(static_cast<size_t>(comm_.size));
+    for (size_t r = 0; r < push_send_.size(); ++r) {
+        push_send_[r].resize(lists.send[r].size() * kNVar);
+        push_recv_[r].resize(lists.recv[r].size() * kNVar);
+        double* to = push_send_[r].data();
+        for (const int c : lists.send[r]) to = std::copy(U[static_cast<size_t>(c)].begin(), U[static_cast<size_t>(c)].end(), to);
     }
-    comm_.exchange(send, recv);
-    for (int r = 0; r < comm_.size; ++r) {
-        size_t k = 0;
-        for (const int c : lists.recv[static_cast<size_t>(r)])
-            for (int q = 0; q < kNVar; ++q) mesh_.U[static_cast<size_t>(c)][static_cast<size_t>(q)] = recv[static_cast<size_t>(r)][k++];
+    comm_.exchange(push_send_, push_recv_);
+    for (size_t r = 0; r < push_recv_.size(); ++r) {
+        const double* from = push_recv_[r].data();
+        for (const int c : lists.recv[r]) {
+            std::copy(from, from + kNVar, U[static_cast<size_t>(c)].begin());
+            from += kNVar;
+        }
     }
 }
 
-void CellParallel::exchange_stage(int level) { push_leaves(stage_[static_cast<size_t>(level)]); }
+void CellParallel::exchange_stage(int level, Field& U) { push_leaves(stage_[static_cast<size_t>(level)], U); }
 
 void CellParallel::exchange_flags(int level, std::vector<char>& flags) {
     if (comm_.size <= 1) return;
@@ -346,10 +349,10 @@ void CellParallel::exchange_flags(int level, std::vector<char>& flags) {
     }
 }
 
-void CellParallel::exchange_final(int level) { push_leaves(final_[static_cast<size_t>(level)]); }
+void CellParallel::exchange_final(int level) { push_leaves(final_[static_cast<size_t>(level)], mesh_.U); }
 
 void CellParallel::exchange_solid() {
-    push_leaves(solid_);
+    push_leaves(solid_, mesh_.U);
     for (int l = 0; l <= mesh_.max_level; ++l) engine_.force_level(mesh_, mesh_.U, l);
 }
 

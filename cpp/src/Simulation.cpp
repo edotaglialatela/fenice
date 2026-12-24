@@ -529,12 +529,12 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             ProfileScope profile(Section::BodyForce);
             body_force->add_to(Uin, R);
         };
-        term.adaptive = [this](const CellMesh&, const Field& Uin, Field& R, int begin, int end, double, const Field*) {
+        term.adaptive = [this](const CellMesh&, const Field& Uin, State* R, int begin, int end, double, const Field*) {
             ProfileScope profile(Section::BodyForce);
             const ConstantBodyForce& body = *body_force;
 #pragma omp parallel for schedule(static) if (end - begin >= kOmpMinWork)
             for (int c = begin; c < end; ++c) {
-                State& r = R[static_cast<size_t>(c - begin)];
+                State& r = R[c - begin];
                 const State& u = Uin[static_cast<size_t>(c)];
                 r[1] += u[0] * body.gx;
                 r[2] += u[0] * body.gy;
@@ -553,13 +553,13 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             ProfileScope profile(Section::Source);
             add_source(source_for(m, stage_time), R);
         };
-        term.adaptive = [](const CellMesh&, const Field&, Field& R, int begin, int end, double, const Field* cached) {
+        term.adaptive = [](const CellMesh&, const Field&, State* R, int begin, int end, double, const Field* cached) {
             ProfileScope profile(Section::Source);
             if (!cached) throw std::logic_error("expression source field is not available");
 #pragma omp parallel for schedule(static) if (end - begin >= kOmpMinWork)
             for (int c = begin; c < end; ++c)
                 for (int q = 0; q < kNVar; ++q)
-                    R[static_cast<size_t>(c - begin)][static_cast<size_t>(q)] +=
+                    R[c - begin][static_cast<size_t>(q)] +=
                         (*cached)[static_cast<size_t>(c)][static_cast<size_t>(q)];
         };
         rhs_sources.add(std::move(term));
@@ -941,27 +941,6 @@ void Simulation::fill_cells(CellMesh& m) const {
                 F[static_cast<size_t>(ml.window_cell(m.ci[static_cast<size_t>(c)], m.cj[static_cast<size_t>(c)], m.ck[static_cast<size_t>(c)]))];
     }
 }
-
-std::array<double, 3> Simulation::cell_loads(const CellMesh& m, const Field& R) const {
-    const std::vector<char>& solid = cell_engine->solid();
-    double fx = 0.0, fy = 0.0, mz = 0.0;
-    const double px = p.ibm_cx + (amr_body_ ? amr_body_->geo.x : 0.0), py = p.ibm_cy + (amr_body_ ? amr_body_->geo.y : 0.0);   // the moment centre follows the body
-    for (int l = 0; l <= m.max_level; ++l)   // the leaves this rank owns, in leaf order (all of them without a partition)
-        for (int c = cell_engine->owned_begin(l); c < cell_engine->owned_end(l); ++c) {
-            if (!solid[static_cast<size_t>(c)]) continue;
-            double rx = R[static_cast<size_t>(c)][1], ry = R[static_cast<size_t>(c)][2];
-            if (body_force) {
-                rx -= m.U[static_cast<size_t>(c)][0] * body_force->gx;
-                ry -= m.U[static_cast<size_t>(c)][0] * body_force->gy;
-            }   // not a load
-            const double ex = rx * m.volume(c), ey = ry * m.volume(c);
-            fx += ex;
-            fy += ey;
-            mz += (m.xc(c) - px) * ey - (m.yc(c) - py) * ex;
-        }
-    return {fx, fy, mz};
-}
-
 
 Field Simulation::initial_field() const {
     if (test_case->three_d) {

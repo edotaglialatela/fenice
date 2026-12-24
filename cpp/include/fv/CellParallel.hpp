@@ -199,7 +199,8 @@ public:
     bool holds(int leaf) const { return held_[static_cast<size_t>(leaf)] != 0; }
 
     // Push the stage state of the owned leaves of `level` that other ranks read in the faces of that level.
-    void exchange_stage(int level);
+    void exchange_stage(int level) { exchange_stage(level, mesh_.U); }
+    void exchange_stage(int level, Field& U);   // a state of the leaves of the share kept elsewhere
     // positivity_fallback: the flags (one entry per leaf of the share) of the owned leaves of `level` to the ranks that hold them as
     // halo, along the lists of exchange_stage; the halo entries are overwritten.
     void exchange_flags(int level, std::vector<char>& flags);
@@ -250,7 +251,8 @@ private:
         // (fine leaf, side)
         std::vector<std::vector<int>> send, recv;
     };
-    void push_leaves(const Lists& lists);
+    void push_leaves(const Lists& lists, Field& U);
+    std::vector<std::vector<double>> push_send_, push_recv_;   // (kept between the exchanges)
     // partition() in two halves: the first communicates nothing and, with `whole`, returns false if the partial mesh does not
     // cover what this rank's faces read (the caller then makes a larger one on every rank before going on); the second is the
     // exchange of the requests and the lists that need the other ranks.
