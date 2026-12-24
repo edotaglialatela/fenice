@@ -895,6 +895,14 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
             if (b & 2) s.ur[c] = (*g.UR)[static_cast<size_t>(f0 + i0 + c)];
         }
     };
+    // the speed of a face between two cells whose residual is dropped does not count
+    const auto wanted = [&](int i0, int cnt) {
+        if (!g.keep) return;
+        const char* const right = g.keep + g.m->cell(mi + i0, mj, mk);
+        const char* const left = right - (axis == 0 ? 1 : (axis == 1 ? g.m->nx : g.m->nx * g.m->ny));
+        for (int c = 0; c < cnt; ++c)
+            if (!left[c] && !right[c]) s.sm[c] = 0.0;
+    };
     const int n_a = axis == 0 ? nx : (axis == 1 ? ny : nz);
     const size_t stride = axis == 0 ? 1 : (axis == 1 ? static_cast<size_t>(g.PX) : static_cast<size_t>(g.PX) * g.PY);
     const int ni = axis == 0 ? nx + 1 : nx;
@@ -919,6 +927,7 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
         }
         if (g.ovr) given(i0, cnt);
         g.riemann->face_flux_batch(s.ul, s.ur, s.ax, cnt, F_line + i0, s.sm);
+        wanted(i0, cnt);
         for (int c = 0; c < cnt; ++c)
             if (s.sm[c] > local) local = s.sm[c];
     }
@@ -944,12 +953,7 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
                 F_line[i0 + c] = g.riemann->face_flux(ul, ur, axis, s.sm[c]);
             }
         }
-        if (g.keep) {
-            const char* const right = g.keep + g.m->cell(mi + i0, mj, mk);
-            const char* const left = right - (axis == 0 ? 1 : (axis == 1 ? g.m->nx : g.m->nx * g.m->ny));
-            for (int c = 0; c < cnt; ++c)
-                if (!left[c] && !right[c]) s.sm[c] = 0.0;
-        }
+        wanted(i0, cnt);
         for (int c = 0; c < cnt; ++c)
             if (s.sm[c] > local) local = s.sm[c];
     }
@@ -1359,6 +1363,19 @@ double MusclReconstruction::block_residual(const RiemannSolver& riemann, const F
     return local;
 }
 
+double RiemannSolver::block_residual(const Field& U, const Mesh& m, Field& R, const char* keep) const {
+    static const FaceField no_sides;
+    FusedGrid g = make_grid(*this, eos_, Limiter::Minmod, Reconstruction::Muscl, 0.0, no_sides, no_sides, m, Halos{});
+    g.U = &U;
+    g.keep = keep;
+    const int p = g.pad, pz = m.is3d() ? p : 0;
+    const FusedGrid tile = tile_grid(g, {{p, p, pz}, {m.nx - p, m.ny - p, m.nz - pz}});
+    FusedScratch scratch;
+    double local = 0.0;
+    fused_tile(tile, R, local, scratch);
+    return local;
+}
+
 double RiemannSolver::first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
                                               const FaceOverride* ov) const {
     FusedGrid g = make_grid(*this, eos_, Limiter::Minmod, Reconstruction::Muscl, 0.0, UL, UR, m, Halos{});
@@ -1382,6 +1399,7 @@ std::vector<double>& conserved_scratch() {
 // UL / UR, and the fused fourth-order residual, which keeps a few lines). The padded primitive copy is made once, by the thread that builds this.
 struct ConservedLines {
     int pad, PX, PY, zp, nx, ny, nz;
+    int beyond = 0;   // the lines across the y and z faces go this many cells beyond the first and the last (a block)
     double we, g1, gp;
     const double* pl[kNVar];
     bool vec;
@@ -1393,6 +1411,23 @@ struct ConservedLines {
             throw std::logic_error("WENO5-Z needs halos three cells deep");
         std::vector<double>& Wp = conserved_scratch();
         pad_primitives(eos, U, m, h, Wp, PX, PY, zp, pad, false);
+        start(eos, Wp);
+    }
+
+    // A block of the adaptive mesh, whose outer three cells are the padding of the others.
+    ConservedLines(const EOS& eos, double weno_eps, const Field& U, const Mesh& block)
+        : pad(3), PX(block.nx), PY(block.ny), zp(block.is3d() ? 3 : 0), nx(block.nx - 6), ny(block.ny - 6), nz(block.nz - 2 * zp), beyond(2), we(weno_eps) {
+        std::vector<double>& Wp = conserved_scratch();
+        const size_t cells = static_cast<size_t>(block.num_cells());
+        Wp.resize(5 * cells);
+        for (int q = 0; q < kNVar; ++q) {
+            double* const out = Wp.data() + static_cast<size_t>(q) * cells;
+            for (size_t i = 0; i < cells; ++i) out[i] = U[i][static_cast<size_t>(q)];
+        }
+        start(eos, Wp);
+    }
+
+    void start(const EOS& eos, const std::vector<double>& Wp) {
         const size_t plane = Wp.size() / 5;
         const double* const W = Wp.data();
         for (int q = 0; q < kNVar; ++q) pl[q] = W + static_cast<size_t>(q) * plane;
@@ -1422,8 +1457,8 @@ struct ConservedLines {
             first = has_lo ? 0 : 1;
             last = has_hi ? nx : nx - 1;
         } else if ((t_line > 0 && t_line < n_a) || (t_line == 0 && has_lo) || (t_line == n_a && has_hi)) {
-            first = 0;
-            last = nx - 1;
+            first = -beyond;
+            last = nx - 1 + beyond;
         } else {
             return false;
         }
@@ -1491,18 +1526,27 @@ struct FourthScratch {
     std::vector<unsigned char> xgood, xpt;                      // 5 rows of flags, 3 rows of flags
     std::vector<State> yUL, yUR, yAL, yAR, yFp, yF;            // y faces: one row at a time, two rows of fluxes
     std::vector<unsigned char> ygood, ypt;
-    std::vector<int> ax;
+    std::vector<int> ax, ones;
     std::vector<double> sm;
 };
-}   // namespace
 
-double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
-                                                     const Halos& h, const bool periodic[2], Field& R, const SpeedBox* box) const {
-    const int nx = m.nx, ny = m.ny;
-    const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
-    R.resize(U.size());
-    const bool lo[2] = {h.l != nullptr, h.b != nullptr}, hi[2] = {h.r != nullptr, h.t != nullptr};
+// Whether the speed of face (i, j, k) of an axis counts in the bound of a block: a face of an inner cell whose residual is wanted (`keep`, null: all).
+bool block_face_counts(const Mesh& block, const char* keep, int axis, int i, int j, int k) {
+    const int c[3] = {i, j, k}, n[3] = {block.nx - 6, block.ny - 6, block.is3d() ? block.nz - 6 : 1}, zp = block.is3d() ? 3 : 0;
+    for (int d = 0; d < 3; ++d)
+        if (c[d] < 0 || c[d] >= n[d] + (d == axis ? 1 : 0)) return false;
+    if (!keep) return true;
+    const int right = block.cell(i + 3, j + 3, k + zp), left = right - (axis == 0 ? 1 : (axis == 1 ? block.nx : block.nx * block.ny));
+    return keep[left] || keep[right];
+}
+
+// MusclReconstruction::fourth_order_residual_2d on the lines of a mesh (UL, UR: the faces of its sides), or `block`: of a block of the adaptive mesh
+// (m: with its frame; the rows and columns next to the inner cells take the place of the periodic ones, no face is a side).
+double fourth_sweep_2d(const RiemannSolver& riemann, const EOS& eos_, const ConservedLines& lines, const FaceField& UL, const FaceField& UR, const Mesh& m,
+                       const bool lo[2], const bool hi[2], const bool periodic[2], Field& R, const SpeedBox* box, bool block, const char* keep) {
+    const int nx = lines.nx, ny = lines.ny, more = lines.beyond, frame = block ? lines.pad : 0;
     const bool per_x = periodic[0], per_y = periodic[1];
+    const auto counts = [&](int axis, int i, int j) { return block ? block_face_counts(m, keep, axis, i, j, 0) : !box || box->counts(axis, i, j, 0); };
     const double sb = riemann.shock_blend();
     const double g1 = eos_.gamma - 1.0, gpi = eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf;
     const auto m2 = [](const State& u) { return u[1] * u[1] + u[2] * u[2] + u[4] * u[4]; };
@@ -1522,15 +1566,17 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
     const int nxf = nx + 1;
     // a row index of the x faces (c[1] in fourth_order_fluxes) as the row that holds its data, -1 when it is outside and not periodic
     const auto phys = [&](int r) {
+        if (block) return r + frame;   // (only asked whether there is one)
         if (r >= 0 && r < ny) return r;
         if (!per_y) return -1;
         return ((r % ny) + ny) % ny;
     };
+    constexpr int kNone = -1000000;   // no such column
     const auto slot5 = [](int r) { return ((r % 5) + 5) % 5; };
     const auto slot3 = [](int r) { return ((r % 3) + 3) % 3; };
     double smax_all = 0.0;
     // one block of consecutive rows per thread (at least 16 rows: every block repeats the four rows around its seams)
-    const bool par = nx * ny >= kOmpMinWork;
+    const bool par = !block && nx * ny >= kOmpMinWork;
 #pragma omp parallel if (par)
     {
         double local = 0.0;
@@ -1553,22 +1599,19 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
             sc.xFp.resize(3 * W);
             sc.xpt.resize(3 * W);
             sc.xF.resize(W);
-            sc.yUL.resize(nx);
-            sc.yUR.resize(nx);
-            sc.yAL.resize(nx);
-            sc.yAR.resize(nx);
-            sc.yFp.resize(nx);
-            sc.yF.resize(2 * static_cast<size_t>(nx));
-            sc.ygood.resize(nx);
-            sc.ypt.resize(nx);
+            const size_t Wy = static_cast<size_t>(nx) + 2 * static_cast<size_t>(more);   // a line of y faces, from column -more on
+            for (std::vector<State>* a : {&sc.yUL, &sc.yUR, &sc.yAL, &sc.yAR, &sc.yFp}) a->resize(Wy);
+            sc.yF.resize(2 * Wy);
+            sc.ygood.resize(Wy);
+            sc.ypt.resize(Wy);
             sc.ax.assign(W, 0);
-            sc.sm.resize(W);
-            std::vector<int> ones(static_cast<size_t>(nx), 1);
+            sc.ones.assign(Wy, 1);
+            sc.sm.resize(std::max(W, Wy));
 
             // the states of the faces of row r (unwrapped index) and their flags
             const auto recon_x = [&](int r) {
-                const int pr = phys(r);
-                if (pr < 0) return;
+                if (phys(r) < 0) return;
+                const int pr = block ? r : phys(r);
                 State* ul = &sc.xUL[slot5(r) * W];
                 State* ur = &sc.xUR[slot5(r) * W];
                 unsigned char* gd = &sc.xgood[slot5(r) * W];
@@ -1619,7 +1662,7 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
                 }
                 riemann.face_flux_batch(al, ar, sc.ax.data(), nxf, fp, sc.sm.data());
                 for (int i = 0; i <= nx; ++i)
-                    if (sc.sm[i] > local && (!box || box->counts(0, i, r, 0))) local = sc.sm[i];
+                    if (sc.sm[i] > local && counts(0, i, r)) local = sc.sm[i];
             };
             // the flux of the x faces of row j into sc.xF
             const auto flux_x = [&](int j) {
@@ -1647,25 +1690,27 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
             };
             // the fluxes of the y faces of row ry (all of it: the transverse neighbours are in the row) into slot ry mod 2 of sc.yF
             const auto row_y = [&](int ry) {
-                State *ul = sc.yUL.data(), *ur = sc.yUR.data(), *al = sc.yAL.data(), *ar = sc.yAR.data(), *fp = sc.yFp.data();
-                State* fo = &sc.yF[(ry & 1) * static_cast<size_t>(nx)];
-                unsigned char *gd = sc.ygood.data(), *pt = sc.ypt.data();
+                State *ul = sc.yUL.data() + more, *ur = sc.yUR.data() + more, *al = sc.yAL.data() + more, *ar = sc.yAR.data() + more, *fp = sc.yFp.data() + more;
+                State* fo = &sc.yF[(ry & 1) * Wy] + more;
+                unsigned char *gd = sc.ygood.data() + more, *pt = sc.ypt.data() + more;
+                double* const sm = sc.sm.data() + more;
+                const int first = -more, end = nx + more;
                 if (!lines.line(1, ry, 0, lo[1], hi[1], ul, ur))
                     for (int i = 0; i < nx; ++i) {
                         ul[i] = UL[m.yface(i, ry, 0)];
                         ur[i] = UR[m.yface(i, ry, 0)];
                     }
                 const bool row_in = (ry > 0 && ry < ny) || (ry == 0 && lo[1]) || (ry == ny && hi[1]);
-                for (int i = 0; i < nx; ++i) gd[i] = row_in && quiet(ul[i], ur[i]) ? 1 : 0;
-                const auto left = [&](int i) { return i > 0 ? i - 1 : (per_x ? nx - 1 : -1); };
-                const auto right = [&](int i) { return i + 1 < nx ? i + 1 : (per_x ? 0 : -1); };
-                for (int i = 0; i < nx; ++i) {
+                for (int i = first; i < end; ++i) gd[i] = row_in && quiet(ul[i], ur[i]) ? 1 : 0;
+                const auto left = [&](int i) { return i > first ? i - 1 : (per_x ? nx - 1 : kNone); };
+                const auto right = [&](int i) { return i + 1 < end ? i + 1 : (per_x ? 0 : kNone); };
+                for (int i = first; i < end; ++i) {
                     al[i] = ul[i];
                     ar[i] = ur[i];
                     pt[i] = 0;
                     if (!gd[i]) continue;
                     const int a = left(i), b = right(i);
-                    if (a < 0 || b < 0 || !gd[a] || !gd[b]) continue;
+                    if (a == kNone || b == kNone || !gd[a] || !gd[b]) continue;
                     State pl = ul[i], pr_ = ur[i];
                     for (int q = 0; q < kNVar; ++q) {
                         double dl = 0.0, dr = 0.0;
@@ -1679,20 +1724,20 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
                     ar[i] = pr_;
                     pt[i] = 1;
                 }
-                riemann.face_flux_batch(al, ar, ones.data(), nx, fp, sc.sm.data());
+                riemann.face_flux_batch(al + first, ar + first, sc.ones.data(), end - first, fp + first, sm + first);
                 for (int i = 0; i < nx; ++i)
-                    if (sc.sm[i] > local && (!box || box->counts(1, i, ry, 0))) local = sc.sm[i];
+                    if (sm[i] > local && counts(1, i, ry)) local = sm[i];
                 for (int i = 0; i < nx; ++i) {
                     const int a = left(i), b = right(i);
-                    if (pt[i] && a >= 0 && b >= 0 && pt[a] && pt[b]) {
+                    if (pt[i] && a != kNone && b != kNone && pt[a] && pt[b]) {
                         for (int q = 0; q < kNVar; ++q) {
                             double d = 0.0;
                             d += fp[b][q] - 2.0 * fp[i][q] + fp[a][q];
                             fo[i][q] = fp[i][q] + d / 24.0;
                         }
                     } else if (pt[i]) {
-                        double sm = 0.0;
-                        fo[i] = riemann.face_flux(ul[i], ur[i], 1, sm);
+                        double speed = 0.0;
+                        fo[i] = riemann.face_flux(ul[i], ur[i], 1, speed);
                     } else {
                         fo[i] = fp[i];
                     }
@@ -1708,11 +1753,12 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
                 }
                 while (yr < j + 1) row_y(++yr);
                 flux_x(j);
-                const State* fb = &sc.yF[(j & 1) * static_cast<size_t>(nx)];
-                const State* ft = &sc.yF[((j + 1) & 1) * static_cast<size_t>(nx)];
+                const State* fb = &sc.yF[(j & 1) * Wy] + more;
+                const State* ft = &sc.yF[((j + 1) & 1) * Wy] + more;
+                State* const row = &R[static_cast<size_t>(j + frame) * m.nx + frame];
                 for (int i = 0; i < nx; ++i) {
                     const State &fl = sc.xF[i], &fr = sc.xF[i + 1];
-                    State& r = R[j * nx + i];
+                    State& r = row[i];
                     for (int q = 0; q < kNVar; ++q)
                         r[q] = ((0.0 - (fr[q] * dyl - fl[q] * dyl)) - (ft[i][q] * dxl - fb[i][q] * dxl)) * inv_area;
                 }
@@ -1722,6 +1768,16 @@ double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& rieman
         if (local > smax_all) smax_all = local;
     }
     return smax_all;
+}
+
+}   // namespace
+
+double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
+                                                     const Halos& h, const bool periodic[2], Field& R, const SpeedBox* box) const {
+    const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
+    R.resize(U.size());
+    const bool lo[2] = {h.l != nullptr, h.b != nullptr}, hi[2] = {h.r != nullptr, h.t != nullptr};
+    return fourth_sweep_2d(riemann, eos_, lines, UL, UR, m, lo, hi, periodic, R, box, false, nullptr);
 }
 
 namespace {
@@ -1735,7 +1791,10 @@ struct Fourth3Shared {
     bool lo[3], hi[3], per[3];
     double sb, g1, gpi;
     const SpeedBox* box = nullptr;
+    bool block = false;           // a block of the adaptive mesh (m: with its frame of three cells): see fourth_sweep_2d
+    const char* keep = nullptr;
 
+    bool counts(int a, int i, int j, int k) const { return block ? block_face_counts(m, keep, a, i, j, k) : !box || box->counts(a, i, j, k); }
     bool positive(const State& u) const {
         return u[0] > 0.0 && g1 * (u[3] * u[0] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4])) > gpi * u[0];
     }
@@ -1748,10 +1807,12 @@ struct Fourth3Shared {
         }
         return true;
     }
-    // the row (or plane) index that holds the data of an index along `axis`, -1 when it is outside and the axis is not periodic
+    // the row (or plane) index that holds the data of an index along `axis`, kNone when it is outside and the axis is not periodic
+    static constexpr int kNone = -1000000;
     int phys(int axis, int r) const {
+        if (block) return r;
         if (r >= 0 && r < n[axis]) return r;
-        if (!per[axis]) return -1;
+        if (!per[axis]) return kNone;
         return ((r % n[axis]) + n[axis]) % n[axis];
     }
 };
@@ -1759,11 +1820,12 @@ struct Fourth3Shared {
 // The storage of one face family in a tile: rows r (global, unwrapped index) of faces i, planes kp in a ring.
 struct Fourth3Fam {
     int a = 0, L = 0, S5 = 1, S3 = 1, rb = 0, R = 0, H = 0;
+    int e = 0;   // a line of L faces starts at face -e
     std::vector<State> UL, UR, Fp, F;
     std::vector<unsigned char> good, pt;
     std::vector<int> ax;
-    size_t i5(int kp, int r, int i) const { return (static_cast<size_t>(((kp % S5) + S5) % S5) * R + (r - rb)) * L + i; }
-    size_t i3(int kp, int r, int i) const { return (static_cast<size_t>(((kp % S3) + S3) % S3) * R + (r - rb)) * L + i; }
+    size_t i5(int kp, int r, int i) const { return (static_cast<size_t>(((kp % S5) + S5) % S5) * R + (r - rb)) * L + (i + e); }
+    size_t i3(int kp, int r, int i) const { return (static_cast<size_t>(((kp % S3) + S3) % S3) * R + (r - rb)) * L + (i + e); }
 };
 
 struct Fourth3Scratch {
@@ -1799,13 +1861,13 @@ struct Fourth3Tile {
     void recon(int a, int kp) {
         Fourth3Fam& B = sc.f[a];
         const int pk = a == 2 ? kp : S.phys(2, kp);
-        if (pk < 0) return;
+        if (pk == Fourth3Shared::kNone) return;
         int r0, r1;
         rows(a, 0, r0, r1);
         const int nx = S.n[0];
         for (int r = r0; r < r1; ++r) {
             const int pr = a == 1 ? r : S.phys(1, r);
-            if (pr < 0) continue;
+            if (pr == Fourth3Shared::kNone) continue;
             State* ul = &B.UL[B.i5(kp, r, 0)];
             State* ur = &B.UR[B.i5(kp, r, 0)];
             unsigned char* gd = &B.good[B.i5(kp, r, 0)];
@@ -1827,7 +1889,7 @@ struct Fourth3Tile {
                     ur[i] = S.UR[gface(i)];
                 }
             }
-            for (int i = 0; i < B.L; ++i) {
+            for (int i = -B.e; i < B.L - B.e; ++i) {
                 gd[i] = 0;
                 const int ca = a == 0 ? i : (a == 1 ? pr : pk);
                 if (!((ca > 0 && ca < S.n[a]) || (ca == 0 && S.lo[a]) || (ca == S.n[a] && S.hi[a]))) continue;
@@ -1845,7 +1907,7 @@ struct Fourth3Tile {
     void point(int a, int kp) {
         Fourth3Fam& B = sc.f[a];
         const int pk = a == 2 ? kp : S.phys(2, kp);
-        if (pk < 0) return;
+        if (pk == Fourth3Shared::kNone) return;
         int r0, r1;
         rows(a, 1, r0, r1);
         int tax[2];
@@ -1854,12 +1916,13 @@ struct Fourth3Tile {
         const bool per0 = S.per[0];
         for (int r = r0; r < r1; ++r) {
             const int pr = a == 1 ? r : S.phys(1, r);
-            if (pr < 0) continue;
+            if (pr == Fourth3Shared::kNone) continue;
             const State* ul = &B.UL[B.i5(kp, r, 0)];
             const State* ur = &B.UR[B.i5(kp, r, 0)];
             const unsigned char* gd = &B.good[B.i5(kp, r, 0)];
             unsigned char* pt = &B.pt[B.i3(kp, r, 0)];
-            State *al = sc.al.data(), *ar = sc.ar.data();
+            State *al = sc.al.data() + B.e, *ar = sc.ar.data() + B.e;
+            double* const sm = sc.sm.data() + B.e;
             bool inrow[2], rowok = true;
             const State *nul[2][2], *nur[2][2];
             const unsigned char* ng[2][2];
@@ -1872,7 +1935,7 @@ struct Fourth3Tile {
                     ng[u][sg] = gd;
                     if (inrow[u]) continue;
                     const int rr = tax[u] == 1 ? r + d : r, kk = tax[u] == 2 ? kp + d : kp;
-                    if (S.phys(tax[u] == 1 ? 1 : 2, tax[u] == 1 ? rr : kk) < 0) {
+                    if (S.phys(tax[u] == 1 ? 1 : 2, tax[u] == 1 ? rr : kk) == Fourth3Shared::kNone) {
                         rowok = false;
                         continue;
                     }
@@ -1881,7 +1944,7 @@ struct Fourth3Tile {
                     ng[u][sg] = &B.good[B.i5(kk, rr, 0)];
                 }
             }
-            for (int i = 0; i < B.L; ++i) {
+            for (int i = -B.e; i < B.L - B.e; ++i) {
                 al[i] = ul[i];
                 ar[i] = ur[i];
                 pt[i] = 0;
@@ -1890,9 +1953,9 @@ struct Fourth3Tile {
                 bool ok = true;
                 for (int u = 0; u < 2 && ok; ++u) {
                     if (inrow[u]) {
-                        ia[u] = i > 0 ? i - 1 : (per0 ? nx - 1 : -1);
-                        ib[u] = i + 1 < nx ? i + 1 : (per0 ? 0 : -1);
-                        ok = ia[u] >= 0 && ib[u] >= 0 && gd[ia[u]] && gd[ib[u]];
+                        ia[u] = i > -B.e ? i - 1 : (per0 ? nx - 1 : Fourth3Shared::kNone);
+                        ib[u] = i + 1 < nx + B.e ? i + 1 : (per0 ? 0 : Fourth3Shared::kNone);
+                        ok = ia[u] != Fourth3Shared::kNone && ib[u] != Fourth3Shared::kNone && gd[ia[u]] && gd[ib[u]];
                     } else {
                         ia[u] = ib[u] = i;
                         ok = ng[u][0][i] && ng[u][1][i];
@@ -1914,9 +1977,9 @@ struct Fourth3Tile {
                 ar[i] = pr_;
                 pt[i] = 1;
             }
-            S.riemann.face_flux_batch(al, ar, B.ax.data(), B.L, &B.Fp[B.i3(kp, r, 0)], sc.sm.data());
-            for (int i = 0; i < B.L; ++i)
-                if (sc.sm[i] > smax && (!S.box || S.box->counts(a, i, pr, pk))) smax = sc.sm[i];
+            S.riemann.face_flux_batch(al - B.e, ar - B.e, B.ax.data(), B.L, &B.Fp[B.i3(kp, r, -B.e)], sc.sm.data());
+            for (int i = -B.e; i < B.L - B.e; ++i)
+                if (sm[i] > smax && S.counts(a, i, pr, pk)) smax = sm[i];
         }
     }
 
@@ -1931,8 +1994,8 @@ struct Fourth3Tile {
         const bool per0 = S.per[0];
         for (int r = r0; r < r1; ++r) {
             const int pr = a == 1 ? r : S.phys(1, r);
-            if (pr < 0) continue;
-            State* fo = &B.F[(a == 2 ? static_cast<size_t>(kp & 1) * B.H * B.L : 0) + static_cast<size_t>(r - jlo) * B.L];
+            if (pr == Fourth3Shared::kNone) continue;
+            State* fo = &B.F[(a == 2 ? static_cast<size_t>(kp & 1) * B.H * B.L : 0) + static_cast<size_t>(r - jlo) * B.L] + B.e;
             const State* ul = &B.UL[B.i5(kp, r, 0)];
             const State* ur = &B.UR[B.i5(kp, r, 0)];
             const unsigned char* pt = &B.pt[B.i3(kp, r, 0)];
@@ -1948,7 +2011,7 @@ struct Fourth3Tile {
                     npt[u][sg] = pt;
                     if (inrow[u]) continue;
                     const int rr = tax[u] == 1 ? r + d : r, kk = tax[u] == 2 ? kp + d : kp;
-                    if (S.phys(tax[u] == 1 ? 1 : 2, tax[u] == 1 ? rr : kk) < 0) {
+                    if (S.phys(tax[u] == 1 ? 1 : 2, tax[u] == 1 ? rr : kk) == Fourth3Shared::kNone) {
                         rowok = false;
                         continue;
                     }
@@ -1956,7 +2019,7 @@ struct Fourth3Tile {
                     npt[u][sg] = &B.pt[B.i3(kk, rr, 0)];
                 }
             }
-            for (int i = 0; i < B.L; ++i) {
+            for (int i = -B.e; i < B.L - B.e; ++i) {
                 if (!pt[i]) {
                     fo[i] = fp[i];
                     continue;
@@ -1965,9 +2028,9 @@ struct Fourth3Tile {
                 bool ok = rowok;
                 for (int u = 0; u < 2 && ok; ++u) {
                     if (inrow[u]) {
-                        ia[u] = i > 0 ? i - 1 : (per0 ? nx - 1 : -1);
-                        ib[u] = i + 1 < nx ? i + 1 : (per0 ? 0 : -1);
-                        ok = ia[u] >= 0 && ib[u] >= 0 && pt[ia[u]] && pt[ib[u]];
+                        ia[u] = i > -B.e ? i - 1 : (per0 ? nx - 1 : Fourth3Shared::kNone);
+                        ib[u] = i + 1 < nx + B.e ? i + 1 : (per0 ? 0 : Fourth3Shared::kNone);
+                        ok = ia[u] != Fourth3Shared::kNone && ib[u] != Fourth3Shared::kNone && pt[ia[u]] && pt[ib[u]];
                     } else {
                         ia[u] = ib[u] = i;
                         ok = npt[u][0][i] && npt[u][1][i];
@@ -1987,6 +2050,75 @@ struct Fourth3Tile {
         }
     }
 };
+// The residual of the cell rows [jlo, jhi) of the planes [K0, K1).
+void fourth_tile_3d(const Fourth3Shared& S, int jlo, int jhi, int K0, int K1, Fourth3Scratch& sc, Field& R, double& local) {
+    const int Hs = jhi - jlo, nx = S.n[0], more = S.lines.beyond, frame = S.block ? 3 : 0;
+    const double Ax = S.m.face_area(0), Ay = S.m.face_area(1), Az = S.m.face_area(2), inv_vol = 1.0 / S.m.cell_volume();
+    const int Ls[3] = {nx + 1, nx + 2 * more, nx + 2 * more};
+    const int Rs[3] = {Hs + 4, Hs + 1, Hs + 4};
+    const int rbs[3] = {jlo - 2, jlo, jlo - 2};
+    const int S5[3] = {5, 5, 1}, S3[3] = {3, 3, 1};
+    int maxL = 0;
+    for (int a = 0; a < 3; ++a) {
+        Fourth3Fam& B = sc.f[a];
+        B.a = a;
+        B.L = Ls[a];
+        B.e = a == 0 ? 0 : more;
+        B.R = Rs[a];
+        B.rb = rbs[a];
+        B.S5 = S5[a];
+        B.S3 = S3[a];
+        B.H = Hs + (a == 1 ? 1 : 0);
+        const size_t n5 = static_cast<size_t>(B.S5) * B.R * B.L, n3 = static_cast<size_t>(B.S3) * B.R * B.L;
+        B.UL.resize(n5);
+        B.UR.resize(n5);
+        B.good.resize(n5);
+        B.Fp.resize(n3);
+        B.pt.resize(n3);
+        B.F.resize(static_cast<size_t>(a == 2 ? 2 : 1) * B.H * B.L);
+        B.ax.assign(static_cast<size_t>(B.L), a);
+        maxL = std::max(maxL, B.L);
+    }
+    sc.al.resize(maxL);
+    sc.ar.resize(maxL);
+    sc.sm.resize(maxL);
+    Fourth3Tile T{S, sc, local, jlo, jhi, K0, K1};
+    int xr = K0 - 3, xp = K0 - 2;   // the last plane of the state / point value stages done (x and y faces)
+    T.recon(2, K0);
+    T.point(2, K0);
+    T.flux(2, K0);
+    for (int k = K0; k < K1; ++k) {
+        while (xr < k + 2) {
+            ++xr;
+            T.recon(0, xr);
+            T.recon(1, xr);
+        }
+        while (xp < k + 1) {
+            ++xp;
+            T.point(0, xp);
+            T.point(1, xp);
+        }
+        T.flux(0, k);
+        T.flux(1, k);
+        T.recon(2, k + 1);
+        T.point(2, k + 1);
+        T.flux(2, k + 1);
+        const Fourth3Fam &Fx = sc.f[0], &Fy = sc.f[1], &Fz = sc.f[2];
+        const size_t zk = static_cast<size_t>(k & 1) * Fz.H * Fz.L, zk1 = static_cast<size_t>((k + 1) & 1) * Fz.H * Fz.L;
+        for (int j = jlo; j < jhi; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const State& fl = Fx.F[static_cast<size_t>(j - jlo) * Fx.L + i];
+                const State& fr = Fx.F[static_cast<size_t>(j - jlo) * Fx.L + i + 1];
+                const State& fb = Fy.F[static_cast<size_t>(j - jlo) * Fy.L + i + more];
+                const State& ft = Fy.F[static_cast<size_t>(j - jlo + 1) * Fy.L + i + more];
+                const State& ff = Fz.F[zk + static_cast<size_t>(j - jlo) * Fz.L + i + more];
+                const State& fk = Fz.F[zk1 + static_cast<size_t>(j - jlo) * Fz.L + i + more];
+                State& r = R[S.m.cell(i + frame, j + frame, k + frame)];
+                for (int q = 0; q < kNVar; ++q)
+                    r[q] = (((0.0 - (fr[q] * Ax - fl[q] * Ax)) - (ft[q] * Ay - fb[q] * Ay)) - (fk[q] * Az - ff[q] * Az)) * inv_vol;
+            }
+    }
+}
 }   // namespace
 
 double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
@@ -1999,7 +2131,6 @@ double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& rieman
                     {periodic[0], periodic[1], periodic[2]}, riemann.shock_blend(), eos_.gamma - 1.0,
                     eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
     S.box = box;
-    const double Ax = m.face_area(0), Ay = m.face_area(1), Az = m.face_area(2), inv_vol = 1.0 / m.cell_volume();
     // tiles: strips of about 24 rows times blocks of planes (every tile repeats the rows and planes around its seams)
     const int nstrips = std::max(1, ny / 24);
     int nthreads_max = 1;
@@ -2019,75 +2150,29 @@ double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& rieman
             const int s = tile % nstrips, b = tile / nstrips;
             const int jlo = static_cast<int>(static_cast<long long>(ny) * s / nstrips), jhi = static_cast<int>(static_cast<long long>(ny) * (s + 1) / nstrips);
             const int K0 = static_cast<int>(static_cast<long long>(nz) * b / zblocks), K1 = static_cast<int>(static_cast<long long>(nz) * (b + 1) / zblocks);
-            const int Hs = jhi - jlo;
-            const int Ls[3] = {nx + 1, nx, nx};
-            const int Rs[3] = {Hs + 4, Hs + 1, Hs + 4};
-            const int rbs[3] = {jlo - 2, jlo, jlo - 2};
-            const int S5[3] = {5, 5, 1}, S3[3] = {3, 3, 1};
-            int maxL = 0;
-            for (int a = 0; a < 3; ++a) {
-                Fourth3Fam& B = sc.f[a];
-                B.a = a;
-                B.L = Ls[a];
-                B.R = Rs[a];
-                B.rb = rbs[a];
-                B.S5 = S5[a];
-                B.S3 = S3[a];
-                B.H = Hs + (a == 1 ? 1 : 0);
-                const size_t n5 = static_cast<size_t>(B.S5) * B.R * B.L, n3 = static_cast<size_t>(B.S3) * B.R * B.L;
-                B.UL.resize(n5);
-                B.UR.resize(n5);
-                B.good.resize(n5);
-                B.Fp.resize(n3);
-                B.pt.resize(n3);
-                B.F.resize(static_cast<size_t>(a == 2 ? 2 : 1) * B.H * B.L);
-                B.ax.assign(static_cast<size_t>(B.L), a);
-                maxL = std::max(maxL, B.L);
-            }
-            sc.al.resize(maxL);
-            sc.ar.resize(maxL);
-            sc.sm.resize(maxL);
-            Fourth3Tile T{S, sc, local, jlo, jhi, K0, K1};
-            int xr = K0 - 3, xp = K0 - 2;   // the last plane of the state / point value stages done (x and y faces)
-            T.recon(2, K0);
-            T.point(2, K0);
-            T.flux(2, K0);
-            for (int k = K0; k < K1; ++k) {
-                while (xr < k + 2) {
-                    ++xr;
-                    T.recon(0, xr);
-                    T.recon(1, xr);
-                }
-                while (xp < k + 1) {
-                    ++xp;
-                    T.point(0, xp);
-                    T.point(1, xp);
-                }
-                T.flux(0, k);
-                T.flux(1, k);
-                T.recon(2, k + 1);
-                T.point(2, k + 1);
-                T.flux(2, k + 1);
-                const Fourth3Fam &Fx = sc.f[0], &Fy = sc.f[1], &Fz = sc.f[2];
-                const size_t zk = static_cast<size_t>(k & 1) * Fz.H * Fz.L, zk1 = static_cast<size_t>((k + 1) & 1) * Fz.H * Fz.L;
-                for (int j = jlo; j < jhi; ++j)
-                    for (int i = 0; i < nx; ++i) {
-                        const State& fl = Fx.F[static_cast<size_t>(j - jlo) * Fx.L + i];
-                        const State& fr = Fx.F[static_cast<size_t>(j - jlo) * Fx.L + i + 1];
-                        const State& fb = Fy.F[static_cast<size_t>(j - jlo) * Fy.L + i];
-                        const State& ft = Fy.F[static_cast<size_t>(j - jlo + 1) * Fy.L + i];
-                        const State& ff = Fz.F[zk + static_cast<size_t>(j - jlo) * Fz.L + i];
-                        const State& fk = Fz.F[zk1 + static_cast<size_t>(j - jlo) * Fz.L + i];
-                        State& r = R[m.cell(i, j, k)];
-                        for (int q = 0; q < kNVar; ++q)
-                            r[q] = (((0.0 - (fr[q] * Ax - fl[q] * Ax)) - (ft[q] * Ay - fb[q] * Ay)) - (fk[q] * Az - ff[q] * Az)) * inv_vol;
-                    }
-            }
+            fourth_tile_3d(S, jlo, jhi, K0, K1, sc, R, local);
         }
 #pragma omp critical(fv_fourth_residual_max)
         if (local > smax_all) smax_all = local;
     }
     return smax_all;
+}
+
+double MusclReconstruction::fourth_block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep) const {
+    static const FaceField no_sides;
+    const ConservedLines lines(eos_, weno_eps_, U, m);
+    if (!m.is3d()) {
+        const bool yes[2] = {true, true}, no[2] = {false, false};
+        return fourth_sweep_2d(riemann, eos_, lines, no_sides, no_sides, m, yes, yes, no, R, nullptr, true, keep);
+    }
+    Fourth3Shared S{riemann, lines, m, no_sides, no_sides, {lines.nx, lines.ny, lines.nz}, {true, true, true}, {true, true, true}, {false, false, false},
+                    riemann.shock_blend(), eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
+    S.block = true;
+    S.keep = keep;
+    thread_local Fourth3Scratch sc;
+    double local = 0.0;
+    fourth_tile_3d(S, 0, lines.ny, 0, lines.nz, sc, R, local);
+    return local;
 }
 
 double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const FaceField& UL, const FaceField& UR, const Mesh& m, const Halos& h,

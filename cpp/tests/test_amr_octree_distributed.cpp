@@ -175,7 +175,7 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
             if (par && g_blocks) {
                 CellMesh topo(m);
                 topo.set_faceless(true);
-                m.block_rule = {sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.p.use_viscous};
+                if (!eng.fourth_flux) m.block_rule = {sim.muscl && sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.p.use_viscous};   // (else a mesh with all faces, and tiles)
                 if (sp.band > 0) m.block_rule.marks = [&eng](const CellMesh& x, std::vector<BlockMark>& marks) { eng.mark_wall(x, marks); };
                 par->resume_share(topo, [&](CellMesh& x) {
                     for (int c = 0; c < x.num_leaves(); ++c) x.U[c] = test_state3(sim.fluid, x.xc(c), x.yc(c), x.zc(c));
@@ -216,7 +216,8 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
                 halo[static_cast<size_t>(rank)] = par->halo_count();
                 if (local) {
                     CHECK(m.partial && m.num_leaves() == par->held_count());
-                    g_in_blocks += std::count(m.inner.begin(), m.inner.end(), char(1));
+                    if (eng.fourth_flux) g_in_blocks += eng.tiled_leaves(m, 0) + eng.tiled_leaves(m, 1);
+                    else g_in_blocks += std::count(m.inner.begin(), m.inner.end(), char(1));
                     m.block_rule = BlockRule{};   // (a whole mesh for the comparison)
                     par->globalize();
                 } else {
@@ -329,6 +330,9 @@ TEST(cellparallel3d_with_blocks_equals_serial_bitwise) {
     const Spec3 specs[] = {
         {"blocks, euler", {per[0], per[1], "wall", "outlet", per[4], per[5]}, with({}), 11u, true},
         {"blocks, viscous weno5", {per[0], per[1], per[2], per[3], per[4], per[5]}, with({{"use_viscous", "true"}, {"mu", "0.03"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}), 12u, true},
+        {"blocks, first order viscous", {per[0], per[1], "wall", "no_slip", per[4], per[5]}, with({{"use_viscous", "true"}, {"mu", "0.03"}, {"reconstruction", "none"}}), 11u, true},
+        {"tiles, fourth viscous", {per[0], per[1], per[2], per[3], per[4], per[5]},
+         with({{"nx", "32"}, {"ny", "32"}, {"nz", "24"}, {"use_viscous", "true"}, {"mu", "0.03"}, {"reconstruction", "weno5"}, {"flux_quadrature", "fourth"}, {"time_scheme", "SSP Runge-Kutta 3"}}), 11u, true},
         {"blocks, cut sphere, viscous", {"transmissive", "outlet", per[2], per[3], per[4], per[5]},
          with({{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.1"}, {"ibm_cx", "0.4"}, {"ibm_cy", "0.55"}, {"ibm_cz", "0.55"}, {"Lz", "1.1"}, {"nx", "40"}, {"nz", "24"}, {"use_viscous", "true"}, {"mu", "0.03"}}), 22u, true, 7},
     };

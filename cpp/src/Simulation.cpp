@@ -583,13 +583,13 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         MPI_Initialized(&init);
         if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
 #endif
-        // Regular blocks of leaves without faces between them, where the uniform sweeps always take their fluxes: a reconstruction with midpoint
+        // Regular blocks of leaves without faces between them, where the uniform sweeps always take their fluxes: midpoint
         // fluxes, no stage repeated on the face list; not where every rank keeps the whole mesh. With a body the blocks keep clear of its wall,
         // which the engine marks: a mesh looks for them only once the engine and the pose of the body are there (initialize_field,
         // load_checkpoint). Several ranks cut their shares from this mesh, which itself is never advanced: its blocks need no marks.
         BlockRule rule;
-        if ((size == 1 || !replicated_storage()) && muscl && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
-            rule = {muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
+        if ((size == 1 || !replicated_storage()) && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
+            rule = {muscl && muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
         const BlockRule first = p.use_ibm && size == 1 ? BlockRule{} : rule;
         if (mesh.is3d())   // an octree
             cells = std::make_unique<CellMesh>(CellMesh::make_3d(p.Lx, p.Ly, p.Lz, p.nx, p.ny, p.nz, p.amr_max_level, per_x, per_y,

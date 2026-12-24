@@ -525,6 +525,7 @@ private:
     LevelTiles& level_tiles(const CellMesh& m, int l);
     void find_tiles(const CellMesh& m, int l, LevelTiles& T);
     double tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, Field* R) const;   // the tiles first .. last - 1
+    double tiles_of_thread(const CellMesh& m, const LevelTiles& T, Field* R) const;   // in a parallel region: this thread's share of them
     void poison_fluxes(const CellMesh& m, int l);   // FENICE_CHECK_HALO: the fluxes of the level set to NaN before a pass with tiles
     double level_fluxes(const CellMesh& m, const Field& U, int l, bool tiles, Field* R);
     // per level: the faces this rank computes, the leaves whose forced state it keeps, the owned range; all faces

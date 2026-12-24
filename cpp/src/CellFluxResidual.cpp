@@ -23,7 +23,19 @@
 namespace fv {
 
 double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target, const LevelTiles* tiles, Field* R) {
-    if (fourth_flux && !states_only_ && !tnb_.empty()) return fluxes_fourth(m, faces, u_target);
+    if (fourth_flux && !states_only_ && !tnb_.empty()) {
+        double s_max = fluxes_fourth(m, faces, u_target);
+        if (tiles) {
+            [[maybe_unused]] const bool par = tiles->leaves >= kOmpMinWork;
+#pragma omp parallel if (par)
+            {
+                const double local = tiles_of_thread(m, *tiles, R);
+#pragma omp critical(fv_cellflux_max)
+                if (local > s_max) s_max = local;
+            }
+        }
+        return s_max;
+    }
     const bool st4 = states_only_;   // the states pass of fluxes_fourth
     const int nlist = static_cast<int>(faces.size());
     const EOS& eos = eos_;
@@ -504,22 +516,26 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         flush();
         flush_muscl();
         if (tiles) {
-            int threads = 1, id = 0;
-#ifdef _OPENMP
-            threads = omp_get_num_threads();
-            id = omp_get_thread_num();
-#endif
-            // a thread takes a run of tiles in the order of the leaves (much of their states is in its cache), the same cost for every thread
-            const auto from = [&](int t) {
-                const long long at = tiles->cost * t / threads;
-                return static_cast<int>(std::partition_point(tiles->tiles.begin(), tiles->tiles.end(), [&](const LevelTiles::Tile& x) { return x.middle < at; }) - tiles->tiles.begin());
-            };
-            local = std::max(local, tile_fluxes(m, *tiles, from(id), from(id + 1), R));
+            local = std::max(local, tiles_of_thread(m, *tiles, R));
         }
 #pragma omp critical(fv_cellflux_max)
         if (local > smax_all) smax_all = local;
     }
     return smax_all;
+}
+
+double CellFluxEngine::tiles_of_thread(const CellMesh& m, const LevelTiles& tiles, Field* R) const {
+    int threads = 1, id = 0;
+#ifdef _OPENMP
+    threads = omp_get_num_threads();
+    id = omp_get_thread_num();
+#endif
+    // a thread takes a run of tiles in the order of the leaves (much of their states is in its cache), the same cost for every thread
+    const auto from = [&](int t) {
+        const long long at = tiles.cost * t / threads;
+        return static_cast<int>(std::partition_point(tiles.tiles.begin(), tiles.tiles.end(), [&](const LevelTiles::Tile& x) { return x.middle < at; }) - tiles.tiles.begin());
+    };
+    return tile_fluxes(m, tiles, from(id), from(id + 1), R);
 }
 
 double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& faces, const double* u_target) {

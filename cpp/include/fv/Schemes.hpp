@@ -61,6 +61,8 @@ public:
     // whose fluxes are kept (the cut-cell wall).
     double first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
                                    const FaceOverride* ov = nullptr) const;
+    // The first-order scheme for a block of the adaptive mesh, as MusclReconstruction::block_residual: the cells two or more inside the sides of `m`.
+    double block_residual(const Field& U, const Mesh& m, Field& R, const char* keep = nullptr) const;
 
     // Like face_flux_batch for faces whose left / right states are the MUSCL reconstruction from the primitive states
     // W[st[4k]] .. W[st[4k+3]] (two cells each side of face k) with limiter `lim`: wl = c1 + 0.5 phi(c1 - c0, c2 - c1),
@@ -328,6 +330,9 @@ public:
     // transverse correction along z); the balance is ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume). `periodic` flags x, y, z.
     double fourth_order_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, const Halos& h,
                                     const bool periodic[3], Field& R, const SpeedBox* box = nullptr) const;
+    // Both for a block of the adaptive mesh (block_residual): the cells three or more inside the sides of `m`. Read beyond the inner cells: up to three
+    // cells across a side, at most two beyond it (3-D: along both other axes together) beside the inner ones.
+    double fourth_block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep = nullptr) const;
 
     // The WENO3-Z value (the four-cell fallback stencil of WENO5-Z) at the face on the right of c1 from the cells (c0, c1, c2) (the
     // right-hand state of the same face is weno3_value(c3, c2, c1)): the very function the uniform reconstruction calls, so another

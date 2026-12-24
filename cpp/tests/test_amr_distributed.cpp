@@ -109,7 +109,8 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
             CellMesh m = base;
             m.U.resize(m.num_leaves());
             for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(env.eos, m.xc(c), m.yc(c));
-            CellFluxEngine eng(env.eos, env.rs, &env.mu, env.bm);
+            CellFluxEngine eng(env.eos, env.rs, std::strstr(sp.name, "first order") ? nullptr : &env.mu, env.bm);
+            eng.fourth_flux = std::strstr(sp.name, "fourth") != nullptr;
             eng.set_physics(env.ph);
             eng.build(m);
             CellIndicator ind;
@@ -133,7 +134,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
             if (ranks > 0) {
                 par = std::make_unique<CellParallel>(m, eng, hub.comm(rank));
                 par->poison = true;
-                par->first_extra = dist_remesh ? -5 : 1;   // the first reach is too small: the retry runs at every remesh
+                par->first_extra = dist_remesh ? (eng.fourth_flux ? -7 : -5) : 1;   // the first reach is too small: the retry runs at every remesh
                 par->shadow = dist_remesh;   // the share built directly against the one cut from the whole new mesh, at every remesh
                 if (g_weight) par->weight_override = g_weight;
             }
@@ -258,8 +259,10 @@ TEST(cellparallel_with_tiles_equals_serial_bitwise) {
     // Ranks large enough to hold blocks of leaves for the uniform solver's sweeps (each finds them in its own leaves, so they differ from the
     // serial run's), with replicated and localized storage and the distributed remesh; the halos a rank does not hold are NaN.
     const BCType per = BCType::Periodic;
-    const std::array<DistSpec, 4> specs = {{
+    const std::array<DistSpec, 6> specs = {{
         {"euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 11u, true, 1, Reconstruction::Muscl, false, 12},
+        {"first order, viscous", false, true, {BCType::NoSlip, BCType::Outlet, per, per}, true, false, false, false, false, 14u, true, 1, Reconstruction::Muscl, false, 12},
+        {"fourth, viscous", true, false, {per, per, BCType::Wall, BCType::Transmissive}, true, false, false, false, false, 15u, true, 1, Reconstruction::Weno5, false, 12},
         {"viscous + force + source", false, false, {BCType::NoSlip, BCType::Outlet, BCType::MovingWall, BCType::Wall}, true, true, true, false, false, 12u, true, 1, Reconstruction::Muscl, false, 12},
         {"weno5, viscous", true, true, {per, per, per, per}, true, false, false, false, false, 13u, true, 1, Reconstruction::Weno5, false, 12},
         {"cut wall, viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 16u, true, 1, Reconstruction::Muscl, true, 12},
@@ -286,6 +289,7 @@ TEST(cellparallel_with_blocks_equals_serial_bitwise) {
     const BCType per = BCType::Periodic;
     const DistSpec specs[] = {
         {"euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 11u, true, 1, Reconstruction::Muscl, false, 12},
+        {"first order, viscous", false, true, {BCType::NoSlip, BCType::Outlet, per, per}, true, false, false, false, false, 14u, true, 1, Reconstruction::Muscl, false, 12},
         {"viscous + force + source", false, false, {BCType::NoSlip, BCType::Outlet, BCType::MovingWall, BCType::Wall}, true, true, true, false, false, 12u, true, 1, Reconstruction::Muscl, false, 12},
         {"weno5 euler, mass flow", false, false, {BCType::MassflowInlet, BCType::NonReflecting, BCType::Wall, BCType::Transmissive}, false, false, false, false, false, 18u, true, 2, Reconstruction::Weno5, false, 12},
         {"weno5, viscous", true, true, {per, per, per, per}, true, false, false, false, false, 13u, true, 1, Reconstruction::Weno5, false, 12},

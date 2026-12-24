@@ -3,7 +3,7 @@
 //
 // A leaf is regular when every cell its fluxes read is a leaf of its own level (across a periodic side too), when neither it nor
 // a leaf beside it is a band cell of the cut-cell wall (the wall replaces the fluxes of its faces), and with WENO5-Z when none of those cells is
-// solid. A tile holds leaves this rank owns, at most a few of them irregular: the sweep passes over those as well, but their residual and the
+// solid (fourth-order fluxes: no body). A tile holds leaves this rank owns, at most a few of them irregular: the sweep passes over those as well, but their residual and the
 // speeds of the faces between two of them are dropped. All irregular leaves, in a tile or not, stay on the face list, which keeps every face one
 // of them reads: a face between a leaf kept by a tile and such a leaf is solved by both, with the same bits, so the scheme stays conservative.
 //
@@ -16,6 +16,8 @@
 #include "fv/Switches.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -39,6 +41,7 @@ struct BlockShape {
     int edge = 0, n = 0;       // cells of the tile and of the block along an axis
     std::vector<int> inner;    // the block position of the tile's leaves, in their order
     std::vector<int> ghost;    // the block position of the cells beyond its sides, in the order of the tile's ghost list
+    std::vector<std::array<int, 4>> way;   // fourth-order fluxes: a ghost cell as the tile's leaf nearest to it and the steps from there along x, y, z
 };
 
 // The cells of a tile along its edges (in 2-D its corners): f(cell, axis a, side of a, axis b > a, side of b); an edge cell of two edges twice.
@@ -56,7 +59,38 @@ void each_edge_cell(int dim, int edge, const F& f) {
                 }
 }
 
-BlockShape make_shape(int dim, int edge, int pad, bool diagonal) {
+// What the flux of a leaf reads beside its own faces' lines of cells: nothing, the cells next to those beside it (viscous terms), or up to three cells
+// along an axis at two in all along the others (fourth-order fluxes: the faces next to each face twice over; the viscous terms read less).
+enum Reads { kStraight = 0, kDiagonal = 1, kFourth = 2 };
+
+// Whether the fourth-order fluxes of a cell read the cell at (x, y, z) from it.
+bool fourth_reads(int x, int y, int z) {
+    const int d[3] = {std::abs(x), std::abs(y), std::abs(z)}, all = d[0] + d[1] + d[2];
+    for (int a = 0; a < 3; ++a)
+        if (d[a] <= 3 && all - d[a] <= 2) return true;
+    return false;
+}
+
+// The same cells as steps from one to the next: {position in this list of the cell before, side}; entry 0 is the cell itself.
+const std::vector<std::array<int, 2>>& fourth_steps(int dim) {
+    static const auto make = [](int d) {
+        std::vector<std::array<int, 2>> v{{0, 0}};
+        std::vector<std::array<int, 3>> at{{0, 0, 0}};
+        for (size_t k = 0; k < at.size(); ++k)
+            for (int s = 0; s < 2 * d; ++s) {
+                std::array<int, 3> n = at[k];
+                n[static_cast<size_t>(s / 2)] += s % 2 ? 1 : -1;
+                if (!fourth_reads(n[0], n[1], n[2]) || std::find(at.begin(), at.end(), n) != at.end()) continue;
+                at.push_back(n);
+                v.push_back({static_cast<int>(k), s});
+            }
+        return v;
+    };
+    static const std::vector<std::array<int, 2>> two = make(2), three = make(3);
+    return dim == 3 ? three : two;
+}
+
+BlockShape make_shape(int dim, int edge, int pad, int reads) {
     BlockShape s;
     s.edge = edge;
     s.n = edge + 2 * pad;
@@ -66,6 +100,19 @@ BlockShape make_shape(int dim, int edge, int pad, bool diagonal) {
         int i, j, k;
         cell_of_key(dim, static_cast<uint64_t>(q), i, j, k);
         s.inner.push_back(at(i, j, k));
+    }
+    if (reads == kFourth) {
+        const int kz = dim == 3 ? pad : 0;
+        const auto off = [&](int c) { return c < 0 ? c : std::max(c - (edge - 1), 0); };
+        for (int k = -kz; k < (dim == 3 ? edge : 1) + kz; ++k)
+            for (int j = -pad; j < edge + pad; ++j)
+                for (int i = -pad; i < edge + pad; ++i) {
+                    const int x = off(i), y = off(j), z = dim == 3 ? off(k) : 0;
+                    if ((x == 0 && y == 0 && z == 0) || !fourth_reads(x, y, z)) continue;
+                    s.ghost.push_back(at(i, j, k));
+                    s.way.push_back({static_cast<int>(cell_key(dim, i - x, j - y, k - z)), x, y, z});
+                }
+        return s;
     }
     for (int a = 0; a < dim; ++a)
         for (int side = 0; side < 2; ++side)
@@ -78,7 +125,7 @@ BlockShape make_shape(int dim, int edge, int pad, bool diagonal) {
                         c[a] = side == 0 ? -d : edge - 1 + d;
                         s.ghost.push_back(at(c[0], c[1], c[2]));
                     }
-    if (diagonal) each_edge_cell(dim, edge, [&](const int (&c)[3], int a, int sa, int b, int sb) {
+    if (reads == kDiagonal) each_edge_cell(dim, edge, [&](const int (&c)[3], int a, int sa, int b, int sb) {
         int g[3] = {c[0], c[1], c[2]};
         g[a] += sa ? 1 : -1;
         g[b] += sb ? 1 : -1;
@@ -87,25 +134,25 @@ BlockShape make_shape(int dim, int edge, int pad, bool diagonal) {
     return s;
 }
 
-// The shapes of every edge, largest first. `diagonal`: with the cells next to the edges (viscous terms).
-const std::vector<BlockShape>& shapes(int dim, int pad, bool diagonal) {
-    static const auto make = [](int d, int p, bool diag) {
+// The shapes of every edge, largest first.
+const std::vector<BlockShape>& shapes(int dim, int pad, int reads) {
+    static const auto make = [](int d, int p, int r) {
         std::vector<BlockShape> v;
-        for (int e = CellMesh::max_block(d); e >= CellMesh::kMinBlock; e /= 2) v.push_back(make_shape(d, e, p, diag));
+        for (int e = CellMesh::max_block(d); e >= CellMesh::kMinBlock; e /= 2) v.push_back(make_shape(d, e, p, r));
         return v;
     };
-    static std::vector<BlockShape> all[2][2][2];   // built when first asked for
-    static std::once_flag once[2][2][2];
-    const int a = dim - 2, p = pad - 2, d = diagonal ? 1 : 0;
-    std::call_once(once[a][p][d], [&] { all[a][p][d] = make(dim, pad, diagonal); });
-    return all[a][p][d];
+    static std::vector<BlockShape> all[2][2][3];   // built when first asked for
+    static std::once_flag once[2][2][3];
+    const int a = dim - 2, p = pad - 2;
+    std::call_once(once[a][p][reads], [&] { all[a][p][reads] = make(dim, pad, reads); });
+    return all[a][p][reads];
 }
 
 }   // namespace
 
 bool CellFluxEngine::tiles_allowed() const {
     static const bool off = switch_on("FENICE_NO_FUSED");
-    return use_tiles && !off && muscl_ && !fourth_flux && !fallback_on;
+    return use_tiles && !off && !fallback_on;
 }
 
 int CellFluxEngine::tiled_leaves(const CellMesh& m, int l) { return tiles_allowed() ? level_tiles(m, l).leaves : 0; }
@@ -153,7 +200,8 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     T.begin = b;
     T.level = l;
     const int pad = six_cell_stencil() ? 3 : 2;
-    const std::vector<BlockShape>& shape = shapes(dim_, pad, phys_.ns != nullptr);
+    const bool fourth = fourth_flux && !tnb_.empty();
+    const std::vector<BlockShape>& shape = shapes(dim_, pad, fourth ? kFourth : (phys_.ns ? kDiagonal : kStraight));
     if (n < static_cast<int>(shape.back().inner.size())) return;
     const int lb = m.level_begin[l], le = m.level_begin[l + 1];
     const auto beside = [&](int c, int s) { return nbr_[static_cast<size_t>(ns_) * c + s]; };
@@ -171,7 +219,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
     const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
     if (m.block_rule.on()) {   // the mesh has found the blocks, and has no face inside them
-        if (m.block_rule.reach < pad || (phys_.ns && !m.block_rule.diagonal)) throw std::logic_error("CellFluxEngine: the blocks of the mesh do not suit the reconstruction or the viscous terms");
+        if (fourth || m.block_rule.reach < pad || (phys_.ns && !m.block_rule.diagonal)) throw std::logic_error("CellFluxEngine: the blocks of the mesh do not suit the reconstruction or the viscous terms");
         if (m.inner.size() != static_cast<size_t>(m.num_leaves())) throw std::logic_error("CellFluxEngine: the blocks of the mesh were not looked for after its rule was set");
         if (!leaf_cut_.empty() || no_solid) {   // the blocks must know the wall of the body as it is now (BlockRule::marks)
             int bad = 0;
@@ -194,8 +242,21 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     } else {
         std::vector<char>& regular = tile_read_;
         regular.resize(static_cast<size_t>(n));
+        const std::vector<std::array<int, 2>>& steps = fourth_steps(dim_);
+        if (fourth && (!leaf_cut_.empty() || no_solid)) throw std::logic_error("CellFluxEngine: no tiles with fourth-order fluxes and a body");
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int c = b; c < e; ++c) {
+            if (fourth) {
+                std::array<int, 256> at;   // (45 cells in 2-D, 171 in 3-D)
+                at[0] = c;
+                bool all = true;
+                for (size_t q = 1; q < steps.size() && all; ++q) {
+                    at[q] = beside(at[static_cast<size_t>(steps[q][0])], steps[q][1]);
+                    all = at[q] >= lb && at[q] < le;
+                }
+                regular[static_cast<size_t>(c - b)] = all ? 1 : 0;
+                continue;
+            }
             bool ok = !band(c) && !solid(c);
             for (int s = 0; s < ns_ && ok; ++s) {
                 int g = c;
@@ -252,6 +313,18 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
         const int edge = shape[static_cast<size_t>(tile.shape)].edge;
         size_t g = tile.ghosts;
         const auto leaf_here = [&](int code) { return code >= lb && code < le; };
+        if (fourth) {   // (every cell on the way to one that a leaf kept by the tile reads is read by it too)
+            for (const std::array<int, 4>& w : shape[static_cast<size_t>(tile.shape)].way) {
+                int leaf = tile.first + w[0];
+                for (int a = 0; a < dim_; ++a)
+                    for (int d = std::abs(w[static_cast<size_t>(a) + 1]); d > 0 && leaf >= 0; --d) {
+                        const int next = beside(leaf, 2 * a + (w[static_cast<size_t>(a) + 1] > 0 ? 1 : 0));
+                        leaf = leaf_here(next) ? next : ~leaf;
+                    }
+                T.ghosts[g++] = leaf;
+            }
+            continue;
+        }
         for (int a = 0; a < dim_; ++a)   // the order of make_shape
             for (int side = 0; side < 2; ++side)
                 for (int v = 0; v < (dim_ == 3 ? edge : 1); ++v)
@@ -298,7 +371,8 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
 double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, Field* R) const {
     const Field& U = *us_;
     const int pad = six_cell_stencil() ? 3 : 2;
-    const std::vector<BlockShape>& shape = shapes(dim_, pad, phys_.ns != nullptr);
+    const bool fourth = fourth_flux && !tnb_.empty();
+    const std::vector<BlockShape>& shape = shapes(dim_, pad, fourth ? kFourth : (phys_.ns ? kDiagonal : kStraight));
     static const bool check = switch_on("FENICE_CHECK_HALO");
     thread_local Field Ub, Rb;
     thread_local std::vector<char> keep_cells;
@@ -336,7 +410,7 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
         } else {
             for (int q = 0; q < ng; ++q) Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])] = U[static_cast<size_t>(from[q])];
         }
-        s_max = std::max(s_max, muscl_->block_residual(riemann_, Ub, block, Rb, keep));
+        s_max = std::max(s_max, fourth ? muscl_->fourth_block_residual(riemann_, Ub, block, Rb, keep) : muscl_ ? muscl_->block_residual(riemann_, Ub, block, Rb, keep) : riemann_.block_residual(Ub, block, Rb, keep));
         if (phys_.ns) {
             const int e = pad + s.edge;
             s_max = std::max(s_max, phys_.ns->viscous_residual_box(Ub, block, {{pad, pad, dim_ == 3 ? pad : 0}, {e, e, dim_ == 3 ? e : 1}, keep}, Rb));

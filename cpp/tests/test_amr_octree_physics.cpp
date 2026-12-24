@@ -854,14 +854,17 @@ TEST(ibm_sparse_ghost_table_equals_the_uniform_table) {
         }
 }
 
-// The kinds of run with tiles: both reconstructions, inviscid and viscous, and the eddy viscosities.
+// The kinds of run with tiles: first order, both reconstructions, inviscid and viscous, the eddy viscosities, and the fourth-order fluxes.
 static const std::vector<std::vector<std::pair<const char*, const char*>>> kTiledKinds = {
     {{"reconstruction", "muscl"}},
     {{"reconstruction", "weno5"}},
     {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.05"}},
     {{"reconstruction", "weno5"}, {"use_viscous", "true"}, {"mu", "0.05"}},
     {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "smagorinsky"}},
-    {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "wale"}}};
+    {{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.001"}, {"use_les", "true"}, {"les_model", "wale"}},
+    {{"reconstruction", "none"}},
+    {{"reconstruction", "none"}, {"use_viscous", "true"}, {"mu", "0.05"}},
+    {{"reconstruction", "weno5"}, {"flux_quadrature", "fourth"}, {"use_viscous", "true"}, {"mu", "0.05"}}};
 
 TEST(cellflux3d_tiles_along_sides_equal_the_face_list_bit_for_bit) {
     // One level of 64^3 leaves between two sides normal to z, on 1 thread: tiles of 32 leaves a side, half of them along a side, with leaves the face
@@ -875,6 +878,7 @@ TEST(cellflux3d_tiles_along_sides_equal_the_face_list_bit_for_bit) {
         m.U.resize(static_cast<size_t>(m.num_leaves()));
         for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
         CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+        eng.fourth_flux = sim.p.fourth_flux();
         if (sim.ns) eng.set_physics(viscous_physics(sim));
         eng.build(m);
         Field R;
@@ -908,6 +912,7 @@ TEST(cellflux3d_tiles_equal_the_face_list_bit_for_bit) {
             m.U.resize(static_cast<size_t>(m.num_leaves()));
             for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
             CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+            eng.fourth_flux = sim.p.fourth_flux();
             if (sim.ns) eng.set_physics(viscous_physics(sim));
             eng.build(m);
             Field R;
@@ -937,7 +942,8 @@ TEST(cellflux3d_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
             auto kv = kind;
             for (const auto& e : std::vector<std::pair<const char*, const char*>>{{"nx", "32"}, {"ny", "32"}, {"nz", "24"}, {"boundary_order", "2"}}) kv.push_back(e);
             setup_3d(sim, bc, kv);
-            const BlockRule rule{sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.ns != nullptr};
+            if (sim.p.fourth_flux()) continue;   // (its meshes keep all faces)
+            const BlockRule rule{sim.muscl && sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.ns != nullptr};
             const Mesh& u = sim.mesh;
             CellMesh all = octree_of(sim, 1);
             CellMesh m = CellMesh::make_3d(u.Lx, u.Ly, u.Lz, u.nx, u.ny, u.nz, 1, periodic_axis(sim, 0), periodic_axis(sim, 1), periodic_axis(sim, 2), u.x0, u.y0, u.z0, rule);

@@ -713,14 +713,22 @@ TEST(cellflux_interpolated_jump_values_are_exact_for_a_linear_field) {
     }
 }
 
+static const char* const kTiled[4] = {"first order", "muscl", "weno5", "fourth"};
+
 TEST(a_block_with_dropped_cells_keeps_their_speed_out) {
     // A partial tile: cells nobody wants the residual of, one of them far faster than all others. The wanted cells and the speed are those of the
-    // same block without the fast cell, MUSCL and WENO5-Z, 2-D and 3-D, and with an eddy viscosity (its bound is taken at the faces).
+    // same block without the fast cell, first order, MUSCL, WENO5-Z and fourth-order fluxes, 2-D and 3-D, and with an eddy viscosity (its bound is taken at the faces).
     for (const int dim : {2, 3})
-        for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5}) {
+        for (const int scheme : {0, 1, 2, 3}) {
+            const Reconstruction rec = scheme >= 2 ? Reconstruction::Weno5 : Reconstruction::Muscl;   // (0: first order, 3: fourth-order fluxes)
             CellSetup su(true, Limiter::VanLeer, rec);
+            const MusclReconstruction* const mu = scheme == 0 ? nullptr : &su.mu;
             const int pad = rec == Reconstruction::Weno5 ? 3 : 2, n = 16 + 2 * pad;
             Mesh block;
+            const auto sweep = [&](const Field& state, Field& R, const char* wanted = nullptr) {
+                if (scheme == 3) return mu->fourth_block_residual(su.rs, state, block, R, wanted);
+                return mu ? mu->block_residual(su.rs, state, block, R, wanted) : su.rs.block_residual(state, block, R, wanted);
+            };
             block.nx = block.ny = n;
             block.nz = dim == 3 ? n : 1;
             block.dx = block.dy = 0.01;
@@ -738,16 +746,16 @@ TEST(a_block_with_dropped_cells_keeps_their_speed_out) {
                     }
             const NavierStokes ns(su.eos, 0.01, 0.72, dim == 3);
             const SweepBox box{{pad, pad, dim == 3 ? pad : 0}, {n - pad, n - pad, dim == 3 ? n - pad : 1}, keep.data()};
-            const double s0 = su.mu.block_residual(su.rs, U, block, R0, keep.data()), all0 = su.mu.block_residual(su.rs, U, block, R0);
+            const double s0 = sweep(U, R0, keep.data()), all0 = sweep(U, R0);
             const double v0 = dim == 3 ? ns.viscous_residual_box(U, block, box, R0) : 0.0;
             const int fast = block.cell(pad + 14, n / 2, dim == 3 ? n / 2 : 0);
             U[static_cast<size_t>(fast)][1] += 1e4 * U[static_cast<size_t>(fast)][0];
             U[static_cast<size_t>(fast)][3] += 1e9 * U[static_cast<size_t>(fast)][0];
-            const double s1 = su.mu.block_residual(su.rs, U, block, R1, keep.data());
+            const double s1 = sweep(U, R1, keep.data());
             const double v1 = dim == 3 ? ns.viscous_residual_box(U, block, box, R1) : 0.0;
             Field scratch(U.size());
             CHECK(s1 == s0 && s0 > 0.0 && s0 <= all0 && v1 == v0);
-            CHECK(su.mu.block_residual(su.rs, U, block, scratch) > 100.0 * s1);   // (the fast cell counts when it is wanted)
+            CHECK(sweep(U, scratch) > 100.0 * s1);   // (the fast cell counts when it is wanted)
             bool same = true;
             for (int c = 0; c < cells; ++c)
                 if (keep[static_cast<size_t>(c)]) same = same && R0[static_cast<size_t>(c)] == R1[static_cast<size_t>(c)];
@@ -758,14 +766,17 @@ TEST(a_block_with_dropped_cells_keeps_their_speed_out) {
 TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
     // One level with four sides: the tiles along them hold the leaves beside the side, which the face list solves again. On 1 and 3 threads
     // (tiles of 64 and 32 leaves a side; with smaller ones no tile reaches a side).
-    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+    for (const int scheme : {0, 1, 2, 3})
         for (const bool viscous : {false, true}) {
+            const Reconstruction rec = scheme >= 2 ? Reconstruction::Weno5 : Reconstruction::Muscl;   // (0: first order, 3: fourth-order fluxes)
             CellSetup su(false, Limiter::VanLeer, rec);
+            const MusclReconstruction* const mu = scheme == 0 ? nullptr : &su.mu;
             NavierStokes ns(su.eos, 0.05, 0.72);
             CellMesh m(1.5, 1.0, 192, 128, 1);
             m.U.resize(static_cast<size_t>(m.num_leaves()));
             for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
-            CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+            CellFluxEngine eng(su.eos, su.rs, mu, su.bm);
+            eng.fourth_flux = scheme == 3;
             CellPhysics ph;
             if (viscous) ph.ns = &ns;
             eng.set_physics(ph);
@@ -780,7 +791,7 @@ TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
                 int tiled = 0;
                 CHECK(tiled_levels_equal(eng, m, R, S, tiled));
                 const int partial = eng.partial_tiles(m, 0);
-                std::printf("    %s%s, %d threads: %d of %d leaves in tiles, %d tiles along the sides\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", viscous ? ", viscous" : "", threads, tiled, m.num_leaves(), partial);
+                std::printf("    %s%s, %d threads: %d of %d leaves in tiles, %d tiles along the sides\n", kTiled[scheme], viscous ? ", viscous" : "", threads, tiled, m.num_leaves(), partial);
                 CHECK(partial >= 6);
             }
 #ifdef _OPENMP
@@ -790,13 +801,15 @@ TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
 }
 
 TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
-    // The blocks of leaves the uniform solver's sweeps take against the face list: residual and speed of every level, for MUSCL and WENO5-Z,
+    // The blocks of leaves the uniform solver's sweeps take against the face list: residual and speed of every level, for first order, MUSCL, WENO5-Z and fourth-order fluxes,
     // inviscid and viscous, periodic (tiles across the seam) and with sides, refined in the middle and at random, on 1, 3 and 7 threads.
     int n = 0;
-    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+    for (const int scheme : {0, 1, 2, 3})
         for (const bool viscous : {false, true})
             for (const bool periodic : {true, false}) {
+                const Reconstruction rec = scheme >= 2 ? Reconstruction::Weno5 : Reconstruction::Muscl;   // (0: first order, 3: fourth-order fluxes)
                 CellSetup su(periodic, Limiter::VanLeer, rec);
+                const MusclReconstruction* const mu = scheme == 0 ? nullptr : &su.mu;
                 NavierStokes ns(su.eos, 0.05, 0.72);
                 CellMesh m(1.5, 1.0, 96, 72, 2, periodic, periodic);
                 refine_middle(m, 0.3, 2);
@@ -804,7 +817,8 @@ TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
                 CHECK(m.level_begin[1] > 0 && m.level_begin[2] > m.level_begin[1] && m.num_leaves() > m.level_begin[2]);
                 m.U.resize(static_cast<size_t>(m.num_leaves()));
                 for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
-                CellFluxEngine eng(su.eos, su.rs, &su.mu, su.bm);
+                CellFluxEngine eng(su.eos, su.rs, mu, su.bm);
+                eng.fourth_flux = scheme == 3;
                 CellPhysics ph;
                 if (viscous) ph.ns = &ns;
                 eng.set_physics(ph);
@@ -819,7 +833,7 @@ TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
                     eng.build(m);   // (the largest tile depends on the thread count)
                     int tiled = 0;
                     CHECK(tiled_levels_equal(eng, m, R, S, tiled));
-                    std::printf("    %s%s%s, %d threads: %d of %d leaves in tiles\n", rec == Reconstruction::Muscl ? "muscl" : "weno5", viscous ? ", viscous" : "", periodic ? ", periodic" : "", threads, tiled, m.num_leaves());
+                    std::printf("    %s%s%s, %d threads: %d of %d leaves in tiles\n", kTiled[scheme], viscous ? ", viscous" : "", periodic ? ", periodic" : "", threads, tiled, m.num_leaves());
                     CHECK(tiled > m.num_leaves() / 4);
                     ++n;
                 }
@@ -843,23 +857,25 @@ TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
                 }
                 CHECK(refused);
             }
-    CHECK(n == 24);
+    CHECK(n == 48);
 }
 
 TEST(cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
     // A mesh with regular blocks has no face between two of their leaves (CellMesh::BlockRule): its residual and speed, with the engine's tables
     // updated through a run of adapts, against those of a mesh with all faces and the face list alone; the tables equal a full build's.
     int n = 0;
-    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+    for (const int scheme : {0, 1, 2})
         for (const bool viscous : {false, true})
             for (const bool periodic : {true, false}) {
+                const Reconstruction rec = scheme == 2 ? Reconstruction::Weno5 : Reconstruction::Muscl;   // (0: first order)
                 CellSetup su(periodic, Limiter::VanLeer, rec);
+                const MusclReconstruction* const mu = scheme == 0 ? nullptr : &su.mu;
                 NavierStokes ns(su.eos, 0.05, 0.72);
                 CellPhysics ph;
                 if (viscous) ph.ns = &ns;
                 const BlockRule rule{rec == Reconstruction::Weno5 ? 3 : 2, viscous};
                 CellMesh all(1.5, 1.0, 96, 72, 2, periodic, periodic), m(1.5, 1.0, 96, 72, 2, periodic, periodic, 0.0, 0.0, rule);
-                CellFluxEngine ref(su.eos, su.rs, &su.mu, su.bm), eng(su.eos, su.rs, &su.mu, su.bm);
+                CellFluxEngine ref(su.eos, su.rs, mu, su.bm), eng(su.eos, su.rs, mu, su.bm);
                 ref.set_physics(ph);
                 eng.set_physics(ph);
                 std::mt19937 rng(11u);
@@ -885,7 +901,7 @@ TEST(cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
                     omp_set_num_threads(omp_get_num_procs());
 #endif
                     CHECK(eng.residual(m, m.U, Rb) == S && bits_equal(R, Rb));   // the tables updated through the adapts
-                    CellFluxEngine anew(su.eos, su.rs, &su.mu, su.bm);
+                    CellFluxEngine anew(su.eos, su.rs, mu, su.bm);
                     anew.set_physics(ph);
                     CellMesh again(1.5, 1.0, 96, 72, 2, periodic, periodic, 0.0, 0.0, rule);
                     again.assign_leaves(m.level, m.ci, m.cj);
