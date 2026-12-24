@@ -73,7 +73,7 @@ A body driven by the flow (`ibm_mass > 0`) moves the same way. With subcycling t
 With `flux_quadrature = midpoint`, a face whose six cells along its normal are fluid leaves
 of its level (replicated or mirrored at a physical side, wrapped on a periodic axis) takes the WENO5-Z stencil; every other face (a coarse-fine face,
 a face within two cells of a level jump or of the immersed body) keeps the four-cell stencil with the WENO3-Z formula.
-A periodic axis needs at least three base cells. The level-0 mesh equals the uniform solver bit for bit. The open item is the remesh cost on MPI.
+A periodic axis needs at least three base cells. The open item is the remesh cost on MPI.
 
 On a smooth solution the seam, not the reconstruction, limits the adaptive error (see the [manufactured solutions]({{root}}cases/manufactured-solution.html)).
 
@@ -105,26 +105,31 @@ solver.
 
 ### Blocks of regular leaves
 
-Away from the level jumps, the sides and an immersed body a level of the mesh is a uniform mesh. The leaves are sorted along a Morton curve, so an
+Away from the level jumps and an immersed body a level of the mesh is a uniform mesh. The leaves are sorted along a Morton curve, so an
 aligned block of 8, 16, 32 or 64 leaves a side (in 3-D 8, 16 or 32) is one run of the list. Such a **tile** is copied into a small row-major block
 with two (WENO5-Z: three) more cells on each side, the tile sweep of the uniform solver computes its convective terms and the viscous sweep its
 viscous terms, and the residual is copied back (`CellTiles.cpp`). No face of the tile is stored, and the vector kernels run along whole rows.
 
-A leaf is regular when every cell its fluxes read is a leaf of its own level, when neither it nor a leaf beside it belongs to the band of the
-cut-cell wall, whose fluxes the wall replaces, and with WENO5-Z when none of those cells is solid. A tile may hold a few other leaves, less than an eighth of it
-(and less than a quarter of any 16-leaf-wide part of it): the sweep passes over them, and what it finds for them is dropped. So a tile reaches up to a wall, and only the leaves along the wall are left over. On a rank a tile holds only leaves the rank
+A leaf is regular when every cell its fluxes read is a leaf of its own level or lies beyond a side of the domain, when neither it nor a leaf beside it belongs to the band of the
+cut-cell wall, whose fluxes the wall replaces, and with WENO5-Z when none of those cells is solid. A tile may hold other leaves, less than a third of it
+(and less than half of any 16-leaf-wide part of it): the sweep passes over them, and what it finds for them is dropped. So a tile reaches up to a wall, and only the leaves along the wall are left over. On a rank a tile holds only leaves the rank
 owns. The tiles are found again after a remesh, and when the band of a moving body comes next to one. A level where tiles would hold less than a tenth of the leaves has none.
 
 The irregular leaves stay on the face list. A face between a regular leaf of a tile and such a leaf is computed by both, from the same expressions in the same order, so
 both leaves see the same bits: the scheme stays conservative, and neither the tiles nor their number show in the results
 (`cellflux_tiles_equal_the_face_list_bit_for_bit`, `cellcut_tiles_keep_clear_of_a_moving_wall`, `cellparallel_with_tiles_equals_serial_bitwise`).
-First-order runs, the fourth-order face flux and a stage repeated by the positivity fallback use the face list alone; `FENICE_NO_FUSED=1` does so for every run.
+A stage repeated by the positivity fallback uses the face list alone; `FENICE_NO_FUSED=1` does so for every run.
+
+Beyond a side of the domain the cells of a tile are ghost layers, made from the leaves inside as the boundary faces make theirs: the states of the boundary condition for
+the convective sweep, the diffusive ghost states for the viscous one. The viscous fluxes of the faces on the side are computed by the face list first and handed to the sweep
+(`cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit`). The leaves beside a side stay on the face list in three cases: a non-reflecting side, a reconstruction with
+`boundary_order = 1`, whose boundary faces are first order, and the fourth-order flux, for the leaves within three cells of a side.
 
 The mesh finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it
 makes any face, and makes no face between two regular leaves of a block: the stencils, fluxes and lists numbered by face hold only the faces that are left. The blocks do not depend on the number of
 threads; for the sweep a large one is cut into smaller tiles where the threads need it. After a remesh the blocks are found again, and the faces are made anew also where a leaf has become a regular leaf of a block or is no longer one
 (`cellmesh_blocks_drop_only_the_faces_between_their_leaves`, `cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit`).
-A run with one of the options above that use the face list alone keeps all faces.
+A run with the fourth-order flux or with the positivity fallback keeps all faces: its tiles are found by the engine.
 
 On several ranks each rank finds blocks among the leaves it owns when its share of the mesh is made, and no other rank needs to know them. The leaves a rank receives from the others are the same as with all faces:
 where an inner leaf of a block reads past the leaves of the blocks there is a face left, and that face reads the same leaves

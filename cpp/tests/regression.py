@@ -41,6 +41,8 @@ except FileNotFoundError as e:
 print(f"solver: {EXE}", flush=True)   # which build is checked (a worktree's own, or $FENICE_EXE)
 
 # name: (test case, overrides on top of the case defaults)
+MOVES = dict(nx=100, ny=50, ibm_radius=0.2, max_steps=40, t_end=1e6, boundary_order=2, use_mpi=False)
+MOVES3 = dict(nx=48, ny=24, nz=12, Lz=1.0, ibm_cz=0.5, bc_zmin="wall", bc_zmax="wall", max_steps=12, t_end=1e6, boundary_order=2, use_mpi=False)
 CASES = {
     "unstructured_wedge":  ("Unstructured wedge Mach 2", {}),
     "unstructured_wedge_muscl": ("Unstructured wedge Mach 2", dict(reconstruction="muscl", time_scheme="auto", muscl_limiter="MC",
@@ -224,6 +226,27 @@ CASES = {
     "amr3d_sphere":  ("IBM Flow over Cylinder", dict(nx=24, ny=12, nz=6, Lz=1.0, use_mpi=False, ibm_shape="Sphere", ibm_cz=0.5,
                                                            ibm_radius=0.22, bc_zmin="wall", bc_zmax="wall", use_amr=True,
                                                            amr_max_level=1, amr_refine_every=3, max_steps=6)),
+    # Uniform meshes: moving, driven and free bodies, the first-order wall fit with viscosity, eddy viscosities, the channel wall model, the
+    # positivity fallback, and the fourth-order flux beside a mass-flow inlet and a non-reflecting side (cells wholly inside a moving
+    # body hold ghost values)
+    "cylinder_moving":     ("IBM Flow over Cylinder", dict(MOVES, ibm_vx=6.0, ibm_vy=1.0)),
+    "cylinder_moving_weno5": ("IBM Flow over Cylinder", dict(MOVES, ibm_vx=6.0, ibm_vy=1.0, reconstruction="weno5", time_scheme="SSP Runge-Kutta 3")),
+    "cylinder_driven":     ("IBM Flow over Cylinder", dict(MOVES, ibm_mass=0.02, ibm_stiff_x=5, ibm_stiff_y=5, ibm_vx=6.0)),
+    "cylinder_first_visc": ("IBM Flow over Cylinder", dict(MOVES, reconstruction="none", boundary_order=1)),
+    "cylinder_fallback_weno5": ("IBM Flow over Cylinder", dict(MOVES, ibm_vx=6.0, positivity_fallback=True, reconstruction="weno5",
+                                                               time_scheme="SSP Runge-Kutta 3")),
+    "sphere3d_moving_wale": ("IBM Flow over Cylinder", dict(MOVES3, ibm_shape="Sphere", ibm_radius=0.2, ibm_vx=8.0, ibm_vy=0.5, ibm_vz=0.2,
+                                                            use_les=True, les_model="wale")),
+    "surface3d_free":      ("IBM Flow over Cylinder", dict(MOVES3, ibm_shape="Surface", ibm_file="{REF}/brick.stl", ibm_scale=0.6, ibm_density=1.0,
+                                                           ibm_vx=8.0, ibm_vy=0.5, ibm_omega=4.0, ibm_omega_x=3.0)),
+    "tgv3d_dmm1":          ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, max_steps=12, use_viscous=True, use_les=True, les_model="dmm1",
+                                                           boundary_order=2)),
+    "channel3d_wall_model": ("LES Turbulent Channel", dict(nx=24, ny=12, nz=12, max_steps=16, boundary_order=2)),
+    "poiseuille_massflow_fourth": ("Poiseuille Flow", dict(nx=40, ny=12, max_steps=40, bc_xmin="massflow_inlet", reconstruction="weno5",
+                                                           flux_quadrature="fourth", time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
+    "vortex_nrbc_fourth":  ("Isentropic Vortex", dict(nx=40, ny=40, max_steps=20, bc_xmin="transmissive", bc_xmax="nonreflecting",
+                                                      reconstruction="weno5", flux_quadrature="fourth", time_scheme="SSP Runge-Kutta 3",
+                                                      boundary_order=2)),
 }
 # Cases also run under MPI (AMR: replicated mesh, leaves distributed per level in Morton order); they cover Y- and X-decomposition,
 # viscous / IBM / MUSCL / periodic halos and the mass-flow inlet reduction.
@@ -235,7 +258,8 @@ MPI_CASES = ["unstructured_wedge", "unstructured_wedge_muscl", "unstructured_wed
              "amr_sod_1st", "amr_sod_muscl_init", "amr_square_rk2", "amr_square_rk3", "amr_bo2_walls", "amr_weno5_rk3", "amr_bo2_weno5", "amr_cavity_b2", "amr_naca0012", "amr_sod_few_roots", "amr_hot_start", "amr_hot_start_from_amr", "hot_start_from_amr", "mms_ns_2d", "mms_euler_xdecomp", "mms_ns_3d", "mms_walls", "mms_outflow_xdecomp", "mms_unsteady_rk3", "mms_unsteady_rk2", "source_domain_vars",
              "blast_waves_100", "kelvin_helmholtz_32", "noh_40", "riemann2d_c3_32", "riemann2d_c6_32",
              "vortex_weno5_rk3", "tgv3d_weno5_rk3", "cavity_weno5_b2", "cavity3d_weno5_b2", "cavity_xdecomp_weno5_b2", "vortex_fourth_weno5", "tgv3d_fourth_weno5", "cavity_fourth_weno5_b2", "cavity_xdecomp_fourth_b2", "cavity3d_fourth_b2", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
-             "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere", "amr_forced_rk2"]
+             "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere", "amr_forced_rk2",
+             "cylinder_moving_weno5", "cylinder_driven", "cylinder_fallback_weno5", "sphere3d_moving_wale", "surface3d_free", "tgv3d_dmm1", "channel3d_wall_model"]
 
 
 def riemann_case_file(k, tmp):
