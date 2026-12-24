@@ -196,6 +196,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
                           : sphere ? std::max({std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy, std::abs(pn.z - po.z) / hz})
                                    : std::max(std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy) +
                                          (round ? 0.0 : std::abs(pn.angle - po.angle) * old_body->rotation_reach() / std::min(hx, hy));
+    marked_travel_ += travel;
     if (travel == 0.0) {   // the geometry stays: the wall's velocity, the amounts back (every rank to the copies it holds)
         for (const auto& e : given) {
             const int l = leaf_of(e.first);

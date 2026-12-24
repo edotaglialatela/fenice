@@ -475,19 +475,97 @@ void weno5_line_simd(const EOS& eos, double eps_rel, const double* const* planes
     end_batch();
 }
 
-void weno5_line_cons_simd(double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL, State* UR) {
+namespace {
+// The momentum squares, the positivity test and the pressure of four conserved states, as FourthEos writes them.
+struct Fourth4 {
+    V g1, gp;
+    Fourth4(double g1_, double gp_) : g1(set1(g1_)), gp(set1(gp_)) {}
+    V squares(const Vec5& u) const { return add(add(mul(u.q[1], u.q[1]), mul(u.q[2], u.q[2])), mul(u.q[4], u.q[4])); }
+    V positive(const Vec5& u, V m2) const {
+        return band(lt(set1(0.0), u.q[0]), lt(mul(gp, u.q[0]), mul(g1, sub(mul(u.q[3], u.q[0]), mul(set1(0.5), m2)))));
+    }
+    V pressure(const Vec5& u, V m2) const { return sub(mul(g1, sub(u.q[3], dv(mul(set1(0.5), m2), u.q[0]))), gp); }
+};
+}   // namespace
+
+void weno5_line_cons_simd(double eps_rel, const double* const* planes, const double* pressure, double g1, double gp, size_t base, size_t stride, int n,
+                          State* UL, State* UR) {
     const V we = set1(eps_rel);
+    const Fourth4 E(g1, gp);
     for (int k = 0; k < n; k += 4) {
-        Vec5 wl, wr;
+        Vec5 wl, wr, own_l, own_r;
+        V lo[2] = {set1(1e300), set1(1e300)}, hi[2] = {set1(-1e300), set1(-1e300)};   // density, pressure of the six cells
         for (int q = 0; q < 5; ++q) {
             const double* c = planes[q] + base + k;
-            const V c0 = load(c), c1 = load(c + stride), c2 = load(c + 2 * stride), c3 = load(c + 3 * stride), c4 = load(c + 4 * stride),
-                    c5 = load(c + 5 * stride);
-            wl.q[q] = weno5z_v(c0, c1, c2, c3, c4, we);
-            wr.q[q] = weno5z_v(c5, c4, c3, c2, c1, we);
+            const V v[6] = {load(c), load(c + stride), load(c + 2 * stride), load(c + 3 * stride), load(c + 4 * stride), load(c + 5 * stride)};
+            wl.q[q] = weno5z_v(v[0], v[1], v[2], v[3], v[4], we);
+            wr.q[q] = weno5z_v(v[5], v[4], v[3], v[2], v[1], we);
+            own_l.q[q] = v[2];
+            own_r.q[q] = v[3];
+            if (q == 0)
+                for (const V& x : v) {
+                    lo[0] = vmin(lo[0], x);
+                    hi[0] = vmax(hi[0], x);
+                }
+        }
+        for (int s = 0; s < 6; ++s) {
+            const V x = load(pressure + base + k + s * stride);
+            lo[1] = vmin(lo[1], x);
+            hi[1] = vmax(hi[1], x);
+        }
+        for (int d = 0; d < 2; ++d) {
+            const V width = sub(hi[d], lo[d]);
+            lo[d] = sub(lo[d], width);
+            hi[d] = add(hi[d], width);
+        }
+        V ok = mask_all(true);
+        for (const Vec5* u : {&wl, &wr}) {
+            const V m2 = E.squares(*u), pf = E.pressure(*u, m2);
+            ok = band(ok, E.positive(*u, m2));
+            ok = band(ok, band(band(ge(u->q[0], lo[0]), le(u->q[0], hi[0])), band(ge(pf, lo[1]), le(pf, hi[1]))));
+        }
+        for (int q = 0; q < 5; ++q) {
+            wl.q[q] = blend(own_l.q[q], wl.q[q], ok);
+            wr.q[q] = blend(own_r.q[q], wr.q[q], ok);
         }
         store4(UL + k, wl);
         store4(UR + k, wr);
+    }
+    end_batch();
+}
+
+void fourth_quiet_simd(const State* UL, const State* UR, int n, double g1, double gp, double sb, double* ok) {
+    const Fourth4 E(g1, gp);
+    const V zero = set1(0.0), one = set1(1.0), jump = set1(sb);
+    for (int k = 0; k < n; k += 4) {
+        const Vec5 l = load4(UL + k), r = load4(UR + k);
+        const V ml = E.squares(l), mr = E.squares(r);
+        V good = band(E.positive(l, ml), E.positive(r, mr));
+        if (sb > 0.0) {
+            const V pl = E.pressure(l, ml), pr = E.pressure(r, mr);
+            good = andnot(lt(mul(jump, vmin(pl, pr)), vabs(sub(pr, pl))), good);
+        }
+        store(ok + k, blend(zero, one, good));
+    }
+    end_batch();
+}
+
+void fourth_correct_simd(const State* c_, const State* const up[2], const State* const down[2], int n, double sign, State* out_) {
+    const double *const c = c_->data(), *const a0 = up[0]->data(), *const b0 = down[0]->data(), *const a1 = up[1]->data(), *const b1 = down[1]->data();
+    double* const out = out_->data();
+    const int all = 5 * n, whole = all & ~3;
+    const V two = set1(2.0), zero = set1(0.0), k24 = set1(24.0);
+    for (int k = 0; k < whole; k += 4) {
+        const V x = load(c + k), x2 = mul(two, x);
+        const V d = add(add(zero, add(sub(load(a0 + k), x2), load(b0 + k))), add(sub(load(a1 + k), x2), load(b1 + k)));
+        const V e = dv(d, k24);
+        store(out + k, sign > 0.0 ? add(x, e) : sub(x, e));
+    }
+    for (int k = whole; k < all; ++k) {
+        double d = 0.0;
+        d += a0[k] - 2.0 * c[k] + b0[k];
+        d += a1[k] - 2.0 * c[k] + b1[k];
+        out[k] = sign > 0.0 ? c[k] + d / 24.0 : c[k] - d / 24.0;
     }
     end_batch();
 }

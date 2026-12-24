@@ -620,6 +620,8 @@ private:
     void cut_mask(std::vector<char>& mask, int nx_fine) const;   // the finest level's solid cells: the window's cells with no fluid
     // after every build (and localize): the zone's leaves, the band faces, cut_ready_ (known: the ranks' verdict, -1: look it up)
     void map_cut_cells(const CellMesh& m, const CellMesh* whole, int known);
+    const CellMesh* marked_mesh_ = nullptr;   // the mesh whose blocks the wall was marked for last (mark_wall), and the wall's travel since (finest cells)
+    double marked_travel_ = 0.0;
     static void clear_band(Field& a, const Mesh& window, const std::vector<int>& band);
     void cut_filter_faces(const CellMesh& m);                 // the band faces this rank computes (after every change of the lists)
     template <class Wall>

@@ -1496,8 +1496,10 @@ void CellFluxEngine::solid_reset(const CellMesh& m, Field& U) const {
     // there are no ghost leaves and every solid leaf is reset
     if (ghost_ready_) fill_ghost_leaves(U, U, owned_mask_.empty() ? nullptr : &owned_mask_);
     const State deep = eos_.prim_to_cons({ibm_rho_ref_, 0.0, 0.0, ibm_p_ref_, 0.0});
-    for (int c = 0; c < N; ++c)
-        if (solid_[c] && !(ghost_ready_ && ghost_leaf_mask_[static_cast<size_t>(c)]) && (owned_mask_.empty() || owned_mask_[c])) {
+    const char *const s0 = solid_.data(), *const end = s0 + N;
+    for (const char* s = s0; s != end && (s = static_cast<const char*>(std::memchr(s, 1, static_cast<size_t>(end - s)))) != nullptr; ++s) {
+        const int c = static_cast<int>(s - s0);
+        if (!(ghost_ready_ && ghost_leaf_mask_[static_cast<size_t>(c)]) && (owned_mask_.empty() || owned_mask_[c])) {
             if (phys_.ibm_velocity) {   // a moving body: the deep leaves ride with it
                 double bu = 0.0, bv = 0.0, bw = 0.0;
                 phys_.ibm_velocity(m.xc(c), m.yc(c), m.dim == 3 ? m.zc(c) : 0.0, bu, bv, bw);
@@ -1506,6 +1508,7 @@ void CellFluxEngine::solid_reset(const CellMesh& m, Field& U) const {
                 U[c] = deep;
             }
         }
+    }
 }
 
 }   // namespace fv

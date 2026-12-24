@@ -244,8 +244,22 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
         regular.resize(static_cast<size_t>(n));
         const std::vector<std::array<int, 2>>& steps = fourth_steps(dim_);
         if (fourth && (!leaf_cut_.empty() || no_solid)) throw std::logic_error("CellFluxEngine: no tiles with fourth-order fluxes and a body");
+        // (a level that is whole: a leaf three cells from every side that is not periodic reads leaves alone)
+        const int nl[3] = {m.nx_at(l), m.ny_at(l), dim_ == 3 ? m.nz_at(l) : 1};
+        const bool full = fourth && static_cast<long long>(le - lb) == static_cast<long long>(nl[0]) * nl[1] * nl[2];
+        const bool free[3] = {m.periodic_x, m.periodic_y, dim_ == 2 || m.periodic_z};
+        const auto inside = [&](int c) {
+            const int x[3] = {m.ci[static_cast<size_t>(c)], m.cj[static_cast<size_t>(c)], dim_ == 3 ? m.ck[static_cast<size_t>(c)] : 0};
+            for (int a = 0; a < 3; ++a)
+                if (!free[a] && (x[a] < 3 || x[a] >= nl[a] - 3)) return false;
+            return true;
+        };
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int c = b; c < e; ++c) {
+            if (full && inside(c)) {
+                regular[static_cast<size_t>(c - b)] = 1;
+                continue;
+            }
             if (fourth) {
                 std::array<int, 256> at;   // (45 cells in 2-D, 171 in 3-D)
                 at[0] = c;

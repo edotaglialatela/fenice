@@ -137,6 +137,7 @@ void CellFluxEngine::cut_record(bool on) {
 
 bool CellFluxEngine::cut_band_holds(const CellMesh& m) {
     if (!cut_wall_ && !cut_wall3_) return false;
+    if (m.max_level == 0) return true;   // (one level: every cell is a finest leaf)
     const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M), NZ = m.dim == 3 ? m.nz_at(M) : 1;
     std::vector<int> cells = cut_zone_fine_cells(m);
     if (!ghost_ib_) ghost_referenced_cells(m);
@@ -213,10 +214,15 @@ void CellFluxEngine::mark_wall(const CellMesh& m, std::vector<BlockMark>& marks)
     };
     if (six_cell_stencil()) put_box(true, BlockMark::Reach);
     else put_box(false, BlockMark::Beside);
+    marked_mesh_ = &m;
+    marked_travel_ = 0.0;
 }
 
 bool CellFluxEngine::wall_clears_blocks(const CellMesh& m) const {
     if (m.blocks.empty() || !cut_moving() || (!cut_wall_ && !cut_wall3_)) return true;
+    // One level: the blocks were chosen clear of kCutMoveSlack cells round the wall; with less travel since than that and the cell the test below
+    // adds there is nothing to look at. (Whatever this says, a pass that finds the wall in a block stops the run: kWallInBlocks.)
+    if (m.max_level == 0 && marked_mesh_ == &m && marked_travel_ <= kCutMoveSlack - 2) return true;
     // Every cell the wall can reach in the coming step (one finest cell of travel), and those the face rule of the blocks keeps clear of it: the
     // one beside it, with WENO5-Z as many as a face reads across a side of a solid leaf.
     const bool six = six_cell_stencil();
@@ -316,6 +322,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     const ImmersedBoundary::BodyPose& pn = now.built_pose();
     const double travel = std::max(std::abs(pn.x - po.x) / hx, std::abs(pn.y - po.y) / hy) +
                           std::abs(pn.angle - po.angle) * old_body->rotation_reach() / std::min(hx, hy);
+    marked_travel_ += travel;
     if (travel == 0.0) {   // the geometry stays (a circle turns about its centre, a body at rest): the wall's velocity, the amounts back
         for (const auto& e : given) {   // (every rank adds the same amounts to the copies it holds)
             const int l = leaf_of(e.first);
@@ -645,22 +652,31 @@ void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
     if (cut_wall3_) cut_check_faces(*cut_wall3_);
     else cut_check_faces(*cut_wall_);
     // the band faces this rank computes (every one without a partition)
+    if (owned_mask_.empty()) {
+        cut_bface_ = cut_bface_all_;
+        if (cut_wall3_) cut_wall3_->set_share({}, cut_gather_hook());
+        return;
+    }
+    std::vector<int> copy;
     const std::vector<int>& mine = lface_[static_cast<size_t>(m.max_level)];
-    std::vector<int> sorted(mine.begin(), mine.end());
-    std::sort(sorted.begin(), sorted.end());
+    if (!std::is_sorted(mine.begin(), mine.end())) {
+        copy = mine;
+        std::sort(copy.begin(), copy.end());
+    }
+    const std::vector<int>& sorted = copy.empty() ? mine : copy;
     for (const int f : cut_bface_all_)
         if (std::binary_search(sorted.begin(), sorted.end(), f)) cut_bface_.push_back(f);
     // the octree's wall on a rank's share: it fits only the band cells this rank's cells and faces read, and gathers the loads
     if (cut_wall3_) {
         std::vector<char> active;
-        if (cut_allgather && !owned_mask_.empty())
+        if (cut_allgather)
             active = cut_wall3_->share_of([&](int c) { return cut_owns(c); },
                                           [&](int wf) {
                                               const int f = cut_wface_[static_cast<size_t>(wf)];
                                               return f >= 0 && std::binary_search(sorted.begin(), sorted.end(), f);
                                           });
         cut_wall3_->set_share(std::move(active), cut_gather_hook());
-    } else if (cut_wall_ && cut_allgather && !owned_mask_.empty()) {   // the 2-D wall: the same share
+    } else if (cut_wall_ && cut_allgather) {   // the 2-D wall: the same share
         cut_wall_->set_share(cut_wall_->share_of([&](int c) { return cut_owns(c); },
                                                  [&](int wf) {
                                                      const int f = cut_wface_[static_cast<size_t>(wf)];

@@ -1402,6 +1402,7 @@ struct ConservedLines {
     int beyond = 0;   // the lines across the y and z faces go this many cells beyond the first and the last (a block)
     double we, g1, gp;
     const double* pl[kNVar];
+    const double* cell_p = nullptr;   // the pressures of the cells (for the vector kernel)
     bool vec;
 
     ConservedLines(const EOS& eos, Reconstruction scheme, double weno_eps, const Field& U, const Mesh& m, const Halos& h)
@@ -1440,6 +1441,15 @@ struct ConservedLines {
         // the two cells next to it (positive by induction)
         g1 = eos.gamma - 1.0;
         gp = eos.type == EOS::Type::IdealGas ? 0.0 : eos.gamma * eos.p_inf;
+        if (!vec) return;
+        thread_local std::vector<double> scratch;
+        scratch.resize(plane);
+        double* const p = scratch.data();
+        const int cells = static_cast<int>(plane);
+#pragma omp parallel for schedule(static) if (beyond == 0 && cells >= kOmpMinWork)
+        for (int c = 0; c < cells; ++c)
+            p[c] = g1 * (pl[3][c] - 0.5 * (pl[1][c] * pl[1][c] + pl[2][c] * pl[2][c] + pl[4][c] * pl[4][c]) / pl[0][c]) - gp;
+        cell_p = p;
     }
 
     bool positive(const State& u) const {
@@ -1470,7 +1480,11 @@ struct ConservedLines {
 #ifdef FV_SIMD
         if (vec) {
             done = cnt & ~3;
-            if (done > 0) detail::weno5_line_cons_simd(we, pl, base_of(first), stride, done, &ul[first], &ur[first]);
+            if (done > 0) detail::weno5_line_cons_simd(we, pl, cell_p, g1, gp, base_of(first), stride, done, &ul[first], &ur[first]);
+            if (done > 0 && done < cnt) {   // the leftovers with the faces before them, whose states come out the same
+                detail::weno5_line_cons_simd(we, pl, cell_p, g1, gp, base_of(last - 3), stride, 4, &ul[last - 3], &ur[last - 3]);
+                done = cnt;
+            }
         }
 #endif
         for (int i = first + done; i <= last; ++i) {
@@ -1486,7 +1500,7 @@ struct ConservedLines {
         }
         // the faces of the line whose states are not admissible: the cells on both sides (padded positions 2 and 3 of the six)
         const FourthEos eos4{g1, gp};
-        for (int i = first; i <= last; ++i) {
+        for (int i = first + done; i <= last; ++i) {   // (the vector kernel makes this test itself)
             const size_t base = base_of(i);
             fourth_admissible(eos4, [&](int c) {
                 State u;
@@ -1841,20 +1855,29 @@ struct Fourth3Tile {
     double& smax;
     int jlo, jhi, K0, K1;
 
-    void rows(int a, int stage, int& r0, int& r1) const {   // stage 0: states and flags, 1: point values and Fp, 2: flux
+    // The rows of plane kp. (A flux reads the point values one row or plane beside it, these the states one further: none reads a corner.)
+    void rows(int a, int stage, int kp, int& r0, int& r1) const {   // stage 0: states and flags, 1: point values and Fp, 2: flux
+        const int out = a == 2 ? 0 : std::max({K0 - kp, kp - (K1 - 1), 0});   // planes outside the tile
         if (a == 1) {
             r0 = jlo;
             r1 = jhi + 1;
         } else if (stage == 0) {
-            r0 = jlo - 2;
-            r1 = jhi + 2;
+            r0 = jlo - 2 + out;
+            r1 = jhi + 2 - out;
         } else if (stage == 1) {
-            r0 = jlo - 1;
-            r1 = jhi + 1;
+            r0 = jlo - 1 + out;
+            r1 = jhi + 1 - out;
         } else {
             r0 = jlo;
             r1 = jhi;
         }
+    }
+
+    // the faces of a line whose point values (stage 1) or flux (stage 2) are read: a block's lines go `e` faces beyond its cells for the states
+    void columns(const Fourth3Fam& B, int stage, int& i0, int& i1) const {
+        const int less = std::min(stage, B.e);
+        i0 = -B.e + less;
+        i1 = B.L - B.e - less;
     }
 
     // the states of the faces of plane kp and their flags
@@ -1863,7 +1886,7 @@ struct Fourth3Tile {
         const int pk = a == 2 ? kp : S.phys(2, kp);
         if (pk == Fourth3Shared::kNone) return;
         int r0, r1;
-        rows(a, 0, r0, r1);
+        rows(a, 0, kp, r0, r1);
         const int nx = S.n[0];
         for (int r = r0; r < r1; ++r) {
             const int pr = a == 1 ? r : S.phys(1, r);
@@ -1889,7 +1912,18 @@ struct Fourth3Tile {
                     ur[i] = S.UR[gface(i)];
                 }
             }
-            for (int i = -B.e; i < B.L - B.e; ++i) {
+            int from = -B.e;
+#ifdef FV_SIMD
+            const int cr = a == 1 ? pr : pk;
+            if (S.lines.vec && B.L >= 4 && (a == 0 ? S.lo[0] && S.hi[0] : ((cr > 0 && cr < S.n[a]) || (cr == 0 && S.lo[a]) || (cr == S.n[a] && S.hi[a])))) {
+                double* const ok = sc.sm.data();   // (every face of the line has its states)
+                const int run = B.L & ~3;
+                detail::fourth_quiet_simd(ul - B.e, ur - B.e, run, S.g1, S.gpi, S.sb, ok);
+                for (int i = 0; i < run; ++i) gd[i - B.e] = ok[i] != 0.0 ? 1 : 0;
+                from += run;
+            }
+#endif
+            for (int i = from; i < B.L - B.e; ++i) {
                 gd[i] = 0;
                 const int ca = a == 0 ? i : (a == 1 ? pr : pk);
                 if (!((ca > 0 && ca < S.n[a]) || (ca == 0 && S.lo[a]) || (ca == S.n[a] && S.hi[a]))) continue;
@@ -1909,8 +1943,9 @@ struct Fourth3Tile {
         const int pk = a == 2 ? kp : S.phys(2, kp);
         if (pk == Fourth3Shared::kNone) return;
         int r0, r1;
-        rows(a, 1, r0, r1);
-        int tax[2];
+        rows(a, 1, kp, r0, r1);
+        int i0, i1, tax[2];
+        columns(B, 1, i0, i1);
         axes(a, tax[0], tax[1]);
         const int nx = S.n[0];
         const bool per0 = S.per[0];
@@ -1944,7 +1979,35 @@ struct Fourth3Tile {
                     ng[u][sg] = &B.good[B.i5(kk, rr, 0)];
                 }
             }
-            for (int i = -B.e; i < B.L - B.e; ++i) {
+            // the corrected states of the faces with a face on either side in the row (those that turn out to have none take the average back)
+            int v0 = 0, v1 = 0;
+#ifdef FV_SIMD
+            if (S.lines.vec && rowok) {
+                v0 = inrow[0] ? std::max(i0, 1 - B.e) : i0;
+                v1 = inrow[0] ? std::min(i1, B.L - B.e - 1) : i1;
+                if (v1 - v0 < 4) v1 = v0;
+            }
+            if (v1 > v0) {
+                const int shift = inrow[0] ? 1 : 0;
+                const State *const ulu[2] = {nul[0][1] + v0 + shift, nul[1][1] + v0}, *const uld[2] = {nul[0][0] + v0 - shift, nul[1][0] + v0};
+                const State *const uru[2] = {nur[0][1] + v0 + shift, nur[1][1] + v0}, *const urd[2] = {nur[0][0] + v0 - shift, nur[1][0] + v0};
+                detail::fourth_correct_simd(ul + v0, ulu, uld, v1 - v0, -1.0, al + v0);
+                detail::fourth_correct_simd(ur + v0, uru, urd, v1 - v0, -1.0, ar + v0);
+                const int run = (v1 - v0) & ~3;
+                detail::fourth_quiet_simd(al + v0, ar + v0, run, S.g1, S.gpi, 0.0, sm + v0);
+                if (v0 + run < v1) detail::fourth_quiet_simd(al + v1 - 4, ar + v1 - 4, 4, S.g1, S.gpi, 0.0, sm + v1 - 4);
+            }
+#endif
+            for (int i = i0; i < i1; ++i) {
+                const bool made = i >= v0 && i < v1;
+                if (made) {
+                    pt[i] = gd[i] && sm[i] != 0.0 && (inrow[0] ? gd[i - 1] && gd[i + 1] : ng[0][0][i] && ng[0][1][i]) && ng[1][0][i] && ng[1][1][i];
+                    if (!pt[i]) {
+                        al[i] = ul[i];
+                        ar[i] = ur[i];
+                    }
+                    continue;
+                }
                 al[i] = ul[i];
                 ar[i] = ur[i];
                 pt[i] = 0;
@@ -1977,8 +2040,8 @@ struct Fourth3Tile {
                 ar[i] = pr_;
                 pt[i] = 1;
             }
-            S.riemann.face_flux_batch(al - B.e, ar - B.e, B.ax.data(), B.L, &B.Fp[B.i3(kp, r, -B.e)], sc.sm.data());
-            for (int i = -B.e; i < B.L - B.e; ++i)
+            S.riemann.face_flux_batch(al + i0, ar + i0, B.ax.data(), i1 - i0, &B.Fp[B.i3(kp, r, i0)], sm + i0);
+            for (int i = i0; i < i1; ++i)
                 if (sm[i] > smax && S.counts(a, i, pr, pk)) smax = sm[i];
         }
     }
@@ -1987,8 +2050,9 @@ struct Fourth3Tile {
     void flux(int a, int kp) {
         Fourth3Fam& B = sc.f[a];
         int r0, r1;
-        rows(a, 2, r0, r1);
-        int tax[2];
+        rows(a, 2, kp, r0, r1);
+        int i0, i1, tax[2];
+        columns(B, 2, i0, i1);
         axes(a, tax[0], tax[1]);
         const int nx = S.n[0];
         const bool per0 = S.per[0];
@@ -2019,11 +2083,24 @@ struct Fourth3Tile {
                     npt[u][sg] = &B.pt[B.i3(kk, rr, 0)];
                 }
             }
-            for (int i = -B.e; i < B.L - B.e; ++i) {
+            int v0 = 0, v1 = 0;   // (as for the point values)
+#ifdef FV_SIMD
+            if (S.lines.vec && rowok) {
+                v0 = inrow[0] ? std::max(i0, 1 - B.e) : i0;
+                v1 = std::max(v0, inrow[0] ? std::min(i1, B.L - B.e - 1) : i1);
+            }
+            if (v1 > v0) {
+                const int shift = inrow[0] ? 1 : 0;
+                const State *const u[2] = {nfp[0][1] + v0 + shift, nfp[1][1] + v0}, *const d[2] = {nfp[0][0] + v0 - shift, nfp[1][0] + v0};
+                detail::fourth_correct_simd(fp + v0, u, d, v1 - v0, 1.0, fo + v0);
+            }
+#endif
+            for (int i = i0; i < i1; ++i) {
                 if (!pt[i]) {
                     fo[i] = fp[i];
                     continue;
                 }
+                if (i >= v0 && i < v1 && (inrow[0] ? pt[i - 1] && pt[i + 1] : npt[0][0][i] && npt[0][1][i]) && npt[1][0][i] && npt[1][1][i]) continue;
                 int ia[2], ib[2];
                 bool ok = rowok;
                 for (int u = 0; u < 2 && ok; ++u) {

@@ -44,8 +44,16 @@ void cons_to_prim_planes_simd(const EOS& eos, const State* U, int n, double* con
 void weno5_line_simd(const EOS& eos, double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL,
                      State* UR);
 // WENO5-Z of CONSERVED variables on the faces of one line (flux_quadrature = fourth): like weno5_line_simd, planes of the conserved cell
-// averages, the left / right face states written as they come (no conversion); bit-identical to weno5z per variable.
-void weno5_line_cons_simd(double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL, State* UR);
+// averages, no conversion, then the test of fourth_admissible (Schemes.hpp): a face whose states do not pass takes those of the two cells beside
+// it. `pressure`: the plane of the cells' pressures, g1 = gamma - 1, gp = gamma * p_inf. Bit-identical to weno5z and that function.
+void weno5_line_cons_simd(double eps_rel, const double* const* planes, const double* pressure, double g1, double gp, size_t base, size_t stride, int n,
+                          State* UL, State* UR);
+// Fourth-order fluxes: ok[k] = 1.0 where both states of face k (n faces, a multiple of 4) have a positive density and pressure (g1 = gamma - 1, gp =
+// gamma * p_inf) and, with sb > 0, their pressures differ by no more than sb times the smaller one; 0.0 elsewhere.
+void fourth_quiet_simd(const State* UL, const State* UR, int n, double g1, double gp, double sb, double* ok);
+// Fourth-order fluxes: out[k] = c[k] + sign * d / 24, d the sum of the second differences a - 2 c + b over the two pairs (a, b) = (up[u][k],
+// down[u][k]) of the faces beside face k in its plane; any n; sign 1 or -1.
+void fourth_correct_simd(const State* c, const State* const up[2], const State* const down[2], int n, double sign, State* out);
 // WENO3-Z (`five` false: four cells per face) or WENO5-Z (`five`: six) conservative states of n faces (a multiple of 4) of the adaptive
 // engine: face k has its primitive cells at W[st[ns * k + p]], p = 0 .. ns - 1 (ns = 4 or 6, the cells in order along the normal);
 // UL[k] / UR[k] are bit-identical to MusclReconstruction::weno_face_states' scalar loop (weno3_value / weno5_value, prim_to_cons).
