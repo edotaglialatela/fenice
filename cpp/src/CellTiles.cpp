@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #ifdef _OPENMP
 #include <omp.h>
@@ -89,9 +90,11 @@ const std::vector<BlockShape>& shapes(int dim, int pad, bool diagonal) {
         for (int e = d == 3 ? kMaxEdge3 : kMaxEdge2; e >= (d == 3 ? kMinEdge3 : kMinEdge2); e /= 2) v.push_back(make_shape(d, e, p, diag));
         return v;
     };
-    static const std::vector<BlockShape> all[2][2][2] = {{{make(2, 2, false), make(2, 2, true)}, {make(2, 3, false), make(2, 3, true)}},
-                                                         {{make(3, 2, false), make(3, 2, true)}, {make(3, 3, false), make(3, 3, true)}}};
-    return all[dim - 2][pad - 2][diagonal ? 1 : 0];
+    static std::vector<BlockShape> all[2][2][2];   // built when first asked for
+    static std::once_flag once[2][2][2];
+    const int a = dim - 2, p = pad - 2, d = diagonal ? 1 : 0;
+    std::call_once(once[a][p][d], [&] { all[a][p][d] = make(dim, pad, diagonal); });
+    return all[a][p][d];
 }
 
 }   // namespace

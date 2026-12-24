@@ -1227,35 +1227,36 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
         for (int c = cb; c < ce; ++c) {
             // side integrals: sum of (face flux * face area), one face or four (summed in pairs, in slot order: a fixed order);
             // the viscous face fluxes are stored times the area already
-            State G[6], H[6];
-            const bool sum = !in || !in[c - cb];   // (else the tile sweep wrote the balance of the fluxes)
-            for (int s = 0; s < 6 && sum; ++s) {
-                const int b = m.side_ptr[6 * c + s], e = m.side_ptr[6 * c + s + 1];
-                State part[4], vpart[4];
-                for (int k = b; k < e; ++k) {
-                    const int fi = m.side_face[k];
-                    const CellFace& f = m.faces[fi];
-                    const bool reg = replace && f.level > m.level[c];
-                    const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
-                    for (int q = 0; q < kNVar; ++q) part[k - b][q] = Fk[q] * f.length;
-                    if (visc) vpart[k - b] = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
-                }
-                if (e - b == 1) {
-                    G[s] = part[0];
-                    if (visc) H[s] = vpart[0];
-                } else {
-                    for (int q = 0; q < kNVar; ++q) G[s][q] = (part[0][q] + part[1][q]) + (part[2][q] + part[3][q]);
-                    if (visc)
-                        for (int q = 0; q < kNVar; ++q) H[s][q] = (vpart[0][q] + vpart[1][q]) + (vpart[2][q] + vpart[3][q]);
-                }
-            }
-            const double inv_vol = 1.0 / m.volume(c);   // the uniform solver's 1 / cell_volume()
             State& r = R[c - cb];
-            for (int q = 0; q < kNVar && sum; ++q)
-                r[q] = (((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) - (G[5][q] - G[4][q])) * inv_vol;
-            if (visc && sum)   // NavierStokes::viscous_residual_3d, accumulated
+            if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
+                State G[6], H[6];
+                for (int s = 0; s < 6; ++s) {
+                    const int b = m.side_ptr[6 * c + s], e = m.side_ptr[6 * c + s + 1];
+                    State part[4], vpart[4];
+                    for (int k = b; k < e; ++k) {
+                        const int fi = m.side_face[k];
+                        const CellFace& f = m.faces[fi];
+                        const bool reg = replace && f.level > m.level[c];
+                        const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
+                        for (int q = 0; q < kNVar; ++q) part[k - b][q] = Fk[q] * f.length;
+                        if (visc) vpart[k - b] = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
+                    }
+                    if (e - b == 1) {
+                        G[s] = part[0];
+                        if (visc) H[s] = vpart[0];
+                    } else {
+                        for (int q = 0; q < kNVar; ++q) G[s][q] = (part[0][q] + part[1][q]) + (part[2][q] + part[3][q]);
+                        if (visc)
+                            for (int q = 0; q < kNVar; ++q) H[s][q] = (vpart[0][q] + vpart[1][q]) + (vpart[2][q] + vpart[3][q]);
+                    }
+                }
+                const double inv_vol = 1.0 / m.volume(c);   // the uniform solver's 1 / cell_volume()
                 for (int q = 0; q < kNVar; ++q)
-                    r[q] += (((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) + (H[5][q] - H[4][q])) * inv_vol;
+                    r[q] = (((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) - (G[5][q] - G[4][q])) * inv_vol;
+                if (visc)   // NavierStokes::viscous_residual_3d, accumulated
+                    for (int q = 0; q < kNVar; ++q)
+                        r[q] += (((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) + (H[5][q] - H[4][q])) * inv_vol;
+            }
             if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
             if (!phys_.rhs_sources && phys_.body) {
                 const ConstantBodyForce& bf = *phys_.body;
@@ -1276,34 +1277,35 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
 #pragma omp parallel for schedule(static, chunk) if (ce - cb >= kOmpMinWork)
     for (int c = cb; c < ce; ++c) {
         // side integrals: sum of (face flux * face length), one or two faces per side
-        State G[4], H[4];
-        const bool sum = !in || !in[c - cb];   // (else the tile sweep wrote the balance of the fluxes)
-        for (int s = 0; s < 4 && sum; ++s) {
-            const int b = m.side_ptr[4 * c + s], e = m.side_ptr[4 * c + s + 1];
-            for (int k = b; k < e; ++k) {
-                const int fi = m.side_face[k];
-                const CellFace& f = m.faces[fi];
-                // a finer face on the side of this leaf: its coarse side uses the registered time average
-                const bool reg = replace && f.level > m.level[c];
-                const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
-                if (k == b)
-                    for (int q = 0; q < kNVar; ++q) G[s][q] = Fk[q] * f.length;
-                else
-                    for (int q = 0; q < kNVar; ++q) G[s][q] += Fk[q] * f.length;
-                if (visc) {
-                    const State& Vk = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
+        State& r = R[c - cb];
+        if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
+            State G[4], H[4];
+            for (int s = 0; s < 4; ++s) {
+                const int b = m.side_ptr[4 * c + s], e = m.side_ptr[4 * c + s + 1];
+                for (int k = b; k < e; ++k) {
+                    const int fi = m.side_face[k];
+                    const CellFace& f = m.faces[fi];
+                    // a finer face on the side of this leaf: its coarse side uses the registered time average
+                    const bool reg = replace && f.level > m.level[c];
+                    const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
                     if (k == b)
-                        H[s] = Vk;
+                        for (int q = 0; q < kNVar; ++q) G[s][q] = Fk[q] * f.length;
                     else
-                        for (int q = 0; q < kNVar; ++q) H[s][q] += Vk[q];
+                        for (int q = 0; q < kNVar; ++q) G[s][q] += Fk[q] * f.length;
+                    if (visc) {
+                        const State& Vk = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
+                        if (k == b)
+                            H[s] = Vk;
+                        else
+                            for (int q = 0; q < kNVar; ++q) H[s][q] += Vk[q];
+                    }
                 }
             }
+            const double inv_area = 1.0 / m.area(c);   // the same multiplication by 1 / area as the uniform solver's
+            for (int q = 0; q < kNVar; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
+            if (visc)
+                for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;
         }
-        const double inv_area = 1.0 / m.area(c);   // the same multiplication by 1 / area as the uniform solver's
-        State& r = R[c - cb];
-        for (int q = 0; q < kNVar && sum; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
-        if (visc && sum)
-            for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;
         if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
         if (!phys_.rhs_sources && phys_.body) {
             const ConstantBodyForce& bf = *phys_.body;
