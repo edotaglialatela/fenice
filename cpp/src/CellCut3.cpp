@@ -531,8 +531,8 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
         const int f = cut_wface_[static_cast<size_t>(wf)];
         if (f >= 0) cut_skip_.insert(f);
     }
-    cut_R_.assign(static_cast<size_t>(wm.num_cells()), State{});
-    cut_sweep_.assign(static_cast<size_t>(wm.num_cells()), State{});
+    clear_band(cut_R_, wm, wl.band_cells());
+    clear_band(cut_sweep_, wm, wl.band_cells());
     cut_ready_ = true;
     cut_filter_faces(m);
 }

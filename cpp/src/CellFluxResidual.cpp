@@ -1410,6 +1410,15 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
     if (T && R) R->resize(residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size());
     tiled_pass_[static_cast<size_t>(l)] = T ? 1 : 0;
     tiled_out_[static_cast<size_t>(l)] = T && R ? R->data() : nullptr;
+    struct Unforce {   // (forced_in_place: the solid leaves get their states back at the end, whatever happens)
+        std::vector<std::pair<int, State>>& saved;
+        Field* U;
+        ~Unforce() {
+            if (U)
+                for (const auto& e : saved) (*U)[static_cast<size_t>(e.first)] = e.second;
+        }
+    } unforce{unforced_, has_body() && forced_in_place ? const_cast<Field*>(&U) : nullptr};
+    if (unforce.U) force_solid(m, *unforce.U);
     prepare(m, U, l, T ? &T->need : nullptr);
     ps_prep.stop();
     if (cut_ready_ && l == m.max_level) cut_gather_inputs();
@@ -1439,7 +1448,7 @@ void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field&
     const LevelTiles* T = tiled ? &tiles_.at(static_cast<size_t>(l)) : nullptr;
     if (T && (Rl.size() != (residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size()) || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
-    if (cut_ready_ && l == m.max_level) cut_links(Rl, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]);
+    if (cut_ready_ && l == m.max_level) cut_links(Rl, residual_by_leaf ? 0 : lown_b_[static_cast<size_t>(l)], residual_by_leaf ? nleaf_ : lown_e_[static_cast<size_t>(l)]);
 }
 
 void CellFluxEngine::clear_registers(const CellMesh& /*m*/, int l) {

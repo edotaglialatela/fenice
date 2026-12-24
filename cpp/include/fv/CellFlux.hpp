@@ -164,6 +164,9 @@ public:
     double compute_level_fluxes(const CellMesh& mesh, const Field& U, int l, Field* R = nullptr);
     // False: every leaf on the face list (tests).
     bool use_tiles = true;
+    // A mesh with one level: the forced values of the solid leaves go into the state a flux pass is given, for the time of the pass, instead of a
+    // forced copy of every leaf's state (kept for the passes of the other levels; its fluid leaves are rounded through the primitive variables).
+    bool forced_in_place = false;
     // The residual of a level has an entry for every leaf of the mesh, not for the owned leaves of the level alone (a rank's share with one level:
     // CellAdvance then works on the state of the share where it is). The entries of the other leaves are not set.
     bool residual_by_leaf = false;
@@ -536,7 +539,9 @@ private:
     std::vector<int> lown_b_, lown_e_, all_faces_;
     std::vector<char> owned_mask_;   // owned leaves of the partition (empty: all)
     const Field* us_ = nullptr;   // state the pieces read: the input, or the forced copy
-    Field forced_;                // body-forced state (with a body)
+    Field forced_;                // body-forced state (with a body, without forced_in_place)
+    std::vector<std::pair<int, State>> unforced_;   // forced_in_place: the solid leaves and their states while a pass runs
+    void force_solid(const CellMesh& m, Field& U);
     Field Vc_;                    // conservative state of the virtual cells
     // primitive state of leaves + virtual cells; face fluxes (convective per unit length, viscous times length);
     // coarse-fine time-averaged fluxes (convective, viscous)
@@ -615,6 +620,7 @@ private:
     void cut_mask(std::vector<char>& mask, int nx_fine) const;   // the finest level's solid cells: the window's cells with no fluid
     // after every build (and localize): the zone's leaves, the band faces, cut_ready_ (known: the ranks' verdict, -1: look it up)
     void map_cut_cells(const CellMesh& m, const CellMesh* whole, int known);
+    static void clear_band(Field& a, const Mesh& window, const std::vector<int>& band);
     void cut_filter_faces(const CellMesh& m);                 // the band faces this rank computes (after every change of the lists)
     template <class Wall>
     void cut_check_faces(const Wall& w) const;                // every face of a band cell this rank owns is mapped, else an error

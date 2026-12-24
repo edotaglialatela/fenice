@@ -558,6 +558,12 @@ bool CellFluxEngine::cut_owns(int c) const {
     return l >= 0 && (owned_mask_.empty() || owned_mask_[static_cast<size_t>(l)]);
 }
 
+// A state per window cell, zero at the band cells (the ones read); the others keep what they held.
+void CellFluxEngine::clear_band(Field& a, const Mesh& window, const std::vector<int>& band) {
+    a.resize(static_cast<size_t>(window.num_cells()));
+    for (const int c : band) a[static_cast<size_t>(c)] = State{};
+}
+
 void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int known) {
     cut_ready_ = false;
     leaf_cut_.clear();
@@ -603,7 +609,7 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int
     }
     std::sort(cut_bface_all_.begin(), cut_bface_all_.end());
     cut_bface_all_.erase(std::unique(cut_bface_all_.begin(), cut_bface_all_.end()), cut_bface_all_.end());
-    cut_R_.assign(static_cast<size_t>(wm.num_cells()), State{});
+    clear_band(cut_R_, wm, w.band_cells());
     cut_ready_ = true;
     cut_filter_faces(m);
 }
@@ -1002,10 +1008,11 @@ void CellFluxEngine::cut_scale_residual(const CellMesh& m, Field& Rl, double dt,
     if (!cut_ready_ || !phys_.ns) return;
     const int e = b + static_cast<int>(Rl.size());
     const std::vector<CutWall2::ImplicitCell>& cells = cut_wall3_ ? cut_wall3_->implicit_cells() : cut_wall_->implicit_cells();
+    const Field& Us = forced_in_place ? *us_ : m.U;   // the stage state the residual was made of
     for (const CutWall2::ImplicitCell& ic : cells) {
         const int l = cut_leaf_[static_cast<size_t>(ic.cell)];
         if (l < b || l >= e || !cut_owns(ic.cell)) continue;
-        const double inv_rho = 1.0 / m.U[static_cast<size_t>(l)][0];
+        const double inv_rho = 1.0 / Us[static_cast<size_t>(l)][0];
         State& r = Rl[static_cast<size_t>(l - b)];
         for (int a = 0; a < 3; ++a) r[static_cast<size_t>(kMom[a])] /= (1.0 - dt * ic.d[a] * inv_rho);
     }

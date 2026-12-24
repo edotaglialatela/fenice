@@ -246,12 +246,14 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     }
     cur_level_ = l;
     cur_b_ = b;
-    // One level holds the whole mesh (one rank, no wall): the scheme works on the state of the mesh itself and the engine reads the stage
+    // One level holds the whole mesh (one rank; with a wall the engine forces the solid leaves in place): the scheme works on the state of the mesh itself and the engine reads the stage
     // states where they are, without the copies that show a level's stage to its neighbours.
     // A rank's share of such a mesh: the same with the halo, which the exchange fills in the stage state itself.
     const bool share = par && engine_.residual_by_leaf;
-    if (share && (l != 0 || mesh_.max_level != 0 || engine_.cut_wall() || admissible_)) throw std::logic_error("CellAdvance: residual_by_leaf needs one level, no wall and no positivity fallback");
-    const bool whole = share || (!par && b == 0 && e == mesh_.num_leaves() && !engine_.cut_wall());
+    if (share && (l != 0 || mesh_.max_level != 0 || (engine_.has_body() && !engine_.forced_in_place) || admissible_))
+        throw std::logic_error("CellAdvance: residual_by_leaf needs one level, a body forced in place and no positivity fallback");
+    const bool whole = share || (!par && b == 0 && e == mesh_.num_leaves() && (!engine_.has_body() || engine_.forced_in_place));
+    const int first = share ? 0 : b;   // the leaf of the first entry of the level's fields
     Field& Ul = whole ? mesh_.U : ul_[static_cast<size_t>(l)];
     if (!whole) {
         Ul.resize(static_cast<size_t>(e - b));
@@ -329,9 +331,9 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     std::function<void(Field&, double)> outer_scale;
     if (cut) {
         outer = scheme_.post_stage;
-        scheme_.post_stage = [this, b](Field& Us) { engine_.cut_post_stage(mesh_, Us, b); };
+        scheme_.post_stage = [this, first](Field& Us) { engine_.cut_post_stage(mesh_, Us, first); };
         outer_scale = scheme_.scale_residual;
-        scheme_.scale_residual = [this, b](Field& Rs, double sdt) { engine_.cut_scale_residual(mesh_, Rs, sdt, b); };
+        scheme_.scale_residual = [this, first](Field& Rs, double sdt) { engine_.cut_scale_residual(mesh_, Rs, sdt, first); };
     }
     // a moving cut-cell wall: the stages of this substep keep the wall's power and transpiration (for finest_moved)
     const bool move = cut && engine_.cut_moving() && static_cast<bool>(finest_moved);

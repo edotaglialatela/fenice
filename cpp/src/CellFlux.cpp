@@ -256,7 +256,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
             solid_.swap(solid);
         }
         if (cut_moving()) ghost_ib_.reset();   // the ghost table made again for the leaves of this build
-        forced_.resize(static_cast<size_t>(nleaf_));
+        if (!forced_in_place) forced_.resize(static_cast<size_t>(nleaf_));
     } else {
         solid_.clear();
     }
@@ -925,7 +925,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     tiles_.clear();
     for (Field* a : {&Vc_, &Wint_, &forced_}) Field().swap(*a);
     for (FaceField* a : {&W_, &F_, &Fv_}) FaceField().swap(*a);
-    if (has_body()) forced_.resize(static_cast<size_t>(new_n));
+    if (has_body() && !forced_in_place) forced_.resize(static_cast<size_t>(new_n));
     far_cells(m);   // from the tables of the kept leaves and faces, as a build of the share gives them
     // The faces linking two transverse neighbours need not themselves be kept. Preserve the links
     // found before keep_partial instead of looking them up through the trimmed side lists.
@@ -1096,7 +1096,7 @@ void CellFluxEngine::stop_solid(const CellMesh& m, int c, State& W) const {
 }
 
 void CellFluxEngine::force_state(const CellMesh& m, const Field& U) {
-    if (!has_body()) return;
+    if (!has_body() || forced_in_place) return;
     forced_.resize(static_cast<size_t>(m.num_leaves()));
     for (int l = 0; l <= m.max_level; ++l) force_level(m, U, l);   // the leaves this rank holds
 }
@@ -1113,7 +1113,7 @@ void CellFluxEngine::force_all(const CellMesh& m, const Field& U) {
 }
 
 void CellFluxEngine::force_level(const CellMesh& m, const Field& U, int l) {
-    if (!has_body()) return;
+    if (!has_body() || forced_in_place) return;
     forced_.resize(static_cast<size_t>(m.num_leaves()));
     const std::vector<int>& held = lheld_[static_cast<size_t>(l)];
     const int nh = static_cast<int>(held.size());
@@ -1125,6 +1125,22 @@ void CellFluxEngine::force_level(const CellMesh& m, const Field& U, int l) {
         forced_[c] = eos_.prim_to_cons(W);
     }
     if (ghost_ready_ && l == m.max_level) fill_ghost_leaves(U, forced_, held_mask_.empty() ? nullptr : &held_mask_);
+}
+
+// The values of the solid leaves (held ones) that force_level gives, into U itself; what they held goes to unforced_.
+void CellFluxEngine::force_solid(const CellMesh& m, Field& U) {
+    unforced_.clear();
+    const char *const s0 = solid_.data(), *const end = s0 + solid_.size();
+    for (const char* s = s0; s != end && (s = static_cast<const char*>(std::memchr(s, 1, static_cast<size_t>(end - s)))) != nullptr; ++s) {
+        const int c = static_cast<int>(s - s0);
+        if (held_mask_.empty() || held_mask_[static_cast<size_t>(c)]) unforced_.push_back({c, U[static_cast<size_t>(c)]});
+    }
+    for (const auto& e : unforced_) {
+        State W = eos_.cons_to_prim(e.second);
+        stop_solid(m, e.first, W);
+        U[static_cast<size_t>(e.first)] = eos_.prim_to_cons(W);
+    }
+    if (ghost_ready_) fill_ghost_leaves(U, U, held_mask_.empty() ? nullptr : &held_mask_);   // (the image points read fluid leaves alone)
 }
 
 void CellFluxEngine::classify(const CellMesh& m, const std::vector<char>* old, std::vector<char>& solid) {
@@ -1387,7 +1403,7 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
 }
 
 void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const std::vector<int>* need) {
-    if (has_body()) {
+    if (has_body() && !(forced_in_place && level >= 0)) {
         if (level < 0)
             force_all(m, U);
         else

@@ -710,7 +710,8 @@ void Simulation::solve_amr() {
     adv.stage_hook = [this](int, double stage_time) { update_boundary_values(stage_time, boundaries); };
     // each rank keeps only its leaves and their halo (CellParallel::localize), unless FENICE_REPLICATED_REMESH=1
     const bool local_run = cell_par && cell_par->localized();
-    eng.residual_by_leaf = flat() && local_run && !eng.cut_wall() && !p.positivity_fallback;
+    eng.forced_in_place = flat();
+    eng.residual_by_leaf = flat() && local_run && !p.positivity_fallback;
     // the leaves of the whole mesh and their state (collective; a localized run gives them to rank 0 only, the one that writes)
     std::vector<int> g_level, g_ci, g_cj, g_ck;
     Field g_U;
