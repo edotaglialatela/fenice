@@ -1337,6 +1337,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         throw std::logic_error("CellFluxEngine::residual: build() was not called for this mesh");
     if (m.block_rule.on()) {   // no faces inside the regular blocks: level by level, with the tiles
         double s_max = 0.0;
+        force_state(m, U);   // (a level reads the forced leaves of the others)
         R.resize(static_cast<size_t>(N));
         std::vector<Field> Rl(static_cast<size_t>(m.max_level) + 1);
         const auto present = [&](int l) { return m.level_begin[l + 1] > m.level_begin[l]; };

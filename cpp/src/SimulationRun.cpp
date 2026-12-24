@@ -902,7 +902,7 @@ void Simulation::solve_amr() {
     // wall reads, dilated by one finest cell (the travel of a coarse step), are not all finest leaves (the leaves and the pose decide: a resume
     // decides the same).
     const bool cut_moving = moving && eng.cut_moving();
-    int cut_band_remeshes = 0;
+    int cut_band_remeshes = 0, block_changes = 0;
     // A body driven by the flow: its law is advanced after every finest substep over that substep, from the cut-cell wall's loads of the substep's
     // first stage (the wall lies wholly on the finest level; every rank holds the same loads), then the wall moves to the new pose: the uniform
     // mesh's coupling at the finest step.
@@ -929,8 +929,15 @@ void Simulation::solve_amr() {
             eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights());
         };
     const auto place_body = [&] {   // the band round the body's pose (the wall moves after every finest substep: finest_moved)
-        if (eng.cut_band_holds(cm)) return;
         const auto r0 = Clock::now();
+        if (eng.cut_band_holds(cm)) {   // the same leaves: only their regular blocks may have to give way
+            if (!cell_adaptor->follow_body()) return;
+            ++block_changes;
+            adv.follow_mesh();   // (the wave-speed bound stays: it belongs to the leaves and their states)
+            remesh_wall += seconds_since(r0);
+            profile_add(Section::Remesh, seconds_since(r0));
+            return;
+        }
         cell_adaptor->body_changed();   // the band round the pose of the moment
         if (local_run) {
             cell_par->remesh(*cell_adaptor, true, false);
@@ -941,6 +948,7 @@ void Simulation::solve_amr() {
         }
         if (!eng.cut_band_holds(cm) || !eng.cut_ready()) throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
         ++cut_band_remeshes;
+        if (cell_adaptor->follow_body()) ++block_changes;   // (the band remesh may leave the leaves as they were)
         adv.follow_mesh();
         S = wave_speed();
         cell_speed_ = S;
@@ -1061,8 +1069,8 @@ void Simulation::solve_amr() {
         if (mon) std::fclose(mon);
     }
     if (root && cut_moving)
-        std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e (body band remeshed %d times)\n", eng.cut_work(),
-                    cut_band_remeshes);
+        std::printf("[IBM] Cut-cell wall: work of the moving wall on the fluid in this run %.17e (body band remeshed %d times, regular blocks found again %d times)\n",
+                    eng.cut_work(), cut_band_remeshes, block_changes);
     if (root && interrupted) std::printf("\n[INTERRUPTED] Stopping the simulation...\n");
     if (loop.snapshot_due) export_state(step);
     // resident memory of every rank (collective), before the whole mesh is gathered for the files
@@ -1118,6 +1126,8 @@ void Simulation::solve_amr() {
     std::printf("[AMR] %lld leaves at the end (", leaves_end);
     for (int l = 0; l <= cm.max_level; ++l) std::printf("%slevel %d: %lld", l ? ", " : "", l, per_level[static_cast<size_t>(l)]);
     std::printf("); remesh %.2f s of the %.2f s time loop\n", remesh_wall, loop_wall);
+    if (cm.block_rule.on())
+        std::printf("[AMR] %lld of them in regular blocks, without faces between them\n", static_cast<long long>(std::count(cm.inner.begin(), cm.inner.end(), char(1))));
     if (cell_par && nranks > 1)
         std::printf("[AMR] finest-level leaves owned per rank at the end, min / max: %.0f / %.0f\n", fine_lo, fine_hi);
     std::printf("[AMR] over the run: %lld leaves refined, %lld groups joined\n", static_cast<long long>(cell_adaptor->n_refined),

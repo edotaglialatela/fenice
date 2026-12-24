@@ -247,54 +247,21 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
 
     size_work_arrays(m);
 
-    // immersed body: mask of every leaf from the uniform mask of its level (a leaf kept by the adapt keeps its value)
-    std::vector<char> old_solid;
-    old_solid.swap(solid_);
-    if (has_body() && m.dim == 3 && !cut_moving()) {
-        // per-leaf classification by the centre test of the body's geometry (the uniform mask is that test at the cell centres)
-        moving_geometry(m);
-        cut_setup(m);   // the cut-cell wall: its geometry (once)
-        solid_.assign(static_cast<size_t>(nleaf_), 0);
-        const ImmersedBoundary& ib = *ibm_geo_;
-        const bool cut3 = cut_wall3_ != nullptr;
-#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
-        for (int c = 0; c < nleaf_; ++c)   // (the cut-cell wall: a finest leaf in its window is solid when it has no fluid)
-            solid_[c] = inc && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
-                        : cut3 ? static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))))
-                               : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), m.zc(c)));
-        forced_.resize(static_cast<size_t>(nleaf_));
-    } else if (has_body() && cut_moving()) {
-        // a moving cut-cell wall: the wall of the present pose (built once, then moved by cut_move; a build keeps it), the finest leaves of
-        // its window solid when they have no fluid, and the ghost table of those cells made again for the leaves of this build
-        moving_geometry(m);
-        cut_setup(m);
-        cut_classify(m);
-        ghost_ib_.reset();
-        forced_.resize(static_cast<size_t>(nleaf_));
-    } else if (has_body()) {
-        cut_setup(m);   // the cut-cell wall: its geometry (once)
-        level_mask_.resize(static_cast<size_t>(m.max_level) + 1);
-        solid_.assign(static_cast<size_t>(nleaf_), 0);
-        for (int l = 0; l <= m.max_level; ++l) {
-            if (m.level_begin[l + 1] == m.level_begin[l]) continue;
-            if (level_mask_[static_cast<size_t>(l)].empty()) {
-                const ImmersedBoundary ib =
-                    phys_.ibm_factory(generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(l), m.ny_at(l), m.x0, m.y0));
-                level_mask_[static_cast<size_t>(l)] = ib.mask();
-                // the cut-cell wall: the finest level's cells with no fluid (a cut cell is fluid whatever its centre)
-                if (cut_wall_ && l == m.max_level) cut_mask(level_mask_[static_cast<size_t>(l)], m.nx_at(l));
-                ibm_rho_ref_ = ib.rho_ref();
-                ibm_p_ref_ = ib.p_ref();
-            }
-            const std::vector<char>& mk = level_mask_[static_cast<size_t>(l)];
-            const int cb = m.level_begin[l], ce = m.level_begin[l + 1];
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
-            for (int c = cb; c < ce; ++c)
-                solid_[c] = inc && m.prev_leaf[c] >= 0 ? old_solid[static_cast<size_t>(m.prev_leaf[c])]
-                                                                       : mk[static_cast<size_t>(m.cj[c]) * m.nx_at(l) + m.ci[c]];
+    if (has_body()) {   // the solid leaves (with WENO5-Z the mesh has asked for them already, for its regular blocks)
+        if (ahead_mesh_ == &m && ahead_version_ == m.version && static_cast<int>(ahead_solid_.size()) == nleaf_) {
+            solid_.swap(ahead_solid_);
+        } else {
+            std::vector<char> solid;
+            classify(m, inc ? &solid_ : nullptr, solid);
+            solid_.swap(solid);
         }
+        if (cut_moving()) ghost_ib_.reset();   // the ghost table made again for the leaves of this build
         forced_.resize(static_cast<size_t>(nleaf_));
+    } else {
+        solid_.clear();
     }
+    ahead_mesh_ = nullptr;
+    std::vector<char>().swap(ahead_solid_);
     far_cells(m);   // WENO5-Z: after the stencils, the neighbour codes and the solid mask, before the lists (need_ reads it)
     transverse_faces(m);
     if (whole) {   // a partial mesh: the lists come with the partition
@@ -1157,6 +1124,52 @@ void CellFluxEngine::force_level(const CellMesh& m, const Field& U, int l) {
         forced_[c] = eos_.prim_to_cons(W);
     }
     if (ghost_ready_ && l == m.max_level) fill_ghost_leaves(U, forced_, held_mask_.empty() ? nullptr : &held_mask_);
+}
+
+void CellFluxEngine::classify(const CellMesh& m, const std::vector<char>* old, std::vector<char>& solid) {
+    const int n = m.num_leaves();
+    const auto kept = [&](int c) { return old && m.prev_leaf[static_cast<size_t>(c)] >= 0; };
+    if (cut_moving()) {
+        // a moving cut-cell wall: the wall of the present pose (built once, then moved by cut_move; a build keeps it), the finest leaves of
+        // its window solid when they have no fluid
+        moving_geometry(m);
+        cut_setup(m);
+        cut_classify(m, solid);
+        return;
+    }
+    solid.assign(static_cast<size_t>(n), 0);
+    if (m.dim == 3) {
+        // per-leaf classification by the centre test of the body's geometry (the uniform mask is that test at the cell centres)
+        moving_geometry(m);
+        cut_setup(m);   // the cut-cell wall: its geometry (once)
+        const ImmersedBoundary& ib = *ibm_geo_;
+        const bool cut3 = cut_wall3_ != nullptr;
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+        for (int c = 0; c < n; ++c)   // (the cut-cell wall: a finest leaf in its window is solid when it has no fluid)
+            solid[c] = kept(c) ? (*old)[static_cast<size_t>(m.prev_leaf[c])]
+                       : cut3  ? static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))))
+                               : static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), m.zc(c)));
+        return;
+    }
+    // the mask of every leaf from the uniform mask of its level
+    cut_setup(m);   // the cut-cell wall: its geometry (once)
+    level_mask_.resize(static_cast<size_t>(m.max_level) + 1);
+    for (int l = 0; l <= m.max_level; ++l) {
+        if (m.level_begin[l + 1] == m.level_begin[l]) continue;
+        if (level_mask_[static_cast<size_t>(l)].empty()) {
+            const ImmersedBoundary ib = phys_.ibm_factory(generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(l), m.ny_at(l), m.x0, m.y0));
+            level_mask_[static_cast<size_t>(l)] = ib.mask();
+            // the cut-cell wall: the finest level's cells with no fluid (a cut cell is fluid whatever its centre)
+            if (cut_wall_ && l == m.max_level) cut_mask(level_mask_[static_cast<size_t>(l)], m.nx_at(l));
+            ibm_rho_ref_ = ib.rho_ref();
+            ibm_p_ref_ = ib.p_ref();
+        }
+        const std::vector<char>& mk = level_mask_[static_cast<size_t>(l)];
+        const int cb = m.level_begin[l], ce = m.level_begin[l + 1];
+#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+        for (int c = cb; c < ce; ++c)
+            solid[c] = kept(c) ? (*old)[static_cast<size_t>(m.prev_leaf[c])] : mk[static_cast<size_t>(m.cj[c]) * m.nx_at(l) + m.ci[c]];
+    }
 }
 
 const ImmersedBoundary& CellFluxEngine::moving_geometry(const CellMesh& m) {

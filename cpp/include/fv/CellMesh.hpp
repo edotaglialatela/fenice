@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "fv/CellKey.hpp"
@@ -59,11 +60,22 @@ struct CellBox {
     std::vector<char> g;   // g[((k - k0) * h + (j - j0)) * w + (i - i0)]
 };
 
+class CellMesh;
+
+// What BlockRule::marks says of a leaf.
+enum class BlockMark : char {
+    None,
+    Beside,   // neither it nor a leaf beside it is regular (a band cell of a body's wall)
+    Reach,    // nor any leaf that has it within BlockRule::reach straight across a side (a solid leaf)
+};
+
 // Which leaves form regular blocks (CellMesh::blocks): those with every cell within `reach` straight across each side, and with `diagonal` the
 // cells across its edges (the corners in 2-D), a leaf of their own level. reach = 0: no blocks, a face between any two leaves.
 struct BlockRule {
     int reach = 0;
     bool diagonal = false;
+    // What the leaves alone do not show, asked for whenever the blocks are looked for (one mark per leaf; left empty: none). Without a body: not set.
+    std::function<void(const CellMesh&, std::vector<BlockMark>&)> marks = {};
     bool on() const { return reach > 0; }
 };
 
@@ -143,6 +155,9 @@ public:
     // A run whose engine takes the fluxes of the blocks' leaves from the uniform solver's sweeps (CellTiles.cpp) sets the rule: two `inner`
     // leaves then have no face between them, and neither has any table numbered by face. Whole meshes only: a partial mesh has none.
     BlockRule block_rule;
+    // Look for the blocks again over the same leaves, after the rule or its marks changed, and make the faces to suit: like an adapt that kept
+    // every leaf (version, prev_leaf, prev_face), so the engine has to be built again.
+    void refind_blocks();
     // The blocks, level by level: those of level l are blocks[block_begin[l] .. block_begin[l + 1]). They do not depend on the number of threads.
     std::vector<CellBlock> blocks;
     std::vector<int> block_begin;

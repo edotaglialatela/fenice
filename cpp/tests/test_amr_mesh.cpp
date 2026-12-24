@@ -1451,7 +1451,7 @@ TEST(cellmesh_blocks_drop_only_the_faces_between_their_leaves) {
     int partial = 0, adapts = 0;
     for (const int dim : {2, 3})
         for (const bool periodic : {true, false})
-            for (const BlockRule rule : {BlockRule{2, false}, BlockRule{3, true}}) {
+            for (const BlockRule& rule : {BlockRule{2, false}, BlockRule{3, true}}) {
                 const int nx = dim == 2 ? 72 : 24, ny = dim == 2 ? 64 : 24;
                 const auto make = [&](BlockRule r) {
                     return dim == 2 ? CellMesh(1.5, 1.0, nx, ny, 2, periodic, periodic, 0.0, 0.0, r)

@@ -6,6 +6,9 @@
 // solid. A tile holds leaves this rank owns, at most a few of them irregular: the sweep passes over those as well, but their residual and the
 // speeds of the faces between two of them are dropped. All irregular leaves, in a tile or not, stay on the face list, which keeps every face one
 // of them reads: a face between a leaf kept by a tile and such a leaf is solved by both, with the same bits, so the scheme stays conservative.
+//
+// On one rank the mesh has found the blocks (CellMesh::BlockRule) and holds no face inside them; the tiles are cut from those. A body's wall is kept
+// out of them by mark_wall (CellCut.cpp), and a wall that comes to one all the same is an error here.
 #include "fv/CellFlux.hpp"
 #include "fv/CellKey.hpp"
 #include "fv/ParallelScan.hpp"
@@ -29,6 +32,7 @@ namespace {
 constexpr int kTilesPerThread = 4;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr State kBad = {kNaN, kNaN, kNaN, kNaN, kNaN};
+const char* const kWallInBlocks = "The wall of the body came to leaves without faces, inside a regular block of the mesh: it travelled more than one finest cell in a step (lower the CFL number), or the blocks were not found again after it moved";
 
 // The block a tile is gathered into: its cells and `pad` more on each side of every axis.
 struct BlockShape {
@@ -123,6 +127,7 @@ CellFluxEngine::LevelTiles& CellFluxEngine::level_tiles(const CellMesh& m, int l
             const auto tiled = [&](int leaf) { return leaf >= b && leaf < b + n && T.in[static_cast<size_t>(leaf - b)]; };
             bool hit = tiled(c);
             for (int s = 0; s < ns_; ++s) hit = hit || tiled(nbr_[static_cast<size_t>(ns_) * c + s]);
+            if (hit && m.block_rule.on()) throw std::runtime_error(kWallInBlocks);
             if (hit) T.found = false;
         }
     }
@@ -162,15 +167,31 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     T.in.resize(static_cast<size_t>(n));
     std::vector<CellBlock> found;
     const CellBlock *first = nullptr, *last = nullptr;
+    const bool no_solid = pad == 3 && !solid_.empty();
+    const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
+    const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
     if (m.block_rule.on()) {   // the mesh has found the blocks, and has no face inside them
         if (m.block_rule.reach < pad || (phys_.ns && !m.block_rule.diagonal)) throw std::logic_error("CellFluxEngine: the blocks of the mesh do not suit the reconstruction or the viscous terms");
+        if (m.inner.size() != static_cast<size_t>(m.num_leaves())) throw std::logic_error("CellFluxEngine: the blocks of the mesh were not looked for after its rule was set");
+        if (!leaf_cut_.empty() || no_solid) {   // the blocks must know the wall of the body as it is now (BlockRule::marks)
+            int bad = 0;
+#pragma omp parallel for schedule(static) reduction(+ : bad) if (n >= kOmpMinWork)
+            for (int c = b; c < e; ++c) {
+                if (!m.inner[static_cast<size_t>(c)]) continue;
+                bool ok = !band(c) && !solid(c);
+                for (int s = 0; s < ns_ && ok; ++s)
+                    for (int d = 1, g = c; d <= (no_solid ? pad : 1) && ok; ++d) {
+                        g = beside(g, s);
+                        ok = !solid(g) && !(d == 1 && band(g));
+                    }
+                bad += !ok;
+            }
+            if (bad > 0) throw std::runtime_error(kWallInBlocks);
+        }
         first = m.blocks.data() + m.block_begin[static_cast<size_t>(l)];
         last = m.blocks.data() + m.block_begin[static_cast<size_t>(l) + 1];
         std::copy(m.inner.begin() + b, m.inner.begin() + e, T.in.begin());
     } else {
-        const bool no_solid = pad == 3 && !solid_.empty();
-        const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
-        const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
         std::vector<char>& regular = tile_read_;
         regular.resize(static_cast<size_t>(n));
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)

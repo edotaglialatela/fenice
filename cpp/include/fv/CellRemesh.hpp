@@ -114,6 +114,11 @@ public:
         band_geo_.reset();
     }
 
+    // Before every step of a run with a moving body: where its wall could come to the regular blocks of the mesh in that step (the body travelled over
+    // leaves that did not change), the blocks and the faces are made again over the same leaves, and the engine with them. The leaves, their
+    // states and the results stay the same. Returns whether it did (the version of the mesh has changed then).
+    bool follow_body();
+
     // Initial adaptation: `initial(mesh)` fills mesh.U at the leaf centres (each leaf at its own level); repeat
     // indicator + adapt until nothing changes (at most max_level + 1 passes), then fill once more. Returns the passes made.
     int init_adapt(const std::function<void(CellMesh&)>& initial);

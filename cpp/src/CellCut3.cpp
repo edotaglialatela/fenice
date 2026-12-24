@@ -120,12 +120,13 @@ Mesh CellFluxEngine::cut3_move_window(const CellMesh& m, const double* lo, const
     return w;
 }
 
-void CellFluxEngine::cut3_classify(const CellMesh& m) {
+void CellFluxEngine::cut3_classify(const CellMesh& m, std::vector<char>& solid) {
     // a finest leaf of the window is solid when it has no fluid; any other leaf by the centre test (no body near it)
     const ImmersedBoundary& ib = moving_geometry(m);
-    solid_.assign(static_cast<size_t>(nleaf_), 0);
-#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
-    for (int c = 0; c < nleaf_; ++c) solid_[c] = static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))));
+    const int n = m.num_leaves();
+    solid.assign(static_cast<size_t>(n), 0);
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int c = 0; c < n; ++c) solid[c] = static_cast<char>(cut3_solid(m, c, ib.solid_at(m.xc(c), m.yc(c), m.zc(c))));
 }
 
 void CellFluxEngine::cut3_ghost_table(const CellMesh& m) {

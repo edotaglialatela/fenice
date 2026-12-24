@@ -374,8 +374,8 @@ void CellMesh::rebuild(bool incremental) {
     if (inc) {
         remake = topo_dirty;
         std::vector<int> turned;
-        if (!inner.empty() && !old_inner.empty())
-            collect_indices(0, N, [&](int c) { return prev_leaf[c] >= 0 && inner[c] != old_inner[static_cast<size_t>(prev_leaf[c])]; }, turned);
+        const auto was = [&](int c) { return !old_inner.empty() && old_inner[static_cast<size_t>(prev_leaf[c])]; };
+        if (!inner.empty() || !old_inner.empty()) collect_indices(0, N, [&](int c) { return prev_leaf[c] >= 0 && inside(c) != was(c); }, turned);
         for (const int c : turned) {
             remake[static_cast<size_t>(c)] = 1;
             for (int s = 0; s < ns; ++s) {
@@ -497,6 +497,13 @@ void CellMesh::rebuild(bool incremental) {
         if (!ok) bad_slot = true;
     }
     if (bad_slot) throw std::logic_error("CellMesh: the faces of a side are not sibling finer leaves");
+}
+
+void CellMesh::refind_blocks() {
+    if (partial || faceless_) throw std::logic_error("CellMesh::refind_blocks: a mesh without its faces has no regular blocks");
+    prev_leaf.resize(static_cast<size_t>(num_leaves()));
+    for (int c = 0; c < num_leaves(); ++c) prev_leaf[static_cast<size_t>(c)] = c;
+    rebuild(true);
 }
 
 void CellMesh::set_sorted_leaves(const std::vector<int>& lv, const std::vector<int>& ii, const std::vector<int>& jj,

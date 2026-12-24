@@ -11,6 +11,7 @@
 // its wave speed are the serial ones on every rank, for any number of ranks.
 #include "fv/Profile.hpp"
 #include "fv/CellFlux.hpp"
+#include "fv/CellRemesh.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -79,27 +80,27 @@ Mesh CellFluxEngine::cut_move_window(const CellMesh& m, const Polygon2D& poly, i
     return ::fv::cut_move_window(generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(M), m.ny_at(M), m.x0, m.y0), poly, i0, j0);
 }
 
-void CellFluxEngine::cut_classify(const CellMesh& m) {
+void CellFluxEngine::cut_classify(const CellMesh& m, std::vector<char>& solid) {
     if (cut_wall3_) {
-        cut3_classify(m);
+        cut3_classify(m, solid);
         return;
     }
     // a finest leaf of the window is solid when it has no fluid; any other leaf by the centre test (no body near it)
     const ImmersedBoundary& ib = moving_geometry(m);
     const CutGeometry& g = *cut_geo_;
     const Mesh& w = cut_wall_->mesh();
-    const int M = m.max_level;
-    solid_.assign(static_cast<size_t>(nleaf_), 0);
-#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
-    for (int c = 0; c < nleaf_; ++c) {
+    const int M = m.max_level, n = m.num_leaves();
+    solid.assign(static_cast<size_t>(n), 0);
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int c = 0; c < n; ++c) {
         if (m.level[c] == M) {
             const int i = m.ci[c] - g.i0, j = m.cj[c] - g.j0;
             if (i >= 0 && i < w.nx && j >= 0 && j < w.ny) {
-                solid_[c] = g.alpha[static_cast<size_t>(w.cell(i, j))] == 0.0 ? 1 : 0;
+                solid[c] = g.alpha[static_cast<size_t>(w.cell(i, j))] == 0.0 ? 1 : 0;
                 continue;
             }
         }
-        solid_[c] = static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), 0.0));
+        solid[c] = static_cast<char>(ib.solid_at(m.xc(c), m.yc(c), 0.0));
     }
 }
 
@@ -151,6 +152,101 @@ bool CellFluxEngine::cut_band_holds(const CellMesh& m) {
                 for (int ii = std::max(0, i - 1); ii <= std::min(NX - 1, i + 1); ++ii) need.push_back((kk * NY + jj) * NX + ii);
     }
     return cut_cells_fine(m, need);
+}
+
+std::vector<std::array<int, 3>> CellFluxEngine::cut_wall_cells(const CellMesh& m, bool with_solid) const {
+    std::vector<std::array<int, 3>> out;
+    const auto take = [&](const auto& wall, int i0, int j0, int k0, const auto& solid) {
+        const Mesh& w = wall.mesh();
+        std::vector<char> in(static_cast<size_t>(w.num_cells()), 0);
+        for (const int c : wall.band_cells()) in[static_cast<size_t>(c)] = 1;
+        for (int c = 0; c < w.num_cells(); ++c)
+            if (in[static_cast<size_t>(c)] || (with_solid && solid(c))) out.push_back({i0 + c % w.nx, j0 + (c / w.nx) % w.ny, k0 + c / (w.nx * w.ny)});
+    };
+    if (m.dim == 3) {
+        const CutGeometry3& g = cut_wall3_->geometry();
+        take(*cut_wall3_, g.i0, g.j0, g.k0, [&](int c) { return g.solid[static_cast<size_t>(c)] != 0; });
+    } else {
+        const CutGeometry& g = *cut_geo_;
+        take(*cut_wall_, g.i0, g.j0, 0, [&](int c) { return g.alpha[static_cast<size_t>(c)] == 0.0; });
+    }
+    return out;
+}
+
+CellBox CellFluxEngine::cut_wall_box(const CellMesh& m, bool with_solid, int r) const {
+    const std::vector<std::array<int, 3>> cells = cut_wall_cells(m, with_solid);
+    if (cells.empty()) return {};
+    const int M = m.max_level;
+    if (m.dim == 3) return dilate_cells3(cells, m.nx_at(M), m.ny_at(M), m.nz_at(M), r, m.periodic_x, m.periodic_y, m.periodic_z);
+    std::vector<std::array<int, 2>> flat;
+    for (const std::array<int, 3>& c : cells) flat.push_back({c[0], c[1]});
+    return dilate_cells(flat, m.nx_at(M), m.ny_at(M), r, m.periodic_x, m.periodic_y);
+}
+
+void CellFluxEngine::mark_wall(const CellMesh& m, std::vector<BlockMark>& marks) {
+    if (!has_body()) return;
+    const int n = m.num_leaves(), M = m.max_level;
+    marks.assign(static_cast<size_t>(n), BlockMark::None);
+    cut_setup(m);   // the wall at the body's present pose
+    if (six_cell_stencil()) {   // the solid leaves: the coming build takes them over
+        const bool inc = !m.prev_leaf.empty() && built_mesh_ == &m && built_version_ == m.version - 1 && static_cast<int>(m.prev_leaf.size()) == n;
+        classify(m, inc ? &solid_ : nullptr, ahead_solid_);
+        ahead_mesh_ = &m;
+        ahead_version_ = m.version;
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+        for (int c = 0; c < n; ++c)
+            if (ahead_solid_[static_cast<size_t>(c)]) marks[static_cast<size_t>(c)] = BlockMark::Reach;
+    }
+    const auto put = [&](int i, int j, int k, BlockMark mark) {
+        const int c = m.find(M, i, j, k);
+        if (c >= 0 && marks[static_cast<size_t>(c)] != BlockMark::Reach) marks[static_cast<size_t>(c)] = mark;
+    };
+    if (!cut_moving()) {
+        for (const std::array<int, 3>& c : cut_wall_cells(m, false)) put(c[0], c[1], c[2], BlockMark::Beside);
+        return;
+    }
+    // a moving wall: kCutMoveSlack cells more, so that the blocks hold while it travels (wall_clears_blocks)
+    const auto put_box = [&](bool with_solid, BlockMark mark) {
+        const CellBox b = cut_wall_box(m, with_solid, kCutMoveSlack);
+        for (size_t q = 0; q < b.g.size(); ++q)
+            if (b.g[q]) put(b.i0 + static_cast<int>(q) % b.w, b.j0 + (static_cast<int>(q) / b.w) % b.h, b.k0 + static_cast<int>(q) / (b.w * b.h), mark);
+    };
+    if (six_cell_stencil()) put_box(true, BlockMark::Reach);
+    else put_box(false, BlockMark::Beside);
+}
+
+bool CellFluxEngine::wall_clears_blocks(const CellMesh& m) const {
+    if (m.blocks.empty() || !cut_moving() || (!cut_wall_ && !cut_wall3_)) return true;
+    // Every cell the wall can reach in the coming step (one finest cell of travel), and those the face rule of the blocks keeps clear of it: the
+    // one beside it, with WENO5-Z as many as a face reads across a side of a solid leaf.
+    const bool six = six_cell_stencil();
+    const CellBox b = cut_wall_box(m, six, 1);
+    const int M = m.max_level, reach = six ? 3 : 1, ext[3] = {b.w, b.h, b.d}, stride[3] = {1, b.w, b.w * b.h};
+    const int size[3] = {m.nx_at(M), m.ny_at(M), m.nz_at(M)};
+    const bool per[3] = {m.periodic_x, m.periodic_y, m.dim == 3 && m.periodic_z};
+    const auto inner = [&](int i, int j, int k) {
+        int x[3] = {i, j, k};
+        for (int a = 0; a < m.dim; ++a) {
+            if (per[a]) x[a] = (x[a] + size[a]) % size[a];
+            else if (x[a] < 0 || x[a] >= size[a]) return false;
+        }
+        const int c = m.find(M, x[0], x[1], x[2]);
+        return c >= 0 && m.inner[static_cast<size_t>(c)] != 0;
+    };
+    for (int q = 0; q < static_cast<int>(b.g.size()); ++q) {
+        if (!b.g[static_cast<size_t>(q)]) continue;
+        const int o[3] = {q % b.w, (q / b.w) % b.h, q / (b.w * b.h)};
+        const int x[3] = {b.i0 + o[0], b.j0 + o[1], b.k0 + o[2]};
+        if (inner(x[0], x[1], x[2])) return false;
+        for (int a = 0; a < m.dim; ++a)
+            for (int s = -1; s <= 1; s += 2) {
+                const int to = o[a] + s;
+                if (to >= 0 && to < ext[a] && b.g[static_cast<size_t>(q + s * stride[a])]) continue;   // (that cell looks further itself)
+                for (int t = 1; t <= reach; ++t)
+                    if (inner(x[0] + (a == 0 ? s * t : 0), x[1] + (a == 1 ? s * t : 0), x[2] + (a == 2 ? s * t : 0))) return false;
+            }
+    }
+    return true;
 }
 
 bool CellFluxEngine::cut_cells_fine(const CellMesh& m, std::vector<int> cells) {
@@ -402,7 +498,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
 
 void CellFluxEngine::cut_after_move(const CellMesh& m) {
     // the leaves of the new pose: solid classification, ghost table, the wall's leaves and faces (the lists read the solid leaves with WENO5-Z)
-    cut_classify(m);
+    cut_classify(m, solid_);
     ghost_ib_.reset();
     const bool shared = cut_allgather && !owned_mask_.empty();   // (a rank's share: the readiness is a fact of the whole mesh)
     if (shared) {

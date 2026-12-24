@@ -569,16 +569,18 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         MPI_Initialized(&init);
         if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
 #endif
-        // Regular blocks of leaves without faces between them, where the uniform sweeps always take their fluxes: one rank, no body, a reconstruction
-        // with midpoint fluxes, no stage repeated on the face list
+        // Regular blocks of leaves without faces between them, where the uniform sweeps always take their fluxes: one rank, a reconstruction
+        // with midpoint fluxes, no stage repeated on the face list. With a body the blocks keep clear of its wall, which the engine marks: the
+        // mesh looks for them only once the engine and the pose of the body are there (initialize_field, load_checkpoint)
         BlockRule rule;
-        if (size == 1 && !p.use_ibm && muscl && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
+        if (size == 1 && muscl && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
             rule = {muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
+        const BlockRule first = p.use_ibm ? BlockRule{} : rule;
         if (mesh.is3d())   // an octree
             cells = std::make_unique<CellMesh>(CellMesh::make_3d(p.Lx, p.Ly, p.Lz, p.nx, p.ny, p.nz, p.amr_max_level, per_x, per_y,
-                                                                 per_z, mesh.x0, mesh.y0, mesh.z0, rule));
+                                                                 per_z, mesh.x0, mesh.y0, mesh.z0, first));
         else
-            cells = std::make_unique<CellMesh>(p.Lx, p.Ly, p.nx, p.ny, p.amr_max_level, per_x, per_y, 0.0, 0.0, rule);
+            cells = std::make_unique<CellMesh>(p.Lx, p.Ly, p.nx, p.ny, p.amr_max_level, per_x, per_y, 0.0, 0.0, first);
         cell_physics = CellPhysics{};
         cell_physics.ns = ns.get();
         cell_physics.body = body_force.get();
@@ -606,6 +608,10 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         cell_engine = std::make_unique<CellFluxEngine>(fluid, riemann, muscl.get(), boundaries);
         cell_engine->fourth_flux = p.fourth_flux();
         cell_engine->set_physics(cell_physics);
+        if (p.use_ibm && rule.on()) {
+            cells->block_rule = rule;
+            cells->block_rule.marks = [e = cell_engine.get()](const CellMesh& m, std::vector<BlockMark>& marks) { e->mark_wall(m, marks); };
+        }
         cell_indicator = CellIndicator{};
         cell_indicator.criterion = p.amr_criterion;
         cell_indicator.split = p.amr_refine_threshold;
@@ -823,6 +829,7 @@ void Simulation::initialize_field() {
         // The initial condition is evaluated at each leaf's own resolution, so refined leaves see the exact initial
         // discontinuities rather than their interpolation from the base grid
         fill_cells(*cells);
+        if (cells->block_rule.marks) cells->refind_blocks();   // (the base mesh was made before the engine knew the body)
         cell_engine->build(*cells);
         mem_trace("base built");
         for (int k = 0; k < p.amr_init_levels; ++k) {

@@ -729,6 +729,14 @@ bool CellAdaptor::remesh(bool rebuild, bool flow) {
     return changed;
 }
 
+bool CellAdaptor::follow_body() {
+    if (engine_.wall_clears_blocks(mesh_)) return false;
+    mesh_.refind_blocks();
+    engine_.build(mesh_);
+    if (!engine_.wall_clears_blocks(mesh_)) throw std::logic_error("CellAdaptor::follow_body: the new blocks of the mesh do not clear the wall");
+    return true;
+}
+
 CellMesh::ChildFill CellAdaptor::child_fill() const {
     return {engine_.reconstructs() && engine_.interpolate_jumps,eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
 }

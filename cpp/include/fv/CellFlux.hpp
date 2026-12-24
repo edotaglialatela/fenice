@@ -259,6 +259,12 @@ public:
     // The remesh trigger of a moving cut-cell wall: true if every finest cell the wall and its ghost table read, dilated by one finest cell (the
     // travel of a coarse step), is a finest leaf of `mesh` (a function of the leaves and the pose alone).
     bool cut_band_holds(const CellMesh& mesh);
+    // The marks of a run with a body (BlockRule::marks): the leaves whose faces the wall computes and, with WENO5-Z, the solid leaves; round a
+    // moving wall kCutMoveSlack finest cells more. A mesh with regular blocks and a body needs them.
+    void mark_wall(const CellMesh& mesh, std::vector<BlockMark>& marks);
+    // True if the regular blocks of the mesh stay clear of a moving wall for the coming step (at most one finest cell of travel). They are found
+    // when the leaves change, and a body can travel far over leaves that do not: CellAdaptor::follow_body.
+    bool wall_clears_blocks(const CellMesh& mesh) const;
     // The 2-D wall and the finest level's ghost table as they are (null: none); tests.
     const CutWall2* cut_wall2() const { return cut_wall_.get(); }
     const CutWall3* cut_wall3() const { return cut_wall3_.get(); }
@@ -589,7 +595,16 @@ private:
     CutWall2::Options cut_wall_options() const;              // the options, with a moving wall's pose and motion
     Mesh cut_move_window(const CellMesh& m, const Polygon2D& poly, int& i0, int& j0) const;   // the window of a pose, with the slack
     void cut_ghost_table(const CellMesh& m);                 // a moving wall: the sparse ghost table of its solid finest cells
-    void cut_classify(const CellMesh& m);                    // a moving wall: solid_ of every leaf from the geometry of the pose
+    void cut_classify(const CellMesh& m, std::vector<char>& solid);   // a moving wall: the solid leaves from the geometry of the pose
+    // the solid leaves of the mesh; old: those of the build before (the flags of the leaves an adapt kept are copied), null: all looked up
+    void classify(const CellMesh& m, const std::vector<char>* old, std::vector<char>& solid);
+    // the solid leaves mark_wall has found for the coming build of that version of the mesh
+    std::vector<char> ahead_solid_;
+    const CellMesh* ahead_mesh_ = nullptr;
+    long long ahead_version_ = -1;
+    // the wall's band cells, and its solid cells, as cells (i, j, k) of the finest level; the same with every cell within r of one, as a box
+    std::vector<std::array<int, 3>> cut_wall_cells(const CellMesh& m, bool with_solid) const;
+    CellBox cut_wall_box(const CellMesh& m, bool with_solid, int r) const;
     bool cut_cells_fine(const CellMesh& m, std::vector<int> cells);   // all of these finest cells are finest leaves (collective with a partition)
     void cut_after_move(const CellMesh& m);                  // a moved wall: classification, ghost table, the wall's leaves and faces, readiness
     void cut_setup(const CellMesh& m);                        // the geometry and the wall (once)
@@ -649,7 +664,7 @@ private:
     void cut3_link_states(Field& U);
     CutWall3::Options cut3_wall_options(const CellMesh& m) const;   // the options, with a moving body's pose
     Mesh cut3_move_window(const CellMesh& m, const double* lo, const double* hi, std::array<int, 6>& win) const;   // the window of the body's box, with the slack
-    void cut3_classify(const CellMesh& m);
+    void cut3_classify(const CellMesh& m, std::vector<char>& solid);
     void cut3_ghost_table(const CellMesh& m);
     void cut3_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights);
     double cut3_fluid_fraction(const CellMesh& m, int leaf) const;          // R[k] = leaf cb + k: a sliver's control volume one residual

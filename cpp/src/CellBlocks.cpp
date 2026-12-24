@@ -1,15 +1,17 @@
-// Regular blocks of leaves (CellMesh::BlockRule): the leaves whose fluxes the uniform solver's sweeps can take, found from the leaves alone.
-// They depend on the mesh only, never on the number of threads. Two leaves of such blocks have no face between them.
+// Regular blocks of leaves (CellMesh::BlockRule): the leaves whose fluxes the uniform solver's sweeps can take, found from the leaves and the
+// marks of the rule (a body's wall). They never depend on the number of threads. Two leaves of such blocks have no face between them.
 #include "fv/CellMesh.hpp"
 #include "fv/ParallelScan.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace fv {
 
 namespace {
 
 constexpr int kMinRegular = 8;  // a block may hold irregular leaves, less than 1 / 8 of it: the face list solves them again
+constexpr int kPart = 16;       // ... and less than 1 / 4 of every part of this edge: threads cut a block into tiles, and one with a body's wall across it is work lost
 constexpr int kMinShare = 10;   // no blocks on a level where they hold less than this fraction (1 / 10) of its leaves
 
 }   // namespace
@@ -29,20 +31,26 @@ int CellMesh::choose_blocks(int b, int e, int largest, const std::vector<char>& 
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
     for (int c = 0; c < n; ++c) before[static_cast<size_t>(c) + 1] = regular[static_cast<size_t>(c)];
     inclusive_scan_inplace(before.data(), n + 1);
+    const auto held = [&](int c, int count) { return before[static_cast<size_t>(c - b + count)] - before[static_cast<size_t>(c - b)]; };
+    const auto cells = [&](int edge) { return dim == 3 ? edge * edge * edge : edge * edge; };
+    const auto mostly_regular = [&](int c, int edge) {
+        const int count = cells(edge), part = cells(std::min(edge, kPart));   // (the parts are runs of the leaf list)
+        if ((count - held(c, count)) * kMinRegular >= count) return false;
+        for (int q = c; q < c + count; q += part)   // (the leaves along a side of the domain are at most 3 / 16 of a part)
+            if ((part - held(q, part)) * 4 >= part) return false;
+        return true;
+    };
     int leaves = 0;
     for (int c = b; c < e;) {
-        int edge = largest, count = 0;
-        for (; edge >= kMinBlock; edge /= 2) {
-            count = dim == 3 ? edge * edge * edge : edge * edge;
-            if (whole_block(c, e, edge) && (count - (before[static_cast<size_t>(c - b + count)] - before[static_cast<size_t>(c - b)])) * kMinRegular < count) break;
-        }
+        int edge = largest;
+        while (edge >= kMinBlock && !(whole_block(c, e, edge) && mostly_regular(c, edge))) edge /= 2;
         if (edge < kMinBlock) {   // (a block starts at a multiple of the smallest one only)
             c += whole_block(c, e, kMinBlock) ? least : 1;
             continue;
         }
         blocks.push_back({c, edge});
-        leaves += before[static_cast<size_t>(c - b + count)] - before[static_cast<size_t>(c - b)];
-        c += count;
+        leaves += held(c, cells(edge));
+        c += cells(edge);
     }
     if (static_cast<long long>(leaves) * kMinShare < n) {   // too few to pay for their lists
         blocks.resize(first);
@@ -64,22 +72,33 @@ void CellMesh::find_blocks() {
     if (!block_rule.on()) return;
     const int reach = block_rule.reach, least = dim == 3 ? kMinBlock * kMinBlock * kMinBlock : kMinBlock * kMinBlock;
     inner.resize(static_cast<size_t>(num_leaves()));
-    std::vector<char> whole, regular;
+    std::vector<BlockMark> marks;
+    if (block_rule.marks) block_rule.marks(*this, marks);
+    if (!marks.empty() && marks.size() != inner.size()) throw std::logic_error("CellMesh: the marks of the block rule are not one per leaf");
+    const auto mark = [&](int c) { return marks.empty() ? BlockMark::None : marks[static_cast<size_t>(c)]; };
+    std::vector<char> whole, plain, regular;   // per leaf that starts a smallest block: a whole one; one without a mark
     for (int l = 0; l <= max_level; ++l) {
         block_begin.push_back(static_cast<int>(blocks.size()));
         const int b = level_begin[l], e = level_begin[l + 1], n = e - b;
         whole.assign(static_cast<size_t>(n), 0);
+        plain.assign(static_cast<size_t>(n), 0);
         regular.assign(static_cast<size_t>(n), 0);
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-        for (int c = b; c < e; ++c) whole[static_cast<size_t>(c - b)] = whole_block(c, e, kMinBlock);
-        // d: a step from the cell (or block) x; false: no leaf (whole block) of this level there
+        for (int c = b; c < e; ++c) {
+            if (!whole_block(c, e, kMinBlock)) continue;
+            whole[static_cast<size_t>(c - b)] = 1;
+            bool ok = true;
+            for (int q = 0; q < least && ok && !marks.empty(); ++q) ok = mark(c + q) == BlockMark::None;
+            plain[static_cast<size_t>(c - b)] = ok;
+        }
+        // d: a step from the cell (or block) x; -1, false: no leaf (whole block without a mark) of this level there
         const auto leaf_at = [&](const int* x, int di, int dj, int dk) {
             int i = x[0] + di, j = x[1] + dj, k = x[2] + dk;
             return wrap(l, i, j, k) ? find(l, i, j, k) : -1;
         };
         const auto block_at = [&](const int* x, int di, int dj, int dk) {
             const int c = leaf_at(x, di * kMinBlock, dj * kMinBlock, dk * kMinBlock);
-            return c >= 0 && whole[static_cast<size_t>(c - b)];
+            return c >= 0 && plain[static_cast<size_t>(c - b)];
         };
         // f(di, dj, dk) for the unit steps across the sides and, with `diagonal`, across the edges (the corners in 2-D), while it holds
         const auto around = [&](const auto& f) {
@@ -103,16 +122,18 @@ void CellMesh::find_blocks() {
             if (!whole[static_cast<size_t>(c - b)]) continue;
             const int x[3] = {ci[c], cj[c], ck[c]};
             char* const r = regular.data() + (c - b);
-            if (around([&](const int(&d)[3]) { return block_at(x, d[0], d[1], d[2]); })) {
+            if (plain[static_cast<size_t>(c - b)] && around([&](const int(&d)[3]) { return block_at(x, d[0], d[1], d[2]); })) {
                 std::fill(r, r + least, char(1));
                 continue;
             }
             for (int q = 0; q < least; ++q) {
                 const int y[3] = {ci[c + q], cj[c + q], ck[c + q]};
-                r[q] = around([&](const int(&d)[3]) {
-                    const int straight = std::abs(d[0]) + std::abs(d[1]) + std::abs(d[2]) == 1 ? reach : 1;
-                    for (int t = 1; t <= straight; ++t)
-                        if (leaf_at(y, t * d[0], t * d[1], t * d[2]) < 0) return false;
+                r[q] = mark(c + q) == BlockMark::None && around([&](const int(&d)[3]) {
+                    const bool across = std::abs(d[0]) + std::abs(d[1]) + std::abs(d[2]) == 1;
+                    for (int t = 1; t <= (across ? reach : 1); ++t) {
+                        const int o = leaf_at(y, t * d[0], t * d[1], t * d[2]);
+                        if (o < 0 || (across && (mark(o) == BlockMark::Reach || (t == 1 && mark(o) == BlockMark::Beside)))) return false;
+                    }
                     return true;
                 });
             }

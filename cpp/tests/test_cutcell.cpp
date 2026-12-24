@@ -899,6 +899,7 @@ TEST(cellcut_tiles_keep_clear_of_a_moving_wall) {
             sa.amr_max_level = 0;
             Simulation a;
             a.setup(sa, false);
+            a.cells->block_rule = BlockRule{};   // a mesh with all faces, as on several ranks: the engine finds the tiles itself
             a.initialize_field();
             CellMesh& cm = *a.cells;
             CellFluxEngine& eng = *a.cell_engine;
@@ -3520,4 +3521,95 @@ TEST(cutcell_a_body_that_touches_a_grid_line_does_not_cross_it) {
         CHECK(solid == 49);
         CHECK(part == 0.0);
     }
+}
+
+TEST(cellcut_blocks_round_the_wall_equal_the_face_list_bit_for_bit) {
+    // The regular blocks of a run with a body keep clear of its wall (CellFluxEngine::mark_wall): speed bound, residual, states and wall work of a
+    // body that crosses a finest region much wider than its band, against the same run on a mesh with all faces and the face list alone. No leaf
+    // changes on the way: only CellAdaptor::follow_body moves the blocks. A quadtree and an octree, a fixed and a moving body, MUSCL and WENO5-Z.
+    for (const int dim : {2, 3})
+        for (const bool moving : {false, true})
+            for (const bool weno : {false, true}) {
+                SimParams p = dim == 2 ? moving_cut_params(false, true, "no_slip", "64", "32") : moving_cut3_params(true, "no_slip", "48", "24", "12");
+                p.use_amr = true;
+                p.amr_max_level = dim == 2 ? 2 : 1;
+                p.amr_force_box = dim == 2 ? "0.3 3.5 0.2 1.8" : "0.2 3.4 0.1 1.9 0 1";
+                if (dim == 3) {
+                    p.ibm_radius = 0.2;
+                    p.bc_zmin = p.bc_zmax = "periodic";
+                }
+                if (weno) {
+                    p.reconstruction = "weno5";
+                    p.time_scheme = "SSP Runge-Kutta 3";
+                }
+                p.ibm_vx = moving ? 1.0 : 0.0;
+                p.ibm_vy = moving ? -0.4 : 0.0;
+                if (!moving) p.ibm_vz = p.ibm_omega = 0.0;
+                Simulation a, b;
+                a.setup(p, false);
+                b.setup(p, false);
+                CHECK(a.cells->block_rule.on());
+                b.cells->block_rule = BlockRule{};   // all faces: the engine takes the face list
+                a.initialize_field();
+                b.initialize_field();
+                CellMesh &ma = *a.cells, &mb = *b.cells;
+                CellFluxEngine &ea = *a.cell_engine, &eb = *b.cell_engine;
+                CHECK(ma.level == mb.level && ma.ci == mb.ci && ma.cj == mb.cj && ma.ck == mb.ck && ma.faces.size() < mb.faces.size() && mb.blocks.empty());
+                for (int l = 0; l < ma.num_leaves(); ++l)
+                    ma.U[static_cast<size_t>(l)] = dim == 2 ? test_state(a.fluid, 3.0 * ma.xc(l), 3.0 * ma.yc(l)) : test_state3(a.fluid, ma.xc(l), ma.yc(l), ma.zc(l));
+                mb.U = ma.U;
+                const std::vector<int> leaves = ma.level;
+                const auto count = [&] { return std::count(ma.inner.begin(), ma.inner.end(), char(1)); };
+                const long long inner0 = count(), n = ma.num_leaves();
+                const double h = ma.dx(ma.max_level);
+                int again = 0;
+                bool same = true, stale = false;
+                Field ra, rb;
+                for (int k = 0; k < (moving ? 30 : 1) && same; ++k) {
+#ifdef _OPENMP
+                    omp_set_num_threads(k % 3 == 0 ? 1 : k % 3 == 1 ? 3 : 7);
+#endif
+                    CHECK(ea.cut_band_holds(ma));
+                    if (!ea.wall_clears_blocks(ma) && !stale) {   // what follow_body is for: a wall that comes to the blocks is an error, not a wrong flux
+                        Simulation c;
+                        c.setup(p, false);
+                        c.initialize_field();
+                        c.cells->U = Field(c.cells->U.size(), test_state(c.fluid, 0.3, 0.3));
+                        try {
+                            for (int q = 1; q < 40; ++q) amr_cut_move(c, c.prescribed_pose(0.4 * h * q), 0.4 * h);
+                        } catch (const std::runtime_error&) {
+                            stale = true;
+                        }
+                        CHECK(stale);
+                    }
+                    again += a.cell_adaptor->follow_body() ? 1 : 0;
+                    CHECK(!b.cell_adaptor->follow_body());
+                    const double sa = ea.residual(ma, ma.U, ra), sb = eb.residual(mb, mb.U, rb);
+                    same = sa == sb && sa > 0.0 && ra.size() == rb.size() && std::memcmp(ra.data(), rb.data(), ra.size() * sizeof(State)) == 0;
+                    if (moving) {
+                        amr_cut_move(a, a.prescribed_pose(0.4 * h * (k + 1)), 0.4 * h);
+                        amr_cut_move(b, b.prescribed_pose(0.4 * h * (k + 1)), 0.4 * h);
+                        same = same && std::memcmp(ma.U.data(), mb.U.data(), ma.U.size() * sizeof(State)) == 0 && ea.cut_work() == eb.cut_work();
+                    }
+                }
+#ifdef _OPENMP
+                omp_set_num_threads(omp_get_num_procs());
+#endif
+                CHECK(same);
+                CHECK(ma.level == leaves);
+                const long long inner1 = count();
+                // found again over the tables of the way, against a mesh and an engine built from nothing at the last pose
+                ma.refind_blocks();
+                ea.build(ma);
+                CellMesh anew(ma);
+                if (dim == 2) anew.assign_leaves(std::vector<int>(ma.level), std::vector<int>(ma.ci), std::vector<int>(ma.cj));
+                else anew.assign_leaves(std::vector<int>(ma.level), std::vector<int>(ma.ci), std::vector<int>(ma.cj), std::vector<int>(ma.ck));
+                CellFluxEngine fresh(ea);
+                fresh.build(anew);
+                CHECK(anew.same_arrays(ma) && fresh.same_tables(ea));
+                std::printf("    %d-D, %s, %s: %lld leaves, %lld -> %lld in blocks, blocks found again %d times\n", dim, moving ? "moving" : "fixed",
+                            weno ? "WENO5-Z" : "MUSCL", n, inner0, inner1, again);
+                CHECK(inner0 > n / 8 && inner1 > n / 8);
+                CHECK(moving ? again > 0 && stale : again == 0);
+            }
 }

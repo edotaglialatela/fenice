@@ -111,8 +111,8 @@ with two (WENO5-Z: three) more cells on each side, the tile sweep of the uniform
 viscous terms, and the residual is copied back (`CellTiles.cpp`). No face of the tile is stored, and the vector kernels run along whole rows.
 
 A leaf is regular when every cell its fluxes read is a leaf of its own level, when neither it nor a leaf beside it belongs to the band of the
-cut-cell wall, whose fluxes the wall replaces, and with WENO5-Z when none of those cells is solid. A tile may hold a few other leaves, less than an eighth of it:
-the sweep passes over them, and what it finds for them is dropped. So a tile reaches up to a wall, and only the leaves along the wall are left over. On a rank a tile holds only leaves the rank
+cut-cell wall, whose fluxes the wall replaces, and with WENO5-Z when none of those cells is solid. A tile may hold a few other leaves, less than an eighth of it
+(and less than a quarter of any 16-leaf-wide part of it): the sweep passes over them, and what it finds for them is dropped. So a tile reaches up to a wall, and only the leaves along the wall are left over. On a rank a tile holds only leaves the rank
 owns. The tiles are found again after a remesh, and when the band of a moving body comes next to one. A level where tiles would hold less than a tenth of the leaves has none.
 
 The irregular leaves stay on the face list. A face between a regular leaf of a tile and such a leaf is computed by both, from the same expressions in the same order, so
@@ -120,11 +120,17 @@ both leaves see the same bits: the scheme stays conservative, and neither the ti
 (`cellflux_tiles_equal_the_face_list_bit_for_bit`, `cellcut_tiles_keep_clear_of_a_moving_wall`, `cellparallel_with_tiles_equals_serial_bitwise`).
 First-order runs, the fourth-order face flux and a stage repeated by the positivity fallback use the face list alone; `FENICE_NO_FUSED=1` does so for every run.
 
-On one rank and without a body, whether a leaf is regular follows from the mesh alone. The mesh then finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it
+On one rank the mesh finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it
 makes any face, and makes no face between two regular leaves of a block: the stencils, fluxes and lists numbered by face hold only the faces that are left. The blocks do not depend on the number of
 threads; for the sweep a large one is cut into smaller tiles where the threads need it. After a remesh the blocks are found again, and the faces are made anew also where a leaf has become a regular leaf of a block or is no longer one
 (`cellmesh_blocks_drop_only_the_faces_between_their_leaves`, `cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit`).
-A run with a body, on several ranks, or with one of the options above that use the face list alone keeps all faces.
+A run on several ranks, or with one of the options above that use the face list alone, keeps all faces.
+
+With a body the engine tells the mesh which leaves the wall needs (`CellFluxEngine::mark_wall`): the band of the wall, whose faces it reads and writes, and with WENO5-Z the solid leaves.
+Round a moving body the blocks keep four finest cells further away, so they stay as they are while the body travels that far. A body can cross a refined region without a leaf being refined or joined,
+so before every step the solver checks that the wall, with the one finest cell it may travel, stays clear of the blocks. If not, the blocks are found again and the faces made anew over the same leaves
+(`CellAdaptor::follow_body`); the results do not change. A wall that came to a leaf without faces all the same stops the run
+(`cellcut_blocks_round_the_wall_equal_the_face_list_bit_for_bit`).
 
 The arrays numbered by leaf (primitive states, viscous cell quantities) have room for the whole mesh, but the parts that belong to leaves in tiles are never touched and take no memory.
 When one level holds the whole mesh, the time scheme works on the state of the mesh itself, without the copies that show a level's stage states to its neighbours.
