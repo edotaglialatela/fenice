@@ -85,7 +85,7 @@ private:
     StageGuard guard_;
     std::function<bool(const State&)> admissible_;
     bool repeat_ = false;     // the next residual call repeats the stage just scanned
-    int cur_level_ = 0, cur_b_ = 0;
+    int cur_level_ = 0, cur_first_ = 0;   // the level a scheme's step is for and the leaf of the first entry of its fields
     Field reg_conv_, reg_visc_;   // the registers of the level before its current stage
     // Time at the jumps (with a reconstruction, CellFluxEngine::reconstructs): while the finer levels of level k advance, the leaves of level k they read hold
     // S + (tau - t) R, S the state at the start t of level k's step and R = (S - P) / (t - tp) its rate over its previous step (P the

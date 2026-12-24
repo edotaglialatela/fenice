@@ -23,15 +23,16 @@ void CellAdvance::enable_positivity_fallback(std::function<bool(const State&)> a
     guard_.mark = [this](const Field& cand) {
         std::vector<char>& fl = engine_.fallback_flags;
         if (static_cast<int>(fl.size()) != mesh_.num_leaves()) fl.assign(static_cast<size_t>(mesh_.num_leaves()), 0);
-        const int n = static_cast<int>(cand.size());
+        const int c0 = engine_.owned_begin(cur_level_), n = engine_.owned_end(cur_level_) - c0;
+        const State* const own = cand.data() + (c0 - cur_first_);
         bool grew = false;
         // the cut-cell wall: the solid leaves are no part of the solution, so they are not checked
         const std::vector<char>* solid = engine_.cut_wall() && static_cast<int>(engine_.solid().size()) == mesh_.num_leaves() ? &engine_.solid() : nullptr;
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int c = 0; c < n; ++c) {
-            const size_t leaf = static_cast<size_t>(cur_b_ + c);
+            const size_t leaf = static_cast<size_t>(c0 + c);
             if (solid && (*solid)[leaf]) continue;
-            if (!fl[leaf] && !admissible_(cand[static_cast<size_t>(c)])) {
+            if (!fl[leaf] && !admissible_(own[c])) {
                 fl[leaf] = 1;
 #pragma omp critical(fenice_amr_fallback_grew)
                 grew = true;
@@ -245,15 +246,15 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
         work_.assign(static_cast<size_t>(mesh_.max_level) + 1, {});
     }
     cur_level_ = l;
-    cur_b_ = b;
     // One level holds the whole mesh (one rank; with a wall the engine forces the solid leaves in place): the scheme works on the state of the mesh itself and the engine reads the stage
     // states where they are, without the copies that show a level's stage to its neighbours.
     // A rank's share of such a mesh: the same with the halo, which the exchange fills in the stage state itself.
     const bool share = par && engine_.residual_by_leaf;
-    if (share && (l != 0 || mesh_.max_level != 0 || (engine_.has_body() && !engine_.forced_in_place) || admissible_))
-        throw std::logic_error("CellAdvance: residual_by_leaf needs one level, a body forced in place and no positivity fallback");
+    if (share && (l != 0 || mesh_.max_level != 0 || (engine_.has_body() && !engine_.forced_in_place)))
+        throw std::logic_error("CellAdvance: residual_by_leaf needs one level and a body forced in place");
     const bool whole = share || (!par && b == 0 && e == mesh_.num_leaves() && (!engine_.has_body() || engine_.forced_in_place));
     const int first = share ? 0 : b;   // the leaf of the first entry of the level's fields
+    cur_first_ = first;
     Field& Ul = whole ? mesh_.U : ul_[static_cast<size_t>(l)];
     if (!whole) {
         Ul.resize(static_cast<size_t>(e - b));
