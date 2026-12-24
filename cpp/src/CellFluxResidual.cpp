@@ -29,7 +29,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     const EOS& eos = eos_;
     const Field& U = *us_;
     const Limiter lim = muscl_ ? muscl_->limiter() : Limiter::Minmod;
-    if (F_.size() != m.faces.size()) F_.resize(m.faces.size());
+    if (F_.size() != m.faces.size()) resize_work(F_, m.faces.size());
     const bool collect = collect_;
     if (collect && PL_.size() != m.faces.size()) {
         PL_.resize(m.faces.size());
@@ -525,7 +525,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
 double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& faces, const double* u_target) {
     const size_t NF = m.faces.size();
     if (tnb_.size() != NF) throw std::logic_error("CellFluxEngine: the transverse faces of flux_quadrature = fourth are not built for this mesh");
-    if (F_.size() != NF) F_.resize(NF);
+    if (F_.size() != NF) resize_work(F_, NF);
     if (S4L_.size() != NF) {
         for (Field* a : {&S4L_, &S4R_, &Fp4_}) a->resize(NF);
         sm4_.resize(NF);
@@ -815,7 +815,7 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
     const Field& U = *us_;
     const bool bo2 = bc_.params().boundary_order == 2;
-    if (Fv_.size() != m.faces.size()) Fv_.resize(m.faces.size());
+    if (Fv_.size() != m.faces.size()) resize_work(Fv_, m.faces.size());
 #pragma omp parallel for schedule(static) if (nlist >= kOmpMinWork)
     for (int fi = 0; fi < nlist; ++fi) {
         const int f = faces[static_cast<size_t>(fi)];
@@ -1027,7 +1027,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
     const Field& U = *us_;
     const bool bo2 = bc_.params().boundary_order == 2;
-    if (Fv_.size() != m.faces.size()) Fv_.resize(m.faces.size());
+    if (Fv_.size() != m.faces.size()) resize_work(Fv_, m.faces.size());
     const double* const G[3][3] = {{dudx_.data(), dudy_.data(), dudz_.data()},
                                    {dvdx_.data(), dvdy_.data(), dvdz_.data()},
                                    {dwdx_.data(), dwdy_.data(), dwdz_.data()}};
@@ -1210,7 +1210,7 @@ double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce, const
     return s_max;
 }
 
-void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const char* in) {
+void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const LevelTiles* T) {
     R.resize(static_cast<size_t>(ce - cb));
     const bool visc = phys_.ns != nullptr;
     const Field& U = *us_;
@@ -1219,12 +1219,18 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
 #ifdef _OPENMP
     threads = omp_get_max_threads();
 #endif
-    // the leaves in tiles cost next to nothing here: short runs in turn, so that every thread gets its part of the others
-    // (a chunk size also without tiles: with MSVC the loop is three times faster than under a plain schedule(static))
-    const int chunk = in ? 128 : std::max(1, (ce - cb + threads - 1) / threads);
+    // Nothing to add to the balance of the fluxes: the leaves outside the tiles only. Else all of them; those in tiles cost next to nothing,
+    // so short runs in turn give every thread its part of the others. (A chunk size also without tiles: with MSVC the loop is three times
+    // faster than under a plain schedule(static).)
+    const char* const in = T ? T->in.data() : nullptr;
+    const std::vector<int>* const rest = T && !phys_.body && !phys_.source ? &T->rest : nullptr;
+    const int count = rest ? static_cast<int>(rest->size()) : ce - cb;
+    const int chunk = in && !rest ? 128 : std::max(1, (count + threads - 1) / threads);
+    const int least = rest ? kOmpMinHeavyWork : kOmpMinWork;
     if (dim_ == 3) {   // convective, viscous, body force, sources (the 2-D order of the terms)
-#pragma omp parallel for schedule(static, chunk) if (ce - cb >= kOmpMinWork)
-        for (int c = cb; c < ce; ++c) {
+#pragma omp parallel for schedule(static, chunk) if (count >= least)
+        for (int k0 = 0; k0 < count; ++k0) {
+            const int c = rest ? (*rest)[static_cast<size_t>(k0)] : cb + k0;
             // side integrals: sum of (face flux * face area), one face or four (summed in pairs, in slot order: a fixed order);
             // the viscous face fluxes are stored times the area already
             State& r = R[c - cb];
@@ -1274,8 +1280,9 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
         if (phys_.rhs_sources) phys_.rhs_sources->apply_adaptive(m, U, R, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
         return;
     }
-#pragma omp parallel for schedule(static, chunk) if (ce - cb >= kOmpMinWork)
-    for (int c = cb; c < ce; ++c) {
+#pragma omp parallel for schedule(static, chunk) if (count >= least)
+    for (int k0 = 0; k0 < count; ++k0) {
+        const int c = rest ? (*rest)[static_cast<size_t>(k0)] : cb + k0;
         // side integrals: sum of (face flux * face length), one or two faces per side
         State& r = R[c - cb];
         if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
@@ -1397,7 +1404,7 @@ void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field&
     const bool tiled = static_cast<size_t>(l) < tiled_pass_.size() && tiled_pass_[static_cast<size_t>(l)];
     const LevelTiles* T = tiled ? &tiles_.at(static_cast<size_t>(l)) : nullptr;
     if (T && (Rl.size() != T->in.size() || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
-    gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T ? T->in.data() : nullptr);
+    gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
     if (cut_ready_ && l == m.max_level) cut_links(Rl, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)]);
 }
 

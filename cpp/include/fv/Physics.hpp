@@ -85,9 +85,11 @@ struct CrossGhosts {
     const MPIDecomposition* decomposition = nullptr;  // filter halos and global averages
 };
 
-// The cells lo <= (i, j, k) < hi of a mesh.
+// The cells lo <= (i, j, k) < hi of a mesh. `keep`: per cell of the mesh, whether its residual is wanted (null: all of them); the speed
+// bound an eddy viscosity gives at a face between two others does not count.
 struct SweepBox {
     int lo[3], hi[3];
+    const char* keep = nullptr;
 };
 
 // Viscous (parabolic) part of the compressible Navier-Stokes residual: Newtonian

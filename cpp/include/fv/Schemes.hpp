@@ -310,7 +310,8 @@ public:
     // The same for one tile that comes as a block of its own (the adaptive mesh): the residual of the cells of `m` that lie two or more cells
     // (WENO5-Z: three) inside its sides, on the calling thread. The cells beyond the inner ones are read straight across each side only: the edges
     // and corners of the block need no value. R has one entry per cell of the block at least; only the inner ones are written.
-    double block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R) const;
+    // `keep`: per cell of the block, whether its residual is wanted (null: all): the speed of a face between two others does not count.
+    double block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep = nullptr) const;
 
     // WENO3-Z / WENO5-Z of the CONSERVED cell averages (not the primitives) on the faces with a full stencil of a uniform mesh (2-D when nz = 1): the
     // face-averaged states of the fourth-order flux (flux_quadrature = fourth). The other faces keep what UL / UR hold. Halos as for the other

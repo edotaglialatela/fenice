@@ -110,14 +110,18 @@ aligned block of 8, 16, 32 or 64 leaves a side (in 3-D 8, 16 or 32) is one run o
 with two (WENO5-Z: three) more cells on each side, the tile sweep of the uniform solver computes its convective terms and the viscous sweep its
 viscous terms, and the residual is copied back (`CellTiles.cpp`). No face of the tile is stored, and the vector kernels run along whole rows.
 
-A leaf can be in a tile when every cell its fluxes read is a leaf of its own level, when neither it nor a leaf beside it belongs to the band of the
-cut-cell wall, whose fluxes the wall replaces, and with WENO5-Z when none of those cells is solid. On a rank a tile holds only leaves the rank
+A leaf is regular when every cell its fluxes read is a leaf of its own level, when neither it nor a leaf beside it belongs to the band of the
+cut-cell wall, whose fluxes the wall replaces, and with WENO5-Z when none of those cells is solid. A tile may hold a few other leaves, less than an eighth of it:
+the sweep passes over them, and what it finds for them is dropped. So a tile reaches up to a wall, and only the leaves along the wall are left over. On a rank a tile holds only leaves the rank
 owns. The tiles are found again after a remesh, and when the band of a moving body comes next to one. A level where tiles would hold less than a tenth of the leaves has none.
 
-The other leaves stay on the face list. A face between a tile and such a leaf is computed by both, from the same expressions in the same order, so
+The irregular leaves stay on the face list. A face between a regular leaf of a tile and such a leaf is computed by both, from the same expressions in the same order, so
 both leaves see the same bits: the scheme stays conservative, and neither the tiles nor their number show in the results
 (`cellflux_tiles_equal_the_face_list_bit_for_bit`, `cellcut_tiles_keep_clear_of_a_moving_wall`, `cellparallel_with_tiles_equals_serial_bitwise`).
 First-order runs, the fourth-order face flux and a stage repeated by the positivity fallback use the face list alone; `FENICE_NO_FUSED=1` does so for every run.
+
+The arrays of the face list (face fluxes, primitive states, viscous cell quantities) have room for the whole mesh, but the parts that belong to leaves in tiles are never touched and take no memory.
+When one level holds the whole mesh, the time scheme works on the state of the mesh itself, without the copies that show a level's stage states to its neighbours.
 
 ### Jump closure
 

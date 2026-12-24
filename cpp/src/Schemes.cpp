@@ -822,6 +822,7 @@ struct FusedGrid {
     const char* solid;       // WENO5-Z with an immersed body: the solid cells on the padded layout (null: none)
     const unsigned char* ovr;   // the cut-cell wall (FaceOverride): per face, its given sides (bits 0, 1) and whether its flux is kept (bit 2)
     State* Fkeep;               // ... where the kept fluxes go
+    const char* keep;           // per cell of the mesh: its residual is wanted; the speed of a face between two others does not count (null: all are)
     size_t P(int ii, int jj, int kk) const { return (static_cast<size_t>(kk) * PY + jj) * PX + ii; }
 };
 
@@ -942,6 +943,12 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
                 const State ur = (b & 2) ? (*g.UR)[static_cast<size_t>(f0 + i0 + c)] : g.eos->prim_to_cons(wr);
                 F_line[i0 + c] = g.riemann->face_flux(ul, ur, axis, s.sm[c]);
             }
+        }
+        if (g.keep) {
+            const char* const right = g.keep + g.m->cell(mi + i0, mj, mk);
+            const char* const left = right - (axis == 0 ? 1 : (axis == 1 ? g.m->nx : g.m->nx * g.m->ny));
+            for (int c = 0; c < cnt; ++c)
+                if (!left[c] && !right[c]) s.sm[c] = 0.0;
         }
         for (int c = 0; c < cnt; ++c)
             if (s.sm[c] > local) local = s.sm[c];
@@ -1337,9 +1344,10 @@ double MusclReconstruction::muscl_residual(const RiemannSolver& riemann, const F
     return fused_residual(g, mesh_tiles(m, threads, tile), threads, U, &h, R);
 }
 
-double MusclReconstruction::block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R) const {
+double MusclReconstruction::block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep) const {
     static const FaceField no_sides;   // (no face of the tile lies on a side)
-    const FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, no_sides, no_sides, m, Halos{});
+    FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, no_sides, no_sides, m, Halos{});
+    g.keep = keep;
     const int p = g.pad, pz = m.is3d() ? p : 0;
     FusedGrid tile = tile_grid(g, {{p, p, pz}, {m.nx - p, m.ny - p, m.nz - pz}});
     thread_local std::vector<double> W;

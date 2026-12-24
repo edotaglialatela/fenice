@@ -3,10 +3,12 @@
 //
 // A leaf is regular when every cell its fluxes read is a leaf of its own level (across a periodic side too), when neither it nor
 // a leaf beside it is a band cell of the cut-cell wall (the wall replaces the fluxes of its faces), and with WENO5-Z when none of those cells is
-// solid. A tile holds regular leaves this rank owns. The other leaves stay on the face list, which keeps every face one of them reads: a face
-// between a tile and such a leaf is solved by both, with the same bits, so the scheme stays conservative.
+// solid. A tile holds leaves this rank owns, at most a few of them irregular: the sweep passes over those as well, but their residual and the
+// speeds of the faces between two of them are dropped. All irregular leaves, in a tile or not, stay on the face list, which keeps every face one
+// of them reads: a face between a leaf kept by a tile and such a leaf is solved by both, with the same bits, so the scheme stays conservative.
 #include "fv/CellFlux.hpp"
 #include "fv/CellKey.hpp"
+#include "fv/ParallelScan.hpp"
 #include "fv/Profile.hpp"
 #include "fv/Switches.hpp"
 
@@ -28,6 +30,7 @@ constexpr int kMaxEdge3 = 32, kMinEdge3 = 8;
 constexpr int kTilesPerThread = 4;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr State kBad = {kNaN, kNaN, kNaN, kNaN, kNaN};
+constexpr int kMinRegular = 8;  // a tile may hold irregular leaves, less than 1 / 8 of it: the face list solves them again
 constexpr int kMinShare = 10;   // no tiles on a level where they hold less than this fraction (1 / 10) of the leaves
 
 // The block a tile is gathered into: its cells and `pad` more on each side of every axis.
@@ -131,6 +134,7 @@ CellFluxEngine::LevelTiles& CellFluxEngine::level_tiles(const CellMesh& m, int l
 void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     T.tiles.clear();
     T.in.clear();
+    T.rest.clear();
     T.faces.clear();
     T.need.clear();
     T.cells.clear();
@@ -148,9 +152,8 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
     const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
     const auto beside = [&](int c, int s) { return nbr_[static_cast<size_t>(ns_) * c + s]; };
-    std::vector<int>& run = tile_run_;   // the number of regular leaves in a row from this one on
+    std::vector<int>& run = tile_run_;   // the number of regular leaves before this one
     run.resize(static_cast<size_t>(n) + 1);
-    run[static_cast<size_t>(n)] = 0;
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
     for (int c = b; c < e; ++c) {
         bool ok = !band(c) && !solid(c);
@@ -169,8 +172,12 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                 }
         run[static_cast<size_t>(c - b)] = ok ? 1 : 0;
     }
-    for (int c = n - 1; c >= 0; --c)
-        if (run[static_cast<size_t>(c)]) run[static_cast<size_t>(c)] += run[static_cast<size_t>(c) + 1];
+    for (int c = 0, sum = 0; c <= n; ++c) {
+        const int one = c < n ? run[static_cast<size_t>(c)] : 0;
+        run[static_cast<size_t>(c)] = sum;
+        sum += one;
+    }
+    const auto regular = [&](int c, int count) { return run[static_cast<size_t>(c - b + count)] - run[static_cast<size_t>(c - b)]; };
     T.in.assign(static_cast<size_t>(n), 0);
     // no tile larger than a quarter of a thread's leaves, so that the threads finish together
     int threads = 1;
@@ -183,18 +190,20 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
         size_t s = largest;
         for (; s < shape.size(); ++s) {
             const int mask = shape[s].edge - 1, count = static_cast<int>(shape[s].inner.size());
-            if (run[static_cast<size_t>(c - b)] < count || (m.ci[c] & mask) || (m.cj[c] & mask) || (dim_ == 3 && (m.ck[c] & mask))) continue;
+            if (c + count > e || (m.ci[c] & mask) || (m.cj[c] & mask) || (dim_ == 3 && (m.ck[c] & mask))) continue;
             const int z = c + count - 1;   // (sorted distinct keys: the block is whole when its last cell is where it should be)
-            if (m.ci[z] == m.ci[c] + mask && m.cj[z] == m.cj[c] + mask && (dim_ == 2 || m.ck[z] == m.ck[c] + mask)) break;
+            if (m.ci[z] == m.ci[c] + mask && m.cj[z] == m.cj[c] + mask && (dim_ == 2 || m.ck[z] == m.ck[c] + mask) &&
+                (count - regular(c, count)) * kMinRegular < count) break;
         }
         if (s == shape.size()) {
             ++c;
             continue;
         }
         const int count = static_cast<int>(shape[s].inner.size());
-        T.tiles.push_back({c, static_cast<int>(s), 0, static_cast<size_t>(0)});
-        std::fill(T.in.begin() + (c - b), T.in.begin() + (c - b + count), char(1));
-        T.leaves += count;
+        const int kept = regular(c, count);
+        T.tiles.push_back({c, static_cast<int>(s), 0, static_cast<size_t>(0), kept < count});
+        for (int q = c; q < c + count; ++q) T.in[static_cast<size_t>(q - b)] = static_cast<char>(regular(q, 1));
+        T.leaves += kept;
         c += count;
     }
     if (static_cast<long long>(T.leaves) * kMinShare < n) {   // too few to pay for the lists below
@@ -219,6 +228,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
         const LevelTiles::Tile& tile = T.tiles[static_cast<size_t>(t)];
         const int edge = shape[static_cast<size_t>(tile.shape)].edge;
         size_t g = tile.ghosts;
+        const auto leaf_here = [&](int code) { return code >= lb && code < le; };
         for (int a = 0; a < dim_; ++a)   // the order of make_shape
             for (int side = 0; side < 2; ++side)
                 for (int v = 0; v < (dim_ == 3 ? edge : 1); ++v)
@@ -228,12 +238,19 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                         if (dim_ == 3) c[a == 2 ? 1 : 2] = v;
                         c[a] = side == 0 ? 0 : edge - 1;
                         int leaf = tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2]));
-                        for (int d = 1; d <= pad; ++d) T.ghosts[g++] = leaf = beside(leaf, 2 * a + side);
+                        for (int d = 1; d <= pad; ++d) {
+                            const int next = leaf >= 0 ? beside(leaf, 2 * a + side) : leaf;
+                            leaf = leaf < 0 || leaf_here(next) ? next : ~leaf;
+                            T.ghosts[g++] = leaf;
+                        }
                     }
         if (phys_.ns) each_edge_cell(dim_, edge, [&](const int (&c)[3], int a, int sa, int o, int so) {
-            T.ghosts[g++] = beside(beside(tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2])), 2 * a + sa), 2 * o + so);
+            const int leaf = tile.first + static_cast<int>(cell_key(dim_, c[0], c[1], c[2])), one = beside(leaf, 2 * a + sa);
+            const int two = leaf_here(one) ? beside(one, 2 * o + so) : -1;
+            T.ghosts[g++] = leaf_here(two) ? two : ~leaf;
         });
     }
+    collect_indices(b, e, [&](int c) { return !T.in[static_cast<size_t>(c - b)]; }, T.rest);
     // the faces left to the face list: those a leaf this rank advances outside the tiles reads
     const auto free = [&](int c) { return c >= b && c < e && !T.in[static_cast<size_t>(c - b)]; };
     for (const int f : lface_[static_cast<size_t>(l)]) {
@@ -261,6 +278,7 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
     const std::vector<BlockShape>& shape = shapes(dim_, pad, phys_.ns != nullptr);
     static const bool check = switch_on("FENICE_CHECK_HALO");
     thread_local Field Ub, Rb;
+    thread_local std::vector<char> keep_cells;
     double s_max = 0.0;
     for (int t = first; t < last; ++t) {
         const LevelTiles::Tile& tile = T.tiles[static_cast<size_t>(t)];
@@ -281,11 +299,24 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
         const State* const leaf = U.data() + tile.first;
         for (int q = 0; q < count; ++q) Ub[static_cast<size_t>(s.inner[static_cast<size_t>(q)])] = leaf[q];
         const int* const from = T.ghosts.data() + tile.ghosts;
-        for (int q = 0; q < ng; ++q) Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])] = U[static_cast<size_t>(from[q])];
-        s_max = std::max(s_max, muscl_->block_residual(riemann_, Ub, block, Rb));
+        const char* keep = nullptr;
+        if (tile.partial) {
+            keep_cells.assign(cells, 0);
+            const char* const in = T.in.data() + (tile.first - T.begin);
+            for (int q = 0; q < count; ++q) keep_cells[static_cast<size_t>(s.inner[static_cast<size_t>(q)])] = in[q];
+            keep = keep_cells.data();
+            for (int q = 0; q < ng; ++q) {
+                State& u = Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])];
+                if (from[q] >= 0) u = U[static_cast<size_t>(from[q])];
+                else if (!check) u = U[static_cast<size_t>(~from[q])];
+            }
+        } else {
+            for (int q = 0; q < ng; ++q) Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])] = U[static_cast<size_t>(from[q])];
+        }
+        s_max = std::max(s_max, muscl_->block_residual(riemann_, Ub, block, Rb, keep));
         if (phys_.ns) {
             const int e = pad + s.edge;
-            s_max = std::max(s_max, phys_.ns->viscous_residual_box(Ub, block, {{pad, pad, dim_ == 3 ? pad : 0}, {e, e, dim_ == 3 ? e : 1}}, Rb));
+            s_max = std::max(s_max, phys_.ns->viscous_residual_box(Ub, block, {{pad, pad, dim_ == 3 ? pad : 0}, {e, e, dim_ == 3 ? e : 1}, keep}, Rb));
         }
         if (!R) continue;
         State* const out = R->data() + (tile.first - T.begin);
@@ -295,12 +326,12 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
 }
 
 void CellFluxEngine::poison_fluxes(const CellMesh& m, int l) {
-    if (F_.size() != m.faces.size()) F_.resize(m.faces.size());
+    resize_work(F_, m.faces.size());
     for (const int f : lface_[static_cast<size_t>(l)]) F_[static_cast<size_t>(f)] = kBad;
     if (!phys_.ns) return;
-    if (Fv_.size() != m.faces.size()) Fv_.resize(m.faces.size());
+    resize_work(Fv_, m.faces.size());
     for (const int f : lface_[static_cast<size_t>(l)]) Fv_[static_cast<size_t>(f)] = kBad;
-    for (std::vector<double>* a : {&su_, &sv_, &sw_, &sT_, &dudx_, &dudy_, &dudz_, &dvdx_, &dvdy_, &dvdz_, &dwdx_, &dwdy_, &dwdz_})
+    for (CellArray* a : {&su_, &sv_, &sw_, &sT_, &dudx_, &dudy_, &dudz_, &dvdx_, &dvdy_, &dvdz_, &dwdx_, &dwdy_, &dwdz_})
         for (const int c : vcells_[static_cast<size_t>(l)])
             if (!a->empty()) (*a)[static_cast<size_t>(c)] = kBad[0];
 }

@@ -815,6 +815,10 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                         conductivity = k_cond + mu_t * cp_over_prt;
                     }
                     // Each cell uses the largest diffusivity of its six faces, including across rank boundaries.
+                    if (box && box->keep) {
+                        const int right_cell = m.cell(i, j, k);
+                        if (!box->keep[right_cell] && !box->keep[right_cell - (d == 0 ? 1 : (d == 1 ? nx : nx * ny))]) return;
+                    }
                     if (!lo) local = std::max(local, speed(left, mu_ + mu_t, conductivity));
                     if (!hi) local = std::max(local, speed(right, mu_ + mu_t, conductivity));
                 }

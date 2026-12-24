@@ -269,100 +269,118 @@ void write_vtr(const fs::path& path, const EOS& eos, const Field& U, int nx, int
     rename_replace(tmp.string(), path.string());   // atomic replace: readers never see partial files
 }
 
-// An Int32 / UInt8 <DataArray> written as ASCII text (connectivity, offsets, cell types).
-void int_array(std::string& s, const char* type, const char* name, const std::vector<int>& d) {
+// An Int32 / UInt8 <DataArray> written as ASCII text (connectivity, offsets, cell types): the values value(0) .. value(n - 1).
+template <class Value>
+void int_array_stream(std::string& s, const Spill& spill, const char* type, const char* name, std::size_t n, Value&& value) {
     s += "        <DataArray type=\"";
     s += type;
     s += "\" Name=\"";
     s += name;
     s += "\" format=\"ascii\">\n          ";
     char buf[16];
-    for (size_t k = 0; k < d.size(); ++k) {
-        const auto r = std::to_chars(buf, buf + sizeof(buf), d[k]);
+    for (std::size_t k = 0; k < n; ++k) {
+        const auto r = std::to_chars(buf, buf + sizeof(buf), value(k));
         s.append(buf, r.ptr);
         s += (k + 1) % 16 == 0 ? "\n          " : " ";
+        if ((k + 1) % 16384 == 0) spill.check(s);
     }
     s += "\n        </DataArray>\n";
+    spill.check(s);
 }
 
-// One UnstructuredGrid piece of the given leaves: a VTK_QUAD per leaf (a VTK_HEXAHEDRON in 3-D: the four corners of the bottom
-// face counter-clockwise, then the same four on top), the cell fields of build_vtr and the level.
-std::string build_vtu(const EOS& eos, const CellMesh& m, const std::vector<int>& leaves, bool binary, const SnapshotScalars& extra) {
-    const int n = static_cast<int>(leaves.size());
+// One UnstructuredGrid piece of the given leaves, written to `path` as write_vtr does (block by block, renamed over it): a VTK_QUAD per
+// leaf (a VTK_HEXAHEDRON in 3-D: the four corners of the bottom face counter-clockwise, then the same four on top), the cell fields of
+// write_vtr and the level.
+void write_vtu(const fs::path& path, const EOS& eos, const CellMesh& m, const std::vector<int>& leaves, bool binary, const SnapshotScalars& extra) {
+    const std::size_t n = leaves.size();
     const bool three_d = m.dim == 3;
     const int corners = three_d ? 8 : 4;
-    std::vector<double> rho(n), u(n), v(n), w(n, 0.0), p(n), T(n), mach(n), lev(n), pts(static_cast<size_t>(n) * 3 * corners);
-    for (int k = 0; k < n; ++k) {
-        const size_t c = static_cast<size_t>(leaves[static_cast<size_t>(k)]);
-        const State W = eos.cons_to_prim(m.U[c]);
-        rho[k] = sanitize(W[0]);
-        u[k] = sanitize(W[1]);
-        v[k] = sanitize(W[2]);
-        if (three_d) w[k] = sanitize(W[4]);
-        p[k] = sanitize(W[3]);
-        T[k] = sanitize(p[k] / (rho[k] + 1e-12));
-        const double cs = eos.sound_speed(p[k], rho[k]);
-        mach[k] = sanitize(std::sqrt(three_d ? u[k] * u[k] + v[k] * v[k] + w[k] * w[k] : u[k] * u[k] + v[k] * v[k]) / (cs + 1e-12));
-        const int l = m.level[c];
-        lev[k] = l;
-        const double x0 = m.x0 + m.ci[c] * m.dx(l), x1 = m.x0 + (m.ci[c] + 1) * m.dx(l);
-        const double y0 = m.y0 + m.cj[c] * m.dy(l), y1 = m.y0 + (m.cj[c] + 1) * m.dy(l);
-        if (three_d) {
-            const double z0 = m.z0 + m.ck[c] * m.dz(l), z1 = m.z0 + (m.ck[c] + 1) * m.dz(l);
-            const double q[24] = {x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1};
-            std::copy(q, q + 24, pts.begin() + 24 * static_cast<std::ptrdiff_t>(k));
-        } else {
-            const double q[12] = {x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0};
-            std::copy(q, q + 12, pts.begin() + 12 * static_cast<std::ptrdiff_t>(k));
-        }
-    }
-    std::string s;
-    s.reserve(static_cast<size_t>(n) * (three_d ? 700 : 400) + 4096);
-    char head[256];
-    s += "<?xml version=\"1.0\"?>\n";
-    s += "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
-    s += "  <UnstructuredGrid>\n";
-    std::snprintf(head, sizeof(head), "    <Piece NumberOfPoints=\"%d\" NumberOfCells=\"%d\">\n", corners * n, n);
-    s += head;
-    s += "      <Points>\n";
-    data_array(s, "Name=\"Points\" NumberOfComponents=\"3\"", pts, 3, 7, binary);
-    s += "      </Points>\n";
-    s += "      <Cells>\n";
-    std::vector<int> conn(static_cast<size_t>(n) * corners), off(static_cast<size_t>(n)),
-        type(static_cast<size_t>(n), three_d ? 12 : 9);
-    for (int k = 0; k < corners * n; ++k) conn[static_cast<size_t>(k)] = k;
-    for (int k = 0; k < n; ++k) off[static_cast<size_t>(k)] = corners * (k + 1);
-    int_array(s, "Int32", "connectivity", conn);
-    int_array(s, "Int32", "offsets", off);
-    int_array(s, "UInt8", "types", type);
-    s += "      </Cells>\n";
-    s += "      <CellData Scalars=\"Density\" Vectors=\"Velocity\">\n";
-    auto scalar = [&](const char* name, const std::vector<double>& d) {
-        std::snprintf(head, sizeof(head), "Name=\"%s\" NumberOfComponents=\"1\"", name);
-        data_array(s, head, d, 1, 5, binary);
+    struct Prim {
+        double rho, u, v, w, p, T, mach;
     };
-    scalar("Density", rho);
-    scalar("Pressure", p);
-    scalar("Temperature_nondim", T);
-    scalar("Mach", mach);
-    std::vector<double> vel(static_cast<size_t>(n) * 3, 0.0);
-    for (int k = 0; k < n; ++k) {
-        vel[3 * static_cast<size_t>(k)] = u[k];
-        vel[3 * static_cast<size_t>(k) + 1] = v[k];
-        vel[3 * static_cast<size_t>(k) + 2] = w[k];
+    const auto prim = [&](std::size_t c) {
+        const State W = eos.cons_to_prim(m.U[c]);
+        Prim r;
+        r.rho = sanitize(W[0]);
+        r.u = sanitize(W[1]);
+        r.v = sanitize(W[2]);
+        r.w = three_d ? sanitize(W[4]) : 0.0;
+        r.p = sanitize(W[3]);
+        r.T = sanitize(r.p / (r.rho + 1e-12));
+        const double cs = eos.sound_speed(r.p, r.rho);
+        r.mach = sanitize(std::sqrt(three_d ? r.u * r.u + r.v * r.v + r.w * r.w : r.u * r.u + r.v * r.v) / (cs + 1e-12));
+        return r;
+    };
+    // the values of a block of leaves: put(leaf, where the values of the tuple go)
+    const auto leaf_gen = [&](int ncomp, auto put) {
+        return [&leaves, ncomp, put](std::size_t c0, std::size_t cnt, double* out) {
+            const long long k1 = static_cast<long long>(cnt);
+#pragma omp parallel for schedule(static) if (k1 >= kOmpMinWork)
+            for (long long k = 0; k < k1; ++k) put(static_cast<std::size_t>(leaves[c0 + static_cast<std::size_t>(k)]), out + ncomp * k);
+        };
+    };
+    // a corner of a leaf: x1 where bit 0 of its code is set, y1 with bit 1, z1 with bit 2
+    static constexpr int kCorner[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    const auto points = [&](std::size_t c0, std::size_t cnt, double* out) {
+        const long long k1 = static_cast<long long>(cnt);
+#pragma omp parallel for schedule(static) if (k1 >= kOmpMinWork)
+        for (long long k = 0; k < k1; ++k) {
+            const std::size_t point = c0 + static_cast<std::size_t>(k), c = static_cast<std::size_t>(leaves[point / static_cast<std::size_t>(corners)]);
+            const int at = kCorner[point % static_cast<std::size_t>(corners)], l = m.level[c];
+            out[3 * k] = m.x0 + (m.ci[c] + (at & 1)) * m.dx(l);
+            out[3 * k + 1] = m.y0 + (m.cj[c] + ((at >> 1) & 1)) * m.dy(l);
+            out[3 * k + 2] = three_d ? m.z0 + (m.ck[c] + (at >> 2)) * m.dz(l) : 0.0;
+        }
+    };
+    fs::path tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) throw std::runtime_error("Cannot write " + tmp.string());
+        const Spill spill{&out};
+        std::string s;
+        s.reserve((std::size_t(4) << 20) + (std::size_t(1) << 20));
+        char head[256];
+        s += "<?xml version=\"1.0\"?>\n";
+        s += "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
+        s += "  <UnstructuredGrid>\n";
+        std::snprintf(head, sizeof(head), "    <Piece NumberOfPoints=\"%lld\" NumberOfCells=\"%lld\">\n", corners * static_cast<long long>(n), static_cast<long long>(n));
+        s += head;
+        s += "      <Points>\n";
+        data_array_stream(s, spill, "Name=\"Points\" NumberOfComponents=\"3\"", n * static_cast<std::size_t>(corners), 3, 7, binary, points);
+        s += "      </Points>\n";
+        s += "      <Cells>\n";
+        int_array_stream(s, spill, "Int32", "connectivity", n * static_cast<std::size_t>(corners), [](std::size_t k) { return static_cast<long long>(k); });
+        int_array_stream(s, spill, "Int32", "offsets", n, [corners](std::size_t k) { return corners * (static_cast<long long>(k) + 1); });
+        int_array_stream(s, spill, "UInt8", "types", n, [three_d](std::size_t) { return three_d ? 12 : 9; });
+        s += "      </Cells>\n";
+        s += "      <CellData Scalars=\"Density\" Vectors=\"Velocity\">\n";
+        const auto scalar = [&](const char* name, auto put) {
+            std::snprintf(head, sizeof(head), "Name=\"%s\" NumberOfComponents=\"1\"", name);
+            data_array_stream(s, spill, head, n, 1, 5, binary, leaf_gen(1, put));
+        };
+        scalar("Density", [&](std::size_t c, double* v) { *v = prim(c).rho; });
+        scalar("Pressure", [&](std::size_t c, double* v) { *v = prim(c).p; });
+        scalar("Temperature_nondim", [&](std::size_t c, double* v) { *v = prim(c).T; });
+        scalar("Mach", [&](std::size_t c, double* v) { *v = prim(c).mach; });
+        data_array_stream(s, spill, "Name=\"Velocity\" NumberOfComponents=\"3\"", n, 3, 5, binary, leaf_gen(3, [&](std::size_t c, double* v) {
+            const Prim r = prim(c);
+            v[0] = r.u;
+            v[1] = r.v;
+            v[2] = r.w;
+        }));
+        scalar("AMR_Level", [&](std::size_t c, double* v) { *v = m.level[c]; });
+        for (const auto& entry : extra) {
+            const std::vector<double>& values = entry.second;
+            scalar(entry.first.c_str(), [&values](std::size_t c, double* v) { *v = sanitize(values[c]); });
+        }
+        s += "      </CellData>\n";
+        s += "    </Piece>\n";
+        s += "  </UnstructuredGrid>\n";
+        s += "</VTKFile>\n";
+        spill.flush(s);
     }
-    data_array(s, "Name=\"Velocity\" NumberOfComponents=\"3\"", vel, 3, 5, binary);
-    scalar("AMR_Level", lev);
-    for (const auto& [name, values] : extra) {
-        std::vector<double> d(static_cast<size_t>(n));
-        for (int k = 0; k < n; ++k) d[static_cast<size_t>(k)] = sanitize(values[static_cast<size_t>(leaves[static_cast<size_t>(k)])]);
-        scalar(name.c_str(), d);
-    }
-    s += "      </CellData>\n";
-    s += "    </Piece>\n";
-    s += "  </UnstructuredGrid>\n";
-    s += "</VTKFile>\n";
-    return s;
+    rename_replace(tmp.string(), path.string());   // atomic replace: readers never see partial files
 }
 
 std::string step_name(const std::string& prefix, int step, const char* ext) {
@@ -435,7 +453,7 @@ void VTKExporter::export_cells(const std::string& prefix, const EOS& eos, const 
                                double time, int step, int rank, int size, const std::function<void()>& sync, const SnapshotScalars& extra) {
     if (size <= 1) {
         const std::string name = step_name(prefix, step, ".vtu");
-        write_file_atomic(fs::path(dir_) / name, build_vtu(eos, mesh, leaves, binary_, extra));
+        write_vtu(fs::path(dir_) / name, eos, mesh, leaves, binary_, extra);
         collection.push_back({time, name});
         return;
     }
@@ -444,7 +462,7 @@ void VTKExporter::export_cells(const std::string& prefix, const EOS& eos, const 
     fs::create_directories(fs::path(dir_) / piece_dir);
     char piece[32];
     std::snprintf(piece, sizeof(piece), "r%04d.vtu", rank);
-    write_file_atomic(fs::path(dir_) / piece_dir / piece, build_vtu(eos, mesh, leaves, binary_, extra));
+    write_vtu(fs::path(dir_) / piece_dir / piece, eos, mesh, leaves, binary_, extra);
     if (sync) sync();   // all pieces are on disk before the index points at them
     if (rank != 0) return;
     const std::string name = step_name(prefix, step, ".pvtu");

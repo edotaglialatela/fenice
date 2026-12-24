@@ -77,14 +77,14 @@ void CellFluxEngine::size_work_arrays(const CellMesh& m) {
     reg_level_begin_[static_cast<size_t>(m.max_level) + 1] = nreg;
     reg_.resize(static_cast<size_t>(nreg));
     regv_.resize(static_cast<size_t>(nreg));
-    if (phys_.ns) Fv_.resize(m.faces.size());
-    else Fv_ = Field();
-    for (std::vector<double>* a : {&su_, &sv_, &sT_, &dudx_, &dudy_, &dvdx_, &dvdy_}) a->resize(static_cast<size_t>(nleaf_));
-    for (std::vector<double>* a : {&sw_, &dudz_, &dvdz_, &dwdx_, &dwdy_, &dwdz_}) {
+    if (phys_.ns) resize_work(Fv_, m.faces.size());
+    else FaceField().swap(Fv_);
+    for (CellArray* a : {&su_, &sv_, &sT_, &dudx_, &dudy_, &dvdx_, &dvdy_}) resize_work(*a, static_cast<size_t>(nleaf_));
+    for (CellArray* a : {&sw_, &dudz_, &dvdz_, &dwdx_, &dwdy_, &dwdz_}) {
         if (dim_ == 3 && phys_.ns)
-            a->resize(static_cast<size_t>(nleaf_));
+            resize_work(*a, static_cast<size_t>(nleaf_));
         else
-            std::vector<double>().swap(*a);
+            CellArray().swap(*a);
     }
 }
 
@@ -327,11 +327,13 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         evaluate_source_points(*phys_.source_mesh, *phys_.source, 0.0, xs.data(), ys.data(), static_cast<int>(fresh.size()),
                                sv.data(), m.dim == 3 ? zs.data() : nullptr);
         for (size_t k = 0; k < fresh.size(); ++k) src_[static_cast<size_t>(fresh[k])] = sv[k];
-    } else {
+    } else if (phys_.source) {
         src_.resize(static_cast<size_t>(nleaf_));
 #pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
         for (int c = 0; c < nleaf_; ++c) src_[c] = State{};
-        if (phys_.source && !phys_.source_unsteady) update_source(m, 0, nleaf_);
+        if (!phys_.source_unsteady) update_source(m, 0, nleaf_);
+    } else {
+        Field().swap(src_);
     }
 
     for (int s = 0; s < 6; ++s) {
@@ -942,7 +944,8 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     for (std::vector<int>* a : {&nbr_raw_spare_, &nbr_spare_}) std::vector<int>().swap(*a);
     std::vector<std::array<int, 4>>().swap(stencil_spare_);
     tiles_.clear();
-    for (Field* a : {&W_, &F_, &Fv_, &Vc_, &Wint_, &forced_}) Field().swap(*a);
+    for (Field* a : {&Vc_, &Wint_, &forced_}) Field().swap(*a);
+    for (FaceField* a : {&W_, &F_, &Fv_}) FaceField().swap(*a);
     if (has_body()) forced_.resize(static_cast<size_t>(new_n));
     far_cells(m);   // from the tables of the kept leaves and faces, as a build of the share gives them
     // The faces linking two transverse neighbours need not themselves be kept. Preserve the links
@@ -1069,7 +1072,7 @@ void CellFluxEngine::memory_bytes(double& per_leaf, double& uniform) const {
                container_bytes(dwdy_) + container_bytes(dwdz_) + container_bytes(solid_) + container_bytes(fine_leaf_) + container_bytes(ghost_reads_leaf_) +
                container_bytes(ghost_leaf_mask_) + container_bytes(held_mask_) + container_bytes(src_);
     for (const LevelTiles& t : tiles_)
-        per_leaf += container_bytes(t.tiles) + container_bytes(t.ghosts) + container_bytes(t.in) + container_bytes(t.faces) + container_bytes(t.need) + container_bytes(t.cells);
+        per_leaf += container_bytes(t.tiles) + container_bytes(t.ghosts) + container_bytes(t.in) + container_bytes(t.rest) + container_bytes(t.faces) + container_bytes(t.need) + container_bytes(t.cells);
     for (int s = 0; s < 6; ++s) per_leaf += container_bytes(mf_face_[s]) + container_bytes(mf_weight_[s]);
     uniform = container_bytes(level_mask_) + (ghost_ib_ ? ghost_ib_->memory_bytes() : 0.0) + (ibm_geo_ ? ibm_geo_->memory_bytes() : 0.0);
 }
@@ -1563,7 +1566,7 @@ void CellFluxEngine::eval_interp(const CellMesh& m, const double* u_target, int 
 }
 
 void CellFluxEngine::refresh_all(int N) {
-    W_.resize(static_cast<size_t>(N) + vroot_.size() + interp_.size());
+    resize_work(W_, static_cast<size_t>(N) + vroot_.size() + interp_.size());
     const EOS& eos = eos_;
     const Field& U = *us_;
 #pragma omp parallel for schedule(static) if (N >= kOmpMinWork)
@@ -1573,7 +1576,7 @@ void CellFluxEngine::refresh_all(int N) {
 }
 
 void CellFluxEngine::refresh_some(int N, const std::vector<int>& idx) {
-    W_.resize(static_cast<size_t>(N) + vroot_.size() + interp_.size());
+    resize_work(W_, static_cast<size_t>(N) + vroot_.size() + interp_.size());
     const int nm = static_cast<int>(vroot_.size());
     const EOS& eos = eos_;
     const Field& U = *us_;

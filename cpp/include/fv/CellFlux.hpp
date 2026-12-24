@@ -360,10 +360,13 @@ private:
             int first, shape;   // its first leaf and its size (an index)
             long long middle;   // the cost of the tiles before it and half its own
             size_t ghosts;      // where its part of the list below begins
+            bool partial;       // some of its leaves are left to the face list
         };
         std::vector<Tile> tiles;
-        std::vector<int> ghosts;        // the leaves beyond the sides of the tiles
-        std::vector<char> in;           // per leaf from `begin` on: in a tile
+        // the leaves beyond the sides of the tiles; of a partial tile ~leaf, the leaf inside, where there is none of its level (never read for a kept leaf)
+        std::vector<int> ghosts;
+        std::vector<char> in;           // per leaf from `begin` on: its residual comes from a tile
+        std::vector<int> rest;          // the leaves this rank advances outside the tiles
         std::vector<int> faces, need, cells;   // the faces left to the face list, the W entries and the viscous cell quantities they read
         int level = 0, begin = 0, leaves = 0;
         long long cost = 0;             // of all tiles
@@ -386,8 +389,8 @@ private:
     void cell_quantities_3d(const CellMesh& m, const std::vector<int>& cells);
     double viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces);
     double viscous_speed_3d(const CellMesh& m, int cb, int ce, const char* in = nullptr) const;
-    // `in`: per leaf from cb on, whether R holds the balance of its fluxes already (null: none)
-    void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const char* in = nullptr);
+    // `T`: R holds the balance of the fluxes of its tiled leaves already (null: of none)
+    void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const LevelTiles* T = nullptr);
     void update_source(const CellMesh& m, int cb, int ce);
 
     EOS eos_;
@@ -532,16 +535,20 @@ private:
     Field PL_, PR_;
     bool collect_ = false;
     int collect_level_ = 0;
-    Field W_, F_, Fv_, reg_, regv_;   // Fv_ only with viscous terms; reg_ / regv_ one entry per coarse-fine face (reg_slot_)
+    // W_, F_, Fv_ and the viscous cell quantities have room for every leaf and face, but only what the face list writes is ever touched
+    // (DefaultInitAllocator): the leaves and faces inside tiles take no memory there.
+    FaceField W_, F_, Fv_;   // Fv_ only with viscous terms
+    Field reg_, regv_;       // one entry per coarse-fine face (reg_slot_)
     std::vector<int> reg_slot_;          // per face: its register entry (-1 unless coarse-fine)
     std::vector<int> reg_level_begin_;   // register entries of the coarse-fine faces of level l: [l], [l + 1]
     std::vector<std::vector<int>> need_;     // per level: the entries of W_ read by the stencils of its interior faces
     std::vector<std::vector<int>> vcells_;   // per level: its leaves and the coarse cells of its coarse-fine faces
     // viscous cell quantities: u, v, T, du/dx, du/dy, dv/dx, dv/dy
-    std::vector<double> su_, sv_, sT_, dudx_, dudy_, dvdx_, dvdy_;
+    using CellArray = std::vector<double, DefaultInitAllocator<double>>;
+    CellArray su_, sv_, sT_, dudx_, dudy_, dvdx_, dvdy_;
     // 3-D only (empty in 2-D): w and the other five entries of G[a][b] = du_a / dx_b (G00 = dudx_, G01 = dudy_, G10 = dvdx_,
     // G11 = dvdy_ above)
-    std::vector<double> sw_, dudz_, dvdz_, dwdx_, dwdy_, dwdz_;
+    CellArray sw_, dudz_, dvdz_, dwdx_, dwdy_, dwdz_;
     std::vector<char> solid_;
     double ibm_rho_ref_ = 1.0, ibm_p_ref_ = 1.0;   // deep-solid reset state
     // ghost values of the solid cells: the table on the finest level, its cells -> leaves, ready when all of them are finest-level leaves
@@ -648,7 +655,7 @@ private:
     // 3-D: the body built once on the base mesh; a leaf is solid when ImmersedBoundary::solid_at of its centre says so (no mask
     // of a uniform mesh of a level)
     std::shared_ptr<ImmersedBoundary> ibm_geo_;
-    Field src_;                                    // source terms per leaf
+    Field src_;                                    // source terms per leaf (empty: the run has none)
     // Mass-flow inlet: boundary faces of each side in increasing transverse position, and their weights
     // (1 << (finest level of the side - face level)), so a uniform side sums exactly like the uniform solver
     std::vector<int> mf_face_[6];

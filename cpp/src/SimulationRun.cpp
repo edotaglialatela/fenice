@@ -757,7 +757,7 @@ void Simulation::solve_amr() {
 
     Field R;
     // wave-speed bound the time step is taken from, one step old (a restart reads it from the checkpoint)
-    double S = start_step > 0 ? cell_speed_ : (local_run ? wave_speed() : eng.residual(cm, cm.U, R));
+    double S = start_step > 0 ? cell_speed_ : (local_run || !eng.cut_wall() ? wave_speed() : eng.residual(cm, cm.U, R));
     cell_speed_ = S;
     int step = start_step;
 

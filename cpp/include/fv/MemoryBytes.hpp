@@ -8,8 +8,8 @@
 namespace fv {
 
 // The bytes a vector holds (its capacity).
-template <class T>
-double container_bytes(const std::vector<T>& v) {
+template <class T, class A>
+double container_bytes(const std::vector<T, A>& v) {
     return static_cast<double>(v.capacity() * sizeof(T));
 }
 

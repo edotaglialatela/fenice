@@ -40,7 +40,7 @@ struct DefaultInitAllocator : std::allocator<T> {
     void construct(U* p) const noexcept {
         ::new (static_cast<void*>(p)) U;
 #ifdef FV_POISON_FACES
-        for (double& v : *p) v = std::numeric_limits<double>::quiet_NaN();
+        for (size_t k = 0; k < sizeof(U) / sizeof(double); ++k) reinterpret_cast<double*>(p)[k] = std::numeric_limits<double>::quiet_NaN();
 #endif
     }
     template <class U, class... Args>
@@ -50,6 +50,12 @@ struct DefaultInitAllocator : std::allocator<T> {
 };
 // The left / right states of every face (UL / UR of the residual): see DefaultInitAllocator.
 using FaceField = std::vector<State, DefaultInitAllocator<State>>;
+// The size of a work array whose old values nobody needs: a larger one is allocated anew, not copied, so its pages stay untouched.
+template <class V>
+void resize_work(V& v, size_t n) {
+    if (n > v.capacity()) V().swap(v);
+    v.resize(n);
+}
 
 // The ghost ring of a 2-D (ny+2) x (nx+2) padded state, without its interior (which is the cell field itself): padded rows 0
 // (bottom) and ny+1 (top), columns 0 .. nx+1 each, and padded columns 0 (left) and nx+1 (right) for the cell rows 0 .. ny-1.

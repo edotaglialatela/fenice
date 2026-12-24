@@ -233,9 +233,14 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
     }
     cur_level_ = l;
     cur_b_ = b;
-    Field& Ul = ul_[static_cast<size_t>(l)];
-    Ul.resize(static_cast<size_t>(e - b));
-    copy_states(mesh_.U.data() + b, e - b, Ul.data());
+    // One level holds the whole mesh (one rank, no wall): the scheme works on the state of the mesh itself and the engine reads the stage
+    // states where they are, without the copies that show a level's stage to its neighbours.
+    const bool whole = !par && b == 0 && e == mesh_.num_leaves() && !engine_.cut_wall();
+    Field& Ul = whole ? mesh_.U : ul_[static_cast<size_t>(l)];
+    if (!whole) {
+        Ul.resize(static_cast<size_t>(e - b));
+        copy_states(mesh_.U.data() + b, e - b, Ul.data());
+    }
     const ResidualFn res = [&](const Field& Uin, Field& R) {
         // a stage the guard repeats: the same stage again (same time, same weight), its registers replace the first pass's
         const bool again = repeat_;
@@ -245,7 +250,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
         if (st >= weights.size()) throw std::logic_error("CellAdvance: the scheme made more stages than it declares");
         ProfileScope ps_stage(Section::AmrStage);
         // this level's stage state, seen by its neighbours (the first stage's is the state the mesh holds already)
-        if (&Uin != &Ul) copy_states(Uin.data(), e - b, mesh_.U.data() + b);
+        if (!whole && &Uin != &Ul) copy_states(Uin.data(), e - b, mesh_.U.data() + b);
         ps_stage.stop();
         if (par) {                                                // ... including the ones on other ranks
             ProfileScope ps(Section::AmrExchange);
@@ -275,7 +280,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
             if (stage_hook) stage_hook(l, scheme_.stage_time);
             ps_time.stop();
             ProfileScope ps(Section::AmrFluxes);
-            s = engine_.compute_level_fluxes(mesh_, mesh_.U, l, &R);
+            s = engine_.compute_level_fluxes(mesh_, whole ? Uin : mesh_.U, l, &R);
         }
         if (l > 0) {
             ProfileScope ps(Section::AmrRegisters);
@@ -320,7 +325,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine) {
     if (move) engine_.cut_record(false);
     scheme_.swap_work(work_[static_cast<size_t>(l)]);
     if (stage != weights.size()) throw std::logic_error("CellAdvance: the scheme made fewer stages than it declares");
-    copy_states(Ul.data(), e - b, mesh_.U.data() + b);   // the result, not the last stage's input
+    if (!whole) copy_states(Ul.data(), e - b, mesh_.U.data() + b);   // the result, not the last stage's input
     if (par) {
         ProfileScope ps(Section::AmrExchange);
         par->exchange_final(l);

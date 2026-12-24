@@ -713,6 +713,48 @@ TEST(cellflux_interpolated_jump_values_are_exact_for_a_linear_field) {
     }
 }
 
+TEST(a_block_with_dropped_cells_keeps_their_speed_out) {
+    // A partial tile: cells nobody wants the residual of, one of them far faster than all others. The wanted cells and the speed are those of the
+    // same block without the fast cell, MUSCL and WENO5-Z, 2-D and 3-D, and with an eddy viscosity (its bound is taken at the faces).
+    for (const int dim : {2, 3})
+        for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5}) {
+            CellSetup su(true, Limiter::VanLeer, rec);
+            const int pad = rec == Reconstruction::Weno5 ? 3 : 2, n = 16 + 2 * pad;
+            Mesh block;
+            block.nx = block.ny = n;
+            block.nz = dim == 3 ? n : 1;
+            block.dx = block.dy = 0.01;
+            if (dim == 3) block.dz = 0.01;
+            const int cells = block.num_cells();
+            Field U(static_cast<size_t>(cells)), R0(U.size()), R1(U.size());
+            std::vector<char> keep(U.size(), 0);
+            const auto inside = [&](int c) { return c >= pad && c < n - pad; };
+            for (int k = 0; k < block.nz; ++k)
+                for (int j = 0; j < n; ++j)
+                    for (int i = 0; i < n; ++i) {
+                        U[static_cast<size_t>(block.cell(i, j, k))] = test_state(su.eos, 0.05 * i + 0.01 * k, 0.04 * j);
+                        // dropped: the cells at i >= pad + 8, the fast one six cells further on
+                        keep[static_cast<size_t>(block.cell(i, j, k))] = i < pad + 8 && inside(i) && inside(j) && (dim == 2 || inside(k));
+                    }
+            const NavierStokes ns(su.eos, 0.01, 0.72, dim == 3);
+            const SweepBox box{{pad, pad, dim == 3 ? pad : 0}, {n - pad, n - pad, dim == 3 ? n - pad : 1}, keep.data()};
+            const double s0 = su.mu.block_residual(su.rs, U, block, R0, keep.data()), all0 = su.mu.block_residual(su.rs, U, block, R0);
+            const double v0 = dim == 3 ? ns.viscous_residual_box(U, block, box, R0) : 0.0;
+            const int fast = block.cell(pad + 14, n / 2, dim == 3 ? n / 2 : 0);
+            U[static_cast<size_t>(fast)][1] += 1e4 * U[static_cast<size_t>(fast)][0];
+            U[static_cast<size_t>(fast)][3] += 1e9 * U[static_cast<size_t>(fast)][0];
+            const double s1 = su.mu.block_residual(su.rs, U, block, R1, keep.data());
+            const double v1 = dim == 3 ? ns.viscous_residual_box(U, block, box, R1) : 0.0;
+            Field scratch(U.size());
+            CHECK(s1 == s0 && s0 > 0.0 && s0 <= all0 && v1 == v0);
+            CHECK(su.mu.block_residual(su.rs, U, block, scratch) > 100.0 * s1);   // (the fast cell counts when it is wanted)
+            bool same = true;
+            for (int c = 0; c < cells; ++c)
+                if (keep[static_cast<size_t>(c)]) same = same && R0[static_cast<size_t>(c)] == R1[static_cast<size_t>(c)];
+            CHECK(same);
+        }
+}
+
 TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
     // The blocks of leaves the uniform solver's sweeps take against the face list: residual and speed of every level, for MUSCL and WENO5-Z,
     // inviscid and viscous, periodic (tiles across the seam) and with sides, refined in the middle and at random, on 1, 3 and 7 threads.
