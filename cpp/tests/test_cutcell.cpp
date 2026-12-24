@@ -709,19 +709,22 @@ void amr_cut_setup(Simulation& s, const char* name, std::initializer_list<std::p
 TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
     // The adaptive mesh at level 0 is the uniform mesh: on a smooth state its residual with the cut-cell wall (the wall's faces, the band
     // cells' residuals, the sliver links, viscous terms) equals the uniform solver's to roundoff (the adaptive engine's body forcing rounds
-    // the state through the primitive variables), and so do the loads. Slip cylinder, airfoil with slivers, no-slip cylinder.
+    // the state through the primitive variables), and so do the loads. Slip cylinder, airfoil with slivers, no-slip cylinder (also first order,
+    // where the wall's fit is made for the viscous terms alone).
     struct Case {
         const char* name;
         const char* nx;
         const char* ny;
         const char* viscous;
+        const char* reconstruction = "muscl";
     };
     for (const Case& k : {Case{"IBM Flow over Cylinder", "200", "100", "false"}, Case{"IBM Airfoil", "384", "192", "false"},
-                          Case{"IBM Flow over Cylinder", "200", "100", "true"}}) {
+                          Case{"IBM Flow over Cylinder", "200", "100", "true"}, Case{"IBM Flow over Cylinder", "200", "100", "true", "none"}}) {
         Simulation u, a;
-        u.setup(params_for(k.name, {{"ibm_wall", "cut"}, {"nx", k.nx}, {"ny", k.ny}, {"use_mpi", "false"}, {"use_viscous", k.viscous}}), false);
+        u.setup(params_for(k.name, {{"ibm_wall", "cut"}, {"nx", k.nx}, {"ny", k.ny}, {"use_mpi", "false"}, {"use_viscous", k.viscous},
+                                  {"reconstruction", k.reconstruction}}), false);
         amr_cut_setup(a, k.name, {{"ibm_wall", "cut"}, {"nx", k.nx}, {"ny", k.ny}, {"use_mpi", "false"}, {"use_viscous", k.viscous},
-                                  {"use_amr", "true"}, {"amr_max_level", "0"}});
+                                  {"reconstruction", k.reconstruction}, {"use_amr", "true"}, {"amr_max_level", "0"}});
         const Mesh& m = u.mesh;
         Field U(static_cast<size_t>(m.num_cells())), Ru, Ra;
         for (int c = 0; c < m.num_cells(); ++c) U[c] = test_state(u.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
@@ -735,7 +738,7 @@ TEST(cellcut_level0_residual_equals_the_uniform_cut_wall) {
             if (u.cut_alpha(c) == 0.0) continue;   // the body's cells (reset, no balance)
             for (int q = 0; q < 4; ++q) {
                 big = std::max(big, std::abs(Ru[c][q]));
-                diff = std::max(diff, std::abs(Ru[c][q] - Ra[l][q]));
+                diff = std::isfinite(Ra[l][q]) ? std::max(diff, std::abs(Ru[c][q] - Ra[l][q])) : HUGE_VAL;
             }
         }
         const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();
@@ -1067,6 +1070,8 @@ TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
                           {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "false"}}},
         {"sphere, no-slip", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"}, {"Lz", "1.0"},
                              {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}}},
+        {"sphere, no-slip, first order", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"},
+                                          {"Lz", "1.0"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}, {"reconstruction", "none"}}},
         {"sphere, Smagorinsky and wall model", {{"ibm_shape", "Sphere"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.3"}, {"nx", "32"}, {"ny", "16"}, {"nz", "16"},
                              {"Lz", "1.0"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_viscous", "true"}, {"use_les", "true"},
                              {"les_model", "smagorinsky"}, {"ibm_wall_model", "equilibrium"}, {"reynolds", "10000"}}},
@@ -1127,7 +1132,7 @@ TEST(cellcut3d_level0_residual_equals_the_uniform_cut_wall) {
             if (a.cell_engine->fluid_fraction(cm, l) == 0.0) continue;
             for (int q = 0; q < kNVar; ++q) {
                 big = std::max(big, std::abs(Ru[c][q]));
-                diff = std::max(diff, std::abs(Ru[c][q] - Ra[l][q]));
+                diff = std::isfinite(Ra[l][q]) ? std::max(diff, std::abs(Ru[c][q] - Ra[l][q])) : HUGE_VAL;
             }
         }
         const std::array<double, 3> lu = u.cut_loads_, la = a.cell_engine->cut_loads();

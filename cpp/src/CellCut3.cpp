@@ -650,6 +650,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
         // the band's viscous part: the engine's viscous fluxes over the faces the wall leaves to it (per unit volume of the whole cell, the
         // expression of gather), the fits' faces and the wall shear from the wall
         wl.keep_residuals(held, [&](int c) -> const State& { return cut_R_[static_cast<size_t>(c)]; });
+        if (!muscl_) wl.fit();   // (with a reconstruction wl.reconstruct made it)
 #pragma omp parallel for schedule(static) if (nbc >= kOmpMinWork / 4)
         for (int t = 0; t < nbc; ++t) {
             const int c = bcells[static_cast<size_t>(t)];

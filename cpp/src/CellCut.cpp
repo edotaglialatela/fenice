@@ -896,6 +896,7 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
         // engine's own viscous flux (the one that leaf receives), the wall shear (the residuals of the band cells this rank does not own
         // are not written: a face it does not hold counts zero there)
         w.keep_residuals(held, [&](int c) -> const State& { return cut_R_[static_cast<size_t>(c)]; });
+        if (!muscl_) w.fit();   // (with a reconstruction w.reconstruct made it)
         const auto ordinary = [&](int a, int b, bool xface) -> State {
             (void)b;
             const int i = a % wm.nx, j = a / wm.nx;
