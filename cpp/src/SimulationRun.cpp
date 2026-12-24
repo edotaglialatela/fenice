@@ -785,10 +785,11 @@ void Simulation::solve_amr() {
         // the partitioned engine: the fluxes of each level, the coarse-fine ones handed to the coarse owners through the
         // registers (set to the flux itself, as a weight 1 gives), then R of the owned leaves
         Field Rown(static_cast<size_t>(cm.num_leaves()));
+        std::vector<Field> Rlevel(static_cast<size_t>(cm.max_level) + 1);   // (the residual of the leaves in the blocks, from the flux pass to the gather)
         eng.force_state(cm, cm.U);   // as the first pass of a step does
         for (int l = 0; l <= cm.max_level; ++l) {
             if (!cell_par->level_present(l)) continue;
-            eng.compute_level_fluxes(cm, cm.U, l);
+            eng.compute_level_fluxes(cm, cm.U, l, &Rlevel[static_cast<size_t>(l)]);
             if (l == 0) continue;
             eng.clear_registers(cm, l);
             eng.accumulate_registers(cm, l, 1.0);
@@ -796,8 +797,9 @@ void Simulation::solve_amr() {
         }
         for (int l = 0; l <= cm.max_level; ++l) {
             if (!cell_par->level_present(l)) continue;
-            eng.gather_level(cm, l, true, Rl);
-            std::copy(Rl.begin(), Rl.end(), Rown.begin() + eng.owned_begin(l));
+            Field& Ro = Rlevel[static_cast<size_t>(l)];
+            eng.gather_level(cm, l, true, Ro);
+            std::copy(Ro.begin(), Ro.end(), Rown.begin() + eng.owned_begin(l));
         }
         Rl.swap(Rown);
     };
@@ -928,10 +930,11 @@ void Simulation::solve_amr() {
             amr_body_->geo = body_pose(t_end);
             eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights());
         };
+    const auto follow_blocks = [&] { return local_run ? cell_par->follow_body() : cell_adaptor->follow_body(); };   // (collective)
     const auto place_body = [&] {   // the band round the body's pose (the wall moves after every finest substep: finest_moved)
         const auto r0 = Clock::now();
         if (eng.cut_band_holds(cm)) {   // the same leaves: only their regular blocks may have to give way
-            if (!cell_adaptor->follow_body()) return;
+            if (!follow_blocks()) return;
             ++block_changes;
             adv.follow_mesh();   // (the wave-speed bound stays: it belongs to the leaves and their states)
             remesh_wall += seconds_since(r0);
@@ -948,7 +951,7 @@ void Simulation::solve_amr() {
         }
         if (!eng.cut_band_holds(cm) || !eng.cut_ready()) throw std::runtime_error("The body band of the moving cut-cell wall could not follow the body");
         ++cut_band_remeshes;
-        if (cell_adaptor->follow_body()) ++block_changes;   // (the band remesh may leave the leaves as they were)
+        if (follow_blocks()) ++block_changes;   // (the band remesh may leave the leaves as they were)
         adv.follow_mesh();
         S = wave_speed();
         cell_speed_ = S;
@@ -1093,6 +1096,9 @@ void Simulation::solve_amr() {
         cell_comm.allgatherv(profile.data(), n, all.data(), counts.data(), displs.data());
         profile.swap(all);
     }
+    double block_leaves = static_cast<double>(std::count(cm.inner.begin(), cm.inner.end(), char(1)));
+    if (cell_par) block_leaves = cell_par->reduce_sum(block_leaves);
+    const long long in_blocks = static_cast<long long>(block_leaves);
     // leaves of the whole mesh at each level (collective)
     std::vector<long long> per_level(static_cast<size_t>(cm.max_level) + 1, 0);
     long long leaves_end = 0;
@@ -1127,7 +1133,7 @@ void Simulation::solve_amr() {
     for (int l = 0; l <= cm.max_level; ++l) std::printf("%slevel %d: %lld", l ? ", " : "", l, per_level[static_cast<size_t>(l)]);
     std::printf("); remesh %.2f s of the %.2f s time loop\n", remesh_wall, loop_wall);
     if (cm.block_rule.on())
-        std::printf("[AMR] %lld of them in regular blocks, without faces between them\n", static_cast<long long>(std::count(cm.inner.begin(), cm.inner.end(), char(1))));
+        std::printf("[AMR] %lld of them in regular blocks, without faces between them\n", in_blocks);
     if (cell_par && nranks > 1)
         std::printf("[AMR] finest-level leaves owned per rank at the end, min / max: %.0f / %.0f\n", fine_lo, fine_hi);
     std::printf("[AMR] over the run: %lld leaves refined, %lld groups joined\n", static_cast<long long>(cell_adaptor->n_refined),

@@ -3,6 +3,7 @@
 #include "test_amr_common.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -93,6 +94,11 @@ struct Spec3 {
     int band = 0;   // > 0: the cut-cell wall, the tree refined around the body to that many finest cells (else a random tree)
 };
 
+// A test hook: the shares have regular blocks without faces between their leaves from the first one on (made from the topology, as a run makes
+// them); the leaves in them at the end, all ranks together.
+bool g_blocks = false;
+std::atomic<long long> g_in_blocks{0};
+
 // Refine `rounds` times every leaf within `margin` finest widths of the surface (the readiness rule of the ghost table)
 void refine_around_body(CellMesh& m, const ImmersedBoundary& geo, int margin, int rounds) {
     const int M = m.max_level;
@@ -118,7 +124,12 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
         setup_3d(*sims.back(), sp.bc, kv);
     }
     CellMesh base = octree_of(*sims[0], 2);
-    if (sp.band > 0) refine_around_body(base, sims[0]->ibm_factory(sims[0]->mesh), sp.band, 2);
+    g_in_blocks = 0;
+    if (sims[0]->p.nx >= 16) {   // (room for blocks: a block refined in the middle)
+        base = octree_of(*sims[0], 1);
+        if (sp.band > 0) refine_around_body(base, sims[0]->ibm_factory(sims[0]->mesh), sp.band, 1);
+        else refine_middle(base, 0.3, 1);
+    } else if (sp.band > 0) refine_around_body(base, sims[0]->ibm_factory(sims[0]->mesh), sp.band, 2);
     else random_adapt(base, sp.seed, 3, 6, 30);
     FakeHub3 hub(R);
     std::vector<Field> result(static_cast<size_t>(R));
@@ -140,7 +151,7 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
             eng.build(m);
             if (sp.band > 0) CHECK(eng.cut_ready());
             CellIndicator ind;
-            ind.criterion = 0.02;
+            ind.criterion = sim.p.nx >= 16 ? 0.08 : 0.02;
             CellAdaptor ad(m, eng, sim.fluid, ind);
             if (sim.p.use_ibm) ad.set_body(sim.ibm_factory, sp.band > 0 ? sp.band : 2);
             std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(sim.p.time_scheme), 0.4);
@@ -161,8 +172,18 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
                 return par ? par->reduce_max(s) : s;
             };
             double S = wave_speed(), t = 0.0;
-            if (par) par->partition();
-            if (par && local) par->localize();
+            if (par && g_blocks) {
+                CellMesh topo(m);
+                topo.set_faceless(true);
+                m.block_rule = {sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.p.use_viscous};
+                if (sp.band > 0) m.block_rule.marks = [&eng](const CellMesh& x, std::vector<BlockMark>& marks) { eng.mark_wall(x, marks); };
+                par->resume_share(topo, [&](CellMesh& x) {
+                    for (int c = 0; c < x.num_leaves(); ++c) x.U[c] = test_state3(sim.fluid, x.xc(c), x.yc(c), x.zc(c));
+                });
+            } else {
+                if (par) par->partition();
+                if (par && local) par->localize();
+            }
             for (int k = 0; k < steps; ++k) {
                 const double dt = 0.4 * L / S;
                 S = adv.step(dt, t);
@@ -195,6 +216,8 @@ Field run3(const Spec3& sp, int ranks, int steps, bool local, std::vector<int>* 
                 halo[static_cast<size_t>(rank)] = par->halo_count();
                 if (local) {
                     CHECK(m.partial && m.num_leaves() == par->held_count());
+                    g_in_blocks += std::count(m.inner.begin(), m.inner.end(), char(1));
+                    m.block_rule = BlockRule{};   // (a whole mesh for the comparison)
                     par->globalize();
                 } else {
                     par->gather_state();
@@ -290,6 +313,34 @@ TEST(cellparallel3d_topology_free_remesh_equals_serial_bitwise) {
             CHECK(same);
             if (!same) std::printf("    %s on %d ranks (topology-free remesh) differs from the serial run\n", sp.name, ranks);
             if (ranks > 1) CHECK(retries > 0);
+        }
+    }
+}
+
+TEST(cellparallel3d_with_blocks_equals_serial_bitwise) {
+    // Octree shares without faces inside their regular blocks, from the first share on and through the remeshes: the state of the serial run with
+    // all faces; at every remesh the shadow check, which also compares the halo with the one of a share with all faces.
+    const std::array<const char*, 6> per = {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"};
+    const KV size = {{"nx", "24"}, {"ny", "24"}, {"nz", "16"}};
+    const auto with = [&](KV kv) {
+        kv.insert(kv.begin(), size.begin(), size.end());   // (a case may give its own)
+        return kv;
+    };
+    const Spec3 specs[] = {
+        {"blocks, euler", {per[0], per[1], "wall", "outlet", per[4], per[5]}, with({}), 11u, true},
+        {"blocks, viscous weno5", {per[0], per[1], per[2], per[3], per[4], per[5]}, with({{"use_viscous", "true"}, {"mu", "0.03"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}}), 12u, true},
+        {"blocks, cut sphere, viscous", {"transmissive", "outlet", per[2], per[3], per[4], per[5]},
+         with({{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.1"}, {"ibm_cx", "0.4"}, {"ibm_cy", "0.55"}, {"ibm_cz", "0.55"}, {"Lz", "1.1"}, {"nx", "40"}, {"nz", "24"}, {"use_viscous", "true"}, {"mu", "0.03"}}), 22u, true, 7},
+    };
+    for (const Spec3& sp : specs) {
+        const Field serial = run3(sp, 0, 4, false);
+        for (const int ranks : {2, 3, 5}) {
+            g_blocks = true;
+            const bool same = bits_equal(serial, run3(sp, ranks, 4, true, nullptr, true));
+            g_blocks = false;
+            CHECK(same);
+            CHECK(g_in_blocks > 0);
+            std::printf("    %s on %d ranks: %s, %lld of %zu leaves in blocks\n", sp.name, ranks, same ? "same bits" : "DIFFERS", g_in_blocks.load(), serial.size());
         }
     }
 }

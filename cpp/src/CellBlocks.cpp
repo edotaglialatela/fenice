@@ -70,6 +70,8 @@ void CellMesh::find_blocks() {
     block_begin.clear();
     inner.clear();
     if (!block_rule.on()) return;
+    if (partial && block_span.empty()) throw std::logic_error("CellMesh: the regular blocks of a partial mesh need the leaves they may take (block_span)");
+    if (!block_span.empty() && block_span.size() != static_cast<size_t>(max_level) + 1) throw std::logic_error("CellMesh: block_span is not one run per level");
     const int reach = block_rule.reach, least = dim == 3 ? kMinBlock * kMinBlock * kMinBlock : kMinBlock * kMinBlock;
     inner.resize(static_cast<size_t>(num_leaves()));
     std::vector<BlockMark> marks;
@@ -80,9 +82,15 @@ void CellMesh::find_blocks() {
     for (int l = 0; l <= max_level; ++l) {
         block_begin.push_back(static_cast<int>(blocks.size()));
         const int b = level_begin[l], e = level_begin[l + 1], n = e - b;
+        int ob = b, oe = e;   // the leaves the blocks may take
+        if (!block_span.empty()) {
+            const auto at = [&](uint64_t key) { return static_cast<int>(std::lower_bound(mkey_.begin() + b, mkey_.begin() + e, key) - mkey_.begin()); };
+            ob = at(block_span[static_cast<size_t>(l)][0]);
+            oe = std::max(ob, at(block_span[static_cast<size_t>(l)][1]));
+        }
         whole.assign(static_cast<size_t>(n), 0);
         plain.assign(static_cast<size_t>(n), 0);
-        regular.assign(static_cast<size_t>(n), 0);
+        regular.assign(static_cast<size_t>(oe - ob), 0);
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int c = b; c < e; ++c) {
             if (!whole_block(c, e, kMinBlock)) continue;
@@ -117,11 +125,11 @@ void CellMesh::find_blocks() {
                 }
             return true;
         };
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-        for (int c = b; c < e; ++c) {
-            if (!whole[static_cast<size_t>(c - b)]) continue;
+#pragma omp parallel for schedule(static) if (oe - ob >= kOmpMinWork)
+        for (int c = ob; c < oe; ++c) {
+            if (!whole[static_cast<size_t>(c - b)] || c + least > oe) continue;
             const int x[3] = {ci[c], cj[c], ck[c]};
-            char* const r = regular.data() + (c - b);
+            char* const r = regular.data() + (c - ob);
             if (plain[static_cast<size_t>(c - b)] && around([&](const int(&d)[3]) { return block_at(x, d[0], d[1], d[2]); })) {
                 std::fill(r, r + least, char(1));
                 continue;
@@ -138,7 +146,7 @@ void CellMesh::find_blocks() {
                 });
             }
         }
-        choose_blocks(b, e, max_block(dim), regular, blocks, inner.data() + b);
+        choose_blocks(ob, oe, max_block(dim), regular, blocks, inner.data() + ob);
     }
     block_begin.push_back(static_cast<int>(blocks.size()));
 }

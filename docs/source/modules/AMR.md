@@ -120,16 +120,20 @@ both leaves see the same bits: the scheme stays conservative, and neither the ti
 (`cellflux_tiles_equal_the_face_list_bit_for_bit`, `cellcut_tiles_keep_clear_of_a_moving_wall`, `cellparallel_with_tiles_equals_serial_bitwise`).
 First-order runs, the fourth-order face flux and a stage repeated by the positivity fallback use the face list alone; `FENICE_NO_FUSED=1` does so for every run.
 
-On one rank the mesh finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it
+The mesh finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it
 makes any face, and makes no face between two regular leaves of a block: the stencils, fluxes and lists numbered by face hold only the faces that are left. The blocks do not depend on the number of
 threads; for the sweep a large one is cut into smaller tiles where the threads need it. After a remesh the blocks are found again, and the faces are made anew also where a leaf has become a regular leaf of a block or is no longer one
 (`cellmesh_blocks_drop_only_the_faces_between_their_leaves`, `cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit`).
-A run on several ranks, or with one of the options above that use the face list alone, keeps all faces.
+A run with one of the options above that use the face list alone keeps all faces.
+
+On several ranks each rank finds blocks among the leaves it owns when its share of the mesh is made, and no other rank needs to know them. The leaves a rank receives from the others are the same as with all faces:
+where an inner leaf of a block reads past the leaves of the blocks there is a face left, and that face reads the same leaves
+(`cellparallel_with_blocks_equals_serial_bitwise`, `cellparallel3d_with_blocks_equals_serial_bitwise`). `FENICE_REPLICATED_REMESH=1` keeps the whole mesh and all faces on every rank.
 
 With a body the engine tells the mesh which leaves the wall needs (`CellFluxEngine::mark_wall`): the band of the wall, whose faces it reads and writes, and with WENO5-Z the solid leaves.
 Round a moving body the blocks keep four finest cells further away, so they stay as they are while the body travels that far. A body can cross a refined region without a leaf being refined or joined,
 so before every step the solver checks that the wall, with the one finest cell it may travel, stays clear of the blocks. If not, the blocks are found again and the faces made anew over the same leaves
-(`CellAdaptor::follow_body`); the results do not change. A wall that came to a leaf without faces all the same stops the run
+(`CellAdaptor::follow_body`; on several ranks `CellParallel::follow_body`, where all ranks build their shares again as soon as one of them has to, `cellcut_blocks_follow_a_moving_wall_on_ranks`); the results do not change. A wall that came to a leaf without faces all the same stops the run
 (`cellcut_blocks_round_the_wall_equal_the_face_list_bit_for_bit`).
 
 The arrays numbered by leaf (primitive states, viscous cell quantities) have room for the whole mesh, but the parts that belong to leaves in tiles are never touched and take no memory.
@@ -350,7 +354,7 @@ by the owner of the fine leaf.
 * The result is identical to the serial run for any number of ranks (1 to 7 are checked in
 `amr_mpi.py --check`, on cases with remeshing, an immersed body, viscosity, a non-reflecting outlet and a time-dependent source).
 
-**Known limits.** The indicator, the flags and the state of the new leaves are local, each rank builds its share of the mesh and the engine tables directly from the leaves near its own (a wider reach is tried if a face reads what the share lacks), and the first mesh is adapted the same way, so no rank builds the engine of the whole mesh or adapts a mesh with faces (the base mesh itself is constructed once at setup, and every rank keeps the leaves and lookups of the whole topology).
+**Known limits.** The indicator, the flags and the state of the new leaves are local, each rank builds its share of the mesh and the engine tables directly from the leaves near its own (a wider reach is tried if a face reads what the share lacks), and the first mesh is adapted the same way, so no rank builds the engine of the whole mesh or adapts a mesh with faces (the base mesh itself is constructed once at setup, and released when the first share has been cut from it).
 
 * No rank holds the topology of the whole mesh: the ranks fetch the leaves around their own from the owners, settle the ripple and the merges between them and migrate the new leaves; same result bit for bit).
 * **Memory and time per rank** (the largest over the ranks, airfoil with 2 levels, 50 steps; the 1440×720 wall times are from the separate memory study):

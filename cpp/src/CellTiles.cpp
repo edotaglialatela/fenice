@@ -7,7 +7,7 @@
 // speeds of the faces between two of them are dropped. All irregular leaves, in a tile or not, stay on the face list, which keeps every face one
 // of them reads: a face between a leaf kept by a tile and such a leaf is solved by both, with the same bits, so the scheme stays conservative.
 //
-// On one rank the mesh has found the blocks (CellMesh::BlockRule) and holds no face inside them; the tiles are cut from those. A body's wall is kept
+// Where the mesh has found the blocks (CellMesh::BlockRule) it holds no face inside them, and the tiles are cut from those. A body's wall is kept
 // out of them by mark_wall (CellCut.cpp), and a wall that comes to one all the same is an error here.
 #include "fv/CellFlux.hpp"
 #include "fv/CellKey.hpp"

@@ -174,7 +174,7 @@ CellNeighbour CellMesh::neighbour(int leaf, Face side) const {
     const int s = static_cast<int>(side), ns = sides();
     const int b = side_ptr[ns * leaf + s], e = side_ptr[ns * leaf + s + 1];
     CellNeighbour n;
-    if (b == e && !partial) {   // two inner leaves of the regular blocks
+    if (b == e && (!partial || (!inner.empty() && inner[static_cast<size_t>(leaf)]))) {   // two inner leaves of the regular blocks
         int x[3] = {ci[leaf], cj[leaf], ck[leaf]};
         x[s / 2] += (s & 1) ? 1 : -1;
         n.a = wrap(level[leaf], x[0], x[1], x[2]) ? find(level[leaf], x[0], x[1], x[2]) : -1;
@@ -605,7 +605,6 @@ void CellMesh::mark_around(int ln, int i, int j, int k) {
 }
 
 void CellMesh::build_from(const CellMesh& whole, const std::vector<char>& keep_leaf, const Field* whole_state, bool reuse) {
-    if (block_rule.on()) throw std::logic_error("CellMesh::build_from: a partial mesh has no regular blocks");
     const int NW = whole.num_leaves(), ns = sides();
     if (static_cast<int>(keep_leaf.size()) != NW)
         throw std::invalid_argument("CellMesh::build_from: one flag per leaf of the whole mesh");
@@ -676,6 +675,7 @@ void CellMesh::build_from(const CellMesh& whole, const std::vector<char>& keep_l
         for (int k = 0; k < N; ++k)
             if (prev_leaf[static_cast<size_t>(k)] >= 0) old2new[static_cast<size_t>(prev_leaf[static_cast<size_t>(k)])] = k;
     }
+    find_blocks();   // (the marks of the rule may read the bookkeeping above)
     // The faces the kept leaves make (face_of, the neighbours looked up in the whole mesh), in the order of the leaves; the other
     // end is kOutside if that leaf is not kept. expected[ns k + s]: the faces side s has in the whole mesh (one per finer leaf,
     // which make them), so a side is listed only if all of them are there.
@@ -688,8 +688,16 @@ void CellMesh::build_from(const CellMesh& whole, const std::vector<char>& keep_l
     };
     for (int k = 0; k < N; ++k) {
         const size_t q = static_cast<size_t>(k);
-        const bool cl = track && !topo_dirty[q];
+        const bool cl = track && !topo_dirty[q], in_block = !inner.empty() && inner[q];
         for (int s = 0; s < ns; ++s) {
+            if (in_block) {   // leaves of its level on every side: the lower one makes the face, none if both are inner leaves
+                if (!(s & 1)) continue;
+                int x[3] = {ci[q], cj[q], ck[q]};
+                ++x[s / 2];
+                const int o = wrap(level[q], x[0], x[1], x[2]) ? find(level[q], x[0], x[1], x[2]) : -1;
+                if (o < 0) throw std::logic_error("CellMesh::build_from: an inner leaf of a regular block without a neighbour");
+                if (inner[static_cast<size_t>(o)]) continue;
+            }
             if (cl) {
                 const size_t sq = static_cast<size_t>(ns) * prev_leaf[q] + s;
                 const int nb = old_side_ptr[sq + 1] - old_side_ptr[sq];
@@ -788,9 +796,11 @@ void CellMesh::assign_partial_leaves(const std::vector<int>& lv, const std::vect
 
 bool CellMesh::same_arrays(const CellMesh& o) const {
     if (dim != o.dim || level != o.level || ci != o.ci || cj != o.cj || ck != o.ck || level_begin != o.level_begin ||
-        inner != o.inner || side_ptr != o.side_ptr || side_face != o.side_face || face_level_begin != o.face_level_begin || faces.size() != o.faces.size() ||
+        inner != o.inner || block_begin != o.block_begin || blocks.size() != o.blocks.size() || side_ptr != o.side_ptr || side_face != o.side_face || face_level_begin != o.face_level_begin || faces.size() != o.faces.size() ||
         partial != o.partial)
         return false;
+    for (size_t k = 0; k < blocks.size(); ++k)
+        if (blocks[k].first != o.blocks[k].first || blocks[k].edge != o.blocks[k].edge) return false;
     for (size_t f = 0; f < faces.size(); ++f) {
         const CellFace &a = faces[f], &b = o.faces[f];
         if (a.left != b.left || a.right != b.right || a.level != b.level || a.tpos != b.tpos || a.tpos2 != b.tpos2 || a.axis != b.axis ||
@@ -805,7 +815,6 @@ void CellMesh::keep_partial(const std::vector<char>& keep_leaf, const std::vecto
     const int N = num_leaves(), NF = static_cast<int>(faces.size()), ns = sides();
     if (static_cast<int>(keep_leaf.size()) != N || static_cast<int>(keep_face.size()) != NF)
         throw std::invalid_argument("CellMesh::keep_partial: the flags do not match the leaves / faces");
-    if (block_rule.on()) throw std::logic_error("CellMesh::keep_partial: the mesh has no faces inside its regular blocks");
     leaf_map.assign(static_cast<size_t>(N), -1);
     face_map.assign(static_cast<size_t>(NF), -1);
     int nl = 0, nf = 0;
@@ -813,6 +822,22 @@ void CellMesh::keep_partial(const std::vector<char>& keep_leaf, const std::vecto
         if (keep_leaf[static_cast<size_t>(c)]) leaf_map[static_cast<size_t>(c)] = nl++;
     for (int f = 0; f < NF; ++f)
         if (keep_face[static_cast<size_t>(f)]) face_map[static_cast<size_t>(f)] = nf++;
+    if (!inner.empty()) {   // the regular blocks: runs of leaves that are all kept
+        for (CellBlock& k : blocks) {
+            const int last = k.first + (dim == 3 ? k.edge * k.edge * k.edge : k.edge * k.edge) - 1;
+            const int a = leaf_map[static_cast<size_t>(k.first)], z = leaf_map[static_cast<size_t>(last)];
+            if (a < 0 || z - a != last - k.first) throw std::logic_error("CellMesh::keep_partial: a leaf of a regular block is not kept");
+            k.first = a;
+        }
+        std::vector<char> in(static_cast<size_t>(nl), 0);
+        for (int c = 0; c < N; ++c) {
+            if (!inner[static_cast<size_t>(c)]) continue;
+            in[static_cast<size_t>(leaf_map[static_cast<size_t>(c)])] = 1;
+            for (int q = side_ptr[static_cast<size_t>(ns) * c]; q < side_ptr[static_cast<size_t>(ns) * (c + 1)]; ++q)
+                if (!keep_face[static_cast<size_t>(side_face[static_cast<size_t>(q)])]) throw std::logic_error("CellMesh::keep_partial: a face of an inner leaf of a regular block is not kept");
+        }
+        inner.swap(in);
+    }
     // the leaves, in their order (so the (level, key) order and the level runs stay)
     std::vector<int> lv(static_cast<size_t>(nl)), ii(static_cast<size_t>(nl)), jj(static_cast<size_t>(nl)), kk(static_cast<size_t>(nl));
     Field us;

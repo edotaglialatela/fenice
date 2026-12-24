@@ -112,6 +112,10 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
     for (int c = 0; c < N; ++c) owner_[static_cast<size_t>(c)] = owner_of(mesh_.level[static_cast<size_t>(c)], leaf_key(mesh_, c));
 
     try {
+        const bool in_blocks = !mesh_.inner.empty();   // the regular blocks hold leaves this rank owns (else an error no wider reach would cure)
+        for (int c = 0; in_blocks && c < N; ++c)
+            if (mesh_.inner[static_cast<size_t>(c)] && owner_[static_cast<size_t>(c)] != me)
+                throw std::runtime_error("CellParallel::partition: a regular block of the mesh holds a leaf of another rank");
         // what this rank computes and reads: `held` every leaf it reads, `stage` those read in a stage of their own level (by the
         // faces of that level, the ghost fill, the mass-flow averages)
         stage_mask_.assign(static_cast<size_t>(N), 0);
@@ -125,7 +129,7 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
             if (owner_[static_cast<size_t>(c)] == me) part.leaf_owned[static_cast<size_t>(c)] = held[static_cast<size_t>(c)] = 1;
         if (whole) {   // the owned leaves must see every side: a partial mesh that is too small shows here, before anything is sent
             for (int c = 0; c < N; ++c)
-                if (owner_[static_cast<size_t>(c)] == me)
+                if (owner_[static_cast<size_t>(c)] == me && !(in_blocks && mesh_.inner[static_cast<size_t>(c)]))
                     for (int s = 0; s < mesh_.sides(); ++s)
                         if (mesh_.neighbour(c, static_cast<Face>(s)).kind == CellNeighbour::Kind::Outside) return false;
         }
@@ -157,6 +161,11 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
                 if (mesh_.level[static_cast<size_t>(c)] == face.level) stage[static_cast<size_t>(c)] = 1;
             }
         }
+        // The inner leaves of the regular blocks are read in the stages of their level as well, and read nothing the faces do not: they read leaves
+        // of their level only, and where one of those is not an inner leaf, which this rank owns, there is a face to it, which reads what lies
+        // beyond (same_halo checks it).
+        for (int c = 0; in_blocks && c < N; ++c)
+            if (mesh_.inner[static_cast<size_t>(c)]) stage[static_cast<size_t>(c)] = 1;
         // the ghost values: a rank filling a ghost leaf (finest level) reads the fluid leaves of its image point
         for (const auto& gr : engine_.ghost_reads())
             if (stage[static_cast<size_t>(gr.first)]) stage[static_cast<size_t>(gr.second)] = held[static_cast<size_t>(gr.second)] = 1;
@@ -270,8 +279,9 @@ void CellParallel::partition_exchange() {
     for (int l = 1; l <= M; ++l) {
         Lists& rl = reg_[static_cast<size_t>(l)];
         const int ns = mesh_.sides();
+        const auto in_block = [&](int c) { return !mesh_.inner.empty() && mesh_.inner[static_cast<size_t>(c)]; };   // (leaves of its level all round)
         for (int c = ob[static_cast<size_t>(l)]; c < oe[static_cast<size_t>(l)]; ++c)
-            for (int s = 0; s < ns; ++s) {   // owned fine leaves: send to the owner of a coarser neighbour
+            for (int s = 0; s < ns && !in_block(c); ++s) {   // owned fine leaves: send to the owner of a coarser neighbour
                 const CellNeighbour nb = mesh_.neighbour(c, static_cast<Face>(s));
                 if (nb.kind != CellNeighbour::Kind::Coarser) continue;
                 const int oc = owner_[static_cast<size_t>(nb.a)];
@@ -279,7 +289,7 @@ void CellParallel::partition_exchange() {
             }
         std::vector<std::vector<std::array<int, 3>>> in(static_cast<size_t>(R));   // (fine leaf, side, face) per fine owner
         for (int C = ob[static_cast<size_t>(l) - 1]; C < oe[static_cast<size_t>(l) - 1]; ++C)
-            for (int s = 0; s < ns; ++s) {   // owned coarse leaves: receive from the owners of the finer neighbours
+            for (int s = 0; s < ns && !in_block(C); ++s) {   // owned coarse leaves: receive from the owners of the finer neighbours
                 const CellNeighbour nb = mesh_.neighbour(C, static_cast<Face>(s));
                 if (nb.kind != CellNeighbour::Kind::Finer) continue;
                 const int fs = static_cast<int>(opposite(static_cast<Face>(s)));
@@ -428,6 +438,21 @@ bool CellParallel::same_lists(const CellParallel& o) const {
     return same(stage_, o.stage_) && same(final_, o.final_) && same(reg_, o.reg_) && solid_.send == o.solid_.send &&
            solid_.recv == o.solid_.recv && owner_ == o.owner_ && held_ == o.held_ && split_ == o.split_ &&
            level_present_ == o.level_present_ && ob_ == o.ob_ && oe_ == o.oe_;
+}
+
+bool CellParallel::same_halo(const CellParallel& o) const {
+    const auto same = [](const std::vector<Lists>& a, const std::vector<Lists>& b, bool sizes) {
+        if (a.size() != b.size()) return false;
+        const auto equal = [&](const std::vector<std::vector<int>>& x, const std::vector<std::vector<int>>& y) {
+            if (!sizes) return x == y;
+            return std::equal(x.begin(), x.end(), y.begin(), y.end(), [](const std::vector<int>& p, const std::vector<int>& q) { return p.size() == q.size(); });
+        };
+        for (size_t l = 0; l < a.size(); ++l)
+            if (!equal(a[l].send, b[l].send) || !equal(a[l].recv, b[l].recv)) return false;
+        return true;
+    };
+    return same(stage_, o.stage_, false) && same(final_, o.final_, false) && same(reg_, o.reg_, true) && solid_.send == o.solid_.send &&
+           solid_.recv == o.solid_.recv && owner_ == o.owner_ && held_ == o.held_ && ob_ == o.ob_ && oe_ == o.oe_;
 }
 
 void CellParallel::gather_owned(std::vector<double>& all, bool root_only, const Field* values) const {
@@ -630,6 +655,7 @@ void CellParallel::globalize() {
         if (d3) kk[k] = static_cast<int>(r[3]);
         for (int q = 0; q < kNVar; ++q) U[k][static_cast<size_t>(q)] = r[3 + d3 + q];
     }
+    mesh_.block_span.clear();
     if (d3)
         mesh_.assign_leaves(lv, ii, jj, kk, &U);
     else

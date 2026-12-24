@@ -96,6 +96,18 @@ void CellParallel::region_mask(const CellMesh& topo, const std::vector<int>& own
     }
 }
 
+void CellParallel::span_blocks(CellMesh& to, const CellMesh& of, const std::vector<int>& owned) const {
+    to.block_span.clear();
+    if (!to.block_rule.on()) return;
+    to.block_span.assign(static_cast<size_t>(to.max_level) + 1, {0, 0});   // (a level this rank owns nothing of: an empty run)
+    for (const int c : owned) {   // (in the order of the leaves)
+        std::array<uint64_t, 2>& run = to.block_span[static_cast<size_t>(of.level[static_cast<size_t>(c)])];
+        const uint64_t key = leaf_key(of, c);
+        if (run[1] == 0) run[0] = key;
+        run[1] = key + 1;
+    }
+}
+
 void CellParallel::build_share_fetched(const std::vector<int>& lv, const std::vector<int>& ii, const std::vector<int>& jj,
                                          const std::vector<int>& kk, const Field& U, const GlobalFacts& gf,
                                          std::chrono::steady_clock::time_point* built) {
@@ -108,6 +120,7 @@ void CellParallel::build_share_fetched(const std::vector<int>& lv, const std::ve
         own.assign_partial_leaves(lv, ii, jj, &own_u);
     std::vector<int> own_all(static_cast<size_t>(own.num_leaves()));
     for (int c = 0; c < own.num_leaves(); ++c) own_all[static_cast<size_t>(c)] = c;
+    span_blocks(mesh_, own, own_all);
     std::vector<std::vector<std::array<int, 3>>> seeds(static_cast<size_t>(M) + 1);
     for (int c = 0; c < own.num_leaves(); ++c)
         seeds[static_cast<size_t>(own.level[static_cast<size_t>(c)])].push_back(
@@ -237,8 +250,16 @@ void CellParallel::owned_leaves(const CellMesh& topo, std::vector<int>& out) con
 }
 
 void CellParallel::build_share(const CellMesh& topo, const std::vector<int>& mine) {
+    {   // the mesh the topology was taken from, with its state, is not needed any more: the share is made in its place
+        const BlockRule rule = mesh_.block_rule;
+        const long long version = mesh_.version;
+        mesh_ = CellMesh::make_empty(topo);
+        mesh_.block_rule = rule;
+        mesh_.version = version;
+    }
     // the leaves within the reach of the owned ones: a partial mesh, its engine tables, the partition; a rank whose share does
     // not cover what its faces read (before anything is sent) makes every rank try again with a wider reach
+    span_blocks(mesh_, topo, mine);
     for (int extra = first_extra;; extra += 2) {
         bool ok = true;
         std::vector<char> keep;
@@ -289,6 +310,7 @@ int CellParallel::init_adapt(CellMesh& topo, CellAdaptor& ad, const std::functio
     std::vector<int> mine;
     owned_leaves(topo, mine);
     build_share(topo, mine);
+    topo = CellMesh::make_empty(topo);   // (no rank holds the whole mesh through the passes)
     int passes = 0;
     for (; passes < topo.max_level + 1; ++passes) {
         fill(mesh_);

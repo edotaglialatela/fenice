@@ -8,7 +8,8 @@
 //    owners of both its leaves (redundantly, with identical inputs, hence identical bits), a coarse-fine face and a boundary
 //    face by the owner of the finer leaf. The coarse owner receives the time-averaged registers of its coarse-fine faces
 //    from the fine owners once per coarse step.
-//  * Halo = exactly the leaves the engine reads for those faces (CellFluxEngine::face_dependencies). Per stage of a level the
+//  * Halo = exactly the leaves the engine reads for those faces (CellFluxEngine::face_dependencies; the leaves of
+//    the regular blocks, without faces between them, read no other). Per stage of a level the
 //    owners push the stage state of the leaves other ranks read at that level; after a level has advanced they push its final
 //    state to every rank that reads it. Each rank works out only its own reads and sends them to the owners as (level, i, j)
 //    requests; nothing that crosses ranks is a leaf index, and no rank works out what the others read.
@@ -111,6 +112,9 @@ public:
     // on the whole mesh, bit for bit; returns whether the leaves changed (if not, nothing was touched). Collective.
     // rebuild: the shares are built again (the engine, the halo) even if no leaf changes (the body moved); returns true then.
     bool remesh(CellAdaptor& ad, bool rebuild = false, bool flow = true);
+    // CellAdaptor::follow_body on a localized run (collective; before every step of a moving body with regular blocks): if the wall could come to
+    // a block of any rank, every rank builds its share again over the same leaves, with new blocks. Returns whether it did.
+    bool follow_body();
     // Per-leaf data of the stepper that follows the leaves to their owners (CellAdvance sets it): remesh() sends the entries of the
     // leaves that stay, and partition() gives every rank the entries of all (the whole mesh on every rank).
     LeafHistory* history = nullptr;
@@ -120,7 +124,7 @@ public:
     int region_shrink = 0;
     // The adaptation of a fresh start without a whole mesh on any rank: `topo` is the faceless topology of the base mesh (already
     // refined to the initial levels); every rank builds its share of it directly, then the passes of CellAdaptor::init_adapt run
-    // through remesh(), `fill` giving the initial condition on the share (all its leaves). Returns the number of passes.
+    // through remesh(), `fill` giving the initial condition on the share (all its leaves). `topo` is empty afterwards. Returns the number of passes.
     int init_adapt(CellMesh& topo, CellAdaptor& ad, const std::function<void(CellMesh&)>& fill);
     // A resume without a whole mesh on any rank: `topo` is the faceless topology of the checkpoint's leaves; every rank builds its share
     // of it (as init_adapt does) and `fill` sets the state of all the leaves of the share. No adaptation pass. Collective.
@@ -152,6 +156,8 @@ public:
     const std::vector<std::vector<uint64_t>>& splitters() const { return split_; }
     // True if the lists and the ownership of the two objects are the same (the shadow check).
     bool same_lists(const CellParallel& other) const;
+    // True if the two objects own, hold and exchange the same leaves; the numbers of the faces may differ (a mesh with regular blocks has fewer).
+    bool same_halo(const CellParallel& other) const;
     // Accumulated wall time [s] of remesh(): region + fetch + indicator, flags + adapt of topo, state migration, engine build,
     // partition + localize + halo.
     // The timers of the remesh since the last reset (the initial passes are reset out of them).
@@ -255,6 +261,21 @@ private:
     // The share of the leaves `mine` (indices in `topo`, without state): the reach of region_mask with retries, then
     // partition_exchange and localize.
     void build_share(const CellMesh& topo, const std::vector<int>& mine);
+    // The run of keys of each level that `owned` (leaves of `of`, in order) covers, as the leaves the regular blocks of `to` may take.
+    void span_blocks(CellMesh& to, const CellMesh& of, const std::vector<int>& owned) const;
+    // The second half of a remesh. The leaves this rank brings to the new mesh, with their state and, per level, their keys:
+    struct NewLeaves {
+        std::vector<int> lv, ii, jj, kk;
+        Field U;
+        std::vector<std::vector<uint64_t>> keys;
+        explicit NewLeaves(int max_level) : keys(static_cast<size_t>(max_level) + 1) {}
+        void add(int dim, int l, int i, int j, int k, const State& u);
+    };
+    // the facts of the new mesh; every leaf goes to its owner (`nl` then holds the leaves this rank owns), and with it the history of the old
+    // leaves that stay (stays[k] for the leaf owned[k]);
+    GlobalFacts settle(NewLeaves& nl, const std::vector<int>& owned, const std::vector<char>& stays);
+    // the share of those leaves, its partition and its halo. Returns when the mesh and the engine were built.
+    std::chrono::steady_clock::time_point rebuild_share(NewLeaves& nl, const GlobalFacts& gf);
     // The shadow check of remesh(): the share just built against the one cut from the mesh and engine of the whole new mesh.
     void check_against_whole_build();
     // The share of the new owned leaves (arrays, state, the facts of the new mesh): the region around them is fetched from the other

@@ -423,6 +423,7 @@ int Simulation::load_checkpoint() {
             std::vector<int> lv = ints("leaf_level"), li = ints("leaf_i"), lj = ints("leaf_j"), lk = octree ? ints("leaf_k") : std::vector<int>();
             CellMesh topo(*cells);
             topo.U = Field();
+            topo.block_rule = BlockRule{};
             topo.set_faceless(true);
             if (octree) topo.assign_leaves(lv, li, lj, lk, nullptr);
             else topo.assign_leaves(lv, li, lj, nullptr);   // sorts by (level, Morton) and checks that the leaves tile the domain

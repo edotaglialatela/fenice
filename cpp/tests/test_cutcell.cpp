@@ -1,6 +1,7 @@
 // Cut-cell geometry: fluid fractions, apertures, closure of each cut cell, merge groups
 // Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
 #include "test_common.hpp"
+#include "fake_hub.hpp"
 
 #include "fv/CutCell.hpp"
 #include "fv/CutWall.hpp"
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <thread>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -3614,4 +3616,130 @@ TEST(cellcut_blocks_round_the_wall_equal_the_face_list_bit_for_bit) {
                 CHECK(inner0 > n / 8 && inner1 > n / 8);
                 CHECK(moving ? again > 0 && stale : again == 0);
             }
+}
+
+TEST(cellcut_blocks_follow_a_moving_wall_on_ranks) {
+    // CellParallel::follow_body: the wall of a body that crosses a refined region comes to the regular blocks of the ranks' shares, which are then
+    // built again over the same leaves. Steps with the wall moved after every finest substep and one remesh for the body on the way, on ranks
+    // emulated by threads, against the serial run with all faces: the same state and wall work. The shadow check runs at every new share.
+    for (const int dim : {2, 3})
+        for (const bool weno : {false, true}) {
+            if (dim == 3 && weno) continue;
+            SimParams p = dim == 2 ? moving_cut_params(false, true, "no_slip", "64", "32") : moving_cut3_params(true, "no_slip", "32", "16", "8");
+            p.use_amr = true;
+            p.amr_max_level = 1;
+            p.amr_force_box = dim == 2 ? "0.3 3.5 0.2 1.8" : "0.2 3.6 0 2 0 1";
+            if (dim == 3) {
+                p.ibm_radius = 0.2;
+                p.bc_ymin = p.bc_ymax = p.bc_zmin = p.bc_zmax = "periodic";
+            }
+            if (weno) {
+                p.reconstruction = "weno5";
+                p.time_scheme = "SSP Runge-Kutta 3";
+            }
+            p.ibm_vx = 3.0;
+            p.ibm_vy = -0.6;
+            const int steps = dim == 2 ? 40 : 34;
+            Field serial;
+            double work = 0.0;
+            for (const int ranks : {0, 2, 3, 5}) {
+                if (dim == 3 && ranks == 5) continue;
+                const int R = std::max(ranks, 1);
+                std::vector<std::unique_ptr<Simulation>> sims;
+                for (int r = 0; r < R; ++r) {   // (made here, not on the ranks' threads)
+                    sims.push_back(std::make_unique<Simulation>());
+                    sims.back()->setup(p, false);
+                    if (ranks == 0) sims.back()->cells->block_rule = BlockRule{};   // the reference: all faces
+                    sims.back()->initialize_field();
+                }
+                FakeHub hub(R);
+                std::vector<Field> state(static_cast<size_t>(R));
+                std::vector<double> works(static_cast<size_t>(R), 0.0);
+                std::vector<int> again(static_cast<size_t>(R), 0);
+                std::vector<long long> inner(static_cast<size_t>(R), 0);
+                std::vector<std::string> error(static_cast<size_t>(R));
+                const auto body = [&](int rank) {
+                    try {
+                        const size_t sr = static_cast<size_t>(rank);
+                        Simulation& a = *sims[sr];
+                        CellMesh& m = *a.cells;
+                        CellFluxEngine& eng = *a.cell_engine;
+                        const auto fill = [&](CellMesh& x) {
+                            for (int c = 0; c < x.num_leaves(); ++c)
+                                x.U[static_cast<size_t>(c)] = dim == 2 ? test_state(a.fluid, 3.0 * x.xc(c), 3.0 * x.yc(c)) : test_state3(a.fluid, x.xc(c), x.yc(c), x.zc(c));
+                        };
+                        std::unique_ptr<CellParallel> par;
+                        if (ranks > 0) {
+                            par = std::make_unique<CellParallel>(m, eng, hub.comm(rank));
+                            par->poison = par->shadow = true;
+                            CellMesh topo(m);
+                            topo.block_rule = BlockRule{};
+                            topo.set_faceless(true);
+                            par->resume_share(topo, fill);
+                        } else {
+                            fill(m);
+                        }
+                        std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(p.time_scheme), 0.4);
+                        CellAdvance adv(m, eng, *ts);
+                        adv.par = par.get();
+                        adv.finest_moved = [&](double t_end, double dt_sub) {
+                            a.amr_body_->geo = a.prescribed_pose(t_end);
+                            eng.cut_move(m, m.U, dt_sub, ts->stage_weights());
+                        };
+                        const double dt = 0.1 * m.dx(1);   // 0.15 finest cells of travel per finest substep
+                        for (int k = 0; k < steps; ++k) {
+                            if (k == 3) {   // as Simulation does when the band has to follow the body
+                                a.cell_adaptor->body_changed();
+                                if (par) par->remesh(*a.cell_adaptor, true, false);
+                                else a.cell_adaptor->remesh(true, false);
+                                adv.follow_mesh();
+                            }
+                            CHECK(!par || eng.cut_band_holds(m));
+                            if (par && par->follow_body()) {
+                                ++again[sr];
+                                adv.follow_mesh();
+                            }
+                            adv.step(dt, k * dt);
+                            eng.solid_reset(m, m.U);
+                            if (par) par->exchange_solid();
+                        }
+                        works[sr] = eng.cut_work();
+                        if (par) {
+                            inner[sr] = std::count(m.inner.begin(), m.inner.end(), char(1));
+                            m.block_rule = BlockRule{};
+                            par->globalize();
+                        }
+                        state[sr] = m.U;
+                    } catch (const std::exception& e) {
+                        error[static_cast<size_t>(rank)] = e.what();
+                    }
+                };
+                std::vector<std::thread> threads;
+                for (int r = 0; r < R; ++r) threads.emplace_back(body, r);
+                for (std::thread& th : threads) th.join();
+                for (const std::string& e : error) {
+                    CHECK(e.empty());
+                    if (!e.empty()) std::printf("    %s\n", e.c_str());
+                }
+                if (ranks == 0) {
+                    serial = state[0];
+                    work = works[0];
+                    CHECK(std::isfinite(work) && work != 0.0);   // (a run that broke down would compare nothing)
+                    continue;
+                }
+                bool same = true;
+                for (int r = 0; r < R; ++r) {
+                    const Field& u = state[static_cast<size_t>(r)];
+                    same = same && u.size() == serial.size() && std::memcmp(u.data(), serial.data(), u.size() * sizeof(State)) == 0 && works[static_cast<size_t>(r)] == work;
+                    CHECK(again[static_cast<size_t>(r)] == again[0]);
+                }
+                CHECK(same);
+                CHECK(again[0] > 0);
+                long long n = 0;
+                for (const long long k : inner) n += k;
+                CHECK(n > static_cast<long long>(serial.size()) / 10);
+                std::printf("    %d-D, %s, %d ranks: %s, %lld of %zu leaves in blocks, shares built again %d times\n", dim, weno ? "WENO5-Z" : "MUSCL", ranks,
+                            same ? "same bits" : "DIFFERS", n, serial.size(), again[0]);
+            }
+        }
 }

@@ -196,17 +196,8 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
     }
     // 5) the new leaves this rank makes, with their state: the children of its refined leaves (as CellMesh::fill says), the parents of the groups
     // it anchors (mean of the 2^D, as CellMesh::adapt makes it), the leaves that stay
-    std::vector<int> lv, ii, jj, kk;
-    Field nu;
-    std::vector<std::vector<uint64_t>> keys(static_cast<size_t>(M) + 1);
-    const auto push = [&](int l, int i, int j, int z, const State& u) {
-        lv.push_back(l);
-        ii.push_back(i);
-        jj.push_back(j);
-        kk.push_back(z);
-        nu.push_back(u);
-        keys[static_cast<size_t>(l)].push_back(detail::cell_morton(dim, i, j, z));
-    };
+    NewLeaves nl(M);
+    const auto push = [&](int l, int i, int j, int z, const State& u) { nl.add(dim, l, i, j, z, u); };
     const int nch = W.children();
     size_t next_kid = 0;
     for (size_t k = 0; k < owned.size(); ++k) {
@@ -248,9 +239,52 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
         default: break;   // absorbed into the parent of its anchor
         }
     }
-    for (std::vector<uint64_t>& kl : keys) std::sort(kl.begin(), kl.end());
-    // 6) the facts of the new mesh (counts and splitters), then every new leaf goes to its owner
-    const GlobalFacts gf = global_facts(keys);
+    std::vector<char> stays(owned.size());
+    for (size_t k = 0; k < owned.size(); ++k) stays[k] = role[k] == Keep;
+    const GlobalFacts gf = settle(nl, owned, stays);
+    const long long nr = static_cast<long long>(reduce_sum(static_cast<double>(nr_local)));
+    const long long before = static_cast<long long>(reduce_sum(static_cast<double>(owned.size())));
+    long long after = 0;
+    for (const long long n : gf.count) after += n;
+    ad.n_refined += nr;
+    const long long extra = nch - 1;   // leaves added by a refinement (removed by a merge)
+    ad.n_joined += std::max(0LL, before + extra * nr - after) / extra;
+    const auto t3 = Clock::now();
+    const auto t4 = rebuild_share(nl, gf);
+    const auto t5 = Clock::now();
+    t_topo += sec(t2, t3);
+    profile_add(Section::RemeshTopology, sec(t2, t3));
+    t_region += sec(t0, t1);
+    profile_add(Section::RemeshRegion, sec(t0, t1));
+    t_flags += sec(t1, t2);
+    profile_add(Section::RemeshFlags, sec(t1, t2));
+    t_migrate += sec(t2, t3);
+    profile_add(Section::RemeshMigrate, sec(t2, t3));
+    t_rebuild += sec(t3, t4);
+    profile_add(Section::RemeshRebuild, sec(t3, t4));
+    t_repartition += sec(t4, t5);
+    profile_add(Section::RemeshPartition, sec(t4, t5));
+    ad.t_indicator += sec(t0, t2);
+    ad.t_adapt += sec(t2, t3);
+    ad.t_build += sec(t3, t4);
+    if (shadow) check_against_whole_build();
+    return true;
+}
+
+void CellParallel::NewLeaves::add(int dim, int l, int i, int j, int z, const State& u) {
+    lv.push_back(l);
+    ii.push_back(i);
+    jj.push_back(j);
+    kk.push_back(z);
+    U.push_back(u);
+    keys[static_cast<size_t>(l)].push_back(detail::cell_morton(dim, i, j, z));
+}
+
+GlobalFacts CellParallel::settle(NewLeaves& nl, const std::vector<int>& owned, const std::vector<char>& stays) {
+    const int R = comm_.size, me = comm_.rank, M = mesh_.max_level, dim = mesh_.dim;
+    for (std::vector<uint64_t>& kl : nl.keys) std::sort(kl.begin(), kl.end());
+    // the facts of the new mesh (counts and splitters), then every new leaf goes to its owner
+    const GlobalFacts gf = global_facts(nl.keys);
     if (history && history->any()) {   // (the same on every rank) the previous states of the leaves that stay, to their new owners
         for (int l = 0; l <= M; ++l)
             if (history->level[static_cast<size_t>(l)].have) history->align(mesh_, l, engine_.owned_begin(l), engine_.owned_end(l));
@@ -259,7 +293,7 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
         for (size_t k = 0; k < owned.size(); ++k) {
             const int c = owned[k], l = mesh_.level[static_cast<size_t>(c)];
             const LeafHistory::Level& H = history->level[static_cast<size_t>(l)];
-            if (role[k] != Keep || !H.have) continue;
+            if (!stays[k] || !H.have) continue;
             const State& P = H.P[static_cast<size_t>(c - engine_.owned_begin(l))];
             if (!(P[0] > 0.0)) continue;
             const int i = mesh_.ci[static_cast<size_t>(c)], j = mesh_.cj[static_cast<size_t>(c)], z = dim == 3 ? mesh_.ck[static_cast<size_t>(c)] : 0;
@@ -270,32 +304,25 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
         hr[static_cast<size_t>(me)] = std::move(kept);
         history->unpack(dim, hr);
     }
-    const long long nr = static_cast<long long>(reduce_sum(static_cast<double>(nr_local)));
-    const long long before = static_cast<long long>(reduce_sum(static_cast<double>(owned.size())));
-    long long after = 0;
-    for (const long long n : gf.count) after += n;
-    ad.n_refined += nr;
-    const long long extra = nch - 1;   // leaves added by a refinement (removed by a merge)
-    ad.n_joined += std::max(0LL, before + extra * nr - after) / extra;
     const size_t d3 = dim == 3 ? 1 : 0, rec = 3 + d3 + static_cast<size_t>(kNVar);
     std::vector<std::vector<double>> out(static_cast<size_t>(R)), in;
     std::vector<int> ml, mi, mj, mk;
     Field mu;
-    for (size_t k = 0; k < lv.size(); ++k) {
-        const int o = owner_in(gf.split, lv[k], detail::cell_morton(dim, ii[k], jj[k], kk[k]));
+    for (size_t k = 0; k < nl.lv.size(); ++k) {
+        const int o = owner_in(gf.split, nl.lv[k], detail::cell_morton(dim, nl.ii[k], nl.jj[k], nl.kk[k]));
         if (o == me) {
-            ml.push_back(lv[k]);
-            mi.push_back(ii[k]);
-            mj.push_back(jj[k]);
-            mk.push_back(kk[k]);
-            mu.push_back(nu[k]);
+            ml.push_back(nl.lv[k]);
+            mi.push_back(nl.ii[k]);
+            mj.push_back(nl.jj[k]);
+            mk.push_back(nl.kk[k]);
+            mu.push_back(nl.U[k]);
         } else {
             std::vector<double>& s = out[static_cast<size_t>(o)];
-            s.push_back(lv[k]);
-            s.push_back(ii[k]);
-            s.push_back(jj[k]);
-            if (d3) s.push_back(kk[k]);
-            s.insert(s.end(), nu[k].begin(), nu[k].end());
+            s.push_back(nl.lv[k]);
+            s.push_back(nl.ii[k]);
+            s.push_back(nl.jj[k]);
+            if (d3) s.push_back(nl.kk[k]);
+            s.insert(s.end(), nl.U[k].begin(), nl.U[k].end());
         }
     }
     exchange_sized(out, in);
@@ -321,30 +348,41 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
         }
         if (reduce_max(bad) != 0.0) throw std::logic_error("CellParallel::remesh: the new leaves are not spread as the splitters say");
     }
-    const auto t3 = Clock::now();
-    // 7) the mesh and the engine of the new share, the partition, the halo
+    nl.lv.swap(ml);
+    nl.ii.swap(mi);
+    nl.jj.swap(mj);
+    nl.kk.swap(mk);
+    nl.U.swap(mu);
+    return gf;
+}
+
+std::chrono::steady_clock::time_point CellParallel::rebuild_share(NewLeaves& nl, const GlobalFacts& gf) {
+    // the mesh and the engine of the new share, the partition, the halo
     localized_ = false;
-    auto t4 = Clock::now();
-    if (dim != 3) mk.clear();
-    build_share_fetched(ml, mi, mj, mk, mu, gf, &t4);
-    for (int l = 0; l <= M; ++l) exchange_final(l);
-    const auto t5 = Clock::now();
-    t_topo += sec(t2, t3);
-    profile_add(Section::RemeshTopology, sec(t2, t3));
-    t_region += sec(t0, t1);
-    profile_add(Section::RemeshRegion, sec(t0, t1));
-    t_flags += sec(t1, t2);
-    profile_add(Section::RemeshFlags, sec(t1, t2));
-    t_migrate += sec(t2, t3);
-    profile_add(Section::RemeshMigrate, sec(t2, t3));
-    t_rebuild += sec(t3, t4);
-    profile_add(Section::RemeshRebuild, sec(t3, t4));
-    t_repartition += sec(t4, t5);
-    profile_add(Section::RemeshPartition, sec(t4, t5));
-    ad.t_indicator += sec(t0, t2);
-    ad.t_adapt += sec(t2, t3);
-    ad.t_build += sec(t3, t4);
+    auto built = std::chrono::steady_clock::now();
+    if (mesh_.dim != 3) nl.kk.clear();
+    build_share_fetched(nl.lv, nl.ii, nl.jj, nl.kk, nl.U, gf, &built);
+    for (int l = 0; l <= mesh_.max_level; ++l) exchange_final(l);
+    return built;
+}
+
+bool CellParallel::follow_body() {
+    if (!localized_) throw std::logic_error("CellParallel::follow_body: the mesh is not localized");
+    // (every rank decides from its own blocks, and all of them rebuild together)
+    const auto clear = [&] { return reduce_max(engine_.wall_clears_blocks(mesh_) ? 0.0 : 1.0) == 0.0; };
+    if (clear()) return false;
+    std::vector<int> owned;
+    NewLeaves nl(mesh_.max_level);
+    for (int l = 0; l <= mesh_.max_level; ++l)
+        for (int c = engine_.owned_begin(l); c < engine_.owned_end(l); ++c) {
+            const size_t q = static_cast<size_t>(c);
+            owned.push_back(c);
+            nl.add(mesh_.dim, l, mesh_.ci[q], mesh_.cj[q], mesh_.ck[q], mesh_.U[q]);
+        }
+    const GlobalFacts gf = settle(nl, owned, std::vector<char>(owned.size(), 1));   // (the weights follow the body, so leaves may change hands)
+    rebuild_share(nl, gf);
     if (shadow) check_against_whole_build();
+    if (!clear()) throw std::logic_error("CellParallel::follow_body: the new blocks of the mesh do not clear the wall");
     return true;
 }
 
@@ -353,24 +391,37 @@ void CellParallel::check_against_whole_build() {
     std::vector<int> lv, ci, cj, ck;
     Field U;
     collect(lv, ci, cj, ck, U, false);
-    CellMesh whole = detail::empty_like(mesh_);
-    if (mesh_.dim == 3)
-        whole.assign_leaves(lv, ci, cj, ck, &U);
-    else
-        whole.assign_leaves(lv, ci, cj, &U);
-    CellFluxEngine eng(engine_);
-    eng.build(whole);
-    CellParallel ref(whole, eng, comm_);
-    // (the weights of this object: a fresh engine knows the body only at the pose of its factory)
-    ref.weight_override = [this](int l, int i, int j, int k) { return static_cast<int>(leaf_weight(l, i, j, k)); };
-    ref.partition();
-    ref.localize();
-    for (int l = 0; l <= mesh_.max_level; ++l) ref.exchange_final(l);
-    const bool sm = mesh_.same_arrays(whole), se = engine_.same_tables(eng, &mesh_), sl = same_lists(ref);
+    bool sm = true, se = true, sl = true, sh = true;
+    const auto check = [&](const BlockRule& rule) {
+        CellMesh whole = detail::empty_like(mesh_);
+        CellFluxEngine eng(engine_);
+        whole.block_rule = rule;   // (the same leaves for the blocks, the wall as the copy of the engine marks it)
+        if (rule.on()) whole.block_span = mesh_.block_span;
+        if (rule.marks) whole.block_rule.marks = [&eng](const CellMesh& m, std::vector<BlockMark>& marks) { eng.mark_wall(m, marks); };
+        if (mesh_.dim == 3)
+            whole.assign_leaves(lv, ci, cj, ck, &U);
+        else
+            whole.assign_leaves(lv, ci, cj, &U);
+        eng.build(whole);
+        CellParallel ref(whole, eng, comm_);
+        // (the weights of this object: a fresh engine knows the body only at the pose of its factory)
+        ref.weight_override = [this](int l, int i, int j, int k) { return static_cast<int>(leaf_weight(l, i, j, k)); };
+        ref.partition();
+        ref.localize();
+        for (int l = 0; l <= mesh_.max_level; ++l) ref.exchange_final(l);
+        if (rule.on() == mesh_.block_rule.on()) {
+            sm = mesh_.same_arrays(whole);
+            se = engine_.same_tables(eng, &mesh_);
+            sl = same_lists(ref);
+        }
+        sh = sh && same_halo(ref);
+    };
+    check(mesh_.block_rule);
+    if (mesh_.block_rule.on()) check(BlockRule{});   // the regular blocks leave the halo as it is with all faces
     engine_.cut_refresh_share(mesh_);   // (the copy shares the cut-cell wall, and its partition set the wall's share)
-    if (!sm || !se || !sl) std::fprintf(stderr, "shadow rank %d: mesh %d engine %d lists %d\n", comm_.rank, sm, se, sl);
+    if (!sm || !se || !sl || !sh) std::fprintf(stderr, "shadow rank %d: mesh %d engine %d lists %d halo %d\n", comm_.rank, sm, se, sl, sh);
     // every rank throws together (a rank that threw alone would leave the others waiting in a collective)
-    if (reduce_max(sm && se && sl ? 0.0 : 1.0) != 0.0)
+    if (reduce_max(sm && se && sl && sh ? 0.0 : 1.0) != 0.0)
         throw std::logic_error("CellParallel::remesh: the directly built share differs from the one cut from the whole mesh");
 }
 

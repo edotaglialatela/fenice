@@ -1489,14 +1489,27 @@ TEST(cellmesh_blocks_drop_only_the_faces_between_their_leaves) {
             }
     std::printf("    %d adapts, %lld faces left out, %d blocks with irregular leaves\n", adapts, dropped, partial);
     CHECK(adapts >= 20 && dropped > 100000 && partial > 10);
-    // a partial mesh has no blocks
-    CellMesh m(1.0, 1.0, 32, 32, 0, true, true, 0.0, 0.0, BlockRule{2, false}), share = CellMesh::make_empty(m);
+    // a share looks for blocks only among the leaves it is told to (block_span), and a block goes to a share whole or not at all
+    CellMesh m(1.0, 1.0, 32, 32, 0, true, true, 0.0, 0.0, BlockRule{2, false});
+    const std::vector<char> every(static_cast<size_t>(m.num_leaves()), 1);
+    const auto refused = [](const auto& f) {
+        try {
+            f();
+        } catch (const std::logic_error&) {
+            return true;
+        }
+        return false;
+    };
+    CellMesh share = CellMesh::make_empty(m);
+    CHECK(!share.block_rule.on());
+    share.block_rule = m.block_rule;
+    CHECK(refused([&] { share.build_from(m, every, nullptr); }));
+    share.block_span = {{0, 512}};   // the lower half of the keys
+    share.build_from(m, every, nullptr);
+    for (int c = 0; c < share.num_leaves(); ++c) CHECK((share.inner[static_cast<size_t>(c)] != 0) == (c < 512));
+    CHECK(m.faces.empty() && share.partial && !share.faces.empty());
     std::vector<int> a, f;
-    bool refused = false;
-    try {
-        m.keep_partial(std::vector<char>(static_cast<size_t>(m.num_leaves()), 1), std::vector<char>(m.faces.size(), 1), a, f);
-    } catch (const std::logic_error&) {
-        refused = true;
-    }
-    CHECK(refused && !share.block_rule.on());
+    std::vector<char> less(every);
+    less[100] = 0;
+    CHECK(refused([&] { share.keep_partial(less, std::vector<char>(share.faces.size(), 1), a, f); }));
 }

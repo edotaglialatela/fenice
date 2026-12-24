@@ -84,6 +84,11 @@ unsigned leaf_weight_hash(int l, int i, int j, unsigned seed) {
 // A test hook: the weights of the cut of every CellParallel run_distributed makes (empty: the engine's own).
 std::function<int(int level, int i, int j, int k)> g_weight;
 
+// A test hook: the shares have regular blocks without faces between their leaves from the first one on (made from the topology, as a run
+// makes them), and the leaves in them at the end, all ranks together.
+bool g_blocks = false;
+std::atomic<long long> g_in_blocks{0};
+
 // Run the case for `steps` steps on `ranks` ranks (0: the serial path without CellParallel); returns the final state as every
 // rank sees it after gather_state (all identical, checked), and the held / halo counts of the last rank.
 Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>* counts = nullptr, bool local = false,
@@ -91,6 +96,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
     CellMesh base = sp.fine_base > 1 ? CellMesh(1.5, 1.0, 6 * sp.fine_base, 5 * sp.fine_base, 1, sp.px, sp.py) : random_adapted_mesh(sp.px, sp.py, sp.seed, 6);
     if (sp.fine_base > 1) refine_middle(base, 0.35, 1);
     g_tiled = 0;
+    g_in_blocks = 0;
     const int Nranks = std::max(ranks, 1);
     FakeHub hub(Nranks);
     std::vector<Field> result(static_cast<size_t>(Nranks));
@@ -141,8 +147,18 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                 const double s = eng.wave_speed(m, m.U);
                 return par ? par->reduce_max(s) : s;
             };
-            if (par) par->partition();
-            if (par && local) par->localize();
+            if (par && g_blocks) {
+                CellMesh topo(m);
+                topo.set_faceless(true);
+                m.block_rule = {sp.rec == Reconstruction::Weno5 ? 3 : 2, sp.viscous};
+                if (sp.body) m.block_rule.marks = [&eng](const CellMesh& x, std::vector<BlockMark>& marks) { eng.mark_wall(x, marks); };
+                par->resume_share(topo, [&](CellMesh& x) {
+                    for (int c = 0; c < x.num_leaves(); ++c) x.U[c] = test_state(env.eos, x.xc(c), x.yc(c));
+                });
+            } else {
+                if (par) par->partition();
+                if (par && local) par->localize();
+            }
             for (int k = 0; k < steps; ++k) {
                 const double dt = 0.4 * m.dx(0) / S;
                 S = adv.step(dt, t);
@@ -170,6 +186,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                 }
             }
             for (int l = 0; l <= m.max_level; ++l) g_tiled += eng.tiled_leaves(m, l);
+            g_in_blocks += std::count(m.inner.begin(), m.inner.end(), char(1));
             if (par) {
                 held[static_cast<size_t>(rank)] = par->held_count();
                 halo[static_cast<size_t>(rank)] = par->halo_count();
@@ -180,6 +197,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                         CHECK(pr.first >= 0 && pr.first < m.num_leaves() && pr.second >= 0 && pr.second < m.num_leaves());
                     for (int l = 0; l <= m.max_level; ++l)   // a level of the whole mesh this rank keeps no leaf of
                         if (par->level_present(l) && m.level_begin[l + 1] == m.level_begin[l]) ++empty[static_cast<size_t>(rank)];
+                    m.block_rule = BlockRule{};   // (a whole mesh for the comparison)
                     par->globalize();
                 } else {
                     par->gather_state();
@@ -258,6 +276,40 @@ TEST(cellparallel_with_tiles_equals_serial_bitwise) {
                 CHECK(g_tiled > 0);
                 if (mode == 2) std::printf("    %s: %zu leaves, in tiles %d serial, %d on %d ranks\n", sp.name, serial.size(), alone, g_tiled.load(), ranks);
             }
+    }
+}
+
+TEST(cellparallel_with_blocks_equals_serial_bitwise) {
+    // Shares without faces inside their regular blocks, from the first share on and through every remesh: the state of the serial run with all
+    // faces. The shadow check of every remesh compares the share with the one cut from the whole mesh, and its halo with the one a share with
+    // all faces has. Also with random and heavy weights: ranks that own no leaf of a level.
+    const BCType per = BCType::Periodic;
+    const DistSpec specs[] = {
+        {"euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 11u, true, 1, Reconstruction::Muscl, false, 12},
+        {"viscous + force + source", false, false, {BCType::NoSlip, BCType::Outlet, BCType::MovingWall, BCType::Wall}, true, true, true, false, false, 12u, true, 1, Reconstruction::Muscl, false, 12},
+        {"weno5 euler, mass flow", false, false, {BCType::MassflowInlet, BCType::NonReflecting, BCType::Wall, BCType::Transmissive}, false, false, false, false, false, 18u, true, 2, Reconstruction::Weno5, false, 12},
+        {"weno5, viscous", true, true, {per, per, per, per}, true, false, false, false, false, 13u, true, 1, Reconstruction::Weno5, false, 12},
+        {"cut wall, viscous", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, true, false, false, false, true, 16u, true, 1, Reconstruction::Muscl, true, 12},
+        {"cut wall, weno5 euler", false, false, {BCType::VelInlet, BCType::Outlet, BCType::Wall, BCType::Wall}, false, false, false, false, true, 33u, true, 1, Reconstruction::Weno5, true, 12},
+    };
+    for (const DistSpec& sp : specs) {
+        const Field serial = run_distributed(sp, 0, 4);
+        for (const int weights : {0, 1, 2}) {
+            if (weights) g_weight = [weights](int l, int i, int j, int) {
+                const unsigned h = leaf_weight_hash(l, i, j, 5u);
+                return weights == 2 ? (h % 997u == 0u ? 10000000 : 1) : 1 + static_cast<int>(h % 20u);
+            };
+            for (const int ranks : {2, 3, 5, 7}) {
+                if (weights && ranks != 3) continue;
+                g_blocks = true;
+                const bool same = bits_equal(serial, run_distributed(sp, ranks, 4, nullptr, true, true));
+                g_blocks = false;
+                CHECK(same);
+                CHECK(g_in_blocks > 0);
+                if (!same || !weights) std::printf("    %s on %d ranks: %s, %lld of %zu leaves in blocks\n", sp.name, ranks, same ? "same bits" : "DIFFERS", g_in_blocks.load(), serial.size());
+            }
+            g_weight = nullptr;
+        }
     }
 }
 

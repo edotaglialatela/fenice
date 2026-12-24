@@ -153,10 +153,13 @@ public:
 
     // --- regular blocks (found again after every adapt; empty without a rule) ---
     // A run whose engine takes the fluxes of the blocks' leaves from the uniform solver's sweeps (CellTiles.cpp) sets the rule: two `inner`
-    // leaves then have no face between them, and neither has any table numbered by face. Whole meshes only: a partial mesh has none.
+    // leaves then have no face between them, and neither has any table numbered by face.
     BlockRule block_rule;
+    // The leaves the blocks may take, one run of Morton keys [first, end) per level: those a rank advances (a run may be empty). Not set (no
+    // entry): every leaf. The share of a rank (build_from) needs it, since the leaves of its halo are in no block.
+    std::vector<std::array<uint64_t, 2>> block_span;
     // Look for the blocks again over the same leaves, after the rule or its marks changed, and make the faces to suit: like an adapt that kept
-    // every leaf (version, prev_leaf, prev_face), so the engine has to be built again.
+    // every leaf (version, prev_leaf, prev_face), so the engine has to be built again. A whole mesh only (a share: CellParallel::follow_body).
     void refind_blocks();
     // The blocks, level by level: those of level l are blocks[block_begin[l] .. block_begin[l + 1]). They do not depend on the number of threads.
     std::vector<CellBlock> blocks;
@@ -178,7 +181,7 @@ public:
     // Cell -> faces gather list: the faces on side s (Face::Left..Top, ..Back in 3-D) of leaf c are
     // side_face[side_ptr[sides() c + s] .. side_ptr[sides() c + s + 1]): one, or fine_faces() (finer neighbours) ordered by the
     // transverse position (tpos2 major, tpos minor); the single entry of a boundary side is the boundary face.
-    // Empty between two `inner` leaves.
+    // Empty between two `inner` leaves; any other empty side is one of a partial mesh, looking outside it.
     std::vector<int> side_ptr, side_face;
     // Neighbourhood of a leaf across a side.
     CellNeighbour neighbour(int leaf, Face side) const;
@@ -219,13 +222,15 @@ public:
     // Keep only the leaves with keep_leaf != 0 and the faces with keep_face != 0 (call on a whole mesh), in the same order: the
     // leaf and face indices become local ones, leaf_map / face_map give the new index of every old leaf / face (-1: dropped).
     // A face keeps its end as kOutside if that leaf is dropped; a side whose faces are not all kept has an empty gather list
-    // (neighbour() says Outside). The state U goes with the leaves. Frees the incremental bookkeeping.
+    // (neighbour() says Outside). The state U goes with the leaves, and so do the regular blocks, whose leaves must all be kept, with
+    // all the faces of their inner leaves. Frees the incremental bookkeeping.
     void keep_partial(const std::vector<char>& keep_leaf, const std::vector<char>& keep_face, std::vector<int>& leaf_map,
                       std::vector<int>& face_map);
     // The same kind of partial mesh built directly from the whole mesh `whole` (same geometry) and the leaves to keep, without
     // a face list of the whole mesh: the kept leaves in their order, the faces they make (a leaf that is not kept is kOutside
     // at the other end of a face), a side whose faces are not all there empty. The state of a leaf comes from whole_state (one
-    // entry per leaf of `whole`) if given.
+    // entry per leaf of `whole`) if given. With a block rule the regular blocks are looked for among the leaves of block_span (which must
+    // be set) and no face is made inside them; a leaf whose reach is not among the leaves kept is not regular.
     // `reuse`: this mesh is the partial mesh the share was before (the same rank's share before a remesh). The bookkeeping of an
     // adapt is then filled against it, so that dependent tables are updated instead of rebuilt: prev_leaf (the index the leaf had,
     // -1 if it was not there), topo_dirty (a leaf that was not there, or one with a leaf that came or went in a square of its size
