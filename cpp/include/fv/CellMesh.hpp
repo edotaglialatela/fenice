@@ -151,9 +151,9 @@ public:
     // The edges of a block, in leaves.
     static constexpr int kMinBlock = 8;
     static constexpr int max_block(int d) { return d == 3 ? 32 : 64; }
-    // The blocks among the leaves b .. e-1 of one level, the largest first, given which of them are regular; appended to `blocks`. in[c - b]:
-    // a regular leaf of one of them. Returns the number of those.
-    int choose_blocks(int b, int e, const std::vector<char>& regular, std::vector<CellBlock>& blocks, char* in) const;
+    // The blocks among the leaves b .. e-1 of one level, the largest first (no larger than `largest`), given which of them are
+    // regular; appended to `blocks`. in[c - b]: a regular leaf of one of them. Returns the number of those.
+    int choose_blocks(int b, int e, int largest, const std::vector<char>& regular, std::vector<CellBlock>& blocks, char* in) const;
 
     // --- faces (rebuilt after every adapt) ---
     // All faces but those between two `inner` leaves, non-decreasing in level; face_level_begin[l] is the first of level l (size max_level + 2).

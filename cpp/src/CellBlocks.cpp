@@ -21,7 +21,7 @@ bool CellMesh::whole_block(int c, int end, int edge) const {
     return ci[z] == ci[c] + mask && cj[z] == cj[c] + mask && (dim == 2 || ck[z] == ck[c] + mask);
 }
 
-int CellMesh::choose_blocks(int b, int e, const std::vector<char>& regular, std::vector<CellBlock>& blocks, char* in) const {
+int CellMesh::choose_blocks(int b, int e, int largest, const std::vector<char>& regular, std::vector<CellBlock>& blocks, char* in) const {
     const int n = e - b, least = dim == 3 ? kMinBlock * kMinBlock * kMinBlock : kMinBlock * kMinBlock;
     const size_t first = blocks.size();
     std::vector<int> before(static_cast<size_t>(n) + 1);   // the regular leaves before each one
@@ -31,7 +31,7 @@ int CellMesh::choose_blocks(int b, int e, const std::vector<char>& regular, std:
     inclusive_scan_inplace(before.data(), n + 1);
     int leaves = 0;
     for (int c = b; c < e;) {
-        int edge = max_block(dim), count = 0;
+        int edge = largest, count = 0;
         for (; edge >= kMinBlock; edge /= 2) {
             count = dim == 3 ? edge * edge * edge : edge * edge;
             if (whole_block(c, e, edge) && (count - (before[static_cast<size_t>(c - b + count)] - before[static_cast<size_t>(c - b)])) * kMinRegular < count) break;
@@ -117,7 +117,7 @@ void CellMesh::find_blocks() {
                 });
             }
         }
-        choose_blocks(b, e, regular, blocks, inner.data() + b);
+        choose_blocks(b, e, max_block(dim), regular, blocks, inner.data() + b);
     }
     block_begin.push_back(static_cast<int>(blocks.size()));
 }

@@ -152,6 +152,13 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     if (n < static_cast<int>(shape.back().inner.size())) return;
     const int lb = m.level_begin[l], le = m.level_begin[l + 1];
     const auto beside = [&](int c, int s) { return nbr_[static_cast<size_t>(ns_) * c + s]; };
+    // Tiles no larger than a quarter of a thread's leaves, so that the threads finish together. What the tiles are does not show in the results.
+    int threads = 1;
+#ifdef _OPENMP
+    if (n >= kOmpMinWork) threads = omp_get_max_threads();
+#endif
+    size_t largest = 0;
+    while (largest + 1 < shape.size() && static_cast<long long>(shape[largest].inner.size()) * kTilesPerThread * threads > n) ++largest;
     T.in.resize(static_cast<size_t>(n));
     std::vector<CellBlock> found;
     const CellBlock *first = nullptr, *last = nullptr;
@@ -184,7 +191,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                     }
             regular[static_cast<size_t>(c - b)] = ok ? 1 : 0;
         }
-        m.choose_blocks(b, e, regular, found, T.in.data());
+        m.choose_blocks(b, e, shape[largest].edge, regular, found, T.in.data());
         first = found.data();
         last = first + found.size();
     }
@@ -192,14 +199,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
         T.in.clear();
         return;
     }
-    // The blocks are cut into tiles no larger than a quarter of a thread's leaves, so that the threads finish together. (The leaves of a part
-    // are a run of the list too.) What the tiles are does not show in the results.
-    int threads = 1;
-#ifdef _OPENMP
-    if (n >= kOmpMinWork) threads = omp_get_max_threads();
-#endif
-    size_t largest = 0;
-    while (largest + 1 < shape.size() && static_cast<long long>(shape[largest].inner.size()) * kTilesPerThread * threads > n) ++largest;
+    // (a block of the mesh larger than that is cut into tiles, runs of the leaf list too)
     for (const CellBlock* k = first; k != last; ++k) {
         size_t s = largest;
         while (shape[s].edge > k->edge) ++s;

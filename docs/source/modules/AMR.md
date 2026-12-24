@@ -120,7 +120,13 @@ both leaves see the same bits: the scheme stays conservative, and neither the ti
 (`cellflux_tiles_equal_the_face_list_bit_for_bit`, `cellcut_tiles_keep_clear_of_a_moving_wall`, `cellparallel_with_tiles_equals_serial_bitwise`).
 First-order runs, the fourth-order face flux and a stage repeated by the positivity fallback use the face list alone; `FENICE_NO_FUSED=1` does so for every run.
 
-The arrays of the face list (face fluxes, primitive states, viscous cell quantities) have room for the whole mesh, but the parts that belong to leaves in tiles are never touched and take no memory.
+On one rank and without a body, whether a leaf is regular follows from the mesh alone. The mesh then finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it
+makes any face, and makes no face between two regular leaves of a block: the stencils, fluxes and lists numbered by face hold only the faces that are left. The blocks do not depend on the number of
+threads; for the sweep a large one is cut into smaller tiles where the threads need it. After a remesh the blocks are found again, and the faces are made anew also where a leaf has become a regular leaf of a block or is no longer one
+(`cellmesh_blocks_drop_only_the_faces_between_their_leaves`, `cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit`).
+A run with a body, on several ranks, or with one of the options above that use the face list alone keeps all faces.
+
+The arrays numbered by leaf (primitive states, viscous cell quantities) have room for the whole mesh, but the parts that belong to leaves in tiles are never touched and take no memory.
 When one level holds the whole mesh, the time scheme works on the state of the mesh itself, without the copies that show a level's stage states to its neighbours.
 
 ### Jump closure
