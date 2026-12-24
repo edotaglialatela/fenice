@@ -1398,3 +1398,105 @@ TEST(cellmesh_quadratic_fill_of_children_makes_no_new_extrema_at_a_step) {
     CHECK(elo >= 0.25 - 1e-12 && ehi <= 2.5 + 1e-12);
     CHECK_NEAR(mass(), before, 1e-12);
 }
+
+// The face list and the neighbours of a mesh with regular blocks against those of the same leaves with all faces.
+static void check_blocks_against_all_faces(const CellMesh& m, const CellMesh& all, long long& dropped, int& partial) {
+    CHECK(m.num_leaves() == all.num_leaves() && m.level == all.level && m.ci == all.ci && m.cj == all.cj && m.ck == all.ck);
+    std::vector<const CellFace*> kept;
+    for (const CellFace& f : all.faces)
+        if (!(f.kind == CellFaceKind::Interior && m.inner[static_cast<size_t>(f.left)] && m.inner[static_cast<size_t>(f.right)])) kept.push_back(&f);
+    dropped += static_cast<long long>(all.faces.size() - kept.size());
+    bool same = kept.size() == m.faces.size();
+    for (size_t f = 0; same && f < kept.size(); ++f) {
+        const CellFace &a = m.faces[f], &b = *kept[f];
+        same = a.left == b.left && a.right == b.right && a.level == b.level && a.kind == b.kind && a.axis == b.axis && a.tpos == b.tpos && a.tpos2 == b.tpos2 &&
+               a.length == b.length && (a.kind != CellFaceKind::Boundary || a.side == b.side);
+    }
+    CHECK(same);
+    // a neighbour without a face between is found from the leaves
+    bool beside = true;
+    for (int c = 0; c < m.num_leaves(); ++c)
+        for (int s = 0; s < m.sides(); ++s) {
+            const CellNeighbour a = m.neighbour(c, static_cast<Face>(s)), b = all.neighbour(c, static_cast<Face>(s));
+            beside = beside && a.kind == b.kind && a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d;
+        }
+    CHECK(beside);
+    // the rule itself, leaf by leaf: an inner leaf finds leaves of its level in reach, straight and (diagonal) across its edges
+    bool regular = true;
+    for (int c = 0; c < m.num_leaves(); ++c) {
+        if (!m.inner[static_cast<size_t>(c)]) continue;
+        for (int s = 0; s < m.sides(); ++s) {
+            int g = c;
+            for (int d = 1; d <= m.block_rule.reach && regular; ++d) {
+                const CellNeighbour n = all.neighbour(g, static_cast<Face>(s));
+                regular = n.kind == CellNeighbour::Kind::Same;
+                g = n.a;
+                for (int t = (s / 2 + 1) * 2; m.block_rule.diagonal && d == 1 && regular && t < m.sides(); ++t)
+                    regular = all.neighbour(g, static_cast<Face>(t)).kind == CellNeighbour::Kind::Same;
+            }
+        }
+    }
+    CHECK(regular);
+    for (const CellBlock& k : m.blocks) {
+        const int count = m.dim == 3 ? k.edge * k.edge * k.edge : k.edge * k.edge;
+        partial += std::count(m.inner.begin() + k.first, m.inner.begin() + k.first + count, char(1)) < count;
+    }
+}
+
+TEST(cellmesh_blocks_drop_only_the_faces_between_their_leaves) {
+    // Quadtree and octree, periodic and with sides, a base mesh that is no multiple of a block too: after every one of a run of adapts (a moving
+    // refined spot and random joins) the faces, updated from the ones before, are those of a mesh with all faces less the ones inside the blocks,
+    // and those of a mesh built anew; the blocks do not depend on the number of threads.
+    long long dropped = 0;
+    int partial = 0, adapts = 0;
+    for (const int dim : {2, 3})
+        for (const bool periodic : {true, false})
+            for (const BlockRule rule : {BlockRule{2, false}, BlockRule{3, true}}) {
+                const int nx = dim == 2 ? 72 : 24, ny = dim == 2 ? 64 : 24;
+                const auto make = [&](BlockRule r) {
+                    return dim == 2 ? CellMesh(1.5, 1.0, nx, ny, 2, periodic, periodic, 0.0, 0.0, r)
+                                    : CellMesh::make_3d(1.0, 1.0, 1.0, nx, ny, 26, 1, periodic, periodic, false, 0.0, 0.0, 0.0, r);
+                };
+                CellMesh m = make(rule), all = make(BlockRule{});
+                check_blocks_against_all_faces(m, all, dropped, partial);
+                std::mt19937 rng(17u);
+                for (int it = 0; it < (dim == 2 ? 8 : 4); ++it) {
+                    const double x = 0.35 + 0.05 * it, y = 0.5 + 0.04 * it;
+                    std::vector<char> r(static_cast<size_t>(m.num_leaves())), c(r.size());
+                    for (int k = 0; k < m.num_leaves(); ++k) {
+                        const double d = std::max(std::abs(m.xc(k) / m.Lx - x), std::abs(m.yc(k) / m.Ly - y));
+                        r[static_cast<size_t>(k)] = d < (m.level[k] ? 0.14 : 0.24) && (dim == 2 || std::abs(m.zc(k) - 0.5) < 0.3);
+                        c[static_cast<size_t>(k)] = !r[static_cast<size_t>(k)] && rng() % 100 < 97;
+                    }
+                    const bool changed = m.adapt(r, c);
+                    CHECK(all.adapt(r, c) == changed);
+                    if (!changed) continue;
+                    ++adapts;
+                    check_blocks_against_all_faces(m, all, dropped, partial);
+                    for (const int threads : {1, 5}) {
+#ifdef _OPENMP
+                        omp_set_num_threads(threads);
+#endif
+                        CellMesh anew = make(rule);
+                        if (dim == 2) anew.assign_leaves(m.level, m.ci, m.cj);
+                        else anew.assign_leaves(m.level, m.ci, m.cj, m.ck);
+                        CHECK(anew.same_arrays(m) && anew.blocks.size() == m.blocks.size() && anew.block_begin == m.block_begin);
+                    }
+#ifdef _OPENMP
+                    omp_set_num_threads(omp_get_num_procs());
+#endif
+                }
+            }
+    std::printf("    %d adapts, %lld faces left out, %d blocks with irregular leaves\n", adapts, dropped, partial);
+    CHECK(adapts >= 20 && dropped > 100000 && partial > 10);
+    // a partial mesh has no blocks
+    CellMesh m(1.0, 1.0, 32, 32, 0, true, true, 0.0, 0.0, BlockRule{2, false}), share = CellMesh::make_empty(m);
+    std::vector<int> a, f;
+    bool refused = false;
+    try {
+        m.keep_partial(std::vector<char>(static_cast<size_t>(m.num_leaves()), 1), std::vector<char>(m.faces.size(), 1), a, f);
+    } catch (const std::logic_error&) {
+        refused = true;
+    }
+    CHECK(refused && !share.block_rule.on());
+}

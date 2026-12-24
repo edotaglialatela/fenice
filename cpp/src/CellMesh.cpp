@@ -30,8 +30,8 @@ struct SortKey {
 }   // namespace
 
 CellMesh::CellMesh(double Lx_, double Ly_, int nx_, int ny_, int max_level_, bool per_x, bool per_y, double x0_,
-                   double y0_)
-    : Lx(Lx_), Ly(Ly_), nx(nx_), ny(ny_), max_level(max_level_), periodic_x(per_x), periodic_y(per_y), x0(x0_),
+                   double y0_, BlockRule rule)
+    : block_rule(rule), Lx(Lx_), Ly(Ly_), nx(nx_), ny(ny_), max_level(max_level_), periodic_x(per_x), periodic_y(per_y), x0(x0_),
       y0(y0_) {
     if (nx < 1 || ny < 1) throw std::invalid_argument("CellMesh: the base mesh needs at least one cell per axis");
     if (max_level < 0 || max_level > 20) throw std::invalid_argument("CellMesh: max_level must be in [0, 20]");
@@ -43,13 +43,14 @@ CellMesh::CellMesh(double Lx_, double Ly_, int nx_, int ny_, int max_level_, boo
 }
 
 CellMesh CellMesh::make_3d(double Lx_, double Ly_, double Lz_, int nx_, int ny_, int nz_, int max_level_, bool per_x, bool per_y,
-                           bool per_z, double x0_, double y0_, double z0_) {
+                           bool per_z, double x0_, double y0_, double z0_, BlockRule rule) {
     if (nx_ < 1 || ny_ < 1 || nz_ < 1) throw std::invalid_argument("CellMesh: the base mesh needs at least one cell per axis");
     if (max_level_ < 0 || max_level_ > 20) throw std::invalid_argument("CellMesh: max_level must be in [0, 20]");
     if ((static_cast<long long>(std::max(nx_, std::max(ny_, nz_))) << max_level_) >= (1ll << cell_key_bits(3)))
         throw std::invalid_argument("CellMesh: the finest level has too many cells per axis (3-D keys hold 21 bits per axis)");
     CellMesh m;
     m.dim = 3;
+    m.block_rule = rule;
     m.Lx = Lx_;
     m.Ly = Ly_;
     m.Lz = Lz_;
@@ -173,6 +174,14 @@ CellNeighbour CellMesh::neighbour(int leaf, Face side) const {
     const int s = static_cast<int>(side), ns = sides();
     const int b = side_ptr[ns * leaf + s], e = side_ptr[ns * leaf + s + 1];
     CellNeighbour n;
+    if (b == e && !partial) {   // two inner leaves of the regular blocks
+        int x[3] = {ci[leaf], cj[leaf], ck[leaf]};
+        x[s / 2] += (s & 1) ? 1 : -1;
+        n.a = wrap(level[leaf], x[0], x[1], x[2]) ? find(level[leaf], x[0], x[1], x[2]) : -1;
+        if (n.a < 0) throw std::logic_error("CellMesh::neighbour: a side without a face and without a leaf of the same level");
+        n.kind = CellNeighbour::Kind::Same;
+        return n;
+    }
     if (b == e) {   // a partial mesh: this side looks outside what the rank keeps
         n.kind = CellNeighbour::Kind::Outside;
         return n;
@@ -297,12 +306,21 @@ void CellMesh::rebuild(bool incremental) {
         for (std::vector<int>* a : {&side_ptr, &side_face, &face_level_begin, &face_off_}) std::vector<int>().swap(*a);
         std::vector<CellFace>().swap(faces);
         std::vector<CellFace>().swap(face_spare_);
+        blocks.clear();
+        block_begin.clear();
+        inner.clear();
         return;
     }
+    std::vector<char> old_inner;
+    old_inner.swap(inner);
+    find_blocks();
+    const auto inside = [&](int c) { return !inner.empty() && inner[static_cast<size_t>(c)]; };
 
-    // faces: each leaf creates the faces it is responsible for (face_of), at most one per side; the faces keep the leaf order,
-    // so the list is the serial one.
-    const auto make_face = [&](int c, int s, CellFace& f) { return face_of(*this, c, level[c], ci[c], cj[c], ck[c], s, f) == 1; };
+    // faces: each leaf creates the faces it is responsible for (face_of), at most one per side, but none between two inner leaves of the
+    // regular blocks; the faces keep the leaf order, so the list is the serial one.
+    const auto make_face = [&](int c, int s, CellFace& f) {
+        return face_of(*this, c, level[c], ci[c], cj[c], ck[c], s, f) == 1 && !(f.kind == CellFaceKind::Interior && inside(f.left) && inside(f.right));
+    };
     // After an adapt: a kept leaf is clean if none of the squares (cubes) of its size across its sides holds a new leaf; then its
     // neighbours are the old ones (renumbered) and so are the faces it makes. The leaves keep their relative order, so the copied
     // faces land in the order a full rebuild gives.
@@ -350,11 +368,29 @@ void CellMesh::rebuild(bool incremental) {
             }
         }
     }
+    // The leaves whose faces are made anew: the dirty ones and, where a leaf became an inner leaf of a block or stopped being one, it and the
+    // leaves beside it.
+    std::vector<char> remake;
+    if (inc) {
+        remake = topo_dirty;
+        std::vector<int> turned;
+        if (!inner.empty() && !old_inner.empty())
+            collect_indices(0, N, [&](int c) { return prev_leaf[c] >= 0 && inner[c] != old_inner[static_cast<size_t>(prev_leaf[c])]; }, turned);
+        for (const int c : turned) {
+            remake[static_cast<size_t>(c)] = 1;
+            for (int s = 0; s < ns; ++s) {
+                int x[3] = {ci[c], cj[c], ck[c]};
+                x[s / 2] += (s & 1) ? 1 : -1;
+                const int k = wrap(level[c], x[0], x[1], x[2]) ? find(level[c], x[0], x[1], x[2]) : -1;
+                if (k >= 0) remake[static_cast<size_t>(k)] = 1;
+            }
+        }
+    }
     std::vector<int> off(static_cast<size_t>(N) + 1, 0);
 #pragma omp parallel for schedule(static) if (N >= kOmpMinWork)
     for (int c = 0; c < N; ++c) {
         int k = 0;
-        if (inc && !topo_dirty[c]) {
+        if (inc && !remake[c]) {
             k = face_off_[static_cast<size_t>(prev_leaf[c]) + 1] - face_off_[static_cast<size_t>(prev_leaf[c])];
         } else {
             CellFace f;
@@ -372,7 +408,7 @@ void CellMesh::rebuild(bool incremental) {
 #pragma omp parallel for schedule(static) if (N >= kOmpMinWork)
     for (int c = 0; c < N; ++c) {
         int k = off[static_cast<size_t>(c)];
-        if (inc && !topo_dirty[c]) {
+        if (inc && !remake[c]) {
             const int o = prev_leaf[c];
             for (int g = face_off_[static_cast<size_t>(o)]; g < face_off_[static_cast<size_t>(o) + 1]; ++g, ++k) {
                 CellFace f = faces[static_cast<size_t>(g)];
@@ -425,7 +461,8 @@ void CellMesh::rebuild(bool incremental) {
     bool bad_count = false;
 #pragma omp parallel for schedule(static) if (NS >= kOmpMinWork)
     for (int k = 1; k <= NS; ++k)
-        if (side_ptr[static_cast<size_t>(k)] != 1 && side_ptr[static_cast<size_t>(k)] != FF) bad_count = true;
+        if (side_ptr[static_cast<size_t>(k)] != 1 && side_ptr[static_cast<size_t>(k)] != FF && !(side_ptr[static_cast<size_t>(k)] == 0 && inside((k - 1) / ns)))
+            bad_count = true;
     if (bad_count) throw std::logic_error("CellMesh: a cell side must carry one face or one per finer leaf (2:1 violated?)");
     inclusive_scan_inplace(side_ptr.data(), NS + 1);
     // A side with several faces faces the finer leaves at the transverse positions (2 t1 + a, 2 t2 + b): the slot is a + 2 b, so
@@ -561,6 +598,7 @@ void CellMesh::mark_around(int ln, int i, int j, int k) {
 }
 
 void CellMesh::build_from(const CellMesh& whole, const std::vector<char>& keep_leaf, const Field* whole_state, bool reuse) {
+    if (block_rule.on()) throw std::logic_error("CellMesh::build_from: a partial mesh has no regular blocks");
     const int NW = whole.num_leaves(), ns = sides();
     if (static_cast<int>(keep_leaf.size()) != NW)
         throw std::invalid_argument("CellMesh::build_from: one flag per leaf of the whole mesh");
@@ -743,7 +781,7 @@ void CellMesh::assign_partial_leaves(const std::vector<int>& lv, const std::vect
 
 bool CellMesh::same_arrays(const CellMesh& o) const {
     if (dim != o.dim || level != o.level || ci != o.ci || cj != o.cj || ck != o.ck || level_begin != o.level_begin ||
-        side_ptr != o.side_ptr || side_face != o.side_face || face_level_begin != o.face_level_begin || faces.size() != o.faces.size() ||
+        inner != o.inner || side_ptr != o.side_ptr || side_face != o.side_face || face_level_begin != o.face_level_begin || faces.size() != o.faces.size() ||
         partial != o.partial)
         return false;
     for (size_t f = 0; f < faces.size(); ++f) {
@@ -760,6 +798,7 @@ void CellMesh::keep_partial(const std::vector<char>& keep_leaf, const std::vecto
     const int N = num_leaves(), NF = static_cast<int>(faces.size()), ns = sides();
     if (static_cast<int>(keep_leaf.size()) != N || static_cast<int>(keep_face.size()) != NF)
         throw std::invalid_argument("CellMesh::keep_partial: the flags do not match the leaves / faces");
+    if (block_rule.on()) throw std::logic_error("CellMesh::keep_partial: the mesh has no faces inside its regular blocks");
     leaf_map.assign(static_cast<size_t>(N), -1);
     face_map.assign(static_cast<size_t>(NF), -1);
     int nl = 0, nf = 0;
@@ -828,7 +867,8 @@ double CellMesh::memory_bytes() const {
     return container_bytes(level_begin) + container_bytes(level) + container_bytes(ci) + container_bytes(cj) + container_bytes(ck) +
            container_bytes(U) + container_bytes(faces) + container_bytes(face_level_begin) + container_bytes(side_ptr) +
            container_bytes(side_face) + container_bytes(prev_leaf) + container_bytes(topo_dirty) + container_bytes(prev_face) +
-           container_bytes(grid_) + container_bytes(mkey_) + container_bytes(face_off_) + container_bytes(face_spare_);
+           container_bytes(grid_) + container_bytes(mkey_) + container_bytes(face_off_) + container_bytes(face_spare_) +
+           container_bytes(blocks) + container_bytes(inner);
 }
 
 bool CellMesh::has_leaf_under(int l, int i, int j, int k) const {

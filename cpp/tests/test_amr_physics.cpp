@@ -845,3 +845,61 @@ TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
             }
     CHECK(n == 24);
 }
+
+TEST(cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
+    // A mesh with regular blocks has no face between two of their leaves (CellMesh::BlockRule): its residual and speed, with the engine's tables
+    // updated through a run of adapts, against those of a mesh with all faces and the face list alone; the tables equal a full build's.
+    int n = 0;
+    for (const Reconstruction rec : {Reconstruction::Muscl, Reconstruction::Weno5})
+        for (const bool viscous : {false, true})
+            for (const bool periodic : {true, false}) {
+                CellSetup su(periodic, Limiter::VanLeer, rec);
+                NavierStokes ns(su.eos, 0.05, 0.72);
+                CellPhysics ph;
+                if (viscous) ph.ns = &ns;
+                const BlockRule rule{rec == Reconstruction::Weno5 ? 3 : 2, viscous};
+                CellMesh all(1.5, 1.0, 96, 72, 2, periodic, periodic), m(1.5, 1.0, 96, 72, 2, periodic, periodic, 0.0, 0.0, rule);
+                CellFluxEngine ref(su.eos, su.rs, &su.mu, su.bm), eng(su.eos, su.rs, &su.mu, su.bm);
+                ref.set_physics(ph);
+                eng.set_physics(ph);
+                std::mt19937 rng(11u);
+                for (int it = 0; it < 6; ++it) {
+                    ref.build(all);
+                    eng.build(m);
+                    CHECK(m.level == all.level && m.ci == all.ci && m.cj == all.cj && m.faces.size() < all.faces.size());
+                    m.U.resize(static_cast<size_t>(m.num_leaves()));
+                    for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+                    all.U = m.U;
+                    Field R, Rb;
+                    const double S = ref.residual(all, all.U, R), Sb = eng.residual(m, m.U, Rb);
+                    CHECK(S == Sb && S > 0.0 && bits_equal(R, Rb));
+                    CellFluxEngine anew(su.eos, su.rs, &su.mu, su.bm);
+                    anew.set_physics(ph);
+                    CellMesh again(1.5, 1.0, 96, 72, 2, periodic, periodic, 0.0, 0.0, rule);
+                    again.assign_leaves(m.level, m.ci, m.cj);
+                    anew.build(again);
+                    CHECK(again.same_arrays(m) && anew.same_tables(eng));
+                    ++n;
+                    std::vector<char> r(static_cast<size_t>(m.num_leaves())), c(r.size());
+                    for (int k = 0; k < m.num_leaves(); ++k) {
+                        const double d = std::max(std::abs(m.xc(k) / 1.5 - 0.4 - 0.05 * it), std::abs(m.yc(k) - 0.5));
+                        r[static_cast<size_t>(k)] = d < (m.level[k] ? 0.13 : 0.26) || rng() % 2000 == 0;
+                        c[static_cast<size_t>(k)] = !r[static_cast<size_t>(k)] && rng() % 100 < 97;
+                    }
+                    CHECK(m.adapt(r, c) == all.adapt(r, c));
+                }
+                // without the sweeps there is no flux inside the blocks: an error, not a wrong residual
+                eng.build(m);
+                eng.use_tiles = false;
+                Field R;
+                bool refused = false;
+                m.U.assign(static_cast<size_t>(m.num_leaves()), test_state(su.eos, 0.3, 0.3));
+                try {
+                    eng.residual(m, m.U, R);
+                } catch (const std::logic_error&) {
+                    refused = true;
+                }
+                CHECK(refused);
+            }
+    std::printf("    %d meshes\n", n);
+}

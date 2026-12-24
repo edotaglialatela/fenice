@@ -212,46 +212,86 @@ void Simulation::restore_time_history(CellAdvance& adv) {
     resume_prev_.clear();
 }
 
-void Simulation::save_checkpoint(int step, const LeafArrays* leaves) {
-    const std::string path = checkpoint_path();
-    const std::string tmp = path.substr(0, path.size() - 4) + "_tmp.npz";
-    NpzArchive a = checkpoint_header(step);
-    if (cells) {
-        // an adaptive run: the leaves (level and integer coordinates) and their state
-        // (an octree also stores k and the fifth state component rho w; the 2-D file is unchanged)
-        const bool octree = cells->dim == 3;
-        const LeafArrays lf = leaves ? *leaves : LeafArrays{&cells->level, &cells->ci, &cells->cj, &cells->U, octree ? &cells->ck : nullptr};
-        const size_t n = lf.level->size();
-        std::vector<double> lev(n), li(n), lj(n), lk(octree ? n : 0);
-        for (size_t c = 0; c < n; ++c) {
-            lev[c] = (*lf.level)[c];
-            li[c] = (*lf.ci)[c];
-            lj[c] = (*lf.cj)[c];
-            if (octree) lk[c] = (*lf.ck)[c];
+namespace {
+
+// The checkpoint of an adaptive run whose leaves arrive in pieces: the leaf columns and the states are reserved, the rest is written at once.
+struct LeafFile {
+    std::unique_ptr<NpzWriter> w;
+    int state = -1, prev = -1, column[4] = {-1, -1, -1, -1};   // the entries U, U_prev and leaf_level, leaf_i, leaf_j, leaf_k
+    int ncomp;
+
+    // `tps`: the times of the history at the level jumps (null: none, the keys are left out)
+    LeafFile(const std::string& path, NpzArchive small, long long n, bool octree, const std::vector<double>* tps) : ncomp(octree ? kNVar : 4) {
+        // the entries in key order, as write_npz stores an archive
+        std::map<std::string, int*> large = {{"U", &state}, {"leaf_level", &column[0]}, {"leaf_i", &column[1]}, {"leaf_j", &column[2]}};
+        if (octree) large["leaf_k"] = &column[3];
+        if (tps) {
+            large["U_prev"] = &prev;
+            small["t_prev"] = NpyArray::from_doubles(*tps, {static_cast<int64_t>(tps->size())});
         }
-        a["U"] = field_to_npy(*lf.U, octree ? kNVar : 4);
-        if (!leaves) {   // the time history at the level jumps (none: the keys are left out)
-            const std::vector<double> tps = history_times();
-            if (std::any_of(tps.begin(), tps.end(), [](double v) { return !std::isnan(v); })) {
-                Field prev = cells->U;
-                for (int l = 0; l < static_cast<int>(tps.size()); ++l) {
-                    double tp = 0.0;
-                    const Field* P = nullptr;
-                    if (std::isnan(tps[static_cast<size_t>(l)]) || !ckpt_adv_->time_history(l, tp, P)) continue;
-                    std::copy(P->begin(), P->end(), prev.begin() + cell_engine->owned_begin(l));
-                }
-                a["U_prev"] = field_to_npy(prev, octree ? kNVar : 4);
-                a["t_prev"] = NpyArray::from_doubles(tps, {static_cast<int64_t>(tps.size())});
+        w = std::make_unique<NpzWriter>(path);
+        auto li = large.begin();
+        auto si = small.begin();
+        while (li != large.end() || si != small.end()) {
+            if (si == small.end() || (li != large.end() && li->first < si->first)) {
+                *li->second = li->second == &state || li->second == &prev ? w->reserve(li->first, {static_cast<int64_t>(n), ncomp})
+                                                                          : w->reserve(li->first, {static_cast<int64_t>(n)});
+                ++li;
+            } else {
+                w->add(si->first, si->second);
+                ++si;
             }
         }
-        a["leaf_level"] = NpyArray::from_doubles(lev, {static_cast<int64_t>(n)});
-        a["leaf_i"] = NpyArray::from_doubles(li, {static_cast<int64_t>(n)});
-        a["leaf_j"] = NpyArray::from_doubles(lj, {static_cast<int64_t>(n)});
-        if (octree) a["leaf_k"] = NpyArray::from_doubles(lk, {static_cast<int64_t>(n)});
-    } else {
-        a["U"] = field_to_npy(U, mesh.is3d() ? kNVar : 4);
     }
-    write_npz(tmp, a);
+};
+
+}   // namespace
+
+void Simulation::save_checkpoint(int step) {
+    const std::string path = checkpoint_path();
+    const std::string tmp = path.substr(0, path.size() - 4) + "_tmp.npz";
+    if (!cells) {
+        NpzArchive a = checkpoint_header(step);
+        a["U"] = field_to_npy(U, mesh.is3d() ? kNVar : 4);
+        write_npz(tmp, a);
+        rename_replace(tmp, path);
+        return;
+    }
+    // an adaptive run: the leaves (level and integer coordinates) and their state, a block of leaves at a time
+    // (an octree also stores k and the fifth state component rho w)
+    const CellMesh& m = *cells;
+    const bool octree = m.dim == 3;
+    const std::vector<double> tps = history_times();
+    const bool hist = std::any_of(tps.begin(), tps.end(), [](double v) { return !std::isnan(v); });
+    {
+        LeafFile f(tmp, checkpoint_header(step), m.num_leaves(), octree, hist ? &tps : nullptr);
+        constexpr int kBlock = 1 << 16;
+        std::vector<double> buf;
+        const std::vector<int>* const columns[4] = {&m.level, &m.ci, &m.cj, &m.ck};
+        const int nc = f.ncomp;
+        for (int l = 0; l <= m.max_level; ++l) {
+            // the state at the start of the level's previous step (none: the present one)
+            const Field* P = nullptr;
+            double tp = 0.0;
+            if (hist && !std::isnan(tps[static_cast<size_t>(l)]) && !ckpt_adv_->time_history(l, tp, P)) P = nullptr;
+            const int own = cell_engine->owned_begin(l);
+            for (int b = m.level_begin[l]; b < m.level_begin[l + 1]; b += kBlock) {
+                const int n = std::min(kBlock, m.level_begin[l + 1] - b);
+                buf.resize(static_cast<size_t>(n) * nc);
+                const auto put = [&](int entry, const State* s) {
+                    for (int c = 0; c < n; ++c) std::copy(s[c].begin(), s[c].begin() + nc, buf.begin() + static_cast<size_t>(c) * nc);
+                    f.w->put(entry, static_cast<uint64_t>(b) * nc, buf.data(), static_cast<size_t>(n) * nc);
+                };
+                put(f.state, m.U.data() + b);
+                if (hist) put(f.prev, P ? P->data() + (b - own) : m.U.data() + b);
+                for (int q = 0; q < (octree ? 4 : 3); ++q) {
+                    std::copy(columns[q]->begin() + b, columns[q]->begin() + b + n, buf.begin());
+                    f.w->put(f.column[q], static_cast<uint64_t>(b), buf.data(), static_cast<size_t>(n));
+                }
+            }
+        }
+        f.w->close();
+    }
     rename_replace(tmp, path);
 }
 
@@ -276,8 +316,7 @@ void Simulation::save_checkpoint_streamed(int step) {
     const size_t rec = static_cast<size_t>(3 + d3 + (hist ? 2 : 1) * kNVar);
     const std::string path = checkpoint_path();
     const std::string tmp = path.substr(0, path.size() - 4) + "_tmp.npz";
-    std::unique_ptr<NpzWriter> w;
-    int h_state = -1, h_prev = -1, h_column[4] = {-1, -1, -1, -1};   // the entries U, U_prev and leaf_level, leaf_i, leaf_j, leaf_k
+    std::unique_ptr<LeafFile> file;
     std::vector<std::vector<long long>> count, first;   // [rank][level]: leaves owned, and where the first one is in the whole list
     cell_par->stream_owned(
         [&](const std::vector<std::vector<long long>>& counts) {
@@ -289,27 +328,7 @@ void Simulation::save_checkpoint_streamed(int step) {
                     first[r][l] = n;
                     n += counts[r][l];
                 }
-            // the entries in key order, as write_npz stores an archive: the file is the one save_checkpoint writes
-            NpzArchive small = checkpoint_header(step);
-            std::map<std::string, int*> large = {{"U", &h_state}, {"leaf_level", &h_column[0]}, {"leaf_i", &h_column[1]}, {"leaf_j", &h_column[2]}};
-            if (octree) large["leaf_k"] = &h_column[3];
-            if (hist) {
-                large["U_prev"] = &h_prev;
-                small["t_prev"] = NpyArray::from_doubles(tps, {static_cast<int64_t>(tps.size())});
-            }
-            w = std::make_unique<NpzWriter>(tmp);
-            auto li = large.begin();
-            auto si = small.begin();
-            while (li != large.end() || si != small.end()) {
-                if (si == small.end() || (li != large.end() && li->first < si->first)) {
-                    *li->second = li->second == &h_state || li->second == &h_prev ? w->reserve(li->first, {static_cast<int64_t>(n), ncomp})
-                                                         : w->reserve(li->first, {static_cast<int64_t>(n)});
-                    ++li;
-                } else {
-                    w->add(si->first, si->second);
-                    ++si;
-                }
-            }
+            file = std::make_unique<LeafFile>(tmp, checkpoint_header(step), n, octree, hist ? &tps : nullptr);   // the file save_checkpoint writes
         },
         [&](int r, const std::vector<double>& records) {
             std::vector<double> buf;
@@ -322,24 +341,24 @@ void Simulation::save_checkpoint_streamed(int step) {
                 buf.resize(m * static_cast<size_t>(ncomp));
                 for (size_t q = 0; q < m; ++q)
                     std::memcpy(&buf[q * static_cast<size_t>(ncomp)], p + q * rec + 3 + d3, static_cast<size_t>(ncomp) * sizeof(double));
-                w->put(h_state, pos * static_cast<uint64_t>(ncomp), buf.data(), buf.size());
+                file->w->put(file->state, pos * static_cast<uint64_t>(ncomp), buf.data(), buf.size());
                 if (hist) {
                     for (size_t q = 0; q < m; ++q)
                         std::memcpy(&buf[q * static_cast<size_t>(ncomp)], p + q * rec + 3 + d3 + kNVar, static_cast<size_t>(ncomp) * sizeof(double));
-                    w->put(h_prev, pos * static_cast<uint64_t>(ncomp), buf.data(), buf.size());
+                    file->w->put(file->prev, pos * static_cast<uint64_t>(ncomp), buf.data(), buf.size());
                 }
                 buf.resize(m);
                 for (int col = 0; col < 3 + d3; ++col) {
                     for (size_t q = 0; q < m; ++q) buf[q] = p[q * rec + static_cast<size_t>(col)];
-                    w->put(h_column[col], pos, buf.data(), m);
+                    file->w->put(file->column[col], pos, buf.data(), m);
                 }
                 at += m;
             }
         },
         extra);
     if (cell_comm.rank != 0) return;
-    w->close();
-    w.reset();
+    file->w->close();
+    file.reset();
     rename_replace(tmp, path);
 }
 

@@ -59,17 +59,31 @@ struct CellBox {
     std::vector<char> g;   // g[((k - k0) * h + (j - j0)) * w + (i - i0)]
 };
 
+// Which leaves form regular blocks (CellMesh::blocks): those with every cell within `reach` straight across each side, and with `diagonal` the
+// cells across its edges (the corners in 2-D), a leaf of their own level. reach = 0: no blocks, a face between any two leaves.
+struct BlockRule {
+    int reach = 0;
+    bool diagonal = false;
+    bool on() const { return reach > 0; }
+};
+
+// A block of edge^dim leaves of one level, consecutive in the leaf list from `first` on.
+struct CellBlock {
+    int first, edge;
+};
+
 // Leaf cells of an adaptive mesh, their faces and the gather lists; see the file header.
 class CellMesh {
 public:
     // 2-D base mesh nx x ny on [x0, x0+Lx] x [y0, y0+Ly]; levels 0..max_level.  A periodic axis wraps its two edges.
     // Throws if the finest level does not fit the keys (nx << max_level must stay below 2^29).
     CellMesh(double Lx, double Ly, int nx, int ny, int max_level = 0, bool periodic_x = false,
-             bool periodic_y = false, double x0 = 0.0, double y0 = 0.0);
+             bool periodic_y = false, double x0 = 0.0, double y0 = 0.0, BlockRule rule = {});
     // 3-D base mesh nx x ny x nz on [x0, x0+Lx] x [y0, y0+Ly] x [z0, z0+Lz] (octree leaves). The finest level must have fewer than
     // 2^21 cells per axis.
     static CellMesh make_3d(double Lx, double Ly, double Lz, int nx, int ny, int nz, int max_level = 0, bool periodic_x = false,
-                            bool periodic_y = false, bool periodic_z = false, double x0 = 0.0, double y0 = 0.0, double z0 = 0.0);
+                            bool periodic_y = false, bool periodic_z = false, double x0 = 0.0, double y0 = 0.0, double z0 = 0.0,
+                            BlockRule rule = {});
     // A mesh with the geometry of `like` (2-D or 3-D) and no leaf, to be filled by assign_leaves / assign_partial_leaves: the base
     // mesh is not built (its sort and its faces cost as much as a remesh of a share).
     static CellMesh make_empty(const CellMesh& like);
@@ -125,14 +139,31 @@ public:
     // Leaf equal to or containing cell (l, i, j[, k]) (coordinates inside the domain), or -1 if that cell is subdivided.
     int covering(int l, int i, int j, int k = 0) const;
 
+    // --- regular blocks (found again after every adapt; empty without a rule) ---
+    // A run whose engine takes the fluxes of the blocks' leaves from the uniform solver's sweeps (CellTiles.cpp) sets the rule: two `inner`
+    // leaves then have no face between them, and neither has any table numbered by face. Whole meshes only: a partial mesh has none.
+    BlockRule block_rule;
+    // The blocks, level by level: those of level l are blocks[block_begin[l] .. block_begin[l + 1]). They do not depend on the number of threads.
+    std::vector<CellBlock> blocks;
+    std::vector<int> block_begin;
+    // Per leaf: a regular leaf of a block (a block may hold a few irregular ones).
+    std::vector<char> inner;
+    // The edges of a block, in leaves.
+    static constexpr int kMinBlock = 8;
+    static constexpr int max_block(int d) { return d == 3 ? 32 : 64; }
+    // The blocks among the leaves b .. e-1 of one level, the largest first, given which of them are regular; appended to `blocks`. in[c - b]:
+    // a regular leaf of one of them. Returns the number of those.
+    int choose_blocks(int b, int e, const std::vector<char>& regular, std::vector<CellBlock>& blocks, char* in) const;
+
     // --- faces (rebuilt after every adapt) ---
-    // All faces, non-decreasing in level; face_level_begin[l] is the first of level l (size max_level + 2).
+    // All faces but those between two `inner` leaves, non-decreasing in level; face_level_begin[l] is the first of level l (size max_level + 2).
     std::vector<CellFace> faces;
     // First face of each level.
     std::vector<int> face_level_begin;
     // Cell -> faces gather list: the faces on side s (Face::Left..Top, ..Back in 3-D) of leaf c are
     // side_face[side_ptr[sides() c + s] .. side_ptr[sides() c + s + 1]): one, or fine_faces() (finer neighbours) ordered by the
     // transverse position (tpos2 major, tpos minor); the single entry of a boundary side is the boundary face.
+    // Empty between two `inner` leaves.
     std::vector<int> side_ptr, side_face;
     // Neighbourhood of a leaf across a side.
     CellNeighbour neighbour(int leaf, Face side) const;
@@ -248,6 +279,10 @@ private:
     bool faceless_ = false;
     std::vector<CellFace> face_spare_;   // the face list before last, reused as the buffer of the next rebuild
 
+    // True if the leaves from c on, before `end`, are a whole aligned block.
+    bool whole_block(int c, int end, int edge) const;
+    // Fill blocks and inner from the leaves and the lookups.
+    void find_blocks();
     // Leaves of the base mesh in Morton order, then rebuild (both constructors).
     void init_base();
     // Lookup tables, faces and gather lists of the current leaves. `incremental`: prev_leaf is set (adapt), the faces of the clean

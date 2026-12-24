@@ -24,14 +24,11 @@ namespace fv {
 
 namespace {
 
-// The edges of a tile, in cells: below these the cells beyond the sides cost what the face list costs (measured).
-constexpr int kMaxEdge2 = 64, kMinEdge2 = 8;
-constexpr int kMaxEdge3 = 32, kMinEdge3 = 8;
+// The edges of a tile are those of the blocks (CellMesh::kMinBlock .. max_block): below, the cells beyond the sides cost what the face list costs
+// (measured).
 constexpr int kTilesPerThread = 4;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr State kBad = {kNaN, kNaN, kNaN, kNaN, kNaN};
-constexpr int kMinRegular = 8;  // a tile may hold irregular leaves, less than 1 / 8 of it: the face list solves them again
-constexpr int kMinShare = 10;   // no tiles on a level where they hold less than this fraction (1 / 10) of the leaves
 
 // The block a tile is gathered into: its cells and `pad` more on each side of every axis.
 struct BlockShape {
@@ -90,7 +87,7 @@ BlockShape make_shape(int dim, int edge, int pad, bool diagonal) {
 const std::vector<BlockShape>& shapes(int dim, int pad, bool diagonal) {
     static const auto make = [](int d, int p, bool diag) {
         std::vector<BlockShape> v;
-        for (int e = d == 3 ? kMaxEdge3 : kMaxEdge2; e >= (d == 3 ? kMinEdge3 : kMinEdge2); e /= 2) v.push_back(make_shape(d, e, p, diag));
+        for (int e = CellMesh::max_block(d); e >= CellMesh::kMinBlock; e /= 2) v.push_back(make_shape(d, e, p, diag));
         return v;
     };
     static std::vector<BlockShape> all[2][2][2];   // built when first asked for
@@ -154,69 +151,68 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     const std::vector<BlockShape>& shape = shapes(dim_, pad, phys_.ns != nullptr);
     if (n < static_cast<int>(shape.back().inner.size())) return;
     const int lb = m.level_begin[l], le = m.level_begin[l + 1];
-    const bool no_solid = pad == 3 && !solid_.empty();
-    const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
-    const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
     const auto beside = [&](int c, int s) { return nbr_[static_cast<size_t>(ns_) * c + s]; };
-    std::vector<int>& run = tile_run_;   // the number of regular leaves before this one
-    run.resize(static_cast<size_t>(n) + 1);
+    T.in.resize(static_cast<size_t>(n));
+    std::vector<CellBlock> found;
+    const CellBlock *first = nullptr, *last = nullptr;
+    if (m.block_rule.on()) {   // the mesh has found the blocks, and has no face inside them
+        if (m.block_rule.reach < pad || (phys_.ns && !m.block_rule.diagonal)) throw std::logic_error("CellFluxEngine: the blocks of the mesh do not suit the reconstruction or the viscous terms");
+        first = m.blocks.data() + m.block_begin[static_cast<size_t>(l)];
+        last = m.blocks.data() + m.block_begin[static_cast<size_t>(l) + 1];
+        std::copy(m.inner.begin() + b, m.inner.begin() + e, T.in.begin());
+    } else {
+        const bool no_solid = pad == 3 && !solid_.empty();
+        const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
+        const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
+        std::vector<char>& regular = tile_read_;
+        regular.resize(static_cast<size_t>(n));
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-    for (int c = b; c < e; ++c) {
-        bool ok = !band(c) && !solid(c);
-        for (int s = 0; s < ns_ && ok; ++s) {
-            int g = c;
-            for (int d = 1; d <= pad && ok; ++d) {
-                g = beside(g, s);
-                ok = g >= lb && g < le && !solid(g) && !(d == 1 && band(g));
-            }
-        }
-        if (phys_.ns)   // the velocity gradients of a cell beside the tile read the cells beside that one
-            for (int s = 0; s < ns_ && ok; ++s)
-                for (int t = (s / 2 + 1) * 2; t < ns_ && ok; ++t) {
-                    const int g = beside(beside(c, s), t);
-                    ok = g >= lb && g < le;
+        for (int c = b; c < e; ++c) {
+            bool ok = !band(c) && !solid(c);
+            for (int s = 0; s < ns_ && ok; ++s) {
+                int g = c;
+                for (int d = 1; d <= pad && ok; ++d) {
+                    g = beside(g, s);
+                    ok = g >= lb && g < le && !solid(g) && !(d == 1 && band(g));
                 }
-        run[static_cast<size_t>(c - b)] = ok ? 1 : 0;
+            }
+            if (phys_.ns)   // the velocity gradients of a cell beside the tile read the cells beside that one
+                for (int s = 0; s < ns_ && ok; ++s)
+                    for (int t = (s / 2 + 1) * 2; t < ns_ && ok; ++t) {
+                        const int g = beside(beside(c, s), t);
+                        ok = g >= lb && g < le;
+                    }
+            regular[static_cast<size_t>(c - b)] = ok ? 1 : 0;
+        }
+        m.choose_blocks(b, e, regular, found, T.in.data());
+        first = found.data();
+        last = first + found.size();
     }
-    for (int c = 0, sum = 0; c <= n; ++c) {
-        const int one = c < n ? run[static_cast<size_t>(c)] : 0;
-        run[static_cast<size_t>(c)] = sum;
-        sum += one;
+    if (first == last) {
+        T.in.clear();
+        return;
     }
-    const auto regular = [&](int c, int count) { return run[static_cast<size_t>(c - b + count)] - run[static_cast<size_t>(c - b)]; };
-    T.in.assign(static_cast<size_t>(n), 0);
-    // no tile larger than a quarter of a thread's leaves, so that the threads finish together
+    // The blocks are cut into tiles no larger than a quarter of a thread's leaves, so that the threads finish together. (The leaves of a part
+    // are a run of the list too.) What the tiles are does not show in the results.
     int threads = 1;
 #ifdef _OPENMP
     if (n >= kOmpMinWork) threads = omp_get_max_threads();
 #endif
     size_t largest = 0;
     while (largest + 1 < shape.size() && static_cast<long long>(shape[largest].inner.size()) * kTilesPerThread * threads > n) ++largest;
-    for (int c = b; c < e;) {
+    for (const CellBlock* k = first; k != last; ++k) {
         size_t s = largest;
-        for (; s < shape.size(); ++s) {
-            const int mask = shape[s].edge - 1, count = static_cast<int>(shape[s].inner.size());
-            if (c + count > e || (m.ci[c] & mask) || (m.cj[c] & mask) || (dim_ == 3 && (m.ck[c] & mask))) continue;
-            const int z = c + count - 1;   // (sorted distinct keys: the block is whole when its last cell is where it should be)
-            if (m.ci[z] == m.ci[c] + mask && m.cj[z] == m.cj[c] + mask && (dim_ == 2 || m.ck[z] == m.ck[c] + mask) &&
-                (count - regular(c, count)) * kMinRegular < count) break;
-        }
-        if (s == shape.size()) {
-            ++c;
-            continue;
-        }
+        while (shape[s].edge > k->edge) ++s;
         const int count = static_cast<int>(shape[s].inner.size());
-        const int kept = regular(c, count);
-        T.tiles.push_back({c, static_cast<int>(s), 0, static_cast<size_t>(0), kept < count});
-        for (int q = c; q < c + count; ++q) T.in[static_cast<size_t>(q - b)] = static_cast<char>(regular(q, 1));
-        T.leaves += kept;
-        c += count;
-    }
-    if (static_cast<long long>(T.leaves) * kMinShare < n) {   // too few to pay for the lists below
-        T.tiles.clear();
-        T.leaves = 0;
-        T.in.clear();
-        return;
+        const int parts = (dim_ == 3 ? k->edge * k->edge * k->edge : k->edge * k->edge) / count;
+        for (int q = 0; q < parts; ++q) {
+            const int c = k->first + q * count;
+            const char* const in = T.in.data() + (c - b);
+            const int kept = static_cast<int>(std::count(in, in + count, char(1)));
+            if (kept == 0) continue;
+            T.tiles.push_back({c, static_cast<int>(s), 0, static_cast<size_t>(0), kept < count});
+            T.leaves += kept;
+        }
     }
     size_t total = 0;
     for (LevelTiles::Tile& t : T.tiles) {
@@ -338,8 +334,10 @@ void CellFluxEngine::poison_fluxes(const CellMesh& m, int l) {
     resize_work(Fv_, m.faces.size());
     for (const int f : lface_[static_cast<size_t>(l)]) Fv_[static_cast<size_t>(f)] = kBad;
     for (CellArray* a : {&su_, &sv_, &sw_, &sT_, &dudx_, &dudy_, &dudz_, &dvdx_, &dvdy_, &dvdz_, &dwdx_, &dwdy_, &dwdz_})
-        for (const int c : vcells_[static_cast<size_t>(l)])
-            if (!a->empty()) (*a)[static_cast<size_t>(c)] = kBad[0];
+        if (!a->empty()) {
+            for (const int c : vcells_[static_cast<size_t>(l)]) (*a)[static_cast<size_t>(c)] = kBad[0];
+            std::fill(a->begin() + m.level_begin[l], a->begin() + m.level_begin[l + 1], kBad[0]);
+        }
 }
 
 }   // namespace fv

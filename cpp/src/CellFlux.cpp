@@ -765,6 +765,18 @@ void CellFluxEngine::rebuild_lists_whole(const CellMesh& m) {
             }
             take_marked(seen, 0, cb, v);
         }
+        if (!m.inner.empty()) {   // without the leaves inside the regular blocks, which no face reads
+#pragma omp parallel for schedule(static) if (fe - fb >= kOmpMinWork)
+            for (int f = fb; f < fe; ++f) {
+                const CellFace& face = m.faces[static_cast<size_t>(f)];
+                if (face.left >= cb) mark(face.left);
+                if (face.right >= cb) mark(face.right);
+            }
+            std::vector<int> own;
+            take_marked(seen, cb, ce, own);
+            v.insert(v.end(), own.begin(), own.end());
+            continue;
+        }
         const size_t nc = v.size();
         v.resize(nc + static_cast<size_t>(ce - cb));
 #pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)

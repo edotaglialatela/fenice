@@ -928,3 +928,42 @@ TEST(cellflux3d_tiles_equal_the_face_list_bit_for_bit) {
 #endif
         }
 }
+
+TEST(cellflux3d_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
+    // cellflux_blocks_without_inner_faces_equal_the_face_list_bit_for_bit on an octree, with the eddy viscosities too.
+    for (const auto& kind : kTiledKinds)
+        for (const BCs& bc : {kPeriodic, BCs{"moving_wall", "no_slip", "periodic", "periodic", "wall", "moving_wall"}}) {
+            Simulation sim;
+            auto kv = kind;
+            for (const auto& e : std::vector<std::pair<const char*, const char*>>{{"nx", "32"}, {"ny", "32"}, {"nz", "24"}, {"boundary_order", "2"}}) kv.push_back(e);
+            setup_3d(sim, bc, kv);
+            const BlockRule rule{sim.muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, sim.ns != nullptr};
+            const Mesh& u = sim.mesh;
+            CellMesh all = octree_of(sim, 1);
+            CellMesh m = CellMesh::make_3d(u.Lx, u.Ly, u.Lz, u.nx, u.ny, u.nz, 1, periodic_axis(sim, 0), periodic_axis(sim, 1), periodic_axis(sim, 2), u.x0, u.y0, u.z0, rule);
+            CellFluxEngine ref(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries), eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+            if (sim.ns) {
+                ref.set_physics(viscous_physics(sim));
+                eng.set_physics(viscous_physics(sim));
+            }
+            for (int it = 0; it < 3; ++it) {
+                ref.build(all);
+                eng.build(m);
+                CHECK(m.level == all.level && m.ck == all.ck && m.faces.size() < all.faces.size());
+                m.U.resize(static_cast<size_t>(m.num_leaves()));
+                for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
+                all.U = m.U;
+                Field R, Rb;
+                const double S = ref.residual(all, all.U, R), Sb = eng.residual(m, m.U, Rb);
+                CHECK(S == Sb && S > 0.0 && bits_equal(R, Rb));
+                if (it == 2) break;
+                std::vector<char> r(static_cast<size_t>(m.num_leaves()), 0), c(r.size(), 1);
+                for (int k = 0; k < m.num_leaves(); ++k)
+                    if (std::abs((m.xc(k) - u.x0) / u.Lx - 0.45 - 0.08 * it) < 0.22 && std::abs((m.yc(k) - u.y0) / u.Ly - 0.5) < 0.3) {
+                        r[static_cast<size_t>(k)] = 1;
+                        c[static_cast<size_t>(k)] = 0;
+                    }
+                CHECK(m.adapt(r, c) == all.adapt(r, c));
+            }
+        }
+}

@@ -563,11 +563,22 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         const bool per_x = boundaries.type(Face::Left) == BCType::Periodic;
         const bool per_y = boundaries.type(Face::Bottom) == BCType::Periodic;
         const bool per_z = boundaries.type(Face::Front) == BCType::Periodic;
+        int size = 1;
+#ifdef FV_USE_MPI
+        int init = 0;
+        MPI_Initialized(&init);
+        if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
+#endif
+        // Regular blocks of leaves without faces between them, where the uniform sweeps always take their fluxes: one rank, no body, a reconstruction
+        // with midpoint fluxes, no stage repeated on the face list
+        BlockRule rule;
+        if (size == 1 && !p.use_ibm && muscl && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
+            rule = {muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
         if (mesh.is3d())   // an octree
             cells = std::make_unique<CellMesh>(CellMesh::make_3d(p.Lx, p.Ly, p.Lz, p.nx, p.ny, p.nz, p.amr_max_level, per_x, per_y,
-                                                                 per_z, mesh.x0, mesh.y0, mesh.z0));
+                                                                 per_z, mesh.x0, mesh.y0, mesh.z0, rule));
         else
-            cells = std::make_unique<CellMesh>(p.Lx, p.Ly, p.nx, p.ny, p.amr_max_level, per_x, per_y);
+            cells = std::make_unique<CellMesh>(p.Lx, p.Ly, p.nx, p.ny, p.amr_max_level, per_x, per_y, 0.0, 0.0, rule);
         cell_physics = CellPhysics{};
         cell_physics.ns = ns.get();
         cell_physics.body = body_force.get();
@@ -650,9 +661,6 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                         p.amr_max_level, p.amr_indicator.c_str(), p.amr_criterion, p.amr_refine_threshold,
                         p.amr_derefine_threshold, p.amr_diffusion);
 #ifdef FV_USE_MPI
-        int init = 0, size = 1;
-        MPI_Initialized(&init);
-        if (init) MPI_Comm_size(MPI_COMM_WORLD, &size);
         if (size > 1) {
             cell_comm = mpi_cell_comm();
             cell_par = std::make_unique<CellParallel>(*cells, *cell_engine, cell_comm);

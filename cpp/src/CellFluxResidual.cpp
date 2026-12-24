@@ -1335,6 +1335,21 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
     const int N = m.num_leaves(), nf = static_cast<int>(m.faces.size());
     if (N != nleaf_ || static_cast<int>(stencil_.size()) != nf)
         throw std::logic_error("CellFluxEngine::residual: build() was not called for this mesh");
+    if (m.block_rule.on()) {   // no faces inside the regular blocks: level by level, with the tiles
+        double s_max = 0.0;
+        R.resize(static_cast<size_t>(N));
+        std::vector<Field> Rl(static_cast<size_t>(m.max_level) + 1);
+        const auto present = [&](int l) { return m.level_begin[l + 1] > m.level_begin[l]; };
+        for (int l = 0; l <= m.max_level; ++l)   // (a coarse leaf reads the fluxes of the finer level: all levels before the balances)
+            if (present(l)) s_max = std::max(s_max, compute_level_fluxes(m, U, l, &Rl[static_cast<size_t>(l)]));
+        for (int l = 0; l <= m.max_level; ++l) {
+            if (!present(l)) continue;
+            Field& own = Rl[static_cast<size_t>(l)];
+            gather_level(m, l, false, own);
+            std::copy(own.begin(), own.end(), R.begin() + m.level_begin[l]);
+        }
+        return s_max;
+    }
     prepare(m, U, -1);
     double u_target[6];
     mass_flow_targets(m, u_target);
@@ -1366,6 +1381,7 @@ double CellFluxEngine::compute_level_fluxes(const CellMesh& m, const Field& U, i
 double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bool tiles, Field* R) {
     if (m.num_leaves() != nleaf_ || static_cast<int>(stencil_.size()) != static_cast<int>(m.faces.size()))
         throw std::logic_error("CellFluxEngine: build() was not called for this mesh");
+    if (m.block_rule.on() && !(tiles && tiles_allowed())) throw std::logic_error("CellFluxEngine: a mesh without faces inside its regular blocks needs their sweeps");
     const LevelTiles* T = tiles && tiles_allowed() ? &level_tiles(m, l) : nullptr;
     if (T && T->tiles.empty()) T = nullptr;
     ProfileScope ps_prep(Section::AmrPrepare);

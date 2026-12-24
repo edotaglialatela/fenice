@@ -509,8 +509,7 @@ private:
     template <class Mark> void mark_tree(int code, const Mark& mark) const;
     template <class Mark> void mark_face(const CellMesh& m, int f, const Mark& mark) const;
     std::vector<LevelTiles> tiles_;
-    std::vector<int> tile_run_;            // work arrays of find_tiles
-    std::vector<char> tile_read_;
+    std::vector<char> tile_read_;          // work array of find_tiles
     void drop_tiles() {   // to be found again; the arrays are kept
         for (LevelTiles& t : tiles_) t.found = false;
     }
