@@ -954,8 +954,20 @@ TEST(cellflux3d_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
                 for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
                 all.U = m.U;
                 Field R, Rb;
-                const double S = ref.residual(all, all.U, R), Sb = eng.residual(m, m.U, Rb);
-                CHECK(S == Sb && S > 0.0 && bits_equal(R, Rb));
+                const double S = ref.residual(all, all.U, R);
+                for (const int threads : {1, 3, 7}) {   // (the tiles a block is cut into depend on the number of threads)
+#ifdef _OPENMP
+                    omp_set_num_threads(threads);
+#endif
+                    CellFluxEngine cut(eng);
+                    cut.build(m);
+                    const double Sb = cut.residual(m, m.U, Rb);
+                    CHECK(S == Sb && S > 0.0 && bits_equal(R, Rb));
+                }
+#ifdef _OPENMP
+                omp_set_num_threads(omp_get_num_procs());
+#endif
+                CHECK(eng.residual(m, m.U, Rb) == S && bits_equal(R, Rb));   // the tables updated through the adapts
                 if (it == 2) break;
                 std::vector<char> r(static_cast<size_t>(m.num_leaves()), 0), c(r.size(), 1);
                 for (int k = 0; k < m.num_leaves(); ++k)
