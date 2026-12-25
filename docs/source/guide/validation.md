@@ -325,24 +325,24 @@ benchmarks that have a reference value. A hollow marker has no numerical uncerta
 
 A check that always passes proves nothing, so the checks themselves are tested: twelve known defects are put into the
 sources one at a time, the solver is rebuilt, and six checks are run on it (the regression references serial and on
-4 ranks, the MMS convergence bands, the unit tests, the adaptive 1-7 ranks and restart comparison, the immersed wall
-on 1-7 ranks). The first three compare against a tolerance, the last three compare bits between code paths. The
+4 ranks, the MMS convergence bands, the unit tests, the adaptive comparison on several ranks with restarts, the immersed
+wall on several ranks). The first three compare against a tolerance, the last three compare bits between code paths. The
 predictions of which check catches which defect are written in the script before the first faulty build; the table
 below is the observed result (`--list` prints the predictions, `--dry-run` checks that the patches apply). The
 script edits the sources and rebuilds `build/release`, so it refuses to start on uncommitted changes in `cpp/`; run it
-in a disposable checkout. A full run takes about 20 minutes.
+in a disposable checkout. A full run takes about two hours (nine minutes per defect).
 
 </details>
 
 <details markdown="1">
 <summary>Which check catches which defect</summary>
 
-| defect | size | regression (serial / 4 ranks) | MMS bands | unit tests | adaptive 1-7 ranks | immersed wall 1-7 ranks |
+| defect | size | regression (serial / 4 ranks) | MMS bands | unit tests | adaptive on ranks | immersed wall on ranks |
 |---|---|---|---|---|---|---|
 | F01 HLLC star flux rearranged | 1e-16 | caught | passes | caught | caught | caught |
 | F02 Van Leer limiter x (1 + 1e-10) | 1e-10 | caught | passes | caught | caught | caught |
-| F03 viscous cross-derivative one-sided | O(h) | caught | **passes** | caught | passes | caught |
-| F04 wrong halo index, MPI interface | interface cells | 4 ranks only | passes | passes | passes | caught |
+| F03 viscous cross-derivative one-sided (vector kernel) | O(h) | caught | caught | caught | caught | caught |
+| F04 wrong state in the last halo cell of every message | interface cells | 4 ranks only | passes | caught | caught | caught |
 | F05 coarse leaf's neighbours dropped from the halo list | rank interfaces | passes | passes | passes | passes | passes (equivalent mutant) |
 | F06 restart: stored speed bound x (1 + 1e-10) | 1e-10 | passes | passes | passes | caught | passes |
 | F07 SSP-RK2 second stage at the old time | O(dt) | caught | passes | caught | passes | passes |
@@ -356,14 +356,13 @@ in a disposable checkout. A full run takes about 20 minutes.
 
 * **Every defect is caught by at least one check, except one that cannot matter.** The tolerance checks (regression, MMS
   bands) alone miss F06; the unit tests and the adaptive comparison catch it. F04 and F12 are seen by the 4-rank
-  regression, the ghost-wall comparison and (F12) the adaptive comparison, never by a serial check, as they must be.
+  regression, the unit tests that emulate ranks and the comparisons on ranks, never by a serial run, as they must be.
 * **Round-off-sized defects reach the tolerance checks through the adaptive cases.** The refinement flags of the
   shocked adaptive references flip under a 1e-16 change, the meshes differ, and the final states differ by O(1):
   those references are in effect bitwise references.
-* **The MMS bands do not see any of these defects.** None moved an observed order out of its band, including the sign of
-  the no-slip ghost (F11; the MMS cases with walls use other conditions) and the one-sided cross derivative (F03, an
-  O(h) term in a viscous cross term that does not change the order of the dominant error). A band check certifies the
-  order of the error, not the absence of every defect.
+* **The MMS bands see only one of these defects**, the one-sided cross derivative (F03), an O(h) error in every viscous face of a kind. None
+  of the others moved an observed order out of its band, not even the sign of the no-slip ghost (F11; the MMS cases with walls use other
+  conditions). A band check certifies the order of the error, not the absence of every defect.
 * **F07 was first missed by the regression references**, none of which had a time-dependent source under SSP-RK2; the case
   `mms_unsteady_rk2` was added and the defect is caught now.
 * **F05 is an equivalent mutant**: the dropped branch adds nothing to the set of cells a face reads. The neighbour marks of
@@ -374,8 +373,9 @@ in a disposable checkout. A full run takes about 20 minutes.
 * **The halo check is not blind (F12).** The read check in `localize` and the unit test of it derive their expectation from
   the same function they check, so a read dropped from that function could go unnoticed; F12 drops the neighbours of both
   face cells and is caught by the unit tests and the adaptive comparison, whose results then differ from the serial ones.
-* **Of the 72 predictions, 22 did not hold** (the table in `results/validation/fault_injection/table.md` marks each one):
-  the round-off defects were caught by more checks than predicted, and F03 and F11 by fewer or different ones.
+* **Of the 72 predictions, 21 did not hold** (the table in `results/validation/fault_injection/table.md` marks each one):
+  the round-off defects were caught by more checks than predicted, F03 by all of them (the vector kernel and the scalar
+  code then differ, and which cells take which depends on the ranks) and F11 by one fewer.
 
 ### Mutation study (`verification/mutation_study.py`)
 
