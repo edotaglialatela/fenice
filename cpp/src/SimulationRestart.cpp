@@ -563,6 +563,9 @@ Field Simulation::load_hot_start(const std::string& path) {
     std::printf("[Hot Start] Mapping %d x %d x %d -> %d x %d x %d ...\n", nx_c, ny_c, nz_c, mesh.nx, mesh.ny, mesh.nz);
     Field Uc = npy_to_field(a.at("U"));
     hot_src_.clear();
+    hot_turbulence_.clear();
+    hot_interp_turbulence_.reset();
+    std::unique_ptr<LeafIndex2D> leaves;   // of a 2-D adaptive source
     hot_src_nx_ = hot_src_ny_ = 0;
     hot_src_nz_ = 1;
     if (a.count("leaf_level")) {
@@ -584,7 +587,9 @@ Field Simulation::load_hot_start(const std::string& path) {
             std::printf("[Hot Start] Adaptive checkpoint: %d x %d x %d base mesh, finest level as %d x %d x %d cells\n", nx_c, ny_c, nz_c,
                         nxf, nyf, nzf);
         } else {
-            Uc = leaves_to_uniform(Uc, ints("leaf_level"), ints("leaf_i"), ints("leaf_j"), nx_c, ny_c, nxf, nyf);
+            leaves = std::make_unique<LeafIndex2D>(ints("leaf_level"), ints("leaf_i"), ints("leaf_j"), nx_c, ny_c);
+            nxf = leaves->nx();
+            nyf = leaves->ny();
             std::printf("[Hot Start] Adaptive checkpoint: %d x %d base mesh, finest level as %d x %d cells\n", nx_c, ny_c, nxf, nyf);
         }
         nx_c = nxf;
@@ -599,34 +604,24 @@ Field Simulation::load_hot_start(const std::string& path) {
         hot_src_ny_ = ny_c;
         hot_src_nz_ = nz_c;
     }
-    if (static_cast<int>(Uc.size()) != nx_c * ny_c * nz_c)
-        throw std::runtime_error("Hot-start state has " + std::to_string(Uc.size()) + " cells, expected " +
-                                 std::to_string(nx_c * ny_c * nz_c));
+    const size_t expected = leaves ? a.at("leaf_level").as_doubles().size() : static_cast<size_t>(nx_c) * ny_c * nz_c;
+    if (Uc.size() != expected) throw std::runtime_error("Hot-start state has " + std::to_string(Uc.size()) + " cells, expected " + std::to_string(expected));
     if (p.sst()) {   // (a 2-D run)
         turbulence = read_turbulence(a);
-        if (!turbulence.empty() && a.count("leaf_level")) {
-            const auto ints = [&](const char* key) {
-                const std::vector<double> d = a.at(key).as_doubles();
-                std::vector<int> v(d.size());
-                for (size_t q = 0; q < d.size(); ++q) v[q] = static_cast<int>(d[q]);
-                return v;
-            };
-            int nxf = 0, nyf = 0;
-            turbulence = leaves_to_uniform(turbulence, ints("leaf_level"), ints("leaf_i"), ints("leaf_j"), static_cast<int>(a.at("nx").scalar()),
-                                           static_cast<int>(a.at("ny").scalar()), nxf, nyf);
-        }
         if (turbulence.size() != Uc.size()) turbulence.clear();
         const bool own = hot_src_nx_ > 0;   // (an adaptive target samples an adaptive source at its own resolution, as the flow)
-        if (!turbulence.empty() && !own) turbulence = map_solution(turbulence, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly);
+        if (!turbulence.empty() && !own) turbulence = map_solution(turbulence, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly, leaves.get());
         if (!turbulence.empty() && !flat()) {   // sampled at the leaf centres
             const int nx = own ? nx_c : mesh.nx, ny = own ? ny_c : mesh.ny;
             const double hx = mesh.Lx / nx, hy = mesh.Ly / ny;
-            hot_interp_turbulence_ = std::make_unique<GridInterp2D>(linspace(hx / 2.0, mesh.Lx - hx / 2.0, nx), linspace(hy / 2.0, mesh.Ly - hy / 2.0, ny), turbulence);
+            hot_turbulence_ = std::move(turbulence);
             turbulence.clear();
+            hot_interp_turbulence_ = std::make_unique<GridInterp2D>(linspace(hx / 2.0, mesh.Lx - hx / 2.0, nx), linspace(hy / 2.0, mesh.Ly - hy / 2.0, ny), hot_turbulence_, own ? leaves.get() : nullptr);
         }
     }
     if (nz_c > 1) return map_solution_3d(Uc, nx_c, ny_c, nz_c, mesh.nx, mesh.ny, mesh.nz, mesh.Lx, mesh.Ly, mesh.Lz);
-    Field U2 = map_solution(Uc, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly);
+    Field U2 = map_solution(Uc, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly, leaves.get());
+    hot_leaves_ = std::move(leaves);   // (what the interpolators above and those of the leaves point to)
     if (!mesh.is3d()) return U2;
     Field U3(static_cast<size_t>(mesh.num_cells()));   // 2-D source on a 3-D mesh: extrude along z
     for (int k = 0; k < mesh.nz; ++k)

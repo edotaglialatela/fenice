@@ -730,7 +730,7 @@ void Simulation::initialize_field() {
                                                           linspace(dz_s / 2.0, mesh.Lz - dz_s / 2.0, nzs), own ? hot_src_ : U);
         } else {
             hot_interp_ = std::make_unique<GridInterp2D>(linspace(dx_s / 2.0, mesh.Lx - dx_s / 2.0, nxs),
-                                                         linspace(dy_s / 2.0, mesh.Ly - dy_s / 2.0, nys), own ? hot_src_ : U);
+                                                         linspace(dy_s / 2.0, mesh.Ly - dy_s / 2.0, nys), own ? hot_src_ : U, own ? hot_leaves_.get() : nullptr);
         }
     }
     // Several ranks with the shares kept separately: no rank ever holds the whole mesh (the topology is faceless, the share is built

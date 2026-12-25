@@ -238,7 +238,9 @@ private:
     void add_sst_fields(SnapshotScalars& out, const std::function<void(const Field&, Field&)>& to_rows) const;
     std::unique_ptr<GridInterp2D> hot_interp_;   // hot-start field of an AMR run
     std::unique_ptr<GridInterp3D> hot_interp3_;  // the same on an octree (3-D)
-    Field hot_src_;                              // the hot-start source at its own resolution (set by load_hot_start)
+    Field hot_src_;                              // the hot-start source at its own resolution (set by load_hot_start): of a 2-D run its leaves
+    std::unique_ptr<LeafIndex2D> hot_leaves_;    // where they lie
+    Field hot_turbulence_;                       // rho k and rho omega of the source, on its leaves (hot_leaves_) or on the mesh of this run
     int hot_src_nx_ = 0, hot_src_ny_ = 0, hot_src_nz_ = 1;   // its size (nx 0: none)
     bool share_resumed_ = false;                 // the AMR state came from the checkpoint straight into each rank's share
     // The time history at the level jumps (CellAdvance::time_history) in a checkpoint: the keys t_prev (per level, NaN without one) and

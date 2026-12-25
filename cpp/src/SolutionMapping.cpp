@@ -1,5 +1,6 @@
 #include "fv/SolutionMapping.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace fv {
@@ -42,43 +43,51 @@ State GridInterp2D::operator()(double x, double y) const {
     find_index(ys_, y, j, ty);
     const int i1 = (nx > 1) ? i + 1 : i;
     const int j1 = (ny > 1) ? j + 1 : j;
-    const State& a = v_[j * nx + i];
-    const State& b = v_[j * nx + i1];
-    const State& c = v_[j1 * nx + i];
-    const State& d = v_[j1 * nx + i1];
+    const auto value = [&](int ic, int jc) -> const State& { return v_[leaves_ ? (*leaves_)(ic, jc) : static_cast<size_t>(jc) * nx + ic]; };
+    const State &a = value(i, j), &b = value(i1, j), &c = value(i, j1), &d = value(i1, j1);
     State out;
     for (int q = 0; q < kNVar; ++q)
         out[q] = a[q] * (1 - ty) * (1 - tx) + b[q] * (1 - ty) * tx + c[q] * ty * (1 - tx) + d[q] * ty * tx;
     return out;
 }
 
-Field leaves_to_uniform(const Field& U, const std::vector<int>& level, const std::vector<int>& ci, const std::vector<int>& cj,
-                        int nx_base, int ny_base, int& nx_out, int& ny_out) {
-    if (U.size() != level.size() || ci.size() != level.size() || cj.size() != level.size())
-        throw std::runtime_error("leaves_to_uniform: the leaf arrays have different lengths");
-    int top = 0;
-    for (int l : level) top = std::max(top, l);
-    if (top > 20) throw std::runtime_error("leaves_to_uniform: more than 20 refinement levels");
-    nx_out = nx_base << top;
-    ny_out = ny_base << top;
-    Field out(static_cast<size_t>(nx_out) * static_cast<size_t>(ny_out), State{});
-    std::vector<char> seen(out.size(), 0);
-    for (size_t c = 0; c < level.size(); ++c) {
-        if (level[c] < 0) throw std::runtime_error("leaves_to_uniform: a negative level");
-        const int w = 1 << (top - level[c]);
-        const int i0 = ci[c] * w, j0 = cj[c] * w;
-        if (ci[c] < 0 || cj[c] < 0 || i0 + w > nx_out || j0 + w > ny_out)
-            throw std::runtime_error("leaves_to_uniform: a leaf lies outside the base mesh of the checkpoint");
-        for (int j = j0; j < j0 + w; ++j)
-            for (int i = i0; i < i0 + w; ++i) {
-                const size_t k = static_cast<size_t>(j) * nx_out + i;
-                out[k] = U[c];
-                seen[k] = 1;
-            }
+LeafIndex2D::LeafIndex2D(const std::vector<int>& level, const std::vector<int>& ci, const std::vector<int>& cj, int nx_base, int ny_base)
+    : nx_(nx_base), ny_(ny_base) {
+    if (ci.size() != level.size() || cj.size() != level.size()) throw std::runtime_error("hot start: the leaf arrays of the checkpoint have different lengths");
+    for (const int l : level) {
+        if (l < 0) throw std::runtime_error("hot start: a leaf of the checkpoint has a negative level");
+        top_ = std::max(top_, l);
     }
-    for (char s : seen)
-        if (!s) throw std::runtime_error("leaves_to_uniform: the leaves of the checkpoint do not cover the domain");
-    return out;
+    if (top_ > 20) throw std::runtime_error("hot start: the checkpoint has more than 20 refinement levels");
+    at_.resize(static_cast<size_t>(top_) + 1);
+    long long covered = 0;
+    for (size_t c = 0; c < level.size(); ++c) {
+        const int l = level[c];
+        if (ci[c] < 0 || cj[c] < 0 || ci[c] >= nx_ << l || cj[c] >= ny_ << l) throw std::runtime_error("hot start: a leaf lies outside the base mesh of the checkpoint");
+        at_[static_cast<size_t>(l)].push_back({static_cast<long long>(cj[c]) * (nx_ << l) + ci[c], c});
+        covered += 1LL << 2 * (top_ - l);
+    }
+    for (auto& leaves : at_) std::sort(leaves.begin(), leaves.end());
+    // no leaf twice and none inside another: then their areas add up to that of the mesh only if they cover it
+    bool once = covered == static_cast<long long>(nx()) * ny();
+    for (const auto& leaves : at_)
+        for (size_t k = 1; k < leaves.size(); ++k) once = once && leaves[k].first != leaves[k - 1].first;
+    for (size_t c = 0; c < level.size() && once; ++c)
+        for (int up = 1; up <= level[c] && once; ++up) once = find(level[c] - up, ci[c] >> up, cj[c] >> up) == kNone;
+    if (!once) throw std::runtime_error("hot start: the leaves of the checkpoint do not cover the domain once");
+}
+
+size_t LeafIndex2D::find(int level, int i, int j) const {
+    const auto& leaves = at_[static_cast<size_t>(level)];
+    const long long key = static_cast<long long>(j) * (nx_ << level) + i;
+    const auto it = std::lower_bound(leaves.begin(), leaves.end(), key, [](const std::pair<long long, size_t>& a, long long k) { return a.first < k; });
+    return it != leaves.end() && it->first == key ? it->second : kNone;
+}
+
+size_t LeafIndex2D::operator()(int i, int j) const {
+    for (int up = 0; up <= top_; ++up)
+        if (const size_t c = find(top_ - up, i >> up, j >> up); c != kNone) return c;
+    throw std::out_of_range("LeafIndex2D: a cell outside the mesh");
 }
 
 State GridInterp3D::operator()(double x, double y, double z) const {
@@ -143,11 +152,11 @@ Field leaves_to_uniform_3d(const Field& U, const std::vector<int>& level, const 
     return out;
 }
 
-Field map_solution(const Field& U_coarse, int nx_c, int ny_c, int nx_f, int ny_f, double Lx, double Ly) {
+Field map_solution(const Field& U_coarse, int nx_c, int ny_c, int nx_f, int ny_f, double Lx, double Ly, const LeafIndex2D* leaves) {
     const double dx_c = Lx / nx_c, dy_c = Ly / ny_c;
     const double dx_f = Lx / nx_f, dy_f = Ly / ny_f;
     GridInterp2D interp(linspace(dx_c / 2.0, Lx - dx_c / 2.0, nx_c), linspace(dy_c / 2.0, Ly - dy_c / 2.0, ny_c),
-                        U_coarse);
+                        U_coarse, leaves);
     const auto x_f = linspace(dx_f / 2.0, Lx - dx_f / 2.0, nx_f);
     const auto y_f = linspace(dy_f / 2.0, Ly - dy_f / 2.0, ny_f);
     Field U_fine(static_cast<size_t>(nx_f) * ny_f);
