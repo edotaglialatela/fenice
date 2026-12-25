@@ -660,6 +660,8 @@ void CellFluxEngine::rebuild_lists(const CellMesh& m, const Partition* part) {
                 if (m.faces[f].left >= 0) v.push_back(m.faces[f].left);
                 if (m.faces[f].right >= 0) v.push_back(m.faces[f].right);
             }
+            if (phys_.sst)   // the sources of every owned leaf (a leaf whose neighbours are all finer has no face of its level)
+                for (int c = lown_b_[sl]; c < lown_e_[sl]; ++c) v.push_back(c);
         }
         sort_unique(v, seen);
     }
@@ -950,6 +952,13 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
             for (const int c : reads)
                 if (c < 0 || c >= new_n) throw std::logic_error("CellFluxEngine::localize: a face reads a leaf that is not kept");
         }
+    for (int c = 0; c < new_n; ++c) {
+        if (!owned_mask_[static_cast<size_t>(c)]) continue;
+        reads.clear();
+        source_dependencies(c, reads);
+        for (const int r : reads)
+            if (r < 0 || r >= new_n) throw std::logic_error("CellFluxEngine::localize: the source of a leaf reads a leaf that is not kept");
+    }
 }
 
 template <class Mark>
@@ -1059,6 +1068,11 @@ void CellFluxEngine::face_dependencies(const CellMesh& m, int f, std::vector<int
         }
         mark_face(m, g, [&](int c) { out.push_back(c); });
     });
+}
+
+void CellFluxEngine::source_dependencies(int c, std::vector<int>& out) const {
+    if (!sst_on()) return;
+    for (int s = 0; s < ns_; ++s) mark_code(nbr_[static_cast<size_t>(ns_) * c + s], [&](int r) { out.push_back(r); });
 }
 
 void CellFluxEngine::mass_flow_dependencies(const CellMesh& m, std::vector<char>& mask) const {

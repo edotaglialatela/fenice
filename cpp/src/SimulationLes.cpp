@@ -108,12 +108,12 @@ SnapshotScalars Simulation::sst_scalars_leaves() const {
     const CellMesh& m = *cells;
     CellFluxEngine& eng = *cell_engine;
     eng.wave_speed(m, m.U);   // the model at the state saved (the last pass was a stage's)
-    // per leaf: k, omega, the eddy viscosity ratio; beside a no-slip side the wall model's values
+    // per leaf: k, omega, the eddy viscosity ratio; beside a no-slip side and in the cut cells of a body the wall model's values
     SnapshotScalars wall, out;
     const double q = 0.5 * p.rho_in * (p.u_in * p.u_in + p.v_in * p.v_in);
     const auto record = wall_fields(wall, static_cast<size_t>(m.num_leaves()), q);
     for (const auto& [leaf, sample] : eng.sst_wall_samples(m, m.U)) record(leaf, sample);
-    const bool walls = parse_bc(p.bc_xmin) == BCType::NoSlip || parse_bc(p.bc_xmax) == BCType::NoSlip || parse_bc(p.bc_ymin) == BCType::NoSlip ||
+    const bool walls = p.use_ibm || parse_bc(p.bc_xmin) == BCType::NoSlip || parse_bc(p.bc_xmax) == BCType::NoSlip || parse_bc(p.bc_ymin) == BCType::NoSlip ||
                        parse_bc(p.bc_ymax) == BCType::NoSlip;
     if (walls)
         for (const char* key : {"WallShear", "FrictionVelocity", "MatchingYPlus", "SkinFrictionCoefficient"}) out[key] = wall.at(key);

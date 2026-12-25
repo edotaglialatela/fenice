@@ -576,6 +576,7 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int
     cut_bface_all_.clear();
     cut_bface_.clear();
     cut_wface_.clear();
+    sst_version_ = -1;   // (the leaves beside the wall)
     if (!tiles_.empty()) tiles_.back().wall_moved = true;
     if (cut_wall3_) {
         map_cut_cells3(m, whole, known);
@@ -643,6 +644,7 @@ void CellFluxEngine::cut_check_faces(const Wall& w) const {
 }
 
 void CellFluxEngine::cut_filter_faces(const CellMesh& m) {
+    sst_version_ = -1;
     cut_bface_.clear();
     if (cut_wall3_) cut_wall3_->set_share({}, {});   // (the whole wall until this rank's faces are known)
     if (cut_wall_) cut_wall_->set_share({}, {});
@@ -924,8 +926,18 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
             const int f = face_of(xface ? wm.xface(i + 1, j) : wm.yface(i, j + 1));
             return f < 0 ? State{} : Fv_[static_cast<size_t>(f)];
         };
+        if (phys_.sst)
+            w.set_shear([&](int kc) {
+                            const int sample = w.samples()[static_cast<size_t>(kc)].first;
+                            if (sample < 0) return CutWall2::Shear{};   // (a cut cell whose wall has no length)
+                            const SstCut law = sst_cut_law(kc, w.states()[static_cast<size_t>(sample)]);
+                            return CutWall2::Shear{law.tau, law.u, law.v};
+                        },
+                        [&](int c) { return sst_leaf_[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])].p.mu_t; }, eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl));
         s = std::max(s, w.viscous(*phys_.ns, ordinary, held, [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
+        if (phys_.sst) w.set_shear(nullptr, nullptr, 0.0);   // (they refer to this pass)
     }
+    if (phys_.sst) sst_cut_fluxes(m);
     cut_loads_ = w.loads();
     if (cut_rec_)   // a moving wall, a stage of a finest substep: its power and transpiration (cut_move gives them back)
         cut_record({cut_loads_[0], cut_loads_[1], cut_loads_[2], 0.0, 0.0, 0.0}, w.wall_power(), w.wall_convected());
@@ -1033,7 +1045,7 @@ void CellFluxEngine::cut_scale_residual(const CellMesh& m, Field& Rl, double dt,
     }
 }
 
-void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {
+void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b, Field* scalars) {
     ProfileScope profile(Section::CutStage);
     (void)m;
     if (!cut_ready_) return;
@@ -1044,15 +1056,18 @@ void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b) {
     CutWall2& w = *cut_wall_;
     const int e = b + static_cast<int>(Ul.size());
     cut_gather_zone(Ul, b, e);
+    if (scalars) cut_gather_zone(*scalars, 0, nleaf_, &sst_zone_);
     // (a rank's share: only the redistribution of the cells it writes back)
     w.post_stage(cut_allgather ? CutWall2::Held([&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];
         return cut_owns(c) && l >= b && l < e;
-    }) : CutWall2::Held());
+    }) : CutWall2::Held(), scalars ? &sst_zone_ : nullptr);
     const Field& Ug = w.states();
     const auto put = [&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];
-        if (cut_owns(c) && l >= b && l < e) Ul[static_cast<size_t>(l - b)] = Ug[static_cast<size_t>(c)];
+        if (!cut_owns(c) || l < b || l >= e) return;
+        Ul[static_cast<size_t>(l - b)] = Ug[static_cast<size_t>(c)];
+        if (scalars) (*scalars)[static_cast<size_t>(l)] = sst_zone_[static_cast<size_t>(c)];
     };
     for (const int c : w.touched()) put(c);
     for (const std::vector<int>& grp : w.link_groups())

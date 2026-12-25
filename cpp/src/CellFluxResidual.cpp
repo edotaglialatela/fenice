@@ -1429,7 +1429,11 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         std::vector<int> all(static_cast<size_t>(N));
         for (int c = 0; c < N; ++c) all[c] = c;
         cell_quantities(m, all);
-        if (phys_.sst) sst_cells(m, all);
+        if (phys_.sst && cut_ready_) {
+            cut_gather_inputs();
+            cut_wall_->fit();
+        }
+        if (phys_.sst) sst_cells(m, all, cut_ready_);
         const double s_les = viscous_fluxes(m, all_faces_);
         s = std::max(s, phys_.sst ? std::max(sst_wall_fluxes(m, all_faces_), sst_speed(m, 0, N)) : phys_.ns->closure() ? s_les : viscous_speed(m, 0, N));
         if (phys_.sst) sst_fluxes(m, all_faces_);
@@ -1437,6 +1441,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
     if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
     if (phys_.sst) sst_gather(m, 0, N, false, R.data());
+    if (phys_.sst && cut_ready_) cut_links(sst_R_, 0, N);
     if (cut_ready_) cut_links(R, 0, N);
     return s;
 }
@@ -1496,7 +1501,9 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
     if (phys_.ns) {
         ProfileScope ps_cells(Section::AmrViscousCells);
         cell_quantities(m, T ? T->cells : vcells_[static_cast<size_t>(l)]);
-        if (phys_.sst) sst_cells(m, vcells_[static_cast<size_t>(l)]);
+        const bool sst_wall_cells = phys_.sst && cut_ready_ && l == m.max_level;
+        if (sst_wall_cells) cut_wall_->fit();   // (its gradients in the cells beside the wall)
+        if (phys_.sst) sst_cells(m, vcells_[static_cast<size_t>(l)], sst_wall_cells);
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
         const double s_les = viscous_fluxes(m, T ? T->faces : mine);
@@ -1515,6 +1522,7 @@ void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field&
     if (T && (Rl.size() != (residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size()) || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
     if (phys_.sst) sst_gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl.data() + (residual_by_leaf ? lown_b_[static_cast<size_t>(l)] : 0));
+    if (phys_.sst && cut_ready_ && l == m.max_level) cut_links(sst_R_, 0, nleaf_);
     if (cut_ready_ && l == m.max_level) cut_links(Rl, residual_by_leaf ? 0 : lown_b_[static_cast<size_t>(l)], residual_by_leaf ? nleaf_ : lown_e_[static_cast<size_t>(l)]);
 }
 

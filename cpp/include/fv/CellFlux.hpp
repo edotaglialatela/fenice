@@ -206,6 +206,9 @@ public:
     void sst_begin(const CellMesh& mesh, int l);
     // ... after a stage of the flow, T = a T_start + b (T + dt R), R the residual of its last pass with the destruction point-implicit, ...
     void sst_update(CellMesh& mesh, int l, double a, double b, double dt);
+    // Its two parts, for a stage with the cut-cell wall: T + dt (residual) of level l, and a T_start + b T.
+    void sst_euler(CellMesh& mesh, int l, double dt);
+    void sst_combine(CellMesh& mesh, int l, double a, double b);
     // ... and, U being the new state of the flow, its halo included: k and omega limited, omega set beside the no-slip sides.
     void sst_limit(CellMesh& mesh, const Field& U, int l);
     // The model at leaf c as of the last pass.
@@ -249,7 +252,8 @@ public:
     std::vector<int> cut_fine_cells(const CellMesh& mesh);
     // After every stage of the finest level (TimeScheme::post_stage on the leaves it advances, Ul[k] = leaf b + k): the small cells'
     // states redistributed, a sliver's its master's.
-    void cut_post_stage(const CellMesh& mesh, Field& Ul, int b);
+    // `scalars`: rho k and rho omega (one entry per leaf) redistributed with the mass.
+    void cut_post_stage(const CellMesh& mesh, Field& Ul, int b, Field* scalars = nullptr);
     // The point-implicit treatment of the viscous cut wall's small cells (TimeScheme::scale_residual): the finest level's stage residual Rl
     // (leaves b ..) of the small cells this rank owns divided by 1 - dt d / rho; d from CutWall2 / CutWall3::implicit_setup, which runs once
     // per wall (cut_implicit: at its creation, and at each pose of a moving body).
@@ -329,6 +333,8 @@ public:
     // Append the leaves to out. A partition can mark the faces already visited in a zeroed mask so that
     // overlapping transverse stencils add each face's reads once. All faces of a stencil have the same level.
     void face_dependencies(const CellMesh& mesh, int face, std::vector<int>& out, std::vector<char>* visited = nullptr) const;
+    // Append the leaves the sources of the SST model read for leaf c (none without the model): those round it.
+    void source_dependencies(int c, std::vector<int>& out) const;
     // The leaves along the sides with a mass-flow inlet (their average is summed in position order on every rank).
     void mass_flow_dependencies(const CellMesh& mesh, std::vector<char>& mask) const;
     // Mark in `mask` (one entry per face) the boundary faces of the mass-flow inlets.
@@ -729,17 +735,36 @@ private:
     };
     std::vector<SstLeaf> sst_leaf_;
     std::vector<SstNear> sst_near_;
+    // a body: the leaves below its samples with the cut cell nearest to them (index in the geometry's list) and their distance; per cut cell
+    // what the wall law gives from the last limited state, the same on every rank
+    struct SstBody {
+        int leaf, kc;
+        double d;
+    };
+    struct SstCut {
+        double tau = 0.0, rho = 0.0, h = 0.0, u = 0.0, v = 0.0;   // rho: at the wall; u, v: the tangential velocity of the sample
+    };
+    std::vector<SstBody> sst_body_;
+    std::vector<SstCut> sst_cut_;
+    std::vector<int> sst_bface_;   // cut_bface_ in ascending order
+    Field sst_zone_;
+    SstCut sst_cut_law(int kc, const State& sampled) const;   // the wall law of a cut cell from the state of its sample
+    void sst_cut_samples(const Field& U);
+    void sst_cut_fluxes(const CellMesh& m);
+    bool sst_solid(int c) const { return !solid_.empty() && solid_[static_cast<size_t>(c)]; }
+    double sst_fraction(int c) const;   // the fluid fraction of a leaf beside the wall, 1 elsewhere
     std::vector<std::array<double, 2>> sst_flux_, sst_reg_;   // sst_reg_: the registers of the coarse-fine faces (reg_slot_)
     std::vector<std::array<double, 4>> sst_virtual_;          // per virtual cell k, omega and (interpolated ones) their values at the fine face
     Field sst_R_, sst_T0_;
     long long sst_version_ = -1;
     void sst_setup(const CellMesh& m);
-    void sst_cells(const CellMesh& m, const std::vector<int>& cells);
+    void sst_cells(const CellMesh& m, const std::vector<int>& cells, bool with_wall);
     void sst_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double sst_wall_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double sst_speed(const CellMesh& m, int cb, int ce) const;
     void sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow);
     double sst_value(const CellMesh& m, int code, int q) const;
+    double sst_behind(const CellMesh& m, int code, int q, double own) const;
     void sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int i1);
     CutWall3::WallSample sst_wall(const State& W, int axis, double h) const;
     Field src_;                                    // source terms per leaf (empty: the run has none)

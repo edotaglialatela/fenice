@@ -387,7 +387,7 @@ void CutWall2::band_setup() {
         M[1] = M[4] = M[11] = M[14] = bb;
         M[5] = M[15] = cc;
         for (int e = 0; e < b.nw; ++e) {
-            if (opt_.viscous) {   // no-slip: u = 0 and v = 0 at the wall midpoint, one value row per component
+            if (no_slip()) {   // u = 0 and v = 0 at the wall midpoint, one value row per component
                 const double ru[4] = {b.wdx[e], b.wdy[e], 0.0, 0.0}, rv[4] = {0.0, 0.0, b.wdx[e], b.wdy[e]};
                 for (int p0 = 0; p0 < 4; ++p0)
                     for (int p1 = 0; p1 < 4; ++p1) M[p0 * 4 + p1] += b.wv[e] * (ru[p0] * ru[p1] + rv[p0] * rv[p1]);
@@ -432,7 +432,7 @@ void CutWall2::band_setup() {
         // use_viscous: the quadratic velocity fit, in units of h. A neighbour's row matches its average (its own second moments), a wall
         // row the value u = 0 at the wall midpoint; the cell's own wall is an exact constraint, except in a small cell (its centroid may
         // be a sliver's width from the wall: an exact u = 0 there makes a wall shear that does not shrink with the cell)
-        if (b.walled && opt_.viscous) {
+        if (b.walled && no_slip()) {
             const auto moments_of = [&](int n, double* mn) {
                 const int kn = g.cut_index(n);
                 mn[0] = kn >= 0 ? g.moment[kn][0] : m.dx * m.dx / 12.0;
@@ -569,7 +569,7 @@ void CutWall2::fit() {
                 gy[q] += b.w[e] * b.dy[e] * d;
             }
         }
-        if (b.walled && opt_.viscous) {
+        if (b.walled && no_slip()) {
             // the no-slip adiabatic wall in the fit: u = 0 and v = 0 at each wall midpoint, zero normal gradients of pressure and
             // density there (so of the temperature too); no curvature term (the tangential velocity is zero at the wall)
             double rv[4] = {gx[1], gy[1], gx[2], gy[2]};
@@ -871,13 +871,52 @@ void CutWall2::zone_setup() {
     }
     for (const std::vector<int>& grp : link_groups_)
         for (const int c : grp) need(c);
+    for (const auto& s : samples_)
+        if (s.first >= 0) need(s.first);
     const double nan = std::numeric_limits<double>::quiet_NaN();
     Ug_.assign(static_cast<size_t>(n), State{nan, nan, nan, nan, nan});
 }
 
-void CutWall2::post_stage(const Held& keep) {
-    redistribute(Ug_, keep);
+void CutWall2::post_stage(const Held& keep, Field* scalars) {
+    redistribute(Ug_, keep, scalars);
     link_states(Ug_, true);
+    if (scalars) link_states(*scalars, true);
+}
+
+std::array<double, 2> CutWall2::position(int cell) const {
+    const int r = link_[static_cast<size_t>(cell)], c = r >= 0 ? r : cell, k = g_->cut_index(c);
+    if (k >= 0) return {g_->centroid[static_cast<size_t>(k)][0], g_->centroid[static_cast<size_t>(k)][1]};
+    return {m_.xc(c % m_.nx + g_->i0), m_.yc(c / m_.nx + g_->j0)};
+}
+
+void CutWall2::sample_setup() {
+    const CutGeometry& g = *g_;
+    const Mesh& m = m_;
+    samples_.assign(g.cut.size(), {-1, 0.0});
+    for (size_t kc = 0; kc < g.cut.size(); ++kc) {
+        const double L = std::hypot(g.wall_vec[kc][0], g.wall_vec[kc][1]);
+        if (!(L > 0.0)) continue;
+        const double nxf = -g.wall_vec[kc][0] / L, nyf = -g.wall_vec[kc][1] / L, target = kWallSampleCells * std::hypot(nxf * m.dx, nyf * m.dy);
+        const int i = g.cut[kc] % m.nx, j = g.cut[kc] / m.nx;
+        double best = std::numeric_limits<double>::infinity();
+        for (int jj = std::max(0, j - 3); jj <= std::min(m.ny - 1, j + 3); ++jj)
+            for (int ii = std::max(0, i - 3); ii <= std::min(m.nx - 1, i + 3); ++ii) {
+                const int c = m.cell(ii, jj);
+                if (!(g.alpha[c] > 0.0) || g.cut_index(c) >= 0) continue;   // whole fluid cells
+                const double rx = m.xc(ii + g.i0) - g.wall_mid[kc][0], ry = m.yc(jj + g.j0) - g.wall_mid[kc][1];
+                const double ex = rx - target * nxf, ey = ry - target * nyf, d2 = ex * ex + ey * ey, h = rx * nxf + ry * nyf;
+                if (!(h > 0.0) || d2 >= best) continue;
+                best = d2;
+                samples_[kc] = {c, h};
+            }
+        if (samples_[kc].first < 0) throw std::invalid_argument("the wall model finds no fluid cell to read within three cells of the body's wall");
+    }
+}
+
+void CutWall2::set_shear(std::function<Shear(int kc)> shear, std::function<double(int cell)> eddy, double heat_factor) {
+    shear_ = std::move(shear);
+    eddy_ = std::move(eddy);
+    eddy_heat_ = heat_factor;
 }
 
 void CutWall2::srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const {
@@ -947,6 +986,7 @@ std::vector<char> CutWall2::needed_slots(const Held& held) const {
         for (int s = 0; s < 4; ++s)
             if (nbs[s] >= 0 && g_->beta[static_cast<size_t>(fs[s])] > 0.0) mark(nbs[s]);
         mark(link_[static_cast<size_t>(c)]);
+        if (!samples_.empty() && held(c) && g_->cut_index(c) >= 0) mark(samples_[static_cast<size_t>(g_->cut_index(c))].first);   // its wall law
     }
     // the redistribution of the held cells (post_stage(held)): the averages it takes and the touched cells it writes
     std::vector<char> cell_on, grad_on, avg_on;
@@ -1135,7 +1175,7 @@ void CutWall2::srd_setup() {
     }
 }
 
-void CutWall2::redistribute(Field& U, const Held& keep) {
+void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
     if (srd_.empty()) return;
     const CutGeometry& g = *g_;
     const Mesh& m = m_;
@@ -1152,6 +1192,7 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
     srd_Q_.resize(srd_.size());
     srd_gx_.resize(srd_.size());
     srd_gy_.resize(srd_.size());
+    std::vector<std::array<double, 2>> mean(scalars ? srd_.size() : 0);   // per unit mass
     for (int s = 0; s < ns; ++s) {
         if (!avg_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
@@ -1161,6 +1202,11 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
         for (int t = 0; t < e.nm; ++t) {
             const double v = e.beta * link_alpha_[e.mem[t]] * area / srd_count_[e.mem[t]];
             for (int q = 0; q < kNVar; ++q) sum[q] += v * U[e.mem[t]][q];
+        }
+        for (size_t q = 0; q < (scalars ? 2u : 0u); ++q) {
+            double a = vc * (*scalars)[static_cast<size_t>(e.cell)][q];
+            for (int t = 0; t < e.nm; ++t) a += e.beta * link_alpha_[e.mem[t]] * area / srd_count_[e.mem[t]] * (*scalars)[static_cast<size_t>(e.mem[t])][q];
+            mean[static_cast<size_t>(s)][q] = a / sum[0];
         }
         for (int q = 0; q < kNVar; ++q) srd_Q_[s][q] = sum[q] / e.vhat;
     }
@@ -1178,7 +1224,7 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
             // a no-slip wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
             // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
             // (no-slip only: on a slip wall the gas slides along it, and the wall's velocity is not the gas's there)
-            if (opt_.viscous) {
+            if (no_slip()) {
                 double uw[3] = {0.0, 0.0, 0.0};
                 if (opt_.moving) body_.rigid_velocity(e.wp[0], e.wp[1], 0.0, uw[0], uw[1], uw[2]);
                 for (int a = 0; a < 2; ++a) {
@@ -1227,6 +1273,7 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
     }
     // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
     srd_acc_.resize(srd_touched_.size());
+    std::vector<std::array<double, 2>> carried(scalars ? srd_touched_.size() : 0);
     for (size_t t = 0; t < srd_touched_.size(); ++t) {
         if (!cell_on[t]) continue;
         const int c = srd_touched_[t];
@@ -1239,6 +1286,8 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
                 own[q] = srd_Q_[sc][q] + srd_gx_[sc][q] * (x - srd_[sc].x) + srd_gy_[sc][q] * (y - srd_[sc].y);
         }
         for (int q = 0; q < kNVar; ++q) srd_acc_[t][q] = srd_alpha_[c] * own[q];
+        for (size_t q = 0; q < (scalars ? 2u : 0u); ++q)
+            carried[t][q] = srd_alpha_[c] * (sc >= 0 ? own[0] * mean[static_cast<size_t>(sc)][q] : (*scalars)[static_cast<size_t>(c)][q]);
     }
     for (int s = 0; s < ns; ++s) {
         if (!grad_on[static_cast<size_t>(s)]) continue;
@@ -1251,10 +1300,15 @@ void CutWall2::redistribute(Field& U, const Held& keep) {
             const double wgt = e.beta / srd_count_[c];
             State& acc = srd_acc_[srd_slot_[c]];
             for (int q = 0; q < kNVar; ++q) acc[q] += wgt * (srd_Q_[s][q] + srd_gx_[s][q] * (x - e.x) + srd_gy_[s][q] * (y - e.y));
+            for (size_t q = 0; q < (scalars ? 2u : 0u); ++q)
+                carried[static_cast<size_t>(srd_slot_[c])][q] += wgt * (srd_Q_[s][0] + srd_gx_[s][0] * (x - e.x) + srd_gy_[s][0] * (y - e.y)) * mean[static_cast<size_t>(s)][q];
         }
     }
     for (size_t t = 0; t < srd_touched_.size(); ++t)
         if (cell_on[t]) U[srd_touched_[t]] = srd_acc_[t];
+    if (scalars)
+        for (size_t t = 0; t < srd_touched_.size(); ++t)
+            if (cell_on[t]) std::copy(carried[t].begin(), carried[t].end(), (*scalars)[static_cast<size_t>(srd_touched_[t])].begin());
 }
 
 void CutWall2::keep_residuals(const Held& held, const CellRead& R_of) {
@@ -1332,7 +1386,10 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     // are the mean of the two fits there; the face gradient is the mean of the two fits' gradients at the midpoint of the segment between
     // the two positions, its component along the segment replaced by the difference of the two fits' values at their positions (exact for a
     // quadratic), then carried to the face point with the mean H
+    const double mu_gas = mu, k_gas = k_cond;
     const auto band_flux = [&](int ka, int kb, bool xface, double x, double y) -> State {
+        const double mu_t = opt_.slide ? 0.5 * (eddy_(band_[ka].cell) + eddy_(band_[kb].cell)) : 0.0;
+        const double mu = opt_.slide ? mu_gas + mu_t : mu_gas, k_cond = opt_.slide ? k_gas + eddy_heat_ * mu_t : k_gas;
         const BandCell &A = band_[ka], &B = band_[kb];
         const double u_f = 0.5 * (value(ka, 0, x, y) + value(kb, 0, x, y));
         const double v_f = 0.5 * (value(ka, 1, x, y) + value(kb, 1, x, y));
@@ -1420,6 +1477,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
             if (vface_on_[t])
                 for (int q = 0; q < kNVar; ++q) r[q] += vface_[t][q];
     }
+    if (opt_.slide && (!shear_ || !eddy_)) throw std::logic_error("CutWall2: a sliding wall needs set_shear");
     // the wall of each cut cell: the stress of its no-slip fit at the wall midpoint on the wall vector (out of the fluid); an adiabatic wall
     // conducts no heat, and a static one does no work, so the energy is untouched (a moving one: the stress times the wall velocity). The
     // force of the fluid on the body is minus it.
@@ -1438,7 +1496,15 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
         gradient(k, 1, g.wall_mid[kc][0], g.wall_mid[kc][1], vx, vy);
         const double wx = g.wall_vec[kc][0], wy = g.wall_vec[kc][1];
         const double tau_xx = mu * (kMuDiag * ux - kMuOff * vy), tau_yy = mu * (kMuDiag * vy - kMuOff * ux), tau_xy = mu * (uy + vx);
-        const double tx = tau_xx * wx + tau_xy * wy, ty = tau_xy * wx + tau_yy * wy;
+        double tx = tau_xx * wx + tau_xy * wy, ty = tau_xy * wx + tau_yy * wy, mu_t = 0.0, drag = 0.0;
+        if (opt_.slide) {   // the wall law's shear on the wall's length, against the velocity it was read from
+            const Shear s = shear_(ic);
+            const double speed = std::hypot(s.u, s.v), len = std::hypot(wx, wy);
+            drag = speed > 0.0 ? s.tau / speed * len : 0.0;
+            tx = -drag * s.u;
+            ty = -drag * s.v;
+            mu_t = eddy_(c);
+        }
         Rv_[k][1] += tx;
         Rv_[k][2] += ty;
         if (opt_.moving) {   // a moving wall's shear does work on the fluid (no heat: adiabatic)
@@ -1460,8 +1526,9 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
                 v = std::max({v, std::abs(W[1] - uw), std::abs(W[2] - vw)});
             }
             const double s = viscous_speed_bound(v, fluid_.sound_speed(W[3], W[0]), L, inv_h2,
-                                                 viscous_nu_eff(mu, k_cond, fluid_.gamma, W[0]));
+                                                 viscous_nu_eff(opt_.slide ? mu + mu_t : mu, opt_.slide ? k_cond + eddy_heat_ * mu_t : k_cond, fluid_.gamma, W[0]));
             vss[kc] = s / link_alpha_[c];
+            if (opt_.slide) vss[kc] += 2.0 * L * drag / (W[0] * link_alpha_[c] * area);
         }
     }
     if (share) {
@@ -1506,7 +1573,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
 void CutWall2::implicit_setup(const NavierStokes& ns, const Held& held_in) {
     imp_.clear();
     imp_ready_ = true;
-    if (!opt_.viscous || srd_.empty()) return;   // (srd_ is the same on every rank: all of them leave together)
+    if (!no_slip() || srd_.empty()) return;   // (sliding: the shear does not come from the cell itself; srd_ is the same on every rank: all of them leave together)
     const Held held = held_in ? held_in : Held([](int) { return true; });
     const int nx = m_.nx, n = m_.num_cells();
     std::vector<int> cells;
@@ -1729,6 +1796,7 @@ CutWall2::CutWall2(const Mesh& wm, std::shared_ptr<const CutGeometry> g, const I
     link_setup();
     band_setup();
     srd_setup();
+    if (opt_.slide) sample_setup();
     zone_setup();
 }
 

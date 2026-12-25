@@ -42,13 +42,24 @@ struct SstRig {
     SstModel model;
     CellMesh& m;
     CellFluxEngine& e;
-    explicit SstRig(std::initializer_list<std::pair<const char*, const char*>> kv, int max_level = 0) : rig(kv, max_level), m(*rig.cm), e(*rig.eng) {
+    explicit SstRig(std::initializer_list<std::pair<const char*, const char*>> kv, int max_level = 0) : rig(kv, max_level), m(*rig.cm), e(fresh(rig)) {
         model.mu = rig.sim.p.mu;
         model.set_free_stream(0.73, 1.2, 0.05, 10.0);
         rig.ph.sst = &model;
+        if (rig.sim.p.use_ibm) {
+            rig.sim.fill_body_physics(rig.ph);
+            rig.ph.ibm_slip = rig.ph.cut_options.slide = true;
+        }
         e.set_physics(rig.ph);
         e.build(m);
     }
+    // A new engine for the rig: the one it has made its wall without the options set here.
+    static CellFluxEngine& fresh(ParityRig& r) {
+        r.eng = std::make_unique<CellFluxEngine>(r.sim.fluid, r.sim.riemann, r.sim.muscl.get(), r.sim.boundaries);
+        return *r.eng;
+    }
+    // The part of a leaf that is fluid.
+    double fluid(int c) const { return e.has_body() ? e.fluid_fraction(m, c) : 1.0; }
     template <class K, class W>
     void fill(const K& k, const W& w) {
         m.T.assign(m.U.size(), State{});
@@ -388,6 +399,7 @@ namespace {
 // steps, by key. ranks = 0: serial. The model's sources are off unless `sources`; walls: a no-slip side below (finest layer) and a flow along it.
 struct SstLeafState {
     State U, T;
+    double fluid = 1.0;
     bool operator==(const SstLeafState& o) const { return bits_equal({U, T}, {o.U, o.T}); }
 };
 using SstLeaves = std::map<std::array<int, 3>, SstLeafState>;
@@ -395,7 +407,26 @@ struct SstMoving {
     bool uniform_k = true, sources = false, walls = false;
     const char* rec = "muscl";
     int steps = 12;
+    int body = 0;   // 1: a cylinder, 2: a plate at 15 degrees
+    bool hole = true;
 };
+
+// A closed polygon of a plate of length 1 and thickness 0.12 with a wedge at each end.
+std::string plate_file() {
+    const std::filesystem::path f = tmp_dir() / "sst_plate.dat";
+    std::ofstream(f) << "1 0\n0.9 0.06\n0.1 0.06\n0 0\n0.1 -0.06\n0.9 -0.06\n1 0\n";
+    return f.string();
+}
+
+// A closed flat body of length 1 and the given thickness, with short wedges as ends.
+std::string block_file(const char* name, double thickness) {
+    const std::filesystem::path f = tmp_dir() / name;
+    std::ofstream out(f);
+    out.precision(17);
+    const double t = 0.5 * thickness;
+    out << "1 0\n0.98 " << t << "\n0.02 " << t << "\n0 0\n0.02 " << -t << "\n0.98 " << -t << "\n1 0\n";
+    return f.string();
+}
 
 SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nullptr) {
     SstLeaves out;
@@ -403,12 +434,15 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
     std::vector<std::string> error(static_cast<size_t>(std::max(ranks, 1)));
     FakeHub hub(std::max(ranks, 1));
     const char* side = sp.walls ? "no_slip" : "periodic";
+    const std::string file = plate_file();
     // (set up one after the other: a Simulation has global state)
     std::vector<std::unique_ptr<SstRig>> rigs;
     for (int r = 0; r < std::max(ranks, 1); ++r)
         rigs.push_back(std::make_unique<SstRig>(std::initializer_list<std::pair<const char*, const char*>>{
                                                     {"nx", "16"}, {"ny", "16"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", side},
-                                                    {"bc_ymax", sp.walls ? "wall" : "periodic"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", sp.rec}},
+                                                    {"bc_ymax", sp.walls ? "wall" : "periodic"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", sp.rec},
+                                                    {"use_ibm", sp.body ? "true" : "false"}, {"ibm_shape", sp.body == 2 ? "Airfoil" : "Cylinder"}, {"ibm_file", sp.body == 2 ? file.c_str() : ""},
+                                                    {"ibm_radius", "0.09"}, {"ibm_chord", "0.24"}, {"ibm_aoa", "15"}, {"ibm_cx", sp.body == 2 ? "0.5" : "0.613"}, {"ibm_cy", "0.507"}},
                                                 2));
     const auto body = [&](int rank) {
         try {
@@ -432,9 +466,18 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
                 const int l = mm.level[c];
                 refine = l < 2 && r < (l == 0 ? 0.28 : 0.17);
                 join = l > 0 && r > (l == 1 ? 0.33 : 0.21);
+                if (sp.hole && l == 2 && step % 4 >= 2 && (mm.ci[c] >> 1) == 10 + step / 4 && (mm.cj[c] >> 1) == 14) {   // one coarser leaf alone among the finest
+                    refine = 0;
+                    join = 1;
+                }
                 if (sp.walls && (mm.cj[c] << (2 - l)) < kSstWallCells) {
                     refine = l < 2;
                     join = 0;
+                }
+                if (sp.body) {   // the wall's band at the finest level
+                    const double e = std::hypot(mm.xc(c) - 0.613, mm.yc(c) - 0.507) - (sp.body == 2 ? 0.13 : 0.09);
+                    if (l < 2 && e < 0.18) refine = 1;
+                    if (e < 0.22) join = 0;
                 }
             };
             CellIndicator ind;
@@ -467,9 +510,10 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
             CellAdvance adv(m, s.e, *ts);
             adv.par = par.get();
             adv.follow_mesh();
-            const double dt = 0.004;   // (within the limits of the finest level, whose eddy viscosity is about 5 times the molecular one)
+            const double dt = sp.body ? 0.002 : 0.004;   // (within the limits of the finest level, whose eddy viscosity is about 5 times the molecular one)
             for (step = 1; step <= sp.steps; ++step) {
                 adv.step(dt, (step - 1) * dt);
+                s.e.solid_reset(m, m.U);   // (once per step, as a run does)
                 if (par) par->remesh(ad);
                 else adapt();
                 adv.follow_mesh();
@@ -477,9 +521,9 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
             const std::lock_guard<std::mutex> hold(lock);
             for (int l = 0; l <= 2; ++l)
                 for (int c = s.e.owned_begin(l); c < s.e.owned_end(l); ++c) {
-                    out[{l, m.ci[c], m.cj[c]}] = {m.U[c], m.T[c]};
+                    out[{l, m.ci[c], m.cj[c]}] = {m.U[c], m.T[c], s.fluid(c)};
                     if (area_total)
-                        for (int q = 0; q < 2; ++q) area_total[q] += m.T[c][q] * m.area(c);
+                        for (int q = 0; q < 3; ++q) area_total[q] += (q < 2 ? m.T[c][q] : m.U[c][0]) * m.area(c) * s.fluid(c);
                 }
         } catch (const std::exception& e) {
             error[static_cast<size_t>(rank)] = e.what();
@@ -518,30 +562,167 @@ TEST(sst_uniform_k_stays_uniform_through_jumps_and_remeshes) {
 }
 
 TEST(sst_k_and_omega_are_conserved_through_jumps_and_remeshes) {
-    SstMoving sp;
-    sp.uniform_k = false;
-    double before[2] = {}, after[2] = {};
-    sp.steps = 0;
-    run_sst_moving(sp, 0, before);
-    sp.steps = 60;
-    run_sst_moving(sp, 0, after);
-    std::printf("    drift of the totals %.1e %.1e\n", after[0] / before[0] - 1.0, after[1] / before[1] - 1.0);
-    for (int q = 0; q < 2; ++q) CHECK(std::abs(after[q] / before[q] - 1.0) < 1e-12);
+    for (const int body : {0, 1, 2}) {
+        SstMoving sp;
+        sp.uniform_k = false;
+        sp.body = body;
+        double before[3] = {}, after[3] = {};   // of rho k, rho omega and the mass
+        sp.steps = body ? 20 : 0;   // (at a body's wall the first steps give the slivers of the initial state their masters' states: the mass changes too)
+        run_sst_moving(sp, 0, before);
+        sp.steps = 60;
+        run_sst_moving(sp, 0, after);
+        std::printf("    body %d: drift of the totals %.1e %.1e, of the mass %.1e\n", body, after[0] / before[0] - 1.0, after[1] / before[1] - 1.0, after[2] / before[2] - 1.0);
+        for (int q = 0; q < 3; ++q) CHECK(std::abs(after[q] / before[q] - 1.0) < 1e-12);
+    }
+}
+
+TEST(sst_uniform_k_stays_uniform_past_a_body) {
+    for (const int body : {1, 2})
+        for (const char* rec : {"none", "muscl", "weno5"}) {
+            SstMoving sp;
+            sp.rec = rec;
+            sp.steps = 60;
+            sp.body = body;
+            double worst = 0.0;
+            for (const int ranks : {0, 3})
+            for (const auto& [key, v] : run_sst_moving(sp, ranks)) {
+                if (!(v.fluid > 0.0)) continue;
+                const double e = std::max(std::abs(v.T[0] / v.U[0] / 0.03 - 1.0), std::abs(v.T[1] / v.U[0] / 7.0 - 1.0));
+                worst = std::max(worst, e);
+            }
+            std::printf("    body %d, %s: k and omega uniform to %.1e\n", body, rec, worst);
+            CHECK(worst < 1e-11);
+        }
+}
+
+TEST(sst_wall_of_a_body_along_the_grid_is_a_no_slip_side) {
+    // the same layer above a no-slip side and above the top of a rectangular body that lies on a grid line eight cells up: the same friction, omega
+    // and residuals of the flow, k and omega in the middle of the body
+    const double h = 0.025;
+    const std::string file = block_file("sst_block.dat", 0.1 / 0.8);
+    SstRig side({{"nx", "40"}, {"ny", "24"}, {"Lx", "1"}, {"Ly", "0.6"}, {"bc_ymin", "no_slip"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-5"}, {"reconstruction", "muscl"}});
+    SstRig body({{"nx", "40"}, {"ny", "32"}, {"Lx", "1"}, {"Ly", "0.8"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-5"}, {"reconstruction", "muscl"},
+                 {"use_ibm", "true"}, {"ibm_shape", "Airfoil"}, {"ibm_file", file.c_str()}, {"ibm_chord", "0.8"}, {"ibm_cx", "0.3"}, {"ibm_cy", "0.15"}});
+    Field R[2];
+    std::map<std::pair<int, int>, std::array<double, 8>> got[2];   // by column and row from the wall
+    for (SstRig* r : {&side, &body}) {
+        const int b = r == &body ? 1 : 0;
+        const auto row = [&](int c) { return r->m.cj[c] - 8 * b; };
+        const auto d = [&](int c) { return std::abs(row(c) + 0.5) * h; };
+        for (int c = 0; c < r->m.num_leaves(); ++c) r->m.U[c] = r->rig.sim.fluid.prim_to_cons({1.0, std::pow(d(c), 0.15), 0.0, 18.0, 0.0});
+        r->m.T.assign(r->m.U.size(), State{});
+        for (int c = 0; c < r->m.num_leaves(); ++c) {
+            r->m.T[c][0] = 0.004 * (1.0 - d(c));
+            r->m.T[c][1] = 2.0 / d(c);
+        }
+        r->e.sst_limit(r->m, r->m.U, 0);
+        r->e.residual(r->m, r->m.U, R[b]);
+        for (int c = 0; c < r->m.num_leaves(); ++c) {
+            if (row(c) < 0) continue;
+            const State &F = R[b][c], &G = r->e.sst_residual()[c];
+            got[b][{r->m.ci[c], row(c)}] = {F[0], F[1], F[2], F[3], r->m.T[c][1], G[0], G[1], r->e.sst_point(c).mu_t};
+        }
+        for (const auto& [leaf, sample] : r->e.sst_wall_samples(r->m, r->m.U))
+            if (row(leaf) == 0) got[b][{r->m.ci[leaf], -1}] = {sample.tau, sample.h, sample.rho};
+    }
+    double size[8] = {}, worst[8] = {}, friction = 0.0;
+    for (int i = 14; i < 26; ++i)
+        for (int j = 0; j < 20; ++j)
+            for (int q = 0; q < 8; ++q) size[q] = std::max(size[q], std::abs(got[0][{i, j}][q]));
+    for (int i = 14; i < 26; ++i) {
+        friction = std::max(friction, std::abs(got[1][{i, -1}][0] / got[0][{i, -1}][0] - 1.0));
+        for (int j = 0; j < 20; ++j)
+            for (int q = 0; q < 8; ++q) worst[q] = std::max(worst[q], std::abs(got[1][{i, j}][q] - got[0][{i, j}][q]) / (size[q] > 0.0 && q != 0 && q != 2 ? size[q] : 1.0));
+    }
+    std::printf("    differences: friction %.1e, residuals of the flow %.1e %.1e %.1e %.1e, omega %.1e, residuals of k and omega %.1e %.1e, eddy viscosity %.1e\n", friction, worst[0], worst[1],
+                worst[2], worst[3], worst[4], worst[5], worst[6], worst[7]);
+    CHECK(friction < 1e-10);
+    for (int q = 0; q < 8; ++q) CHECK(worst[q] < (q == 3 ? 0.02 : 1e-10));   // (the energy: the work of the shear at a face of the wall's band takes the fits' velocity there)
+}
+
+TEST(sst_wall_law_profile_along_an_inclined_wall) {
+    // a layer of constant shear along a wall at 15 degrees: every cut cell reads that shear, whatever its cut; the scatter of the vorticity is printed
+    const double h = 0.0125, tau0 = 1.6e-3, angle = 15.0 * kPi2 / 360.0, half = 0.05, cx = 0.3, cy = 0.45;
+    const std::string file = block_file("sst_block15.dat", 2.0 * half / 0.8);
+    SstRig s({{"nx", "80"}, {"ny", "80"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "4.2e-6"}, {"reconstruction", "muscl"},
+              {"use_ibm", "true"}, {"ibm_shape", "Airfoil"}, {"ibm_file", file.c_str()}, {"ibm_chord", "0.8"}, {"ibm_aoa", "15"}, {"ibm_cx", "0.3"}, {"ibm_cy", "0.45"}});
+    const double tx = std::cos(angle), ty = -std::sin(angle), nx = -ty, ny = tx;
+    const auto law = [&](double d) {   // the speed at the distance d whose shear is tau0
+        double lo = 0.0, hi = 5.0;
+        for (int it = 0; it < 60; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            (CutWall3::channel_sample({1.0, mid, 0.0, 18.0, 0.0}, d, 4.2e-6, 3.5, s.rig.sim.p.pr).tau < tau0 ? lo : hi) = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
+    const CutWall2& w = *s.e.cut_wall2();
+    const Mesh& wm = w.mesh();
+    const auto window = [&](int c) {
+        const int i = s.m.ci[c] - w.geometry().i0, j = s.m.cj[c] - w.geometry().j0;
+        return i >= 0 && i < wm.nx && j >= 0 && j < wm.ny ? wm.cell(i, j) : -1;
+    };
+    const auto distance = [&](int c, double* along = nullptr) {
+        const int wc = window(c);
+        const std::array<double, 2> at = wc >= 0 && s.fluid(c) > 0.0 ? w.position(wc) : std::array<double, 2>{s.m.xc(c), s.m.yc(c)};
+        if (along) *along = (at[0] - cx) * tx + (at[1] - cy) * ty;
+        return (at[0] - cx) * nx + (at[1] - cy) * ny - half;
+    };
+    for (int c = 0; c < s.m.num_leaves(); ++c) {
+        const double u = law(std::max(distance(c), 1e-4));
+        s.m.U[c] = s.rig.sim.fluid.prim_to_cons({1.0, u * tx, u * ty, 18.0, 0.0});
+    }
+    s.fill([](double, double) { return 0.004; }, [](double, double) { return 50.0; });
+    s.e.sst_limit(s.m, s.m.U, 0);
+    Field R;
+    s.e.residual(s.m, s.m.U, R);
+    double sum = 0.0, sq = 0.0;
+    int n = 0;
+    for (const auto& [leaf, sample] : s.e.sst_wall_samples(s.m, s.m.U)) {
+        double along;
+        const double d = distance(leaf, &along);
+        if (std::abs(d) > 1.5 * h || along < 0.0 || along > 0.4) continue;
+        const double e = sample.tau / tau0 - 1.0;
+        sum += e;
+        sq += e * e;
+        ++n;
+    }
+    std::printf("    %d cut cells: shear off by %.1e in the mean, %.1e rms\n", n, sum / n, std::sqrt(sq / n));
+    CHECK(n > 20 && std::sqrt(sq / n) < 0.01);
+    // the vorticity of the wall's fits against the profile's, by distance
+    for (int band = 0; band < 5; ++band) {
+        double m1 = 0.0, m2 = 0.0;
+        int k = 0;
+        for (int c = 0; c < s.m.num_leaves(); ++c) {
+            const int wc = window(c);
+            double along;
+            const double d = distance(c, &along);
+            if (wc < 0 || !(s.fluid(c) > 0.0) || d < 0.0 || along < 0.0 || along > 0.4 || static_cast<int>(2.0 * d / h) != band) continue;
+            const std::vector<int> cells = w.band_cells();
+            if (!std::binary_search(cells.begin(), cells.end(), wc)) continue;
+            const auto [gx, gy] = w.band_gradient(wc);
+            const double exact = (law(d * 1.01) - law(d * 0.99)) / (0.02 * d), e = std::abs(gy[1] - gx[2]) / exact;
+            m1 += e;
+            m2 += e * e;
+            ++k;
+        }
+        if (k > 0) std::printf("    %d cells at %.1f to %.1f cells: vorticity over the profile's %.2f, scatter %.2f\n", k, 0.5 * band, 0.5 * band + 0.5, m1 / k, std::sqrt(std::max(m2 / k - m1 / k * (m1 / k), 0.0)));
+    }
 }
 
 TEST(sst_on_moving_levels_is_the_same_on_any_number_of_ranks) {
-    for (const bool walls : {false, true})
+    for (const int walls : {0, 1, 2, 3})   // 1: a no-slip side, 2 and 3: a body
         for (const char* rec : {"muscl", "weno5"}) {
             SstMoving sp;
+            sp.body = std::max(walls - 1, 0);
             sp.uniform_k = false;
             sp.sources = true;
-            sp.walls = walls;
+            sp.walls = walls == 1;
             sp.rec = rec;
             const SstLeaves serial = run_sst_moving(sp, 0);
             for (const int ranks : {1, 2, 3, 5}) {
                 const bool same = run_sst_moving(sp, ranks) == serial;
                 CHECK(same);
-                if (!same) std::printf("    %s, %s: %d ranks differ\n", rec, walls ? "walls" : "periodic", ranks);
+                if (!same) std::printf("    %s, %s: %d ranks differ\n", rec, walls == 0 ? "periodic" : walls == 1 ? "walls" : "body", ranks);
             }
         }
 }
@@ -566,7 +747,8 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(refused({{"nz", "8"}}));
     CHECK(!refused({{"use_amr", "true"}}));
     CHECK(refused({{"use_amr", "true"}, {"flux_quadrature", "fourth"}, {"reconstruction", "weno5"}}));
-    CHECK(refused({{"use_ibm", "true"}}));
+    CHECK(!refused({{"use_ibm", "true"}}));
+    CHECK(refused({{"use_ibm", "true"}, {"ibm_vx", "0.1"}}));
     CHECK(refused({{"u_in", "0"}}));
     CHECK(refused({{"bc_ymax", "moving_wall"}}));
     CHECK(refused({{"bc_ymax", "Moving Wall"}}));

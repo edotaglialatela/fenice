@@ -30,7 +30,7 @@ struct SstModel {
     // of rho k and rho omega (out[0], out[1]).
     std::function<double(double x, double y)> distance;
     std::function<void(double x, double y, double* out)> source;
-    bool no_sources = false;   // no production, destruction and cross diffusion: k and omega are only carried and diffused
+    bool no_sources = false;   // no production, destruction, cross diffusion and value of omega beside a body: only carried and diffused
 
     // k and omega of a free stream from its speed, density, turbulence intensity (a fraction) and eddy viscosity ratio.
     void set_free_stream(double speed, double rho, double intensity, double ratio) {

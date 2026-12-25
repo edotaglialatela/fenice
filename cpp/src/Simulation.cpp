@@ -918,7 +918,8 @@ Field Simulation::initial_field() const {
 void Simulation::fill_body_physics(CellPhysics& ph) const {
     if (!p.use_ibm) return;
     ph.ibm_factory = ibm_factory;
-    ph.ibm_slip = !p.use_viscous;
+    ph.ibm_slip = !p.use_viscous || p.sst();   // (with the turbulence model the gas slides along the body, its shear is the wall law's)
+    ph.cut_options.slide = p.sst();
     ph.cut_options.viscous = p.use_viscous;
     ph.cut_options.shock_blend = p.shock_blend;
     ph.cut_options.cx = p.ibm_cx;

@@ -161,6 +161,16 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
                 if (mesh_.level[static_cast<size_t>(c)] == face.level) stage[static_cast<size_t>(c)] = 1;
             }
         }
+        // the sources of the turbulence model read the leaves round every owned leaf (one whose neighbours are all finer has no face this rank computes)
+        for (int c = 0; engine_.sst_on() && c < N; ++c) {
+            if (owner_[static_cast<size_t>(c)] != me) continue;
+            reads.clear();
+            engine_.source_dependencies(c, reads);
+            for (const int q : reads) {
+                held[static_cast<size_t>(q)] = 1;
+                if (mesh_.level[static_cast<size_t>(q)] == mesh_.level[static_cast<size_t>(c)]) stage[static_cast<size_t>(q)] = 1;
+            }
+        }
         // The inner leaves of the regular blocks are read in the stages of their level as well, and read nothing the faces do not: they read leaves
         // of their level only, and where one of those is not an inner leaf, which this rank owns, there is a face to it, which reads what lies
         // beyond (same_halo checks it).

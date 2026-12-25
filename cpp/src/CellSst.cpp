@@ -1,10 +1,14 @@
 // The k-omega SST model on the leaves (Sst.hpp): eddy viscosity, fluxes and sources of rho k and rho omega, and the wall model of the
-// no-slip sides of the domain. On the face list, 2-D.
+// no-slip sides of the domain and of an immersed body. On the face list, 2-D.
 //
 // At a no-slip side the wall law gives the shear from the leaf 2.5 cells out (NavierStokes::kChannelSampleCell). The flow slides along
 // the wall: the velocity gradient of the leaf beside it is the difference with its neighbour. omega is set in the leaves below the
 // sample; k is free, with no flux through the wall. On an adaptive mesh the leaves within kSstWallCells of such a side are at the finest
 // level (CellAdaptor::set_wall_sides), so the sample is a leaf of the same size.
+//
+// At a body the cut-cell wall slides (CutWall2::Options::slide): each cut cell reads the wall law in a fluid cell about 2.5 cells out along its
+// normal, the leaves nearer than two cells get omega from the nearest cut cell's shear, k and omega cross the wetted part of the faces alone, and
+// the small cells are redistributed with their mass.
 //
 // At a level jump a virtual cell holds the mean of its finer leaves, or the coarse leaf's k and omega with its limited slopes.
 #include "fv/CellFlux.hpp"
@@ -48,7 +52,7 @@ CutWall3::WallSample CellFluxEngine::sst_wall(const State& W, int axis, double h
 // The distances to the wall and the leaves below the samples; again after every change of the leaves this engine holds.
 void CellFluxEngine::sst_setup(const CellMesh& m) {
     if (sst_leaf_.size() == static_cast<size_t>(nleaf_) && sst_version_ == m.version) return;
-    if (m.dim != 2 || has_body()) throw std::logic_error("the SST model runs on a 2-D mesh without a body");
+    if (m.dim != 2 || cut_moving()) throw std::logic_error("the SST model runs on a 2-D mesh, with a fixed body or none");
     sst_version_ = m.version;
     sst_leaf_.assign(static_cast<size_t>(nleaf_), SstLeaf{});
     sst_near_.clear();
@@ -67,6 +71,86 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
         }
         sst_leaf_[static_cast<size_t>(c)].d = phys_.sst->distance ? phys_.sst->distance(m.xc(c), m.yc(c)) : d;
     }
+    sst_body_.clear();
+    sst_bface_ = cut_bface_;
+    std::sort(sst_bface_.begin(), sst_bface_.end());
+    if (!cut_ready_) return;
+    // the distance to the body, from the centroid of the fluid of a cut cell
+    const CutWall2& w = *cut_wall_;
+    const CutGeometry& g = *cut_geo_;
+    const Mesh& wm = w.mesh();
+    if (w.samples().size() != g.cut.size()) throw std::logic_error("the SST model needs a wall built with CutWall2::Options::slide");
+    std::vector<int> near(static_cast<size_t>(nleaf_), -1);
+#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinHeavyWork)
+    for (int c = 0; c < nleaf_; ++c) {
+        if (sst_solid(c)) continue;
+        const int wc = leaf_cut_[static_cast<size_t>(c)];
+        std::array<double, 2> at = {m.xc(c), m.yc(c)};
+        if (wc >= 0) at = w.position(wc);
+        double x, y, nx, ny;
+        cut_body_->closest_wall_point(at[0], at[1], x, y, nx, ny);
+        const double d = std::hypot(at[0] - x, at[1] - y);
+        SstLeaf& L = sst_leaf_[static_cast<size_t>(c)];
+        if (!phys_.sst->distance) L.d = std::min(L.d, d);
+        if (m.level[static_cast<size_t>(c)] != m.max_level) continue;
+        const double hn = std::hypot((at[0] - x) * wm.dx, (at[1] - y) * wm.dy);   // (times d)
+        if (wc < 0 && !(d * d < kSample * hn)) continue;
+        // the cut cell of the closest wall point: the nearest one of those round it
+        const int i = static_cast<int>(std::floor((x - wm.x0) / wm.dx)) - g.i0, j = static_cast<int>(std::floor((y - wm.y0) / wm.dy)) - g.j0;
+        double best = std::numeric_limits<double>::infinity();
+        for (int jj = std::max(0, j - 1); jj <= std::min(wm.ny - 1, j + 1); ++jj)
+            for (int ii = std::max(0, i - 1); ii <= std::min(wm.nx - 1, i + 1); ++ii) {
+                const int k = g.cut_index(wm.cell(ii, jj));
+                if (k < 0 || w.samples()[static_cast<size_t>(k)].first < 0) continue;
+                const double e = std::hypot(g.wall_mid[static_cast<size_t>(k)][0] - x, g.wall_mid[static_cast<size_t>(k)][1] - y);
+                if (e >= best) continue;
+                best = e;
+                near[static_cast<size_t>(c)] = k;
+            }
+        if (near[static_cast<size_t>(c)] < 0 && wc >= 0) near[static_cast<size_t>(c)] = -2;
+    }
+    for (int c = 0; c < nleaf_; ++c) {
+        if (near[static_cast<size_t>(c)] == -2) throw std::logic_error("the SST model: no cut cell near the wall point of a leaf beside the wall");
+        if (near[static_cast<size_t>(c)] >= 0) {
+            const std::array<double, 2> at = leaf_cut_[static_cast<size_t>(c)] >= 0 ? w.position(leaf_cut_[static_cast<size_t>(c)]) : std::array<double, 2>{m.xc(c), m.yc(c)};
+            double x, y, nx, ny;
+            cut_body_->closest_wall_point(at[0], at[1], x, y, nx, ny);
+            sst_body_.push_back({c, near[static_cast<size_t>(c)], std::hypot(at[0] - x, at[1] - y)});
+        }
+    }
+}
+
+double CellFluxEngine::sst_fraction(int c) const {
+    const int wc = cut_ready_ ? leaf_cut_[static_cast<size_t>(c)] : -1;
+    return wc >= 0 ? cut_geo_->alpha[static_cast<size_t>(wc)] : 1.0;
+}
+
+CellFluxEngine::SstCut CellFluxEngine::sst_cut_law(int kc, const State& sampled) const {
+    const State W = eos_.cons_to_prim(sampled);
+    const auto& wall = cut_geo_->wall_vec[static_cast<size_t>(kc)];
+    const double L = std::hypot(wall[0], wall[1]), nx = wall[0] / L, ny = wall[1] / L, un = W[1] * nx + W[2] * ny;
+    const double u = W[1] - un * nx, v = W[2] - un * ny, h = cut_wall_->samples()[static_cast<size_t>(kc)].second;
+    State along{};   // (channel_sample takes the tangential velocity from the slots 1 and 4)
+    along[0] = W[0];
+    along[1] = std::hypot(u, v);
+    along[3] = W[3];
+    const CutWall3::WallSample s = CutWall3::channel_sample(along, h, phys_.sst->mu, eos_.transport_law().thermal_conductivity(1.0, 1.0), phys_.ns->prandtl());
+    return {s.tau, s.rho, h, u, v};
+}
+
+// The wall law of every cut cell from the flow U, on every rank (collective): the rank that owns the sampled leaf evaluates it.
+void CellFluxEngine::sst_cut_samples(const Field& U) {
+    sst_cut_.assign(cut_geo_->cut.size(), SstCut{});
+    std::vector<double> mine, all;
+    for (size_t kc = 0; kc < sst_cut_.size(); ++kc) {
+        const int cell = cut_wall_->samples()[kc].first;
+        if (cell < 0 || !cut_owns(cell)) continue;
+        const SstCut s = sst_cut_[kc] = sst_cut_law(static_cast<int>(kc), U[static_cast<size_t>(cut_leaf_[static_cast<size_t>(cell)])]);
+        if (cut_allgather) mine.insert(mine.end(), {static_cast<double>(kc), s.tau, s.rho, s.h, s.u, s.v});
+    }
+    if (!cut_allgather) return;
+    cut_allgather(mine, all);
+    for (size_t r = 0; r + 6 <= all.size(); r += 6) sst_cut_[static_cast<size_t>(all[r])] = {all[r + 1], all[r + 2], all[r + 3], all[r + 4], all[r + 5]};
 }
 
 // Put k and omega back into their range after an update and set omega below the samples (the owned leaves of level l). U: the flow at
@@ -97,6 +181,14 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
             const CutWall3::WallSample s = sst_wall(W, axis, h);
             t = std::max(t, rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), (w.from + 0.5) * h));
         }
+    if (!cut_ready_ || l != m.max_level || sst.no_sources) return;
+    sst_cut_samples(U);
+    for (const SstBody& b : sst_body_) {
+        if (b.leaf < cb || b.leaf >= ce) continue;
+        const SstCut& s = sst_cut_[static_cast<size_t>(b.kc)];
+        const double rho = U[static_cast<size_t>(b.leaf)][0];
+        m.T[static_cast<size_t>(b.leaf)][1] = rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), b.d);
+    }
 }
 
 // k (q = 0) or omega (q = 1) of a leaf or a virtual cell of the last pass.
@@ -140,8 +232,8 @@ void CellFluxEngine::sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int
 }
 
 // k, omega, the eddy viscosity and the sources of `cells`; it follows cell_quantities on the same leaves. The velocity gradients of the
-// leaves beside a no-slip side become those of a flow that slides along it.
-void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells) {
+// leaves beside a no-slip side become those of a flow that slides along it. with_wall: the wall of a body has made its fits for this pass.
+void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells, bool with_wall) {
     sst_setup(m);
     const SstModel& sst = *phys_.sst;
     const Field &U = *us_, &T = m.T;
@@ -155,11 +247,28 @@ void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells)
         if (w.side < 2) dvdx_[static_cast<size_t>(w.leaf)] = sign * (velocity(in, 2) - velocity(w.leaf, 2)) / m.dx(m.max_level);
         else dudy_[static_cast<size_t>(w.leaf)] = sign * (velocity(in, 1) - velocity(w.leaf, 1)) / m.dy(m.max_level);
     }
+    if (with_wall)   // beside a body the gradients of the wall's fits: they know where the fluid of a cut cell is
+        for (const int wc : cut_wall_->band_cells()) {
+            const int leaf = cut_leaf_[static_cast<size_t>(wc)];
+            if (leaf < 0 || !cut_wall_->fitted(wc)) continue;
+            const auto [gx, gy] = cut_wall_->band_gradient(wc);
+            const size_t c = static_cast<size_t>(leaf);
+            dudx_[c] = gx[1];
+            dudy_[c] = gy[1];
+            dvdx_[c] = gx[2];
+            dvdy_[c] = gy[2];
+        }
     const int n = static_cast<int>(cells.size());
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
     for (int i = 0; i < n; ++i) {
         const size_t c = static_cast<size_t>(cells[static_cast<size_t>(i)]);
         SstLeaf& L = sst_leaf_[c];
+        if (sst_solid(static_cast<int>(c))) {   // (inside the body: nothing reads it)
+            L.k = sst.k_in;
+            L.w = sst.omega_in;
+            L.p = SstModel::Point{};
+            continue;
+        }
         const double rho = U[c][0], k = T[c][0] / rho, w = T[c][1] / rho;
         double kn[4], wn[4];
         for (int s = 0; s < 4; ++s) {
@@ -168,6 +277,10 @@ void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells)
             wn[s] = code >= 0 ? sst_value(m, code, 1) : std::numeric_limits<double>::quiet_NaN();
         }
         for (int s = 0; s < 4; ++s) {
+            if (const int code = nbr_[4 * c + static_cast<size_t>(s)]; code >= 0 && code < nleaf_ && sst_solid(code)) {   // the body: no gradient
+                kn[s] = k;
+                wn[s] = w;
+            }
             if (nbr_[4 * c + static_cast<size_t>(s)] != -1) continue;   // a side of the domain
             const BCType t = bc_.type(static_cast<Face>(s));
             // an inlet holds the free stream on the side, a wall gives the one-sided difference, the others no gradient
@@ -216,6 +329,7 @@ double CellFluxEngine::sst_speed(const CellMesh& m, int cb, int ce) const {
 #pragma omp for schedule(static) nowait
         for (int c = cb; c < ce; ++c) {
             const size_t q = static_cast<size_t>(c);
+            if (sst_solid(c)) continue;
             const double mu_t = sst_leaf_[q].p.mu_t;
             local = std::max(local, viscous_cell_speed(eos_, mu + mu_t, k_cond + mu_t * k_turb, (*us_)[q], m.dx(m.level[q]), m.dy(m.level[q])));
         }
@@ -223,6 +337,11 @@ double CellFluxEngine::sst_speed(const CellMesh& m, int cb, int ce) const {
         s_max = std::max(s_max, local);
     }
     return s_max;
+}
+
+// k or omega (q) of a stencil's outer cell; inside the body there is none: `own`, the value of the cell before it (no slope).
+double CellFluxEngine::sst_behind(const CellMesh& m, int code, int q, double own) const {
+    return code >= 0 && code < nleaf_ && sst_solid(code) ? own : sst_value(m, code, q);
 }
 
 // The fluxes of rho k and rho omega (times the face's length): carried by the mass flux of the Riemann solver, so that a uniform k or
@@ -258,7 +377,7 @@ void CellFluxEngine::sst_fluxes(const CellMesh& m, const std::vector<int>& faces
             const std::array<double, 4>& V = sst_virtual_[static_cast<size_t>(jump - nleaf_)];
             for (int q = 0; q < 2; ++q) {
                 const SstLeaf& in = fine_left ? L : R;
-                const double own = q == 0 ? in.k : in.w, beyond = V[static_cast<size_t>(q)], behind = sst_value(m, s[fine_left ? 0 : 3], q);
+                const double own = q == 0 ? in.k : in.w, beyond = V[static_cast<size_t>(q)], behind = sst_behind(m, s[fine_left ? 0 : 3], q, own);
                 const double carried = (mass > 0.0) == fine_left ? own + 0.5 * apply_limiter(lim, own - behind, beyond - own) : V[static_cast<size_t>(q) + 2];
                 const double g = q == 0 ? 0.5 * (L.p.gk + R.p.gk) : 0.5 * (L.p.gw + R.p.gw);
                 F[static_cast<size_t>(q)] = (mass * carried - g * (fine_left ? beyond - own : own - beyond) / h) * face.length;
@@ -267,12 +386,55 @@ void CellFluxEngine::sst_fluxes(const CellMesh& m, const std::vector<int>& faces
         }
         const double across = face.kind == CellFaceKind::CoarseFine ? 1.5 * h : h;   // (first order: the centres of the two leaves)
         for (int q = 0; q < 2; ++q) {
-            const auto at = [&](int j) { return sst_value(m, s[static_cast<size_t>(j)], q); };
             const double a = q == 0 ? L.k : L.w, b = q == 0 ? R.k : R.w;
             double carried = mass > 0.0 ? a : b;
-            if (muscl_) carried = mass > 0.0 ? a + 0.5 * apply_limiter(lim, a - at(0), b - a) : b - 0.5 * apply_limiter(lim, at(3) - b, b - a);
+            if (muscl_) carried = mass > 0.0 ? a + 0.5 * apply_limiter(lim, a - sst_behind(m, s[0], q, a), b - a) : b - 0.5 * apply_limiter(lim, sst_behind(m, s[3], q, b) - b, b - a);
             const double g = q == 0 ? 0.5 * (L.p.gk + R.p.gk) : 0.5 * (L.p.gw + R.p.gw);
             F[static_cast<size_t>(q)] = (mass * carried - g * (b - a) / across) * face.length;
+        }
+    }
+}
+
+// The same at the faces of the wall's band, on their wetted part, after the wall has solved them (F_). A cell of the body is not read: the value of
+// the face is then the cell's own.
+void CellFluxEngine::sst_cut_fluxes(const CellMesh& m) {
+    const Limiter lim = muscl_ ? muscl_->limiter() : Limiter::Minmod;
+    const CutWall2& w = *cut_wall_;
+    const CutGeometry& g = *cut_geo_;
+    const Mesh& wm = w.mesh();
+    const std::vector<int> band = w.band_cells();
+    const auto fluid = [&](int c) { return c >= 0 && c < nleaf_ && !sst_solid(c); };
+    const auto position = [&](int leaf) -> std::array<double, 2> {
+        const int wc = leaf_cut_[static_cast<size_t>(leaf)];
+        const int k = wc >= 0 ? g.cut_index(wc) : -1;
+        if (k >= 0) return {g.centroid[static_cast<size_t>(k)][0], g.centroid[static_cast<size_t>(k)][1]};
+        return {m.xc(leaf), m.yc(leaf)};
+    };
+    for (const int c : band) {
+        const int i = c % wm.nx, j = c / wm.nx, wf[4] = {wm.xface(i, j), wm.xface(i + 1, j), wm.yface(i, j), wm.yface(i, j + 1)};
+        for (const int q4 : wf) {
+            const int id = cut_wface_[static_cast<size_t>(q4)];
+            if (id < 0 || !std::binary_search(sst_bface_.begin(), sst_bface_.end(), id)) continue;
+            const size_t f = static_cast<size_t>(id);
+            const CellFace& face = m.faces[f];
+            std::array<double, 2>& F = sst_flux_[f];
+            const double wet = g.beta[static_cast<size_t>(q4)];
+            if (!(wet > 0.0) || !fluid(face.left) || !fluid(face.right)) {
+                F = {0.0, 0.0};
+                continue;
+            }
+            const double mass = F_[f][0], width = face.axis == 0 ? wm.dx : wm.dy;
+            const size_t a3 = static_cast<size_t>(face.axis);
+            const double h = std::max(position(face.right)[a3] - position(face.left)[a3], 0.5 * width);
+            const std::array<int, 4>& s = stencil_[f];
+            const SstLeaf &L = sst_leaf_[static_cast<size_t>(face.left)], &R = sst_leaf_[static_cast<size_t>(face.right)];
+            for (int q = 0; q < 2; ++q) {
+                const double a = q == 0 ? L.k : L.w, b = q == 0 ? R.k : R.w;
+                double carried = mass > 0.0 ? a : b;
+                if (muscl_) carried = mass > 0.0 ? a + 0.5 * apply_limiter(lim, a - sst_behind(m, s[0], q, a), b - a) : b - 0.5 * apply_limiter(lim, sst_behind(m, s[3], q, b) - b, b - a);
+                const double d = q == 0 ? 0.5 * (L.p.gk + R.p.gk) : 0.5 * (L.p.gw + R.p.gw);
+                F[static_cast<size_t>(q)] = (mass * carried - d * (b - a) / h) * wet * face.length;
+            }
         }
     }
 }
@@ -283,7 +445,11 @@ void CellFluxEngine::sst_gather(const CellMesh& m, int cb, int ce, bool replace,
     sst_R_.resize(static_cast<size_t>(nleaf_));
 #pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
     for (int c = cb; c < ce; ++c) {
-        const double inv = 1.0 / m.area(c);
+        if (sst_solid(c)) {
+            sst_R_[static_cast<size_t>(c)] = State{};
+            continue;
+        }
+        const double inv = 1.0 / (sst_fraction(c) * m.area(c));
         for (size_t q = 0; q < 2; ++q) {
             const auto flux = [&](int s) {
                 double sum = 0.0;
@@ -313,18 +479,30 @@ void CellFluxEngine::sst_begin(const CellMesh& m, int l) {
 }
 
 void CellFluxEngine::sst_update(CellMesh& m, int l, double a, double b, double dt) {
+    sst_euler(m, l, dt);
+    sst_combine(m, l, a, b);
+}
+
+void CellFluxEngine::sst_combine(CellMesh& m, int l, double a, double b) {
+    const int cb = owned_begin(l), ce = owned_end(l);
+#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+    for (int c = cb; c < ce; ++c)
+        for (size_t q = 0; q < 2; ++q) m.T[static_cast<size_t>(c)][q] = a * sst_T0_[static_cast<size_t>(c - cb)][q] + b * m.T[static_cast<size_t>(c)][q];
+}
+
+void CellFluxEngine::sst_euler(CellMesh& m, int l, double dt) {
     const int cb = owned_begin(l), ce = owned_end(l);
 #pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
     for (int c = cb; c < ce; ++c) {
         State& T = m.T[static_cast<size_t>(c)];
-        const State &T0 = sst_T0_[static_cast<size_t>(c - cb)], &R = sst_R_[static_cast<size_t>(c)];
+        const State& R = sst_R_[static_cast<size_t>(c)];
         const SstModel::Point& p = sst_leaf_[static_cast<size_t>(c)].p;
         // d(rho k)/dt = k d(rho)/dt + rho dk/dt, the destruction implicit in the second part only: without sources a uniform k follows rho, and
         // a steady state (fluxes + sources = 0) does not depend on dt
         const double S[2] = {p.sk, p.sw}, J[2] = {p.jk, p.jw}, value[2] = {sst_leaf_[static_cast<size_t>(c)].k, sst_leaf_[static_cast<size_t>(c)].w};
         for (size_t q = 0; q < 2; ++q) {
             const double with_rho = value[q] * R[2];
-            T[q] = a * T0[q] + b * (T[q] + dt * (with_rho + (R[q] - with_rho + S[q]) / (1.0 + dt * J[q])));
+            T[q] = T[q] + dt * (with_rho + (R[q] - with_rho + S[q]) / (1.0 + dt * J[q]));
         }
     }
 }
@@ -338,6 +516,20 @@ std::vector<std::pair<int, CutWall3::WallSample>> CellFluxEngine::sst_wall_sampl
         const int axis = w.side / 2;
         const State W = eos_.cons_to_prim(U[static_cast<size_t>(inward_leaf(w.leaf, static_cast<Face>(w.side), kSample))]);
         out.push_back({w.leaf, sst_wall(W, axis, axis == 0 ? m.dx(l) : m.dy(l))});
+    }
+    if (!cut_ready_) return out;
+    sst_cut_samples(U);
+    for (size_t kc = 0; kc < sst_cut_.size(); ++kc) {
+        const int cell = cut_geo_->cut[kc];
+        const SstCut& s = sst_cut_[kc];
+        if (!cut_owns(cell) || cut_wall_->samples()[kc].first < 0) continue;
+        CutWall3::WallSample w;
+        w.tau = s.tau;
+        w.rho = s.rho;
+        w.h = s.h;
+        w.tx = std::hypot(s.u, s.v) > 0.0 ? s.tau * s.u / std::hypot(s.u, s.v) : 0.0;
+        w.fallback = false;
+        out.push_back({cut_leaf_[static_cast<size_t>(cell)], w});
     }
     return out;
 }

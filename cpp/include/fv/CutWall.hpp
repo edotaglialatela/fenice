@@ -56,6 +56,7 @@ public:
     // The wall's options, fixed for the life of the wall.
     struct Options {
         bool viscous = false;        // no-slip adiabatic wall (use_viscous), else slip
+        bool slide = false;          // viscous, with a wall model: the fits are the slip wall's (zero normal velocity) and the shear is set_shear's
         double shock_blend = 0.2;    // the wall pressure's shock sensor (0: always the star pressure)
         double cx = 0.0, cy = 0.0;   // the point the body's moment is taken about
         // a moving wall: its velocity is the rigid velocity of the body's pose (ImmersedBoundary::rigid_velocity). The walled fits work on the
@@ -114,6 +115,28 @@ public:
     // shear) over its fluid volume. Adds the wall shear to loads(); returns the cut cells' viscous time-step speed.
     void keep_residuals(const Held& held, const CellRead& R_of);
     double viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary, const Held& held, const CellWrite& set_R);
+    // Options::slide, before viscous(): the wall shear of a cut cell (index in geometry().cut; force per unit wall length along the tangential
+    // velocity `u`, `v` of the gas) and the eddy viscosity of a window cell, whose heat conductivity is heat_factor times it.
+    struct Shear {
+        double tau = 0.0, u = 0.0, v = 0.0;   // the traction on the fluid: -tau (u, v) / |(u, v)|
+    };
+    void set_shear(std::function<Shear(int kc)> shear, std::function<double(int cell)> eddy, double heat_factor);
+    // Options::slide: per cut cell (order of geometry().cut) the fluid cell its wall law reads, -1 where there is none, and that cell's distance
+    // from the wall along the normal: the cell nearest to the point `kWallSampleCells` cells out from the wall's midpoint.
+    const std::vector<std::pair<int, double>>& samples() const { return samples_; }
+    static constexpr double kWallSampleCells = 2.5;
+    // The gradient of the band fit (primitive variables, x then y) of a band cell after fit(), without limiter.
+    std::pair<State, State> band_gradient(int cell) const {
+        const size_t k = static_cast<size_t>(band_of_[static_cast<size_t>(cell)]);
+        return {ugx_[k], ugy_[k]};
+    }
+    // True for a band cell whose fit this rank makes.
+    bool fitted(int cell) const {
+        const int k = band_of_[static_cast<size_t>(cell)];
+        return k >= 0 && on(k);
+    }
+    // The centroid of a cell's fluid (a sliver: its master's).
+    std::array<double, 2> position(int cell) const;
     // A sliver and its master as one control volume: the volume-weighted mean of the group's residuals (residual_of may read cells other
     // hosts own, fetched), written to the held members of every group with a held member.
     void link_residuals(const Held& held, const CellRead& residual_of, const CellWrite& set_R) const;
@@ -121,12 +144,14 @@ public:
     // and every sliver (the link groups' members after the first).
     // `keep` (a rank's share): only the cells it holds (window cells) are wanted; then only the neighbourhoods they need are computed (theirs,
     // and those whose averages their gradients read), each as without `keep`: the same bits for the kept cells, the others left as they were.
-    void post_stage(const Held& keep = nullptr);
+    // `scalars`: quantities per unit volume carried with the mass (two slots, indexed by window cells): each neighbourhood gives its cells mass with
+    // its mean value per unit mass, so a uniform value stays uniform and the totals are kept.
+    void post_stage(const Held& keep = nullptr, Field* scalars = nullptr);
     // U indexed by window cells (the hosts copy the window's states in and out): a linked sliver's control volume one state (the volume
     // average), or with from_master the master's state.
     void link_states(Field& U, bool from_master = false) const;
     // The redistribution of the small cells alone, on U indexed by window cells (post_stage's first half; a test hook); `keep` as post_stage's.
-    void redistribute(Field& U, const Held& keep = nullptr);
+    void redistribute(Field& U, const Held& keep = nullptr, Field* scalars = nullptr);
     // The master a cell is linked to as a sliver, or -1.
     int link_of(int c) const { return link_[static_cast<size_t>(c)]; }
     // The point-implicit treatment of the small cells' viscous momentum terms (use_viscous). A small cell (under redistribution, with an own fit
@@ -230,7 +255,12 @@ private:
     const EOS& fluid_;
     const RiemannSolver& riemann_;
     Options opt_;
+    bool no_slip() const { return opt_.viscous && !opt_.slide; }   // the fits hold the gas at the wall
 
+    std::vector<std::pair<int, double>> samples_;
+    std::function<Shear(int kc)> shear_;
+    std::function<double(int cell)> eddy_;
+    double eddy_heat_ = 0.0;
     std::vector<BandCell> band_;
     std::vector<int> band_of_;   // cell -> band index, -1 outside
     std::vector<Srd> srd_;
@@ -274,6 +304,7 @@ private:
     void link_setup();
     void band_setup();
     void srd_setup();
+    void sample_setup();
     void zone_setup();
 };
 

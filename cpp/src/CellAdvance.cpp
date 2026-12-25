@@ -182,7 +182,8 @@ double CellAdvance::advance(int l, double dt, double t) {
 }
 
 void CellAdvance::extrapolate_coarser(int l, double tau) {
-    const bool sst = engine_.sst_on();
+    // (with a body the engine reads the coarse leaves from its forced copy, which holds their state at t: so do k and omega)
+    const bool sst = engine_.sst_on() && (!engine_.has_body() || engine_.forced_in_place);
     for (int k = 0; k < l && k < static_cast<int>(ext_.size()); ++k) {
         Extrap& X = ext_[static_cast<size_t>(k)];
         if (!X.on) continue;
@@ -293,7 +294,11 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     } stage_done{scheme_.stage_done};
     if (sst) {
         engine_.sst_begin(mesh_, l);
-        scheme_.stage_done = [this, l](double a, double b_, double h) { engine_.sst_update(mesh_, l, a, b_, h); };
+        const bool with_wall = engine_.cut_ready() && l == mesh_.max_level;   // (its post_stage makes the forward-Euler part)
+        scheme_.stage_done = [this, l, with_wall](double a, double b_, double h) {
+            if (with_wall) engine_.sst_combine(mesh_, l, a, b_);
+            else engine_.sst_update(mesh_, l, a, b_, h);
+        };
     }
     const ResidualFn res = [&](const Field& Uin, Field& R) {
         // a stage the guard repeats: the same stage again (same time, same weight), its registers replace the first pass's
@@ -368,11 +373,18 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     const bool cut = engine_.cut_ready() && l == mesh_.max_level;
     std::function<void(Field&)> outer;
     std::function<void(Field&, double)> outer_scale;
+    double stage_dt = 0.0;
     if (cut) {
         outer = scheme_.post_stage;
-        scheme_.post_stage = [this, first](Field& Us) { engine_.cut_post_stage(mesh_, Us, first); };
+        scheme_.post_stage = [this, first, l, sst, &stage_dt](Field& Us) {
+            if (sst) engine_.sst_euler(mesh_, l, stage_dt);   // k and omega with the density the redistribution starts from
+            engine_.cut_post_stage(mesh_, Us, first, sst ? &mesh_.T : nullptr);
+        };
         outer_scale = scheme_.scale_residual;
-        scheme_.scale_residual = [this, first](Field& Rs, double sdt) { engine_.cut_scale_residual(mesh_, Rs, sdt, first); };
+        scheme_.scale_residual = [this, first, &stage_dt](Field& Rs, double sdt) {
+            stage_dt = sdt;
+            engine_.cut_scale_residual(mesh_, Rs, sdt, first);
+        };
     }
     // a moving cut-cell wall: the stages of this substep keep the wall's power and transpiration (for finest_moved)
     const bool move = cut && engine_.cut_moving() && static_cast<bool>(finest_moved);
