@@ -9,7 +9,7 @@ namespace {
 
 using BCs = std::array<const char*, 6>;
 
-// The time-step length of the 3-D uniform solver (Simulation::dt_length) at level 0 of a mesh: 2 / (1/dx + 1/dy + 1/dz), min(dx, dy) in 2-D
+// The time-step length of a uniform 3-D run (Simulation::dt_length) at level 0 of a mesh: 2 / (1/dx + 1/dy + 1/dz), min(dx, dy) in 2-D
 double dt_length0(const CellMesh& m) {
     return m.dim == 3 ? 2.0 / (1.0 / m.dx(0) + 1.0 / m.dy(0) + 1.0 / m.dz(0)) : std::min(m.dx(0), m.dy(0));
 }
@@ -26,7 +26,7 @@ void level0_pair(const Simulation& sim, int max_level, Field& Uu, CellMesh& cm) 
     for (int c = 0; c < cm.num_leaves(); ++c) cm.U[c] = Uu[u.cell(cm.ci[c], cm.cj[c], cm.ck[c])];
 }
 
-// Advance the 3-D uniform solver and the level-0 octree by the same steps; true if every leaf equals its cell bit for bit
+// Advance a uniform 3-D run and the level-0 octree by the same steps; true if every leaf equals its cell bit for bit
 bool level0_steps_equal(Simulation& sim, int max_level, int nsteps) {
     Field Uu;
     CellMesh cm = octree_of(sim, 0);
@@ -71,7 +71,7 @@ int coarse_fine_faces(const CellMesh& m, int axis) {
 
 TEST(celladvance3d_level0_steps_match_uniform_steps_bitwise) {
     // A level-0 octree advanced by CellAdvance (max_level 0, and 2: the recursion with nothing to recurse into) against the 3-D
-    // uniform solver's own time scheme, bit for bit (state and returned speed), for the three schemes, first order, MUSCL,
+    // uniform run's own time scheme, bit for bit (state and returned speed), for the three schemes, first order, MUSCL,
     // WENO5-Z and boundary_order 1 / 2.
     const BCs sets[] = {{"wall", "outlet", "no_slip", "moving_wall", "transmissive", "wall"},
                         {"periodic", "periodic", "wall", "wall", "transmissive", "no_slip"},

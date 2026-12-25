@@ -808,7 +808,7 @@ TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
 }
 
 TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
-    // The blocks of leaves the uniform solver's sweeps take against the face list: residual and speed of every level, for first order, MUSCL, WENO5-Z and fourth-order fluxes,
+    // The blocks of leaves the sweeps over a uniform mesh take against the face list: residual and speed of every level, for first order, MUSCL, WENO5-Z and fourth-order fluxes,
     // inviscid and viscous, periodic (tiles across the seam) and with sides, refined in the middle and at random, on 1, 3 and 7 threads.
     int n = 0;
     for (const int scheme : {0, 1, 2, 3})

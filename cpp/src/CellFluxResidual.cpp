@@ -55,9 +55,9 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         BoundaryManager::NrbcTangent tg;
         const int axis = face_axis(side), l = m.level[c];
         const int nbase[3] = {m.nx, m.ny, m.nz};
-        for (int t = 0; t < dim_; ++t) {   // the tangential axes, in the order of the uniform solver
+        for (int t = 0; t < dim_; ++t) {   // the tangential axes, in the order of BoundaryManager::apply_side
             if (t == axis) continue;
-            if (dim_ == 3 && l == 0 && nbase[t] == 1) continue;   // a single cell across: no tangential difference (as the uniform solver)
+            if (dim_ == 3 && l == 0 && nbase[t] == 1) continue;   // a single cell across: no tangential difference
             const int cl = nbr_[static_cast<size_t>(ns_) * c + 2 * t], ch = nbr_[static_cast<size_t>(ns_) * c + 2 * t + 1];
             double span = 2.0;
             if (cl < 0) span -= 1.0;
@@ -1018,7 +1018,7 @@ void CellFluxEngine::cell_quantities_3d(const CellMesh& m, const std::vector<int
         const int l = m.level[c];
         const State& Ui = U[c];
         const State W = eos.cons_to_prim(Ui);
-        State nb[6];   // the six neighbours (the diffusive ghost at a physical edge): the padded state of the uniform solver
+        State nb[6];   // the six neighbours (the diffusive ghost at a physical edge): as in the padded state of a uniform mesh
         for (int s = 0; s < 6; ++s) {
             const int code = nbr_[static_cast<size_t>(6) * c + s];
             nb[s] = code >= 0 ? cell_state(code) : bc_.viscous_ghost_3d(static_cast<Face>(s), Ui);
@@ -1065,7 +1065,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
                                    {dvdx_.data(), dvdy_.data(), dvdz_.data()},
                                    {dwdx_.data(), dwdy_.data(), dwdz_.data()}};
     const double* const vel[3] = {su_.data(), sv_.data(), sw_.data()};
-    // the cross terms (a, b) = du_a / dx_b of a face normal to axis d, in the order of the uniform solver (CrossGhosts order)
+    // the cross terms (a, b) = du_a / dx_b of a face normal to axis d, in the order of viscous_residual_3d
     static const int kPairs[3][4][2] = {{{0, 1}, {1, 1}, {2, 2}, {0, 2}}, {{0, 0}, {1, 0}, {2, 2}, {1, 2}}, {{0, 0}, {1, 1}, {2, 0}, {2, 1}}};
     // the two tangential derivatives |S| needs besides (the closure's faces only): du_c / dx_b and du_b / dx_c of the face's tangents b < c
     static const int kShear[3][2][2] = {{{2, 1}, {1, 2}}, {{2, 0}, {0, 2}}, {{1, 0}, {0, 1}}};
@@ -1203,7 +1203,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
             local = std::max(local, leaf_speed(c, mu_wall, k_cond));
             continue;
         }
-        // the closure, in the expressions of the uniform solver
+        // the closure, in the expressions of viscous_residual_3d
         const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
         double dev[3];
         for (int a = 0; a < 3; ++a) dev[a] = a == d ? kMuDiag * Gn[d] - kMuOff * (Gc[b][b] + Gc[c][c]) : Gn[a] + Gc[d][a];
@@ -1305,7 +1305,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
                             for (int q = 0; q < kNVar; ++q) H[s][q] = (vpart[0][q] + vpart[1][q]) + (vpart[2][q] + vpart[3][q]);
                     }
                 }
-                const double inv_vol = 1.0 / m.volume(c);   // the uniform solver's 1 / cell_volume()
+                const double inv_vol = 1.0 / m.volume(c);   // (the sweeps' 1 / cell_volume())
                 for (int q = 0; q < kNVar; ++q)
                     r[q] = (((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) - (G[5][q] - G[4][q])) * inv_vol;
                 if (visc)   // NavierStokes::viscous_residual_3d, accumulated
@@ -1357,7 +1357,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
                     }
                 }
             }
-            const double inv_area = 1.0 / m.area(c);   // the same multiplication by 1 / area as the uniform solver's
+            const double inv_area = 1.0 / m.area(c);   // the same multiplication by 1 / area as the sweeps'
             for (int q = 0; q < kNVar; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
             if (visc)
                 for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;

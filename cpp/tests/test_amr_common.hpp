@@ -1,4 +1,4 @@
-// Helpers shared by the AMR test files: the mesh checks, the random adapted meshes, the parity rig between the uniform solver and the
+// Helpers shared by the AMR test files: the mesh checks, the random adapted meshes, the parity rig between a uniform run and the
 // face-list engine. Functions are inline (several files include this).
 #pragma once
 #include "test_common.hpp"

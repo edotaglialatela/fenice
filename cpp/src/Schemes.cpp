@@ -310,7 +310,7 @@ void RiemannSolver::muscl_line_flux_batch(Limiter lim, const double* W, size_t p
     }
 }
 
-double RiemannSolver::compute_flux(const FaceField& UL, const FaceField& UR, const Mesh& mesh, Field& F, const SpeedBox* box) const {
+double RiemannSolver::compute_flux(const FaceField& UL, const FaceField& UR, const Mesh& mesh, Field& F) const {
     const int nf = mesh.num_faces();
     const int nxf = mesh.num_xfaces(), nxyf = nxf + mesh.num_yfaces();
     F.resize(nf);
@@ -328,14 +328,7 @@ double RiemannSolver::compute_flux(const FaceField& UL, const FaceField& UR, con
             for (int k = 0; k < n; ++k) ax[k] = f0 + k < nxf ? 0 : (f0 + k < nxyf ? 1 : 2);
             face_flux_batch(&UL[f0], &UR[f0], ax, n, &F[f0], sm);
             for (int k = 0; k < n; ++k) {
-                if (!(sm[k] > local)) continue;
-                if (box) {   // the face's own axis and indices
-                    const int f = f0 + k, a = ax[k];
-                    const int g = f - (a == 0 ? 0 : (a == 1 ? nxf : nxyf));
-                    const int ex = mesh.nx + (a == 0), ey = mesh.ny + (a == 1);
-                    if (!box->counts(a, g % ex, (g / ex) % ey, g / (ex * ey))) continue;
-                }
-                local = sm[k];
+                if (sm[k] > local) local = sm[k];
             }
         }
 #pragma omp critical(fv_riemann_max)
@@ -377,21 +370,6 @@ inline double weno5z(double c0, double c1, double c2, double c3, double c4, doub
     const double tau = std::abs(b0 - b2);
     const double a0 = 0.1 * (1.0 + tau / (b0 + eps)), a1 = 0.6 * (1.0 + tau / (b1 + eps)), a2 = 0.3 * (1.0 + tau / (b2 + eps));
     return (a0 * p0 + a1 * p1 + a2 * p2) / (a0 + a1 + a2);
-}
-}   // namespace
-
-namespace {
-// The solid flag (0 / 1) of cell (i, j, k), one axis outside the domain, when it lies in the halo of an MPI interface (Halos::narrow_*), else -1
-// (the cell is replicated, wrapped or a corner: the caller reads the mask).
-int solid_in_halo(const Halos& h, int nx, int ny, int nz, int i, int j, int k) {
-    const int out = (i < 0 || i >= nx) + (j < 0 || j >= ny) + (k < 0 || k >= nz);
-    if (out != 1) return -1;
-    const int dh = h.depth;
-    if (i < 0 && h.narrow_l) return (*h.narrow_l)[(static_cast<size_t>(k) * ny + j) * dh + dh + i] != 0;
-    if (i >= nx && h.narrow_r) return (*h.narrow_r)[(static_cast<size_t>(k) * ny + j) * dh + i - nx] != 0;
-    if (j < 0 && h.narrow_b) return (*h.narrow_b)[(static_cast<size_t>(dh + j) * nz + k) * nx + i] != 0;
-    if (j >= ny && h.narrow_t) return (*h.narrow_t)[(static_cast<size_t>(j - ny) * nz + k) * nx + i] != 0;
-    return -1;
 }
 }   // namespace
 
@@ -500,18 +478,13 @@ void MusclReconstruction::reconstruct_weno(FaceField& UL, FaceField& UR, const F
     if (solid) {
         if (solid->size() != static_cast<size_t>(nx) * ny * nz) throw std::logic_error("WENO5-Z: the solid mask is not that of the mesh");
         S_pad.resize(padded_cells);
-        // (an axis cut into MPI strips is not wrapped: the other end of the strip is not the other side of the domain)
-        const bool cut_x = h.narrow_l || h.narrow_r, cut_y = h.narrow_b || h.narrow_t;
         const auto wrapi = [](int i, int n) { return ((i % n) + n) % n; };
         for (int kk = 0; kk < PZ; ++kk)
             for (int jj = 0; jj < PY; ++jj)
                 for (int ii = 0; ii < PX; ++ii) {
                     const int i = ii - pad, j = jj - pad, k = kk - padz;
-                    const int hs = solid_in_halo(h, nx, ny, nz, i, j, k);
-                    S_pad[P(ii, jj, kk)] = hs >= 0 ? static_cast<char>(hs)
-                                                   : (((*solid)[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
-                                                       (*solid)[m.cell(cut_x ? clampi(i, nx) : wrapi(i, nx), cut_y ? clampi(j, ny) : wrapi(j, ny), wrapi(k, nz))] != 0)
-                                                          ? 1 : 0);
+                    S_pad[P(ii, jj, kk)] = (*solid)[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
+                                           (*solid)[m.cell(wrapi(i, nx), wrapi(j, ny), wrapi(k, nz))] != 0;
                 }
     }
     const std::vector<char>& Sp = S_pad;
@@ -594,12 +567,9 @@ void MusclReconstruction::reconstruct_weno(FaceField& UL, FaceField& UR, const F
         const std::vector<char>& fb = *h.fallback;
         if (fb.size() != static_cast<size_t>(nx) * ny * nz) throw std::logic_error("positivity_fallback: the flagged set is not that of the mesh");
         const auto flagged = [&](int i, int j, int k) {
-            // outside the domain along one axis: the other side of a periodic seam (wrap), the flag of the halo cell of an MPI interface
-            // (same layout as the state halos in cell_state), or none (a physical ghost layer, a boundary without halo)
-            if (i < 0 && !h.fallback_wrap[0]) return h.fallback_l && (*h.fallback_l)[(static_cast<size_t>(k) * ny + j) * dh + dh + i][0] != 0;
-            if (i >= nx && !h.fallback_wrap[0]) return h.fallback_r && (*h.fallback_r)[(static_cast<size_t>(k) * ny + j) * dh + i - nx][0] != 0;
-            if (j < 0 && !h.fallback_wrap[1]) return h.fallback_b && (*h.fallback_b)[(static_cast<size_t>(dh + j) * nz + k) * nx + i][0] != 0;
-            if (j >= ny && !h.fallback_wrap[1]) return h.fallback_t && (*h.fallback_t)[(static_cast<size_t>(j - ny) * nz + k) * nx + i][0] != 0;
+            // outside the domain along one axis: the other side of a periodic seam (wrap), or none (a ghost layer, a side without halo)
+            if ((i < 0 || i >= nx) && !h.fallback_wrap[0]) return false;
+            if ((j < 0 || j >= ny) && !h.fallback_wrap[1]) return false;
             if ((k < 0 || k >= nz) && !h.fallback_wrap[2]) return false;
             const auto fold = [](int c, int n) { return c < 0 ? c + n : (c >= n ? c - n : c); };
             return fb[m.cell(fold(i, nx), fold(j, ny), fold(k, nz))] != 0;
@@ -820,8 +790,6 @@ struct FusedGrid {
     int weno;                // 0 MUSCL (or first order), 5 WENO5-Z (the states come from weno_line_states)
     double weno_eps;         // relative regularisation of the WENO smoothness indicators
     const char* solid;       // WENO5-Z with an immersed body: the solid cells on the padded layout (null: none)
-    const unsigned char* ovr;   // the cut-cell wall (FaceOverride): per face, its given sides (bits 0, 1) and whether its flux is kept (bit 2)
-    State* Fkeep;               // ... where the kept fluxes go
     const char* keep;           // per cell of the mesh: its residual is wanted; the speed of a face between two others does not count (null: all are)
     size_t P(int ii, int jj, int kk) const { return (static_cast<size_t>(kk) * PY + jj) * PX + ii; }
 };
@@ -883,18 +851,10 @@ void weno_line_states(const FusedGrid& g, size_t base, size_t stride, int cnt, S
 // k; for axis 2 the z faces i = 0..nx-1 of row j at face index k along z. Faces with a full four-cell stencil are reconstructed
 // and solved together; the faces of a side without a halo take the first-order states through the conservative-primitive round
 // trip. Face t along the axis lies between the cells t-1 and t, padded positions t+1 and t+2 (stencil t .. t+3).
-void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, double& local, FusedScratch& s, bool keep = true) {
+void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, double& local, FusedScratch& s) {
     const int nx = g.nx, ny = g.ny, nz = g.nz, pad = g.pad, zp = g.zp;
     const int mi = g.o[0], mj = g.o[1] + j, mk = g.o[2] + k;   // the mesh indices of the line
     const int f0 = axis == 0 ? g.m->xface(mi, mj, mk) : (axis == 1 ? g.m->yface(mi, mj, mk) : g.m->zface(mi, mj, mk));
-    // the cut-cell wall's states of the faces of a chunk, in place of the computed ones
-    const auto given = [&](int i0, int cnt) {
-        for (int c = 0; c < cnt; ++c) {
-            const unsigned char b = g.ovr[f0 + i0 + c];
-            if (b & 1) s.ul[c] = (*g.UL)[static_cast<size_t>(f0 + i0 + c)];
-            if (b & 2) s.ur[c] = (*g.UR)[static_cast<size_t>(f0 + i0 + c)];
-        }
-    };
     // the speed of a face between two cells whose residual is dropped does not count
     const auto wanted = [&](int i0, int cnt) {
         if (!g.keep) return;
@@ -925,7 +885,6 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
             s.ur[c] = Uc[cr];
             s.ax[c] = axis;
         }
-        if (g.ovr) given(i0, cnt);
         g.riemann->face_flux_batch(s.ul, s.ur, s.ax, cnt, F_line + i0, s.sm);
         wanted(i0, cnt);
         for (int c = 0; c < cnt; ++c)
@@ -939,44 +898,29 @@ void fused_line(const FusedGrid& g, int axis, int j, int k, State* F_line, doubl
         if (g.weno) {
             weno_line_states(g, base, stride, cnt, s.ul, s.ur);
             for (int c = 0; c < cnt; ++c) s.ax[c] = axis;
-            if (g.ovr) given(i0, cnt);
             g.riemann->face_flux_batch(s.ul, s.ur, s.ax, cnt, F_line + i0, s.sm);
         } else {
             g.riemann->muscl_line_flux_batch(g.lim, g.Wp, g.plane, base, stride, axis, cnt, F_line + i0, s.sm, nz == 1);
-            for (int c = 0; g.ovr && c < cnt; ++c) {   // a face with a given side: solved again from its states (its speed too)
-                const unsigned char b = g.ovr[f0 + i0 + c];
-                if (!(b & 3)) continue;
-                State wl, wr;
-                muscl_face_states(g.lim, g.Wp, g.plane, base + static_cast<size_t>(c), stride, nz == 1, wl, wr);
-                const State ul = (b & 1) ? (*g.UL)[static_cast<size_t>(f0 + i0 + c)] : g.eos->prim_to_cons(wl);
-                const State ur = (b & 2) ? (*g.UR)[static_cast<size_t>(f0 + i0 + c)] : g.eos->prim_to_cons(wr);
-                F_line[i0 + c] = g.riemann->face_flux(ul, ur, axis, s.sm[c]);
-            }
         }
         wanted(i0, cnt);
         for (int c = 0; c < cnt; ++c)
             if (s.sm[c] > local) local = s.sm[c];
     }
-    // the faces of the sides: first-order ghost states through the round trip, then the Riemann solver (a side the cut-cell wall gives is
-    // taken as it is, as the two passes take it after the reconstruction)
+    // the faces of the sides: first-order ghost states through the round trip, then the Riemann solver
     for (int i = 0; i < ni; ++i) {
         if (i >= first && i <= last) {
             i = last;   // skip the reconstructed run
             continue;
         }
         State ul = (*g.UL)[f0 + i], ur = (*g.UR)[f0 + i];
-        const unsigned char b = g.ovr ? g.ovr[f0 + i] : 0;
         if (g.Wp != nullptr) {
-            if (!(b & 1)) ul = g.eos->prim_to_cons(g.eos->cons_to_prim(ul));
-            if (!(b & 2)) ur = g.eos->prim_to_cons(g.eos->cons_to_prim(ur));
+            ul = g.eos->prim_to_cons(g.eos->cons_to_prim(ul));
+            ur = g.eos->prim_to_cons(g.eos->cons_to_prim(ur));
         }
         double sp = 0.0;
         F_line[i] = g.riemann->face_flux(ul, ur, axis, sp);
         if (sp > local) local = sp;
     }
-    if (g.ovr && keep)   // the fluxes the wall reads (the first x face of a tile inside the mesh: the tile on its left keeps it)
-        for (int i = axis == 0 && g.inner_lo[0] ? 1 : 0; i < ni; ++i)
-            if (g.ovr[f0 + i] & 4) g.Fkeep[f0 + i] = F_line[i];
 }
 
 // The primitive state padded by `pad` cells (edge replication; halos, `pad` deep, replace it where present). The layouts of Halos reduce to
@@ -1049,13 +993,10 @@ struct SolidCells {
         const int nx = m.nx, ny = m.ny, nz = m.nz;
         const std::vector<char>& solid = *h.narrow;
         if (i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz) return solid[m.cell(i, j, k)] != 0;
-        const int hs = solid_in_halo(h, nx, ny, nz, i, j, k);
-        if (hs >= 0) return static_cast<char>(hs);
         const auto clampi = [](int c, int n) { return c < 0 ? 0 : (c >= n ? n - 1 : c); };
         const auto wrapi = [](int c, int n) { return ((c % n) + n) % n; };
-        const bool cut_x = h.narrow_l || h.narrow_r, cut_y = h.narrow_b || h.narrow_t;   // (strips are not wrapped, as in reconstruct_weno)
         return solid[m.cell(clampi(i, nx), clampi(j, ny), clampi(k, nz))] != 0 ||
-               solid[m.cell(cut_x ? clampi(i, nx) : wrapi(i, nx), cut_y ? clampi(j, ny) : wrapi(j, ny), wrapi(k, nz))] != 0;
+               solid[m.cell(wrapi(i, nx), wrapi(j, ny), wrapi(k, nz))] != 0;
     }
 };
 
@@ -1256,15 +1197,6 @@ double MusclReconstruction::muscl_fluxes(const RiemannSolver& riemann, const Fac
 
 namespace {
 
-// The cut-cell wall's overrides on a grid: the face bits, and the kept fluxes' field sized to the mesh's faces.
-void set_override(FusedGrid& g, const FaceOverride* ov, const Mesh& m) {
-    if (!ov || !ov->bits) return;
-    if (ov->bits->size() != static_cast<size_t>(m.num_faces()) || !ov->F) throw std::logic_error("FaceOverride: not the mesh's faces");
-    ov->F->resize(static_cast<size_t>(m.num_faces()));
-    g.ovr = ov->bits->data();
-    g.Fkeep = ov->F->data();
-}
-
 // The convective residual of the cells of a tile. The faces between two cells are solved once in the tile: the fluxes of the upper faces of
 // a row (3-D: of a plane too) are the lower ones of the next; a face shared by two tiles is solved by both (the same bits). `local`
 // receives the largest wave speed.
@@ -1277,7 +1209,7 @@ void fused_tile(const FusedGrid& g, Field& R, double& local, FusedScratch& scrat
     above.resize(static_cast<size_t>(nx));
     if (!m.is3d()) {
         const double inv_area = 1.0 / m.cell_area(), dxl = m.dx, dyl = m.dy;
-        fused_line(g, 1, 0, 0, below.data(), local, scratch, !g.inner_lo[1]);
+        fused_line(g, 1, 0, 0, below.data(), local, scratch);
         for (int j = 0; j < ny; ++j) {
             fused_line(g, 0, j, 0, fx.data(), local, scratch);
             fused_line(g, 1, j + 1, 0, above.data(), local, scratch);
@@ -1294,10 +1226,10 @@ void fused_tile(const FusedGrid& g, Field& R, double& local, FusedScratch& scrat
     const double Ax = m.face_area(0), Ay = m.face_area(1), Az = m.face_area(2), inv_vol = 1.0 / m.cell_volume();
     zlow.resize(static_cast<size_t>(nx) * ny);
     zhigh.resize(zlow.size());
-    for (int j = 0; j < ny; ++j) fused_line(g, 2, j, 0, &zlow[static_cast<size_t>(j) * nx], local, scratch, !g.inner_lo[2]);
+    for (int j = 0; j < ny; ++j) fused_line(g, 2, j, 0, &zlow[static_cast<size_t>(j) * nx], local, scratch);
     for (int k = 0; k < nz; ++k) {
         for (int j = 0; j < ny; ++j) fused_line(g, 2, j, k + 1, &zhigh[static_cast<size_t>(j) * nx], local, scratch);
-        fused_line(g, 1, 0, k, below.data(), local, scratch, !g.inner_lo[1]);
+        fused_line(g, 1, 0, k, below.data(), local, scratch);
         for (int j = 0; j < ny; ++j) {
             fused_line(g, 0, j, k, fx.data(), local, scratch);
             fused_line(g, 1, j + 1, k, above.data(), local, scratch);
@@ -1341,9 +1273,8 @@ double fused_residual(const FusedGrid& g, const std::vector<TileBox>& tiles, int
 }   // namespace
 
 double MusclReconstruction::muscl_residual(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
-                                           const Halos& h, Field& R, const FaceOverride* ov, int tile) const {
+                                           const Halos& h, Field& R, int tile) const {
     FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, UL, UR, m, h);
-    set_override(g, ov, m);
     const int threads = sweep_threads(m);
     return fused_residual(g, mesh_tiles(m, threads, tile), threads, U, &h, R);
 }
@@ -1376,11 +1307,9 @@ double RiemannSolver::block_residual(const Field& U, const Mesh& m, Field& R, co
     return local;
 }
 
-double RiemannSolver::first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
-                                              const FaceOverride* ov) const {
+double RiemannSolver::first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R) const {
     FusedGrid g = make_grid(*this, eos_, Limiter::Minmod, Reconstruction::Muscl, 0.0, UL, UR, m, Halos{});
     g.U = &U;
-    set_override(g, ov, m);
     // no padded state to keep in the caches: a block of whole rows per thread
     const int threads = sweep_threads(m), blocks = std::min(threads, m.ny);
     std::vector<TileBox> rows;
@@ -1557,10 +1486,10 @@ bool block_face_counts(const Mesh& block, const char* keep, int axis, int i, int
 // MusclReconstruction::fourth_order_residual_2d on the lines of a mesh (UL, UR: the faces of its sides), or `block`: of a block of the adaptive mesh
 // (m: with its frame; the rows and columns next to the inner cells take the place of the periodic ones, no face is a side).
 double fourth_sweep_2d(const RiemannSolver& riemann, const EOS& eos_, const ConservedLines& lines, const FaceField& UL, const FaceField& UR, const Mesh& m,
-                       const bool lo[2], const bool hi[2], const bool periodic[2], Field& R, const SpeedBox* box, bool block, const char* keep) {
+                       const bool lo[2], const bool hi[2], const bool periodic[2], Field& R, bool block, const char* keep) {
     const int nx = lines.nx, ny = lines.ny, more = lines.beyond, frame = block ? lines.pad : 0;
     const bool per_x = periodic[0], per_y = periodic[1];
-    const auto counts = [&](int axis, int i, int j) { return block ? block_face_counts(m, keep, axis, i, j, 0) : !box || box->counts(axis, i, j, 0); };
+    const auto counts = [&](int axis, int i, int j) { return !block || block_face_counts(m, keep, axis, i, j, 0); };
     const double sb = riemann.shock_blend();
     const double g1 = eos_.gamma - 1.0, gpi = eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf;
     const auto m2 = [](const State& u) { return u[1] * u[1] + u[2] * u[2] + u[4] * u[4]; };
@@ -1787,11 +1716,11 @@ double fourth_sweep_2d(const RiemannSolver& riemann, const EOS& eos_, const Cons
 }   // namespace
 
 double MusclReconstruction::fourth_order_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
-                                                     const Halos& h, const bool periodic[2], Field& R, const SpeedBox* box) const {
+                                                     const Halos& h, const bool periodic[2], Field& R) const {
     const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
     R.resize(U.size());
     const bool lo[2] = {h.l != nullptr, h.b != nullptr}, hi[2] = {h.r != nullptr, h.t != nullptr};
-    return fourth_sweep_2d(riemann, eos_, lines, UL, UR, m, lo, hi, periodic, R, box, false, nullptr);
+    return fourth_sweep_2d(riemann, eos_, lines, UL, UR, m, lo, hi, periodic, R, false, nullptr);
 }
 
 namespace {
@@ -1804,11 +1733,10 @@ struct Fourth3Shared {
     int n[3];
     bool lo[3], hi[3], per[3];
     double sb, g1, gpi;
-    const SpeedBox* box = nullptr;
     bool block = false;           // a block of the adaptive mesh (m: with its frame of three cells): see fourth_sweep_2d
     const char* keep = nullptr;
 
-    bool counts(int a, int i, int j, int k) const { return block ? block_face_counts(m, keep, a, i, j, k) : !box || box->counts(a, i, j, k); }
+    bool counts(int a, int i, int j, int k) const { return !block || block_face_counts(m, keep, a, i, j, k); }
     bool positive(const State& u) const {
         return u[0] > 0.0 && g1 * (u[3] * u[0] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4])) > gpi * u[0];
     }
@@ -2199,7 +2127,7 @@ void fourth_tile_3d(const Fourth3Shared& S, int jlo, int jhi, int K0, int K1, Fo
 }   // namespace
 
 double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m,
-                                                     const Halos& h, const bool periodic[3], Field& R, const SpeedBox* box) const {
+                                                     const Halos& h, const bool periodic[3], Field& R) const {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const ConservedLines lines(eos_, scheme_, weno_eps_, U, m, h);
     R.resize(U.size());
@@ -2207,7 +2135,6 @@ double MusclReconstruction::fourth_order_residual_3d(const RiemannSolver& rieman
                     {h.l != nullptr, h.b != nullptr, h.f != nullptr}, {h.r != nullptr, h.t != nullptr, h.bk != nullptr},
                     {periodic[0], periodic[1], periodic[2]}, riemann.shock_blend(), eos_.gamma - 1.0,
                     eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
-    S.box = box;
     // tiles: strips of about 24 rows times blocks of planes (every tile repeats the rows and planes around its seams)
     const int nstrips = std::max(1, ny / 24);
     int nthreads_max = 1;
@@ -2240,7 +2167,7 @@ double MusclReconstruction::fourth_block_residual(const RiemannSolver& riemann, 
     const ConservedLines lines(eos_, weno_eps_, U, m);
     if (!m.is3d()) {
         const bool yes[2] = {true, true}, no[2] = {false, false};
-        return fourth_sweep_2d(riemann, eos_, lines, no_sides, no_sides, m, yes, yes, no, R, nullptr, true, keep);
+        return fourth_sweep_2d(riemann, eos_, lines, no_sides, no_sides, m, yes, yes, no, R, true, keep);
     }
     Fourth3Shared S{riemann, lines, m, no_sides, no_sides, {lines.nx, lines.ny, lines.nz}, {true, true, true}, {true, true, true}, {false, false, false},
                     riemann.shock_blend(), eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
@@ -2253,7 +2180,7 @@ double MusclReconstruction::fourth_block_residual(const RiemannSolver& riemann, 
 }
 
 double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const FaceField& UL, const FaceField& UR, const Mesh& m, const Halos& h,
-                           const bool periodic[3], Field& F, const SpeedBox* box) {
+                           const bool periodic[3], Field& F) {
     const int nx = m.nx, ny = m.ny, nz = m.nz;
     const int dims[3] = {nx, ny, nz};
     const int nax = nz > 1 ? 3 : 2;
@@ -2377,7 +2304,7 @@ double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const F
             }
         }
     }
-    const double smax = riemann.compute_flux(AL, AR, m, Fp, box);   // the flux of the point values where there are any, else of the averages
+    const double smax = riemann.compute_flux(AL, AR, m, Fp);   // the flux of the point values where there are any, else of the averages
     F.resize(static_cast<size_t>(nf));
     for (int a = 0; a < nax; ++a) {
         const int e[3] = {nx + (a == 0), ny + (a == 1), nz + (a == 2)};

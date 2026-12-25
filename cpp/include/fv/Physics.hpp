@@ -53,28 +53,8 @@ private:
 // Central-difference cell-centre gradients from a (ny+2)*(nx+2) padded state.
 void compute_gradients(const Field& U_pad, int nx, int ny, double dx, double dy, Field& grad_x, Field& grad_y);
 
-// Tangential velocity derivatives in the ghost cells across MPI interfaces, so
-// the cross-derivative face averages match the serial stencil.
-//   dir 'y': a = du/dx, b = dv/dx, c = dw/dz, d = dv/dz of the bottom (lo) / top (hi)
-//            ghost slab, index k*nx + i  (2-D: a, b only, index i)
-//   dir 'x': a = du/dy, b = dv/dy, c = dw/dz, d = du/dz of the left (lo) / right (hi)
-//            ghost slab, index k*ny + j  (2-D: a, b only, index j)
-struct CrossGhosts {
-    char dir = 'y';                 // decomposition direction
-    const double* lo_a = nullptr;   // low side (see above)
-    const double* lo_b = nullptr;
-    const double* lo_c = nullptr;   // 3-D only
-    const double* lo_d = nullptr;   // 3-D only
-    const double* hi_a = nullptr;   // high side
-    const double* hi_b = nullptr;
-    const double* hi_c = nullptr;
-    const double* hi_d = nullptr;
-    // LES also needs the shear in the tangential plane, dw/dt and du_t/dz (t = x for y strips, y for x strips).
-    const double* lo_e = nullptr;
-    const double* lo_f = nullptr;
-    const double* hi_e = nullptr;
-    const double* hi_f = nullptr;
-    // Periodic axes inside this (sub)domain: boundary faces take the opposite edge cell.
+// The periodic axes of a mesh: the cross derivatives of a face on a side are averaged with those of the opposite edge cell.
+struct PeriodicAxes {
     bool periodic_x = false, periodic_y = false, periodic_z = false;
 };
 
@@ -106,14 +86,14 @@ public:
     // share one stability budget. U_pad is the BC-aware padded state. `accumulate`: R_visc already holds the other terms of
     // the residual (one entry per cell) and the viscous residual is added to it instead of replacing it.
     double viscous_residual(const Field& U, const Field& grad_x, const Field& grad_y, const Mesh& mesh,
-                            const Field& U_pad, Field& R_visc, const CrossGhosts* cross = nullptr,
+                            const Field& U_pad, Field& R_visc, const PeriodicAxes* cross = nullptr,
                             bool accumulate = false) const;
     // The same residual and wave speed as viscous_residual, bit for bit, without the gradient field: the cell quantities
     // are computed row by row in cache as the faces need them, from the cell field U and the ghost ring `frame` alone
     // (BoundaryManager::get_padded_frame): the padded state and its primitive copy are never built, a cell's primitive
     // state is converted with its row. The 2-D solver uses this one; the gradient version is the reference of the tests.
     double viscous_residual_rows(const Field& U, const PaddedFrame& frame, const Mesh& mesh, Field& R_visc,
-                                 const CrossGhosts* cross = nullptr, bool accumulate = false, const SweepBox* box = nullptr) const;
+                                 const PeriodicAxes* cross = nullptr, bool accumulate = false, const SweepBox* box = nullptr) const;
     // 3-D version: full stress tensor tau_ij = mu (du_i/dx_j + du_j/dx_i) - 2/3 mu delta_ij div u. `length`
     // is the time-step length L of the solver (0: 2 / sum(1/h)). `ghosts` are the ghost entries of the padded state
     // (BoundaryManager::get_padded_frame), its interior is U; the cell-centre gradients are the central differences of it, computed in the
@@ -121,7 +101,7 @@ public:
     // faces (row k ny + j of the x and z faces, k (ny + 1) + j of the y faces), the face's index along x in the row (the cut-cell wall
     // computes those faces itself).
     double viscous_residual_3d(const Field& U, const Mesh& mesh, const PaddedFrame3& ghosts, Field& R_visc,
-                               const CrossGhosts* cross = nullptr, double length = 0.0, bool accumulate = false,
+                               const PeriodicAxes* cross = nullptr, double length = 0.0, bool accumulate = false,
                                const std::array<std::vector<std::vector<int>>, 3>* skip = nullptr, const SweepBox* box = nullptr) const;
     // The same sweeps over a box of cells only (`box` above), on the calling thread, added to R. The box ends at least two cells inside the
     // sides of `mesh`: no ghost entry is read, but the two cells beyond each of its faces and the cells next to its edges are.
@@ -218,10 +198,6 @@ public:
     // Inside every residual (safe in RK stages): the ghost cells from the fluid, the deeper solid cells stopped. After
     // enable_ghost_cells only.
     void apply_forcing(Field& U, const EOS& eos) const;
-    // apply_forcing on U itself, after saving the states of the cells it writes (ghost cells and deeper solid cells) in `saved`;
-    // restore_forced puts them back. The same bits as forcing a copy of U, without the copy.
-    void force_in_place(Field& U, const EOS& eos, std::vector<State>& saved) const;
-    void restore_forced(Field& U, const std::vector<State>& saved) const;
     // Once per complete step: the ghost cells from the fluid, the deeper solid cells reset to the reference state (energy from the EOS).
     void apply_solid_reset(Field& U, const EOS& eos) const;
 
@@ -272,17 +248,11 @@ public:
     // Ghost cells with no fluid cell around any image point (a slot, or a part of the body thinner than the stencil): they take the
     // density and pressure of the nearest fluid cell and stay at rest (no-slip) or keep its tangential velocity (slip).
     int ghost_fallback_count() const { return fallback_; }
-    // Ghost values on a part of the mesh (MPI strips), on an object built for the whole mesh. local(c): index of global
-    // cell c in the part's field, -1 outside it; in(c): input state of global cell c (any cell an owned ghost reads, see
-    // ghost_inputs). Fills the ghost cells of the part and stops (reset = false) or resets (reset = true) its deeper solid
-    // cells, as apply_forcing / apply_solid_reset do on the whole mesh, with the same bits.
+    // The ghost values on the leaves of an adaptive mesh. local(c): the entry of cell c in U_part, -1 when it has none; in(c): the state of
+    // cell c, any cell an owned ghost reads.
     using CellIndex = std::function<int(int)>;
     using CellState = std::function<const State&(int)>;
-    void fill_ghosts_part(const CellIndex& local, const CellState& in, Field& U_part, const EOS& eos, bool reset) const;
-    // Only the ghost cells of fill_ghosts_part (the deeper solid cells untouched).
     void fill_ghost_cells(const CellIndex& local, const CellState& in, Field& U_part, const EOS& eos) const;
-    // The global cells the ghost cells of the part read.
-    std::vector<int> ghost_inputs(const CellIndex& local) const;
     // (ghost cell, cell it reads) pairs, the ghost cells, and every cell the ghost fill reads.
     std::vector<std::pair<int, int>> ghost_reads() const;
     std::vector<int> ghost_cell_list() const;
@@ -334,22 +304,17 @@ public:
     void set_velocity(double u, double v, double w = 0.0);
     // The same for the angular velocity (about z; omega_x, omega_y of a sphere): a body whose rotation is driven by the flow.
     void set_angular_velocity(double omega, double omega_x = 0.0, double omega_y = 0.0);
-    // The pose the geometry was last built at (a checkpoint keeps it), and the way back: build the geometry (mask and ghost table) at `built`
-    // on a mesh, as a resumed run does before its first step.
+    // The pose the geometry was last built at.
     const BodyPose& built_pose() const { return built_; }
-    void restore_geometry(const Mesh& mesh, const BodyPose& built);
     // Place the body (the mask only, no ghost table) at the pose: for a body made by a factory at the pose of the moment, before
     // its ghost table is built (the adaptive mesh); the ghost cells then carry the wall velocity of the pose. Without `mask` only the geometry
-    // moves (the mask is the caller's: rebuild_with_solid_cells).
+    // moves (the mask is the caller's).
     void set_pose(const Mesh& mesh, const BodyPose& pose, bool mask = true);
     // The pose of the last placement (the identity before it).
     const BodyPose& pose() const { return pose_; }
     // A dense ghost table: replace the mask (a body whose solid cells are not the centre test's: the cut-cell wall of a moving body) and
     // build the ghost table on it again, with the slip and curvature rule it was enabled with.
     void rebuild_with_mask(const Mesh& mesh, const std::vector<char>& mask);
-    // The same without a pass over the mesh: the mask cleared at `clear` (the previous solid cells) and set at `solid` (every solid cell now,
-    // ascending), the ghost table built visiting only `solid`: the table of rebuild_with_mask with that mask, bit for bit.
-    void rebuild_with_solid_cells(const Mesh& mesh, const std::vector<int>& clear, const std::vector<int>& solid);
     // The rigid velocity of the pose at a point (the velocities of the pose about the pivot where the geometry was built); zero for a body
     // that does not move.
     void rigid_velocity(double x, double y, double z, double& u, double& v, double& w) const { body_velocity(x, y, z, u, v, w); }
@@ -406,6 +371,7 @@ private:
     };
     BodyPose built_;                 // the pose of the last geometry build
     double reach_ = 0.0;             // largest distance of the body from the pivot (rotation moves the polygon by angle * reach_)
+    void fill_solid(Field& U, const EOS& eos, bool reset) const;   // the ghost cells, the deeper solid cells stopped or reset
     void refresh_wall_velocity();   // the ghost cells' wall velocities from the current pose on the built geometry
     void place_geometry(const Mesh& m, const BodyPose& pose, bool mask = true);   // the shape and (with mask) the mask at the pose
     // motion (enable_motion, set_pose): the reference geometry, the pivot, the current pose and the mesh of the last placement
@@ -430,8 +396,6 @@ private:
     void build_ghosts(const Mesh& m, bool slip, bool curvature, const std::vector<int>* candidates);
     std::vector<Ghost> ghost_;
     std::vector<char> ghost_mask_;
-    mutable std::vector<int> forced_cells_;   // the cells apply_forcing writes with the ghost table (built on first use)
-    mutable bool forced_built_ = false;
     bool make_probe(const Mesh& m, double x, double y, Probe& pr, int layer = 0) const;   // bilinear in the layer `layer`
     bool make_probe3(const Mesh& m, double x, double y, double z, Probe& pr) const;       // trilinear (sphere, surface)
 };

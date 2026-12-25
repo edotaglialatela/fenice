@@ -1,4 +1,4 @@
-// Regular blocks of leaves (CellMesh::BlockRule): the leaves whose fluxes the uniform solver's sweeps can take, found from the leaves and the
+// Regular blocks of leaves (CellMesh::BlockRule): the leaves whose fluxes the sweeps over a uniform mesh can take, found from the leaves and the
 // marks of the rule (a body's wall). They never depend on the number of threads. Two leaves of such blocks have no face between them.
 #include "fv/CellMesh.hpp"
 #include "fv/ParallelScan.hpp"

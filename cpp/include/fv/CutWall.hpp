@@ -1,9 +1,8 @@
-// The 2-D cut-cell wall: the operations on the cells the wall crosses and their neighbourhood, shared by the uniform
-// solver (Simulation) and the adaptive mesh (CellFluxEngine, the finest level). It works on a WINDOW of a uniform mesh: a box of the uniform
-// mesh, or of the finest level of an adaptive mesh, round the body (cut_window, cut_move_window); its cells and faces are numbered like a Mesh of
+// The 2-D cut-cell wall: the operations on the cells the wall crosses and their neighbourhood, at the finest
+// level of the mesh (CellFluxEngine). It works on a WINDOW of a uniform mesh: a box of that level round the body (cut_window, cut_move_window); its cells and faces are numbered like a Mesh of
 // the window's size, its coordinates are the whole mesh's (the geometry's window offset added to every index). The host owns the states and the face data: it loads the states of the zone
 // (every cell the operations read) into states(), and the operations hand their results back through the callbacks, so a host that
-// holds only part of the mesh (an MPI strip, a rank's share) writes only its own cells and faces while every rank runs the whole wall
+// holds only part of the mesh (a rank's share) writes only its own cells and faces while every rank runs the whole wall
 // in the same order.
 #pragma once
 
@@ -310,8 +309,8 @@ CutRemapCount cut_remap3(const Mesh& m, const CutGeometry3& from, const CutGeome
 // the whole of z for a body extruded along z, and whenever it reaches a z side (so the wall's z images and the periodic seam are the mesh's).
 Mesh cut_window3(const Mesh& m, const double* lo, const double* hi, bool extruded, std::array<int, 6>& win);
 
-// The 3-D cut-cell wall (the operations of CutWall2 with a 3 x 3 x 3 block, on tables stored per zone cell), shared by the uniform solver and
-// the adaptive mesh's finest level, on a window of a uniform mesh (cut_window3): cells and faces numbered like a Mesh of the window's size,
+// The 3-D cut-cell wall (the operations of CutWall2 with a 3 x 3 x 3 block, on tables stored per zone cell), at the finest level of
+// the mesh, on a window of a uniform mesh (cut_window3): cells and faces numbered like a Mesh of the window's size,
 // every position the whole mesh's (the geometry's offsets added). Beyond a z side of the domain a stencil sees the periodic image of a cell
 // or its mirror image (on a wall with w reversed), as the solver's ghost layers do; the x and y sides clip the stencils. The host loads the
 // zone's states and receives the results through callbacks, as for CutWall2.

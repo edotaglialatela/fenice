@@ -9,8 +9,8 @@ Navier-Stokes equations, in C++17 with OpenMP and MPI (`nz = 1` is 2-D, `nz > 1`
 ```
 cpp/
   include/fv/   Core (types, mesh, EOS), Boundaries, Schemes (Riemann, limiters, MUSCL, WENO5-Z),
-                Physics (gradients, Navier-Stokes, body force, IBM), TimeScheme, Cell* (AMR),
-                SolutionMapping, IO (VTK + npz), Params, TestCases, MPIDecomposition, Simulation
+                Physics (gradients, Navier-Stokes, body force, IBM), TimeScheme, Cell* (the engine),
+                SolutionMapping, IO (VTK + npz), Params, TestCases, Simulation
   src/          implementations
   apps/main.cpp fenice command-line driver
   tests/        test_main.cpp (unit tests), regression.py + reference/ (reference states)

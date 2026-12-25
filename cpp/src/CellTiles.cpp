@@ -1,4 +1,4 @@
-// Tiles of the adaptive engine: blocks of 2^k leaves a side whose convective and viscous terms the uniform solver's sweeps compute, gathered
+// Tiles: blocks of 2^k leaves a side whose convective and viscous terms the sweeps over a uniform mesh compute, gathered
 // into a small row-major block and scattered back. The leaves are sorted by Morton key, so the leaves of a tile are one run of the list.
 //
 // A leaf is regular when every cell its fluxes read is a leaf of its own level (across a periodic side too), when neither it nor

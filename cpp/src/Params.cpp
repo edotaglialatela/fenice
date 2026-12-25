@@ -482,7 +482,7 @@ SimParams SimParams::from(const Params& input) {
     if (s.reconstruction == "weno5") {
         const std::string ts = lower(s.time_scheme);
         if (s.reconstruction == "weno5" && s.use_amr) {
-            // the adaptive stencil wraps around a periodic axis; the uniform solver replicates when the axis has fewer than three cells
+            // the adaptive stencil wraps around a periodic axis; a uniform run replicates when the axis has fewer than three cells
             const std::pair<const std::string*, int> axes[] = {{&s.bc_xmin, s.nx}, {&s.bc_ymin, s.ny}, {&s.bc_zmin, s.nz}};
             for (int a = 0; a < (s.nz > 1 ? 3 : 2); ++a)
                 if (lower(*axes[a].first) == "periodic" && axes[a].second < 3)

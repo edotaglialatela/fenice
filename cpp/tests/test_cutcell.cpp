@@ -891,7 +891,7 @@ TEST(cellcut_moving_wall_level0_move_equals_the_uniform_move) {
 }
 
 TEST(cellcut_tiles_keep_clear_of_a_moving_wall) {
-    // The blocks of leaves the uniform solver's sweeps take beside a moving cylinder and airfoil: the bits of the whole face list after every
+    // The blocks of leaves the sweeps over a uniform mesh take beside a moving cylinder and airfoil: the bits of the whole face list after every
     // move, while the wall's band travels into cells that were in tiles (they are found again then). MUSCL and WENO5-Z, slip and no-slip.
     for (const char* recon : {"muscl", "weno5"})
         for (const bool airfoil : {false, true}) {

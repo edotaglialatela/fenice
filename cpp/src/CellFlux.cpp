@@ -88,14 +88,6 @@ void CellFluxEngine::size_work_arrays(const CellMesh& m) {
     }
 }
 
-void CellFluxEngine::set_body_angular_velocity(double omega, double omega_x, double omega_y) {
-    if (ghost_ib_) ghost_ib_->set_angular_velocity(omega, omega_x, omega_y);
-}
-
-void CellFluxEngine::set_body_velocity(double u, double v, double w) {
-    if (ghost_ib_) ghost_ib_->set_velocity(u, v, w);   // no table yet: the next build takes the velocity of the body state
-}
-
 void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
     const auto per = [&](Face lo, Face hi) {
         const bool a = bc_.type(lo) == BCType::Periodic, b = bc_.type(hi) == BCType::Periodic;
@@ -308,7 +300,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         mf_weight_[s].clear();
         if (s >= ns_) continue;
         if (bc_.type(static_cast<Face>(s)) != BCType::MassflowInlet) continue;
-        // in the order of the uniform solver's boundary cells: the second transverse position (3-D) major, the first minor
+        // in the order of Mesh::boundary_cell: the second transverse position (3-D) major, the first minor
         std::vector<std::pair<std::pair<long long, long long>, int>> order;
         int fine = 0;
         for (size_t f = 0; f < m.faces.size(); ++f) {
@@ -488,7 +480,7 @@ bool CellFluxEngine::wide_candidate(const CellMesh& m, int f, bool fluid) const 
 }
 
 // The cell behind stencil_[f][0] (end 0) or beyond stencil_[f][3] (end 1) of a wide_candidate face: the neighbour code of that
-// leaf along the normal, or the leaf itself at a physical side (replication twice, as the uniform solver's clamp does).
+// leaf along the normal, or the leaf itself at a physical side (replication twice).
 int CellFluxEngine::far_code(int f, int axis, int end) const {
     const std::array<int, 4>& s = stencil_[static_cast<size_t>(f)];
     const int edge = end == 0 ? s[0] : s[3], inner = end == 0 ? s[1] : s[2];
@@ -957,11 +949,6 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
         }
 }
 
-void CellFluxEngine::clear_partition(const CellMesh& m) {
-    rebuild_lists(m, nullptr);
-    if (cut_wall_ || cut_wall3_) cut_filter_faces(m);
-}
-
 template <class Mark>
 void CellFluxEngine::mark_tree(int code, const Mark& mark) const {
     if (code == kIncomplete) throw std::logic_error("CellFluxEngine: a face reads a virtual cell that is not whole in this rank's partial mesh");
@@ -1359,7 +1346,7 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
 }
 
 void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::vector<char>* only) const {
-    // the ghost leaves (of `only`, if given) from the fluid leaves their image points read; same bits as the uniform solver
+    // the ghost leaves (of `only`, if given) from the fluid leaves their image points read; the same bits as ImmersedBoundary::apply_forcing
     // In a rank's partial mesh fine_leaf_ holds only the kept leaves: a cell that is not there is not filled (the first function),
     // and one read as an image point is NaN (as the state of a leaf outside the halo is in a replicated run with poisoned halos)
     static const State nan_state = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),

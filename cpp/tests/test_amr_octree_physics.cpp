@@ -19,7 +19,7 @@ CellPhysics viscous_physics(Simulation& sim) {
     return ph;
 }
 
-// Level-0 octree against the 3-D uniform solver's residual (viscous terms when the run has them): true if residual and speed agree
+// Level-0 octree against the residual of a uniform 3-D run (viscous terms when the run has them): true if residual and speed agree
 // bit for bit. `visc_wins` is set when the viscous speed is the larger one (so the speed comparison tests it).
 bool viscous_level0_equal(const BCs& bc, const KV& kv, bool& visc_wins) {
     Simulation sim;
@@ -88,7 +88,7 @@ TEST(cellflux3d_viscous_level0_matches_uniform_residual_bitwise) {
 }
 
 TEST(cellflux3d_eddy_viscosity_level0_matches_uniform_residual_bitwise) {
-    // The closure's fluxes and its time-step bound on a level-0 octree: the uniform solver's bits, on every kind of side
+    // The closure's fluxes and its time-step bound on a level-0 octree: the uniform run's bits, on every kind of side
     const BCs sets[] = {{"moving_wall", "no_slip", "wall", "moving_wall", "no_slip", "moving_wall"},
                         {"wall", "transmissive", "no_slip", "moving_wall", "periodic", "periodic"},
                         {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}};
@@ -421,7 +421,7 @@ CellPhysics physics_3d(Simulation& sim, bool rhs) {
 
 TEST(cellflux3d_body_force_and_sources_level0_match_uniform_bitwise) {
     // The 3-D manufactured solution (viscous, steady sources) with a body force on three axes, and a time-dependent source on a
-    // walled box, against the 3-D uniform solver: residual and speed bit for bit, through the inline terms and the RhsSourceTerms.
+    // walled box, against a uniform 3-D run: residual and speed bit for bit, through the inline terms and the RhsSourceTerms.
     // The sources are evaluated at the leaf centres, so this also checks that they are the uniform cell centres bit for bit.
     struct Cfg {
         KV kv;
@@ -570,7 +570,7 @@ TEST(celladvance3d_manufactured_solution_on_an_adapted_mesh) {
 // ---------------------------------------------------------------------------
 
 TEST(cellflux3d_massflow_and_nonreflecting_level0_match_uniform_bitwise) {
-    // A mass-flow inlet on an x-, a y- and a z-side (its density average is summed in the uniform solver's order of the boundary
+    // A mass-flow inlet on an x-, a y- and a z-side (its density average is summed in the order of the boundary
     // cells) and a non-reflecting outlet opposite (two tangential directions: wrapped, one-sided at a wall), inviscid and viscous,
     // boundary_order 1 and 2: residual and speed bit for bit.
     const BCs sets[] = {{"massflow_inlet", "nonreflecting", "wall", "no_slip", "periodic", "periodic"},
@@ -598,7 +598,7 @@ TEST(cellflux3d_massflow_and_nonreflecting_invariant_axis_equals_the_2d_engine) 
     // The extruded 2-D adapted tree (axis a periodic) with a mass-flow inlet and a non-reflecting outlet on the 2-D x-sides: the 3-D
     // residual equals the 2-D engine's to round-off, so the inlet's average over a side with leaves of several levels (4 finer faces
     // per face in 3-D, 2 in 2-D) and the outlet's tangential differences agree with 2-D. Inviscid and viscous. The mass-flow ghost
-    // blows along x whatever its side (BoundaryManager::ghost_state, as the uniform solver), so the inlet keeps its meaning only when
+    // blows along x whatever its side (BoundaryManager::ghost_state), so the inlet keeps its meaning only when
     // the 2-D x-axis stays x (a = 2); along the other two axes the inlet is transmissive (the outlet is direction-free).
     for (int a = 0; a < 3; ++a) {
         const int p = a == 0 ? 1 : 0, q = a == 2 ? 1 : 2;

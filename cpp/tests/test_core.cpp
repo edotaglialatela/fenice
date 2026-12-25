@@ -573,7 +573,7 @@ TEST(muscl_linear_field_exact) {
     }
 }
 
-// The fused passes of the uniform solver (reconstruction + Riemann solver, with the flux balance in 2-D, and the first-order
+// The fused passes over a uniform mesh (reconstruction + Riemann solver, with the flux balance in 2-D, and the first-order
 // scheme) give, bit for bit, what the arrays of left / right states followed by RiemannSolver::compute_flux and the divergence
 // give. Walls and transmissive sides, periodic wrap-around halos, every limiter and Riemann solver, 2-D and 3-D.
 TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
@@ -594,7 +594,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
             const RiemannSolver rs(eos, rt, 0.2);
             for (const Limiter lim : {Limiter::Minmod, Limiter::VanLeer, Limiter::MC, Limiter::Koren, Limiter::Superbee}) {
                 const MusclReconstruction mu(eos, lim);
-                // periodic wrap-around halos on y (and on z in 3-D), as Simulation::assemble builds them
+                // periodic wrap-around halos on y (and on z in 3-D)
                 Field perB, perT, perF, perK;
                 Halos h;
                 const int D = kHaloDepth;
@@ -614,7 +614,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
                 const double s2 = rs.compute_flux(UL, UR, m, F2);
                 // fused flux pass, from the first-order states of the sides only
                 FaceField ULs, URs; Field F1;
-                bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
+                bm.apply_boundary_conditions(U, ULs, URs, false);
                 const double s1 = mu.muscl_fluxes(rs, ULs, URs, U, m, h, F1);
                 CHECK(s1 == s2);
                 CHECK(F1.size() == F2.size());
@@ -665,7 +665,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
                 FaceField UL, UR, ULs, URs; Field F2, R1;
                 bm.apply_boundary_conditions(U, UL, UR);
                 const double s2 = rs.compute_flux(UL, UR, m, F2);
-                bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
+                bm.apply_boundary_conditions(U, ULs, URs, false);
                 const double s1 = rs.first_order_residual_2d(ULs, URs, U, m, R1);
                 CHECK(s1 == s2);
                 const double inv_area = 1.0 / m.cell_area();
@@ -687,7 +687,7 @@ TEST(fused_residual_passes_equal_the_two_pass_residual_bit_for_bit) {
 
 // The convective residual by tiles gives the two-pass residual bit for bit wherever the seams of the tiles fall: tiles of 4 and 8 cells and the
 // solver's own, sizes that are no multiple of them, axes thinner than a tile or a stencil, any mix of sides with and without cells beyond
-// them (strips, periodic axes, ghost layers), solid cells (WENO5-Z), given face states and kept fluxes (the cut-cell wall), 1, 3, 7 threads.
+// them (periodic axes, ghost layers), solid cells (WENO5-Z), 1, 3, 7 threads.
 TEST(tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall) {
     const EOS eos = EOS::ideal(1.4);
     unsigned seed = 777u;
@@ -712,7 +712,6 @@ TEST(tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall) {
         for (auto& c : solid) c = rnd() < 0.04 ? 1 : 0;
         BoundaryManager bm(m, eos);
         bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Transmissive, BCType::Wall);
-        const size_t nf = static_cast<size_t>(m.num_faces());
         for (const bool weno : {false, true})
             for (const int sides : {0, 63, 1 + 8 + 16, 2 + 4 + 32})
                 for (const bool wall : {false, true}) {
@@ -731,16 +730,9 @@ TEST(tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall) {
                     if (weno && wall) h.narrow = &solid;
                     FaceField UL, UR, ULs, URs;
                     bm.apply_boundary_conditions(U, UL, UR);
-                    bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
+                    bm.apply_boundary_conditions(U, ULs, URs, false);
                     if (d3) mu.reconstruct_3d(UL, UR, U, m, h);
                     else mu.reconstruct(UL, UR, U, m.nx, m.ny, h);
-                    std::vector<unsigned char> bits(nf, 0);
-                    for (size_t c = 0; wall && c < nf; ++c) {
-                        if (rnd() < 0.8) continue;
-                        bits[c] = static_cast<unsigned char>(1 + static_cast<int>(rnd() * 6.99));
-                        if (bits[c] & 1) UL[c] = ULs[c] = state();
-                        if (bits[c] & 2) UR[c] = URs[c] = state();
-                    }
                     Field F, R;
                     const double s2 = rs.compute_flux(UL, UR, m, F);
                     Field want(U.size());
@@ -764,16 +756,10 @@ TEST(tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall) {
 #ifdef _OPENMP
                             omp_set_num_threads(threads);
 #endif
-                            Field kept(nf, State{-1, -1, -1, -1, -1});
-                            const FaceOverride ov{&bits, &kept};
                             R.assign(U.size(), State{-7, -7, -7, -7, -7});
-                            const double s = mu.muscl_residual(rs, ULs, URs, U, m, h, R, wall ? &ov : nullptr, edge);
+                            const double s = mu.muscl_residual(rs, ULs, URs, U, m, h, R, edge);
                             CHECK(s == s2);
                             CHECK(std::memcmp(R.data(), want.data(), R.size() * sizeof(State)) == 0);
-                            bool same = true;
-                            for (size_t c = 0; wall && c < nf; ++c)
-                                if (bits[c] & 4) same = same && std::memcmp(&kept[c], &F[c], sizeof(State)) == 0;
-                            CHECK(same);
                             ++runs;
                         }
                 }
@@ -807,7 +793,7 @@ TEST(fused_weno_fluxes_equal_the_two_pass_fluxes_bit_for_bit) {
                 if (with_solid && scheme != Reconstruction::Weno5) continue;
                 for (const bool with_halo : {false, true}) {
                     const MusclReconstruction mu(eos, Limiter::VanLeer, scheme, 1e-6);
-                    // periodic wrap-around halos on y (2-D) or z (3-D), `pad` deep, as Simulation::assemble builds them
+                    // periodic wrap-around halos on y (2-D) or z (3-D), `pad` deep
                     Field perB, perT;
                     Halos h;
                     h.depth = pad;
@@ -831,7 +817,7 @@ TEST(fused_weno_fluxes_equal_the_two_pass_fluxes_bit_for_bit) {
                     else
                         mu.reconstruct_3d(UL, UR, U, m, h);
                     const double s2 = rs.compute_flux(UL, UR, m, F2);
-                    bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
+                    bm.apply_boundary_conditions(U, ULs, URs, false);
                     const double s1 = mu.muscl_fluxes(rs, ULs, URs, U, m, h, F1);
                     CHECK(s1 == s2);
                     CHECK(F1.size() == F2.size());
@@ -931,7 +917,7 @@ TEST(fourth_order_flux_properties) {
                 }
         return U;
     };
-    // the same arrays as Simulation::assemble: the sides filled by the boundary condition (unused here: everything periodic)
+    // the sides filled by the boundary condition (unused here: everything periodic)
     const auto fluxes = [&](const Mesh& m, const Field& U, Field& F2, Field& F4) {
         PerHalos ph;
         make_halos(m, U, ph);
@@ -1050,7 +1036,7 @@ TEST(fused_fourth_order_residual_equals_the_two_pass_residual_bit_for_bit) {
                     bm.set_boundary_types(BCType::Periodic, BCType::Periodic, BCType::Wall, BCType::Transmissive);
                 else
                     bm.set_boundary_types(BCType::Wall, BCType::Transmissive, BCType::Periodic, BCType::Periodic);
-                // wrap-around halos on the periodic axis, as Simulation::assemble builds them
+                // wrap-around halos on the periodic axis
                 Field perL, perR, perB, perT;
                 Halos h;
                 h.depth = D;
@@ -1089,7 +1075,7 @@ TEST(fused_fourth_order_residual_equals_the_two_pass_residual_bit_for_bit) {
                     for (int q = 0; q < kNVar; ++q) corrected += F[f][q] != F0[f][q];
                 // the fused pass, from the first-order states of the sides only
                 FaceField ULs, URs;
-                bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
+                bm.apply_boundary_conditions(U, ULs, URs, false);
                 for (const int threads : {1, 2, 3, 7}) {
 #ifdef _OPENMP
                     omp_set_num_threads(threads);
@@ -1204,7 +1190,7 @@ TEST(fused_fourth_order_residual_3d_equals_the_two_pass_residual_bit_for_bit) {
                 for (int q = 0; q < kNVar; ++q) corrected += F[f][q] != F0[f][q];
             // the fused pass, from the first-order states of the sides only
             FaceField ULs, URs;
-            bm.apply_boundary_conditions(U, ULs, URs, nullptr, false);
+            bm.apply_boundary_conditions(U, ULs, URs, false);
             for (const int threads : {1, 3, 7}) {
 #ifdef _OPENMP
                 omp_set_num_threads(threads);
@@ -1249,7 +1235,7 @@ TEST(viscous_uniform_zero_and_couette) {
 // The one-sweep viscous residual (rows in cache, no gradient field, no padded or primitive array: the cell field and the ghost
 // ring only) must give the bits of the gradient version on the padded array: random state, a mesh above kOmpMinWork so that
 // the thread blocks have seams, 1 / 3 / 7 threads, walls (also with second-order boundary faces and fixed corners),
-// neighbour-rank layers in the ring and periodic seams on both axes, replacing and accumulating.
+// and periodic seams on both axes, replacing and accumulating.
 TEST(viscous_rows_equal_the_gradient_version_bit_for_bit) {
     const EOS eos = EOS::ideal(1.4);
     // 70 columns: the vector kernel of the row cells covers the interior exactly; 77: three leftover columns; 6: the smallest row it runs on
@@ -1263,9 +1249,8 @@ TEST(viscous_rows_equal_the_gradient_version_bit_for_bit) {
     };
     Field U(m.num_cells());
     for (auto& u : U) u = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, 0.4 + rnd(), 0.0});
-    // 0: periodic x and y, 1: walls, 2: walls with second-order boundary faces (boundary_order = 2, corners fixed),
-    // 3: as 2 with neighbour-rank layers in the ghost ring (an x strip: columns, then a y strip: rows)
-    for (const int variant : {0, 1, 2, 3, 4}) {
+    // 0: periodic x and y, 1: walls, 2: walls with second-order boundary faces (boundary_order = 2, corners fixed)
+    for (const int variant : {0, 1, 2}) {
         BoundaryManager bm(m, eos);
         if (variant == 0)
             bm.set_boundary_types(BCType::Periodic, BCType::Periodic, BCType::Periodic, BCType::Periodic);
@@ -1281,17 +1266,7 @@ TEST(viscous_rows_equal_the_gradient_version_bit_for_bit) {
         // the ghost ring as the solver builds it; the padded array of the reference is this ring around U
         PaddedFrame F;
         bm.get_padded_frame(U, F);
-        const int mpi_axis = variant == 3 ? 0 : (variant == 4 ? 1 : -1);
-        if (variant == 3) {
-            for (auto& s : F.left) s = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, 0.4 + rnd(), 0.0});
-            for (auto& s : F.right) s = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, 0.4 + rnd(), 0.0});
-        } else if (variant == 4) {
-            for (int i = 0; i < m.nx; ++i) {
-                F.bottom[i + 1] = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, 0.4 + rnd(), 0.0});
-                F.top[i + 1] = eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, 0.4 + rnd(), 0.0});
-            }
-        }
-        bm.fix_frame_corners(F, mpi_axis, mpi_axis >= 0, mpi_axis >= 0);
+        bm.fix_frame_corners(F);
         Field P((m.ny + 2) * (m.nx + 2)), gx, gy;
         for (int jj = 0; jj < m.ny + 2; ++jj)
             for (int ii = 0; ii < m.nx + 2; ++ii) {
@@ -1303,7 +1278,7 @@ TEST(viscous_rows_equal_the_gradient_version_bit_for_bit) {
                 else p = U[(jj - 1) * m.nx + ii - 1];
             }
         compute_gradients(P, m.nx, m.ny, m.dx, m.dy, gx, gy);
-        CrossGhosts cg;
+        PeriodicAxes cg;
         cg.periodic_x = cg.periodic_y = (variant == 0);
         for (const bool accumulate : {false, true}) {
             Field Ra(m.num_cells()), Rb;
@@ -1382,7 +1357,7 @@ TEST(padded_frame_3d_entries) {
 // The 3-D viscous sweep by tiles (cell quantities and face fluxes of a few rows at a time, balance and speed bound in the same loop) must
 // give the bits of the sweep by passes (whole-mesh arrays): random state, meshes with a width that is not a multiple of four, the thread
 // blocks and tiles with seams (1 / 3 / 7 threads), walls on all six sides also with second-order boundary faces and fixed edges, periodic seams on every axis,
-// neighbour-rank layers of an x strip and of a y strip with their cross-derivative slabs, replacing and accumulating, the speed bound.
+// replacing and accumulating, the speed bound.
 TEST(viscous_3d_tile_sweep_equals_the_passes_bit_for_bit) {
     const EOS eos = EOS::ideal(1.4);
     long long compared = 0;
@@ -1401,9 +1376,8 @@ TEST(viscous_3d_tile_sweep_equals_the_passes_bit_for_bit) {
         const auto random_state = [&]() { return eos.prim_to_cons({0.5 + rnd(), rnd() - 0.5, rnd() - 0.5, 0.4 + rnd(), rnd() - 0.5}); };
         Field U(m.num_cells());
         for (auto& u : U) u = random_state();
-        // 0: periodic on all axes, 1: walls on all six sides, 2: as 1 with boundary_order = 2, 3: periodic z with walls in x and y (order 2),
-        // 4: x strip (neighbour layers on both x sides), 5: y strip, both with second-order boundary faces and the other sides walls
-        for (const int variant : {0, 1, 2, 3, 4, 5}) {
+        // 0: periodic on all axes, 1: walls on all six sides, 2: as 1 with boundary_order = 2, 3: periodic z with walls in x and y (order 2)
+        for (const int variant : {0, 1, 2, 3}) {
             BoundaryManager bm(m, eos);
             if (variant == 0) {
                 bm.set_boundary_types(BCType::Periodic, BCType::Periodic, BCType::Periodic, BCType::Periodic);
@@ -1421,37 +1395,10 @@ TEST(viscous_3d_tile_sweep_equals_the_passes_bit_for_bit) {
             bm.set_params(bp);
             PaddedFrame3 P;
             bm.get_padded_frame(U, P);
-            const int mpi_axis = variant == 4 ? 0 : (variant == 5 ? 1 : -1);
-            if (mpi_axis == 0) {   // the layers of the neighbour strips: columns 0 and nx + 1 of the interior rows and planes
-                for (int k = 0; k < m.nz; ++k)
-                    for (int j = 0; j < m.ny; ++j) {
-                        P.at(0, j + 1, k + 1) = random_state();
-                        P.at(m.nx + 1, j + 1, k + 1) = random_state();
-                    }
-            } else if (mpi_axis == 1) {
-                for (int k = 0; k < m.nz; ++k)
-                    for (int i = 0; i < m.nx; ++i) {
-                        P.at(i + 1, 0, k + 1) = random_state();
-                        P.at(i + 1, m.ny + 1, k + 1) = random_state();
-                    }
-            }
-            bm.fix_frame_corners(P, mpi_axis, mpi_axis >= 0, mpi_axis >= 0);
-            // the cross-derivative slabs of the neighbour strips (x strip: slab index k * ny + j, y strip: k * nx + i)
-            std::vector<double> slab[12];
-            CrossGhosts cg;
+            bm.fix_frame_corners(P);
+            PeriodicAxes cg;
             cg.periodic_x = cg.periodic_y = cg.periodic_z = (variant == 0);
             if (variant == 3) cg.periodic_z = true;
-            if (mpi_axis >= 0) {
-                cg.dir = mpi_axis == 0 ? 'x' : 'y';
-                const size_t len = static_cast<size_t>(m.nz) * (mpi_axis == 0 ? m.ny : m.nx);
-                const double** slots[12] = {&cg.lo_a, &cg.lo_b, &cg.lo_c, &cg.lo_d, &cg.hi_a, &cg.hi_b, &cg.hi_c, &cg.hi_d,
-                                            &cg.lo_e, &cg.lo_f, &cg.hi_e, &cg.hi_f};
-                for (int s = 0; s < 12; ++s) {
-                    slab[s].resize(len);
-                    for (auto& v : slab[s]) v = rnd() - 0.5;
-                    *slots[s] = slab[s].data();
-                }
-            }
             for (const auto& [les, accumulate] : {std::pair{false, false}, {false, true}, {true, false}, {true, true}}) {
                 NavierStokes ns(eos, 0.02, 0.72, les);
                 ns.set_second_order_boundary(variant >= 2);

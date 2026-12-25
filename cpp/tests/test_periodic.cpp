@@ -712,7 +712,7 @@ TEST(les_dmm1_similarity_flux_and_degenerate_fit) {
     const Mesh m = generate_cartesian_mesh_3d(6, 4, 4, 6, 4, 4);
     Field U(m.num_cells()), R;
     PaddedFrame3 ghosts;
-    CrossGhosts cg;
+    PeriodicAxes cg;
     cg.periodic_x = cg.periodic_y = cg.periodic_z = true;
     NavierStokes les(eos, 0.0, 0.71, true, true);
     for (int amplitude : {0, 1}) {

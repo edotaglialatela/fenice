@@ -220,7 +220,7 @@ void CutWall2::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
             for (int qq = 0; qq < kNVar; ++qq) tr[qq] = U[c][qq] * qw;
             conv_[k] = tr;
         }
-        // the cell's balance: its wetted faces and the wall (MPI: the strip that owns it, which holds its faces' fluxes)
+        // the cell's balance: its wetted faces and the wall (MPI: the rank that owns it, which holds its faces' fluxes)
         if (held(c)) {
             const State &Fl = *face_flux(xl), &Fr = *face_flux(xr), &Fb = *face_flux(yb), &Ft = *face_flux(yt);
             State out, r;
@@ -760,7 +760,7 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const std::vector<ch
         gy_[k] = gy_[band_of_[r]];
     }
     // the face states of the faces of band cells: each side that is a band cell, from its centroid to the face's wetted midpoint (MPI: every
-    // face the strip holds, those of the strip interfaces too, which both strips compute)
+    // face the rank holds, those beside other ranks' cells too, which both compute)
     const auto value_at = [&](int bi, double x, double y) {
         State W = W_[bi];
         for (int q = 0; q < kNVar; ++q) W[q] += gx_[bi][q] * (x - band_[bi].x) + gy_[bi][q] * (y - band_[bi].y);

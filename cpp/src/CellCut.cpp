@@ -66,7 +66,7 @@ void CellFluxEngine::cut_setup(const CellMesh& m) {
 
 CutWall2::Options CellFluxEngine::cut_wall_options() const {
     CutWall2::Options o = phys_.cut_options;
-    if (cut_moving()) {   // the moment about the pivot where it is now, the wall's velocity from the pose (as the uniform solver's)
+    if (cut_moving()) {   // the moment about the pivot where it is now, the wall's velocity from the pose
         o.moving = true;
         o.round = phys_.cut_round;
         o.cx += cut_body_->built_pose().x;
@@ -110,7 +110,7 @@ void CellFluxEngine::cut_ghost_table(const CellMesh& m) {
         return;
     }
     // the window's cells with no fluid are the solid cells (every one of them: the window covers the body), and the candidates in the order
-    // of the finest level; the plain ghost rule (the curved-wall rule assumes a wall at rest), as the uniform solver's moving cut wall
+    // of the finest level; the plain ghost rule (the curved-wall rule assumes a wall at rest)
     const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M);
     const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, NX, NY, m.x0, m.y0);
     const CutGeometry& g = *cut_geo_;
@@ -297,7 +297,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     const std::shared_ptr<CutWall2> old_wall = cut_wall_;
     const Mesh old_win = old_wall->mesh();
     const auto global = [&](const CutGeometry& g, const Mesh& w, int c) { return (g.j0 + c / w.nx) * NX + (g.i0 + c % w.nx); };
-    // the step's transpiration, given back: per old cut cell (finest-level cells), as the uniform solver's
+    // the step's transpiration, given back: per old cut cell (finest-level cells)
     std::vector<std::pair<int, State>> given;
     for (size_t k = 0; k < old_geo->cut.size(); ++k) {
         State a{};
@@ -456,8 +456,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     } else {
         for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
     }
-    // the substep's swept volume: phi = -dt (bbar - beta_old) A (u_w . n) per face, exchanged with the state of the cell that gives it (as the
-    // uniform solver's cut_move)
+    // the substep's swept volume: phi = -dt (bbar - beta_old) A (u_w . n) per face, exchanged with the state of the cell that gives it
     std::vector<std::pair<int, State>> extra;
     std::vector<CutOrphanVolume> orphans;
     for (const auto& e : given) extra.push_back({wcell(e.first), e.second});

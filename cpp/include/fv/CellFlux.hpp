@@ -16,7 +16,7 @@
 // neighbouring values, virtual cells across a jump, the diffusive ghost at a physical edge) feed the cross
 // derivatives, the normal derivative of a face is the two-point difference over the distance of its two cell centres (at a
 // coarse-fine face the coarse side is the fine leaf's interpolated virtual cell, one fine width away on the normal through the fine centre).
-// With level-0 leaves only the residual is bit-identical to Simulation::assemble.
+// With leaves of one level only the residual has the bits of the sweeps over a uniform mesh (Schemes.hpp, Physics.hpp).
 #pragma once
 
 #include <array>
@@ -123,10 +123,6 @@ public:
     // A moving body's geometry (made once per pose, on a two-by-two mesh): the centre test of the leaf classification and the ghost table.
     const ImmersedBoundary& moving_geometry(const CellMesh& mesh);
     void set_ghost_whole_ready(int v) { ghost_whole_ready_ = v; }
-    // A moving body between two body_changed calls: its translational velocity changed (a body driven by the flow); the wall velocity of the ghost values follows.
-    void set_body_velocity(double u, double v, double w = 0.0);
-    // The same for the angular velocity of a body whose rotation is driven by the flow (about z; omega_x, omega_y of a sphere).
-    void set_body_angular_velocity(double omega, double omega_x = 0.0, double omega_y = 0.0);
     // 3-D: some leaf of `mesh` coarser than the finest level lies near the surface (the readiness rule of the wall): a rank tests its
     // own leaves and the ranks reduce the answer.
     bool ghost_band_violated(const CellMesh& mesh);
@@ -163,7 +159,7 @@ public:
     // --- per-level pieces for the subcycled advance (CellAdvance) ---
     // Fluxes of the faces of level l (all of them: interior, coarse-fine whose fine side is level l, boundary), read
     // from U, the state of every leaf (the other levels as they are); returns their largest wave speed.
-    // With `R` the leaves in tiles (CellTiles.cpp) are left out of the face list: the uniform solver's sweeps write their convective and
+    // With `R` the leaves in tiles (CellTiles.cpp) are left out of the face list: the sweeps over a uniform mesh write their convective and
     // viscous residual into R (sized to the leaves of the level this rank advances), and gather_level has to be given the same R. The same bits.
     double compute_level_fluxes(const CellMesh& mesh, const Field& U, int l, Field* R = nullptr);
     // False: every leaf on the face list (tests).
@@ -199,7 +195,7 @@ public:
     std::vector<char> fallback_flags;
     // Fourth-order quadrature (WENO5-Z, set before build): reconstruct conserved averages with six cells
     // or an upwind quadratic at level jumps. Correct the point states and flux where the transverse
-    // stencil is complete and admissible. At level 0 the bits of the uniform solver.
+    // stencil is complete and admissible. At level 0 the bits of fourth_order_residual_2d / _3d.
     bool fourth_flux = false;
 
     // --- immersed body (no-ops without one) ---
@@ -308,9 +304,8 @@ public:
         std::vector<char> leaf_owned;    // leaves this rank advances: a contiguous range of every level (one entry per leaf)
         std::vector<char> leaf_held;     // leaves whose state is valid on this rank: owned and halo
     };
-    // Restrict the level pieces to a partition (call after build), or back to everything.
+    // Restrict the level pieces to a partition (call after build).
     void set_partition(const CellMesh& mesh, const Partition& p);
-    void clear_partition(const CellMesh& mesh);
     // Mark in `mask` (one entry per leaf) every leaf whose state is read when the flux of `face`, with the viscous cell
     // quantities of its two cells, is computed.
     void face_dependencies(const CellMesh& mesh, int face, std::vector<char>& mask) const;
@@ -705,7 +700,7 @@ private:
     std::shared_ptr<ImmersedBoundary> ibm_geo_;
     Field src_;                                    // source terms per leaf (empty: the run has none)
     // Mass-flow inlet: boundary faces of each side in increasing transverse position, and their weights
-    // (1 << (finest level of the side - face level)), so a uniform side sums exactly like the uniform solver
+    // (1 << (finest level of the side - face level)), so a side with leaves of one size sums as the cells of a uniform mesh do
     std::vector<int> mf_face_[6];
     std::vector<double> mf_weight_[6];
 };

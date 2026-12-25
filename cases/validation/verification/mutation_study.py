@@ -46,10 +46,10 @@ import fault_injection as FI   # noqa: E402  (detectors, build, git helpers)
 
 OUT = FI.ROOT / "results" / "validation" / "mutation_study"
 FILES = ["cpp/src/Schemes.cpp", "cpp/include/fv/Schemes.hpp", "cpp/src/Physics.cpp", "cpp/src/Boundaries.cpp", "cpp/src/CellFlux.cpp", "cpp/src/CellFluxResidual.cpp",
-         "cpp/src/TimeScheme.cpp", "cpp/src/MPIDecomposition.cpp", "cpp/src/CellParallel.cpp", "cpp/src/CellAdvance.cpp",
+         "cpp/src/TimeScheme.cpp", "cpp/src/CellParallel.cpp", "cpp/src/CellAdvance.cpp",
          "cpp/src/CellRemesh.cpp", "cpp/src/Core.cpp"]
 NEWER = {"cut wall": (24, ["cpp/src/CutWall.cpp", "cpp/src/CutWall3.cpp", "cpp/src/CutCell.cpp", "cpp/src/CutCell3D.cpp", "cpp/src/CellCut.cpp",
-                          "cpp/src/CellCut3.cpp", "cpp/src/SimulationCut3.cpp"]),
+                          "cpp/src/CellCut3.cpp", "cpp/src/SimulationLes.cpp"]),
          "mesh files": (8, ["cpp/src/Unstructured.cpp", "cpp/src/UnstructuredMesh.cpp"]),
          "vector kernels": (5, ["cpp/src/SchemesSimd.cpp", "cpp/src/SimdOps.hpp"]),
          "dynamic closure": (3, ["cpp/src/DynamicLES.cpp"])}

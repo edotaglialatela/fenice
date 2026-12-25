@@ -47,7 +47,7 @@ void compute_gradients(const Field& P, int nx, int ny, double dx, double dy, Fie
 // ---------------------------------------------------------------------------
 
 double NavierStokes::viscous_residual(const Field& /*U*/, const Field& gX, const Field& gY, const Mesh& mesh,
-                                      const Field& U_pad, Field& Rv, const CrossGhosts* cg, bool accumulate) const {
+                                      const Field& U_pad, Field& Rv, const PeriodicAxes* cg, bool accumulate) const {
     constexpr double MU_DIAG = 4.0 / 3.0;
     constexpr double MU_OFF = 2.0 / 3.0;
 
@@ -111,16 +111,12 @@ double NavierStokes::viscous_residual(const Field& /*U*/, const Field& gX, const
         const double du_dx = (uR - uL) / dx;
         const double dv_dx = (vR - vL) / dx;
         const double dT_dx = (TR - TL) / dx;
-        // Cross terms: neighbour values across MPI interfaces, the opposite edge cell on a
-        // periodic axis, zero gradient at other physical boundaries
-        const bool gl = lo && cg && cg->dir == 'x' && cg->lo_a, gr = hi && cg && cg->dir == 'x' && cg->hi_a;
+        // Cross terms: the opposite edge cell on a periodic axis, zero gradient at the other sides
         const bool px = cg && cg->periodic_x;
         const int xL = (lo && px) ? j * nx + nx - 1 : cL, xR = (hi && px) ? j * nx : cR;
-        double du_dy = 0.5 * ((gl ? cg->lo_a[j] : dudy[xL]) +
-                              (gr ? cg->hi_a[j] : dudy[xR]));
-        double dv_dy = 0.5 * ((gl ? cg->lo_b[j] : dvdy[xL]) +
-                              (gr ? cg->hi_b[j] : dvdy[xR]));
-        if (bface2_ && ((lo && !gl && !px) || (hi && !gr && !px))) {
+        double du_dy = 0.5 * (dudy[xL] + dudy[xR]);
+        double dv_dy = 0.5 * (dvdy[xL] + dvdy[xR]);
+        if (bface2_ && (lo || hi) && !px) {
             // physical boundary: d/dy of the face values (ghost and cell average), second order at the wall
             const int ig = lo ? 0 : nx + 1, ic = lo ? 1 : nx;
             auto face = [&](int jj, int q) { return 0.5 * (Wp[jj * PW + ig][q] + Wp[jj * PW + ic][q]); };
@@ -145,14 +141,11 @@ double NavierStokes::viscous_residual(const Field& /*U*/, const Field& gX, const
         const double dv_dy = (vT - vB) / dy;
         const double du_dy = (uT - uB) / dy;
         const double dT_dy = (TT - TB) / dy;
-        const bool gb = lo && cg && cg->dir == 'y' && cg->lo_a, gt = hi && cg && cg->dir == 'y' && cg->hi_a;
         const bool py = cg && cg->periodic_y;
         const int yB = (lo && py) ? (ny - 1) * nx + i : cB, yT = (hi && py) ? i : cT;
-        double du_dx = 0.5 * ((gb ? cg->lo_a[i] : dudx[yB]) +
-                              (gt ? cg->hi_a[i] : dudx[yT]));
-        double dv_dx = 0.5 * ((gb ? cg->lo_b[i] : dvdx[yB]) +
-                              (gt ? cg->hi_b[i] : dvdx[yT]));
-        if (bface2_ && ((lo && !gb && !py) || (hi && !gt && !py))) {
+        double du_dx = 0.5 * (dudx[yB] + dudx[yT]);
+        double dv_dx = 0.5 * (dvdx[yB] + dvdx[yT]);
+        if (bface2_ && (lo || hi) && !py) {
             const int jg = lo ? 0 : ny + 1, jc = lo ? 1 : ny;
             auto face = [&](int ii, int q) { return 0.5 * (Wp[jg * PW + ii][q] + Wp[jc * PW + ii][q]); };
             du_dx = (face(i + 2, 1) - face(i, 1)) / (2.0 * dx);
@@ -204,7 +197,7 @@ double NavierStokes::viscous_residual(const Field& /*U*/, const Field& gX, const
     // eigenvalue counts twice (a manufactured solution with mu = 0.02 is unstable at CFL 0.5 with the plain sum):
     // dt (2 S / L + 4 D sum 1/h^2) <= 2 CFL, so the solver divides CFL L by S = (|u| + c) + 2 L D sum 1/h^2 of the
     // worst cell. A maximum over cells is the same on any partition
-    // (MPI strips, adaptive-mesh levels), and it stays below the face wave speed as the viscosity goes to zero.
+    // (the shares of the ranks, the levels of the mesh), and it stays below the face wave speed as the viscosity goes to zero.
     const double L = step_length_2d(dx, dy), inv_h2 = inv_h2_2d(dx, dy);
     double s_max = 0.0;
 #pragma omp parallel if (n >= kOmpMinWork)
@@ -232,7 +225,7 @@ double NavierStokes::viscous_residual(const Field& /*U*/, const Field& gX, const
 // the opposite edge row; at a physical or MPI boundary the first / last row, whose velocity and temperature are replaced by the
 // ghost values there. The wave-speed maximum is taken in the same sweep.
 double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F, const Mesh& mesh, Field& Rv,
-                                           const CrossGhosts* cg, bool accumulate, const SweepBox* box) const {
+                                           const PeriodicAxes* cg, bool accumulate, const SweepBox* box) const {
     constexpr double MU_DIAG = 4.0 / 3.0;
     constexpr double MU_OFF = 2.0 / 3.0;
 
@@ -344,11 +337,10 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
         const double du_dx = (uR - uL) / dx;
         const double dv_dx = (vR - vL) / dx;
         const double dT_dx = (TR - TL) / dx;
-        const bool gl = lo && cg && cg->dir == 'x' && cg->lo_a, gr = hi && cg && cg->dir == 'x' && cg->hi_a;
         const int xL = (lo && px) ? nx - 1 : cL, xR = (hi && px) ? 0 : cR;
-        double du_dy = 0.5 * ((gl ? cg->lo_a[j] : c.dudy[xL]) + (gr ? cg->hi_a[j] : c.dudy[xR]));
-        double dv_dy = 0.5 * ((gl ? cg->lo_b[j] : c.dvdy[xL]) + (gr ? cg->hi_b[j] : c.dvdy[xR]));
-        if (bface2_ && ((lo && !gl && !px) || (hi && !gr && !px))) {
+        double du_dy = 0.5 * (c.dudy[xL] + c.dudy[xR]);
+        double dv_dy = 0.5 * (c.dvdy[xL] + c.dvdy[xR]);
+        if (bface2_ && (lo || hi) && !px) {
             const int ig = lo ? 0 : nx + 1, ic = lo ? 1 : nx;
             auto face = [&](int jj, int q) { return 0.5 * (Wp(jj, ig)[q] + Wp(jj, ic)[q]); };
             du_dy = (face(j + 2, 1) - face(j, 1)) / (2.0 * dy);
@@ -370,10 +362,9 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
         const double dv_dy = (vT - vB) / dy;
         const double du_dy = (uT - uB) / dy;
         const double dT_dy = (TT - TB) / dy;
-        const bool gb = lo && cg && cg->dir == 'y' && cg->lo_a, gt = hi && cg && cg->dir == 'y' && cg->hi_a;
-        double du_dx = 0.5 * ((gb ? cg->lo_a[i] : B.dudx[i]) + (gt ? cg->hi_a[i] : T.dudx[i]));
-        double dv_dx = 0.5 * ((gb ? cg->lo_b[i] : B.dvdx[i]) + (gt ? cg->hi_b[i] : T.dvdx[i]));
-        if (bface2_ && ((lo && !gb && !py) || (hi && !gt && !py))) {
+        double du_dx = 0.5 * (B.dudx[i] + T.dudx[i]);
+        double dv_dx = 0.5 * (B.dvdx[i] + T.dvdx[i]);
+        if (bface2_ && (lo || hi) && !py) {
             const int jg = lo ? 0 : ny + 1, jc = lo ? 1 : ny;
             auto face = [&](int ii, int q) { return 0.5 * (Wp(jg, ii)[q] + Wp(jc, ii)[q]); };
             du_dx = (face(i + 2, 1) - face(i, 1)) / (2.0 * dx);
@@ -562,7 +553,7 @@ double NavierStokes::channel_wall_flux(State& flux, const State& w, double dy, d
 // 3-D viscous residual.  For a face normal to axis d the velocity-gradient tensor
 // G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
 // face averages of the cell-centre gradients otherwise (the "cross" terms).
-double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const PaddedFrame3& ghosts, Field& Rv, const CrossGhosts* cg,
+double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const PaddedFrame3& ghosts, Field& Rv, const PeriodicAxes* cg,
                                          double length, bool accumulate, const std::array<std::vector<std::vector<int>>, 3>* skip,
                                          const SweepBox* box) const {
     constexpr double MU_DIAG = 4.0 / 3.0;
@@ -731,11 +722,9 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     TR = B[3 * Q + cR];
                 }
 
-                const bool mpi_ax = cg && ((cg->dir == 'x' && d == 0) || (cg->dir == 'y' && d == 1));
-                const int slab = d == 0 ? k * ny + j : k * nx + i;
                 // physical boundary face: d u_a / d x_b from the tangential difference of the face values
-                const bool phys = bface2_ && !periodic[d] && ((lo && !(mpi_ax && cg->lo_a)) || (hi && !(mpi_ax && cg->hi_a)));
-                auto cross = [&](int a, int b, int which) {   // which: index into CrossGhosts a through f
+                const bool phys = bface2_ && !periodic[d] && (lo || hi);
+                auto cross = [&](int a, int b) {
                     if (phys) {
                         int pg[3] = {i + 1, j + 1, k + 1}, pc[3] = {i + 1, j + 1, k + 1};
                         pg[d] = lo ? 0 : n_d + 1;
@@ -748,14 +737,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                         };
                         return (face(1) - face(-1)) / (2.0 * h[b]);
                     }
-                    double l = A[grad_at(a, b) * Q + cL], r = B[grad_at(a, b) * Q + cR];
-                    if (mpi_ax) {
-                        const double* gl[6] = {cg->lo_a, cg->lo_b, cg->lo_c, cg->lo_d, cg->lo_e, cg->lo_f};
-                        const double* gr[6] = {cg->hi_a, cg->hi_b, cg->hi_c, cg->hi_d, cg->hi_e, cg->hi_f};
-                        if (lo && gl[which]) l = gl[which][slab];
-                        if (hi && gr[which]) r = gr[which][slab];
-                    }
-                    return 0.5 * (l + r);
+                    return 0.5 * (A[grad_at(a, b) * Q + cL] + B[grad_at(a, b) * Q + cR]);
                 };
                 // Normal derivatives (compact) and face-averaged velocities
                 double Gn[3], vf[3];
@@ -764,25 +746,23 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     vf[a] = 0.5 * (vL[a] + vR[a]);
                 }
                 const double dT = (TR - TL) / h[d];
-                // Cross terms: G[d][a] (a != d) and G[o][o] (o != d); CrossGhosts order
-                //   d = 0 (x-faces): a = du/dy, b = dv/dy, c = dw/dz, d = du/dz
-                //   d = 1 (y-faces): a = du/dx, b = dv/dx, c = dw/dz, d = dv/dz
+                // Cross terms: G[d][a] (a != d) and G[o][o] (o != d)
                 double Gc[3][3] = {};
                 if (d == 0) {
-                    Gc[0][1] = cross(0, 1, 0);
-                    Gc[1][1] = cross(1, 1, 1);
-                    Gc[2][2] = cross(2, 2, 2);
-                    Gc[0][2] = cross(0, 2, 3);
+                    Gc[0][1] = cross(0, 1);
+                    Gc[1][1] = cross(1, 1);
+                    Gc[2][2] = cross(2, 2);
+                    Gc[0][2] = cross(0, 2);
                 } else if (d == 1) {
-                    Gc[0][0] = cross(0, 0, 0);
-                    Gc[1][0] = cross(1, 0, 1);
-                    Gc[2][2] = cross(2, 2, 2);
-                    Gc[1][2] = cross(1, 2, 3);
+                    Gc[0][0] = cross(0, 0);
+                    Gc[1][0] = cross(1, 0);
+                    Gc[2][2] = cross(2, 2);
+                    Gc[1][2] = cross(1, 2);
                 } else {
-                    Gc[0][0] = cross(0, 0, 0);
-                    Gc[1][1] = cross(1, 1, 1);
-                    Gc[2][0] = cross(2, 0, 2);
-                    Gc[2][1] = cross(2, 1, 3);
+                    Gc[0][0] = cross(0, 0);
+                    Gc[1][1] = cross(1, 1);
+                    Gc[2][0] = cross(2, 0);
+                    Gc[2][1] = cross(2, 1);
                 }
                 double dev[3], tau[3];   // shared column of 2 dev(S) and molecular traction
                 for (int a = 0; a < 3; ++a) {
@@ -802,9 +782,8 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                 if (les_) {
                     // On the physical channel walls keep normal molecular stress. The
                     // stationary adiabatic surface does no work and transports no heat.
-                    if (channel_wall_ && d == 1 && ((lo && !(mpi_ax && cg->lo_a)) || (hi && !(mpi_ax && cg->hi_a)))) {
-                        // The model's shear for the sampled cell's velocity, along that velocity. On a strip two cells high
-                        // the sampled cell is the neighbouring rank's, one layer into the padded state.
+                    if (channel_wall_ && d == 1 && (lo || hi)) {
+                        // The model's shear for the sampled cell's velocity, along that velocity.
                         const State w = padded(i + 1, (lo ? kChannelSampleCell : ny - 1 - kChannelSampleCell) + 1, k + 1);
                         const double mu_wall = channel_wall_flux(out[i], w, m.dy, lo ? area : -area);
                         local = std::max(local, speed(padded(i + 1, lo ? 1 : ny, k + 1), mu_wall, k_cond));
@@ -812,8 +791,8 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     }
                     // Only the shear in the tangential plane is missing from 2 S:S.
                     const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
-                    Gc[c][b] = cross(c, b, 4);
-                    Gc[b][c] = cross(b, c, 5);
+                    Gc[c][b] = cross(c, b);
+                    Gc[b][c] = cross(b, c);
                     for (int a = 0; a < 3; ++a) Gc[a][d] = Gn[a];
                     const double shear = Gc[c][b] + Gc[b][c];
                     const auto sq = [](double x) { return x * x; };
@@ -830,8 +809,8 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                             sR = box->similar + m.cell(i, j, k);
                             sL = sR - (d == 0 ? 1 : (d == 1 ? nx : nx * ny));
                         } else {
-                            sL = mpi_ax && lo && !model->lo.empty() ? &model->lo[slab] : &model->cells[static_cast<int>(A - scratch_.data()) + cL];
-                            sR = mpi_ax && hi && !model->hi.empty() ? &model->hi[slab] : &model->cells[static_cast<int>(B - scratch_.data()) + cR];
+                            sL = &model->cells[static_cast<int>(A - scratch_.data()) + cL];
+                            sR = &model->cells[static_cast<int>(B - scratch_.data()) + cR];
                         }
                         model->add_flux(out[i], d, area, cp, scale, dev, vf, dT, *sL, *sR);
                         mu_t = model->viscosity * scale;
@@ -865,7 +844,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                 if (vn > 0) {
                     const long delta = d == 0 ? 1 : static_cast<long>(B - A);   // the two rows lie in the same arrays
                     const double* const left = A + (d == 0 ? v0 - 1 : v0);
-                    // cross-derivative arrays in CrossGhosts order (a, b, c, d) of this axis
+                    // the four cross-derivative arrays of this axis, in the order above
                     static const int kGa[3][4] = {{0, 1, 2, 0}, {0, 1, 2, 1}, {0, 1, 2, 2}};
                     static const int kGb[3][4] = {{1, 1, 2, 2}, {0, 0, 2, 2}, {0, 1, 0, 1}};
                     const double* vp[3] = {left, left + Q, left + 2 * Q};
@@ -1204,15 +1183,6 @@ void ImmersedBoundary::rebuild_with_mask(const Mesh& m, const std::vector<char>&
     build_ghosts(m, slip_, curvature_, nullptr);
 }
 
-void ImmersedBoundary::rebuild_with_solid_cells(const Mesh& m, const std::vector<int>& clear, const std::vector<int>& solid) {
-    if (!ghost_on_ || sparse_ || mask_.size() != static_cast<size_t>(m.num_cells()))
-        throw std::logic_error("ImmersedBoundary::rebuild_with_solid_cells: a dense ghost table of the same mesh");
-    for (const int c : clear) mask_[static_cast<size_t>(c)] = 0;
-    for (const int c : solid) mask_[static_cast<size_t>(c)] = 1;
-    // the dense table visits the cells in ascending order and only solid cells become ghost cells: the same table from the solid cells alone
-    build_ghosts(m, slip_, curvature_, &solid);
-}
-
 Polygon2D ImmersedBoundary::boundary_polygon() const {
     if (shape_ == Shape::Circle) return circle_polygon(cx_, cy_, r_);
     if (shape_ == Shape::Polygon) return poly_;
@@ -1221,30 +1191,13 @@ Polygon2D ImmersedBoundary::boundary_polygon() const {
 
 void ImmersedBoundary::apply_forcing(Field& U, const EOS& eos) const {
     if (!ghost_on_) throw std::logic_error("ImmersedBoundary::apply_forcing: enable_ghost_cells first");
-    fill_ghosts_part([](int c) { return c; }, [&U](int c) -> const State& { return U[c]; }, U, eos, false);
-}
-
-void ImmersedBoundary::force_in_place(Field& U, const EOS& eos, std::vector<State>& saved) const {
-    if (!forced_built_) {
-        forced_cells_.clear();
-        for (const Ghost& g : ghost_) forced_cells_.push_back(g.cell);
-        for (int c = 0; c < static_cast<int>(mask_.size()); ++c)
-            if (mask_[c] && !ghost_mask_[c]) forced_cells_.push_back(c);
-        forced_built_ = true;
-    }
-    saved.resize(forced_cells_.size());
-    for (size_t k = 0; k < forced_cells_.size(); ++k) saved[k] = U[static_cast<size_t>(forced_cells_[k])];
-    apply_forcing(U, eos);
-}
-
-void ImmersedBoundary::restore_forced(Field& U, const std::vector<State>& saved) const {
-    for (size_t k = 0; k < forced_cells_.size(); ++k) U[static_cast<size_t>(forced_cells_[k])] = saved[k];
+    fill_solid(U, eos, false);
 }
 
 void ImmersedBoundary::apply_solid_reset(Field& U, const EOS& eos) const {
     // ghost states from the fluid, the deeper solid cells at rest at the reference state
     if (!ghost_on_) throw std::logic_error("ImmersedBoundary::apply_solid_reset: enable_ghost_cells first");
-    fill_ghosts_part([](int c) { return c; }, [&U](int c) -> const State& { return U[c]; }, U, eos, true);
+    fill_solid(U, eos, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1572,15 +1525,6 @@ void ImmersedBoundary::set_pose(const Mesh& m, const BodyPose& pose, bool mask) 
     place_geometry(m, pose, mask);
 }
 
-void ImmersedBoundary::restore_geometry(const Mesh& m, const BodyPose& built) {
-    if (!moving_) throw std::logic_error("ImmersedBoundary::restore_geometry: enable_motion first");
-    mesh_ = m;
-    pose_ = built;
-    built_ = built;
-    place_geometry(m, built);
-    build_ghosts(m, slip_, curvature_, nullptr);
-}
-
 void ImmersedBoundary::set_velocity(double u, double v, double w) {
     if (!moving_) throw std::logic_error("ImmersedBoundary::set_velocity: enable_motion first");
     pose_.u = u;
@@ -1680,7 +1624,6 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     curvature_ = curvature;
     ghost_.clear();
     fallback_ = 0;
-    forced_built_ = false;   // the list of force_in_place follows the ghost table
     if (sparse_)
         ghost_mask_.clear();   // no array over the mesh: the ghost cells are ghost_cell_list()
     else
@@ -1772,37 +1715,35 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     ghost_on_ = true;
 }
 
-void ImmersedBoundary::fill_ghosts_part(const CellIndex& local, const CellState& in, Field& U, const EOS& eos, bool reset) const {
-    fill_ghost_cells(local, in, U, eos);
+void ImmersedBoundary::fill_solid(Field& U, const EOS& eos, bool reset) const {
+    fill_ghost_cells([](int c) { return c; }, [&U](int c) -> const State& { return U[c]; }, U, eos);
     // deeper solid cells: at rest, or (reset) at the reference state
     const State deep = eos.prim_to_cons({rho_ref_, 0.0, 0.0, p_ref_, 0.0});
     const int n = static_cast<int>(mask_.size());
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
     for (int c = 0; c < n; ++c) {
         if (!mask_[c] || ghost_mask_[c]) continue;
-        const int l = local(c);
-        if (l < 0) continue;
         if (moving_) {   // the deep cells ride with the body
             double bu, bv, bw;
             body_velocity(mesh_.xc(c % nx_), mesh_.yc((c / nx_) % ny_), nz_ > 1 ? mesh_.zc(c / (nx_ * ny_)) : 0.0, bu, bv, bw);
             if (reset) {
-                U[static_cast<size_t>(l)] = eos.prim_to_cons({rho_ref_, bu, bv, p_ref_, bw});
+                U[static_cast<size_t>(c)] = eos.prim_to_cons({rho_ref_, bu, bv, p_ref_, bw});
             } else {
-                State W = eos.cons_to_prim(U[static_cast<size_t>(l)]);
+                State W = eos.cons_to_prim(U[static_cast<size_t>(c)]);
                 W[1] = bu;
                 W[2] = bv;
                 W[4] = bw;
-                U[static_cast<size_t>(l)] = eos.prim_to_cons(W);
+                U[static_cast<size_t>(c)] = eos.prim_to_cons(W);
             }
             continue;
         }
         if (reset) {
-            U[static_cast<size_t>(l)] = deep;
+            U[static_cast<size_t>(c)] = deep;
             continue;
         }
-        State W = eos.cons_to_prim(U[static_cast<size_t>(l)]);
+        State W = eos.cons_to_prim(U[static_cast<size_t>(c)]);
         W[1] = W[2] = W[4] = 0.0;
-        U[static_cast<size_t>(l)] = eos.prim_to_cons(W);
+        U[static_cast<size_t>(c)] = eos.prim_to_cons(W);
     }
 }
 
@@ -1909,15 +1850,6 @@ int ImmersedBoundary::ghost_reach() const {
     int r = 0;
     for (const auto& pr : ghost_reads()) r = std::max(r, cheb(pr.first, pr.second));
     return r + 1;
-}
-
-std::vector<int> ImmersedBoundary::ghost_inputs(const CellIndex& local) const {
-    std::vector<int> v;
-    for (const Ghost& g : ghost_)
-        if (local(g.cell) >= 0)
-            for (int k = 0; k < 8; ++k)
-                if (g.image.w[k] != 0.0) v.push_back(g.image.cell[k]);
-    return v;
 }
 
 }   // namespace fv

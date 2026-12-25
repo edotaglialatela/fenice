@@ -38,7 +38,7 @@ void CellFluxEngine::cut3_setup(const CellMesh& m) {
     std::array<int, 6> win{};
     Mesh w;
     CutGeometry3 g;
-    if (cut_moving() && o.sphere) {   // a moving sphere: the window of its pose with the slack, the centre where the uniform solver's move puts it
+    if (cut_moving() && o.sphere) {   // a moving sphere: the window of its pose with the slack, the centre where the pose puts it
         const ImmersedBoundary::BodyPose& po = cut_body_->built_pose();
         const CutWall3::Options& b = phys_.cut_options3;
         const double c[3] = {b.cx + po.x, b.cy + po.y, phys_.cut_cz + po.z}, r = o.radius;
@@ -86,7 +86,7 @@ CutWall3::Options CellFluxEngine::cut3_wall_options(const CellMesh& m) const {
     o.domain[0] = m.nx_at(M);
     o.domain[1] = m.ny_at(M);
     o.domain[2] = m.nz_at(M);
-    if (cut_moving()) {   // its loads about its centre or pivot where it is now, the wall's velocity from the pose (as the uniform solver's)
+    if (cut_moving()) {   // its loads about its centre or pivot where it is now, the wall's velocity from the pose
         const ImmersedBoundary::BodyPose& po = cut_body_->built_pose();
         o.moving = true;
         o.cx += po.x;
@@ -131,7 +131,7 @@ void CellFluxEngine::cut3_classify(const CellMesh& m, std::vector<char>& solid) 
 
 void CellFluxEngine::cut3_ghost_table(const CellMesh& m) {
     // the window's cells with no fluid are the solid cells (the window covers the body), the candidates in the order of the finest level: the
-    // same table on every rank, that of the uniform solver's moving wall (its mask: the cells with no fluid)
+    // same table on every rank
     const int M = m.max_level;
     const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, m.nx_at(M), m.ny_at(M), m.nz_at(M), m.x0, m.y0, m.z0);
     const CutGeometry3& g = cut_wall3_->geometry();
@@ -168,7 +168,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     const auto global = [&](const CutGeometry3& g, const Mesh& w, int c) {
         return ((g.k0 + c / (w.nx * w.ny)) * NY + (g.j0 + (c / w.nx) % w.ny)) * NX + (g.i0 + c % w.nx);
     };
-    // the step's transpiration, given back: per old cut cell (finest-level cells), as the uniform solver's
+    // the step's transpiration, given back: per old cut cell (finest-level cells)
     std::vector<std::pair<int, State>> given;
     for (size_t k = 0; k < og.cut.size(); ++k) {
         State a{};
@@ -313,7 +313,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     for (const int c : g.cut) add_faces(c);
     std::sort(faces.begin(), faces.end());
     faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
-    // their apertures averaged over the substep (a sphere or a surface: swept_apertures3, as the uniform solver's; an extruded section: the 2-D
+    // their apertures averaged over the substep (a sphere or a surface: swept_apertures3; an extruded section: the 2-D
     // swept_apertures of the layer's window for every layer's x and y faces, computed by every rank, and its z faces exchange nothing, the body
     // having no z velocity)
     std::vector<double> bbar;
@@ -368,7 +368,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
         }
     }
     // the cells the move reads (window cells): the cells whose fluid changed, the old cut cells and the cells of the faces whose aperture
-    // changed, each with its 3 x 3 x 3 block, and the new wall's zone and link groups (the uniform solver's set)
+    // changed, each with its 3 x 3 x 3 block, and the new wall's zone and link groups
     std::vector<char> mark(static_cast<size_t>(n), 0);
     const auto block = [&](int c) {
         const int i = c % nx, j = (c / nx) % ny, k = c / (nx * ny);
@@ -418,7 +418,7 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
         for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
     }
     // the given amounts (window cells), then the substep's swept volume across the faces whose aperture changed
-    // (phi = -dt (bbar - beta_old) A u_b . n, as the uniform solver's)
+    // (phi = -dt (bbar - beta_old) A u_b . n)
     std::vector<std::pair<int, State>> extra;
     std::vector<CutOrphanVolume> orphans;
     for (const auto& e : given)

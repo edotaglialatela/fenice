@@ -23,7 +23,7 @@ struct StripLink {
 };
 
 struct DynamicLES {
-    std::vector<Similarity> cells, lo, hi;
+    std::vector<Similarity> cells;
     double viscosity = 0, diffusivity = 0, diffusion = 0;
 
     // Fit C, C/Pr_t and C_J over the periodic box for this residual. `prim`: the primitive states of the cells; `part`: null on one rank.

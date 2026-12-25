@@ -188,7 +188,7 @@ struct CutWall3::Cut3 {
     bool grad = false;
     int fallback = 0, linear = 0;
     std::vector<State> remote;
-    // the viscous sweep's left-out faces, for the mesh (or strip) they were made for
+    // the viscous sweep's left-out faces, for the mesh they were made for
     std::array<std::vector<std::vector<int>>, 3> skip;
     int skip_key[4] = {-1, -1, -1, -1};
     bool zper = false;                            // periodic z: a band cell's z face on a side has its twin across the seam

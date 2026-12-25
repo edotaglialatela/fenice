@@ -152,12 +152,12 @@ public:
     };
     std::shared_ptr<MovingBodyState> amr_body_;   // same body on the uniform mesh of any level
     std::unique_ptr<TimeScheme> scheme;                         // time integrator
-    // Adaptive mesh (use_amr): the leaves, the engine that computes their residual, the indicator, and on several MPI ranks
-    // the distribution of the leaves (CellParallel). `cells` is null without AMR.
+    // The mesh of a Cartesian run, uniform or adaptive: its leaves, the engine that computes their residual, the indicator, and on several MPI
+    // ranks the distribution of the leaves (CellParallel). `cells` is null for a file mesh.
     std::unique_ptr<CellMesh> cells;
     std::unique_ptr<CellFluxEngine> cell_engine;
     CellPhysics cell_physics;
-    // The immersed body's part of the adaptive engine's physics, from the parameters: the body factory, the slip rule and the options of the
+    // The immersed body's part of the engine's physics, from the parameters: the body factory, the slip rule and the options of the
     // cut-cell wall (2-D and the octree's 3-D wall); nothing without use_ibm. Setup uses it, and so may a caller that builds its own engine.
     void fill_body_physics(CellPhysics& ph) const;
     // Whether a state has a density and a pressure (stiffened gas: p + p_inf) above zero: what positivity_fallback asks of every cell.

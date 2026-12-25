@@ -154,7 +154,7 @@ public:
     int covering(int l, int i, int j, int k = 0) const;
 
     // --- regular blocks (found again after every adapt; empty without a rule) ---
-    // A run whose engine takes the fluxes of the blocks' leaves from the uniform solver's sweeps (CellTiles.cpp) sets the rule: two `inner`
+    // A run whose engine takes the fluxes of the blocks' leaves from the sweeps over a uniform mesh (CellTiles.cpp) sets the rule: two `inner`
     // leaves then have no face between them, and neither has any table numbered by face.
     BlockRule block_rule;
     // The leaves the blocks may take, one run of Morton keys [first, end) per level: those a rank advances (a run may be empty). Not set (no

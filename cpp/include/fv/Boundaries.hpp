@@ -33,16 +33,6 @@ struct BCParams {
 // 1.5 rho_in the ghost stops at rho_in / 2 (the reflected value would go negative).
 inline double inlet_ghost_density(double rho_in, double rho) { return std::max(2.0 * rho_in - rho, 0.5 * rho_in); }
 
-// MPI strip halos, for the non-reflecting BC's derivatives along a boundary that crosses rank
-// interfaces. Layouts as in the halo exchange: y-strips [(d*nz + k)*nx + i], x-strips
-// [(k*ny + j)*depth + d]; lo's layer depth-1 and hi's layer 0 touch the strip.
-struct TangentialHalos {
-    char dir = 'y';              // decomposition direction
-    int depth = 2;               // halo layers
-    const Field* lo = nullptr;   // lower neighbour's cells (nullptr: physical end)
-    const Field* hi = nullptr;   // upper neighbour's cells
-};
-
 // Builds the ghost states of one (sub)domain from its boundary types (four sides in
 // 2-D, six in 3-D).  Defaults: transmissive left/right, slip walls bottom/top,
 // periodic front/back.
@@ -67,10 +57,8 @@ public:
     const Mesh& mesh() const { return mesh_; }
 
     // First-order face states for every face of the mesh (UL/UR resized to num_faces).
-    // `th`: MPI strip halos (non-reflecting sides crossing rank interfaces). `interior = false` leaves the faces between
-    // two cells unset (resized only) for a caller that overwrites every one of them, such as a MUSCL / WENO reconstruction.
-    void apply_boundary_conditions(const Field& U, FaceField& UL, FaceField& UR, const TangentialHalos* th = nullptr,
-                                   bool interior = true) const;
+    // `interior = false` leaves the faces between two cells unset (resized only) for a caller that overwrites every one of them, such as a MUSCL / WENO reconstruction.
+    void apply_boundary_conditions(const Field& U, FaceField& UL, FaceField& UR, bool interior = true) const;
 
     // Ghost state across a physical boundary `side` for the interior state Ui (every type but periodic and
     // non-reflecting, which need more than one cell); `u_target` is the mass-flow inlet velocity. The same
@@ -87,7 +75,7 @@ public:
     };
     // Ghost state of the non-reflecting outlet for the interior state Ui; `hs` are the cell sizes per axis.
     State nonreflecting_ghost(Face side, const State& Ui, const NrbcTangent& tg, const double* hs) const;
-    // Ghost layers of a physical side in the slab layout of the MPI halos (Halos in Schemes.hpp: b/t [(d*nz + k)*nx + i],
+    // Ghost layers of a physical side in the slab layout of Halos (Schemes.hpp: b/t [(d*nz + k)*nx + i],
     // l/r [(k*ny + j)*depth + d], f/bk [(d*ny + j)*nx + i]; d grows with the coordinate): layer l (l = 0 next to the
     // boundary) is the ghost state of the interior cell l cells from the boundary, i.e. the even / odd extension of
     // the solution across the boundary that the first-order ghost states are the first layer of. Reconstructing
@@ -96,13 +84,11 @@ public:
     // when the side has fewer than `depth` cells.
     // boundary_order = 2, 2-D: rebuild the four corner entries of the padded state (rows 0 and ny+1, columns 0 and
     // nx+1) as the left / right boundary ghost of the cell in the ghost row, so the tangential differences of the
-    // face values on a left / right boundary face see the wrapped (periodic), neighbour-rank (MPI) or mirrored value
-    // instead of an edge copy. 3-D: the same for the edge entries (ghost along two axes). `mpi_axis` (0 = x, 1 = y,
-    // -1 none) and `mpi_lo` / `mpi_hi` say that the ghost layer of that side was filled from a neighbour rank: the
-    // entry then takes the boundary condition of the other axis, applied to the halo cell. Call after the MPI layers
-    // are written; no effect with boundary_order = 1. Both work on the ghost entries of get_padded_frame.
-    void fix_frame_corners(PaddedFrame& F, int mpi_axis = -1, bool mpi_lo = false, bool mpi_hi = false) const;
-    void fix_frame_corners(PaddedFrame3& F, int mpi_axis = -1, bool mpi_lo = false, bool mpi_hi = false) const;
+    // face values on a left / right boundary face see the wrapped (periodic) or mirrored value instead of an edge
+    // copy. 3-D: the same for the edge entries (ghost along two axes). No effect with boundary_order = 1. Both work on the ghost entries of
+    // get_padded_frame.
+    void fix_frame_corners(PaddedFrame& F) const;
+    void fix_frame_corners(PaddedFrame3& F) const;
     bool fill_ghost_slab(const Field& U, Face side, int depth, Field& slab) const;
 
     // Ghost cell of the diffusive (viscous) stencil next to a physical side `side` for the interior state `in`:
@@ -120,21 +106,14 @@ public:
     void get_padded_frame(const Field& U, PaddedFrame& F) const;
     void get_padded_frame(const Field& U, PaddedFrame3& F) const;
 
-    // MPI: combine the mass-flow inlet's (sum, count) of interior density across
-    // the ranks sharing side `f`, so the inlet average matches the serial run.
-    void set_mean_reducer(Face f, std::function<void(double& sum, double& count)> r) {
-        reducers_[static_cast<int>(f)] = std::move(r);
-    }
-
 private:
-    void apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side, const TangentialHalos* th) const;
+    void apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side) const;
 
     Mesh mesh_;
     EOS eos_;
     BCType types_[6] = {BCType::Transmissive, BCType::Transmissive, BCType::Wall,
                         BCType::Wall,         BCType::Periodic,     BCType::Periodic};
     BCParams params_;
-    std::function<void(double&, double&)> reducers_[6];
     mutable double u_target_[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // mass-flow inlet velocity per side (apply_side)
 };
 

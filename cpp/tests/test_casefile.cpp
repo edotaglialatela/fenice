@@ -434,7 +434,9 @@ TEST(start_state_reads_an_inlet_speed_that_is_an_expression) {
     run.set("source_mx", "u_in");
     bool refused = false;
     try {
-        evaluate_source(m, run, 1.0);
+        const double x = 0.5, y = 0.5;
+        State S{};
+        evaluate_source_points(m, run, 1.0, &x, &y, 1, &S);
     } catch (const std::runtime_error&) { refused = true; }
     CHECK(refused);
 }

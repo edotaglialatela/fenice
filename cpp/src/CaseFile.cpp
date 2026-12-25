@@ -911,19 +911,6 @@ void for_source_cells(const Mesh& m, const Params& run, double t, int n, Cell&& 
 
 }   // namespace
 
-Field evaluate_source(const Mesh& m, const Params& run, double t) {
-    Field S(static_cast<size_t>(m.window_cells()));
-    const bool three_d = m.is3d();
-    const int w = m.window_i1() - m.win_i0, h = m.window_j1() - m.win_j0;
-    for_source_cells(m, run, t, static_cast<int>(S.size()), [&](Evaluator& ev, const SourceItems& it, int c) {
-        const int i = m.win_i0 + c % w, j = m.win_j0 + (c / w) % h, k = c / (w * h);   // the inverse of window_cell(i, j, k)
-        ev.set_position(m.xc(i), m.yc(j), three_d ? m.zc(k) : 0.0);
-        State& s = S[static_cast<size_t>(c)];
-        for (int q = 0; q < kNVar; ++q) s[q] = ev.eval(it.item[q]);
-    });
-    return S;
-}
-
 void evaluate_source_points(const Mesh& m, const Params& run, double t, const double* xs, const double* ys, int n,
                             State* out, const double* zs) {
     for_source_cells(m, run, t, n, [&](Evaluator& ev, const SourceItems& it, int k) {

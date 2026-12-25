@@ -327,7 +327,6 @@ void DynamicLES::compute(const Mesh& m, const State* prim, double* const (*G)[3]
                 }
             }
     fit(columns);
-    exchange(m, part, cells, lo, hi);
 }
 
 void DynamicLES::add_flux(State& flux, int d, double area, double cp, double scale, const double dev[3],

@@ -52,8 +52,7 @@ void BoundaryManager::set_boundary_types(BCType left, BCType right, BCType botto
 // Convective ghost cells
 // ---------------------------------------------------------------------------
 
-void BoundaryManager::apply_boundary_conditions(const Field& U, FaceField& UL, FaceField& UR, const TangentialHalos* th,
-                                                bool interior) const {
+void BoundaryManager::apply_boundary_conditions(const Field& U, FaceField& UL, FaceField& UR, bool interior) const {
     const int nx = mesh_.nx, ny = mesh_.ny, nz = mesh_.nz;
     const Mesh& m = mesh_;
     UL.resize(m.num_faces());   // every face is written below (interior + sides)
@@ -94,13 +93,13 @@ void BoundaryManager::apply_boundary_conditions(const Field& U, FaceField& UL, F
     }
 
     // Sides in a fixed order: right, top, left, bottom (then back, front in 3-D).
-    apply_side(U, UL, UR, Face::Right, th);
-    apply_side(U, UL, UR, Face::Top, th);
-    apply_side(U, UL, UR, Face::Left, th);
-    apply_side(U, UL, UR, Face::Bottom, th);
+    apply_side(U, UL, UR, Face::Right);
+    apply_side(U, UL, UR, Face::Top);
+    apply_side(U, UL, UR, Face::Left);
+    apply_side(U, UL, UR, Face::Bottom);
     if (m.is3d()) {
-        apply_side(U, UL, UR, Face::Back, th);
-        apply_side(U, UL, UR, Face::Front, th);
+        apply_side(U, UL, UR, Face::Back);
+        apply_side(U, UL, UR, Face::Front);
     }
 }
 
@@ -277,7 +276,7 @@ State BoundaryManager::viscous_ghost_3d(Face side, const State& c) const {
     return gh;
 }
 
-void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side, const TangentialHalos* th) const {
+void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side) const {
     const int n = mesh_.boundary_count(side);
     if (n == 0) return;
     const BCType bc = type(side);
@@ -290,7 +289,6 @@ void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, F
     if (bc == BCType::MassflowInlet) {
         double sum = 0.0, count = n;
         for (int k = 0; k < n; ++k) sum += eos_.cons_to_prim(U[mesh_.boundary_cell(side, k)])[0];
-        if (reducers_[static_cast<int>(side)]) reducers_[static_cast<int>(side)](sum, count);
         const double rho_avg = std::max(sum / count, 1e-5);
         u_target = (params_.rho_in * params_.u_in) / rho_avg;
     }
@@ -324,18 +322,7 @@ void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, F
                 if (t == axis || n3[t] == 1) continue;
                 const bool wrap = type(static_cast<Face>(2 * t)) == BCType::Periodic &&
                                   type(static_cast<Face>(2 * t + 1)) == BCType::Periodic;
-                // Across an MPI interface the neighbour comes from the strip halo
-                const bool mpi_t = th && t == (th->dir == 'y' ? 1 : 0);
-                const Field* h_lo = mpi_t ? th->lo : nullptr;
-                const Field* h_hi = mpi_t ? th->hi : nullptr;
                 auto prim = [&](int d) {
-                    if (d < 0 || d >= n3[t]) {
-                        const Field& H = d < 0 ? *h_lo : *h_hi;
-                        const int D = th->depth, layer = d < 0 ? D - 1 : 0;
-                        const size_t hidx = th->dir == 'y' ? (static_cast<size_t>(layer) * nz + ijk[2]) * nx + ijk[0]
-                                                           : (static_cast<size_t>(ijk[2]) * ny + ijk[1]) * D + layer;
-                        return eos_.cons_to_prim(H[hidx]);
-                    }
                     int idx[3] = {ijk[0], ijk[1], ijk[2]};
                     idx[t] = d;
                     return eos_.cons_to_prim(U[mesh_.cell(idx[0], idx[1], idx[2])]);
@@ -346,11 +333,11 @@ void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, F
                     lo = (lo + n3[t]) % n3[t];
                     hi = hi % n3[t];
                 } else {
-                    if (lo < 0 && !h_lo) {
+                    if (lo < 0) {
                         lo = 0;
                         span -= 1.0;
                     }
-                    if (hi >= n3[t] && !h_hi) {
+                    if (hi >= n3[t]) {
                         hi = n3[t] - 1;
                         span -= 1.0;
                     }
@@ -542,7 +529,7 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
     }
 }
 
-void BoundaryManager::fix_frame_corners(PaddedFrame3& F, int mpi_axis, bool mpi_lo, bool mpi_hi) const {
+void BoundaryManager::fix_frame_corners(PaddedFrame3& F) const {
     if (params_.boundary_order != 2) return;
     // The twelve edges: an entry that is ghost along the two axes a < b takes the ghost of the lower axis applied to the entry shifted
     // inside along it (a face-ghost entry of the other axis, which this does not write)
@@ -554,8 +541,7 @@ void BoundaryManager::fix_frame_corners(PaddedFrame3& F, int mpi_axis, bool mpi_
             int p[3];
             p[a] = (e & 1) ? n3[a] + 1 : 0;
             p[b] = (e & 2) ? n3[b] + 1 : 0;
-            const bool halo = a == mpi_axis && (p[a] == 0 ? mpi_lo : mpi_hi);
-            const int d = halo ? b : a;   // the axis whose boundary condition fills the entry
+            const int d = a;   // the axis whose boundary condition fills the entry
             const bool hi = p[d] != 0;
             const Face side = static_cast<Face>(2 * d + (hi ? 1 : 0));
             for (p[t] = 1; p[t] <= n3[t]; ++p[t]) {
@@ -572,7 +558,7 @@ void BoundaryManager::fix_frame_corners(PaddedFrame3& F, int mpi_axis, bool mpi_
     }
 }
 
-void BoundaryManager::fix_frame_corners(PaddedFrame& F, int mpi_axis, bool mpi_lo, bool mpi_hi) const {
+void BoundaryManager::fix_frame_corners(PaddedFrame& F) const {
     if (params_.boundary_order != 2) return;
     const int nx = mesh_.nx, ny = mesh_.ny;
     auto at = [&](int jj, int ii) -> State& {
@@ -597,31 +583,7 @@ void BoundaryManager::fix_frame_corners(PaddedFrame& F, int mpi_axis, bool mpi_l
         }
         return g;
     };
-    // y ghost of the cell in a ghost column (x halo from a neighbour rank): the bottom / top rule
-    auto ghost_y = [&](bool top, int ii) {
-        const State in = at(top ? ny : 1, ii);
-        State g = in;
-        switch (type(top ? Face::Top : Face::Bottom)) {
-        case BCType::NoSlip: g[1] = -in[1]; g[2] = -in[2]; break;
-        case BCType::Wall: g[2] = -in[2]; break;
-        case BCType::MovingWall:
-            g[1] = 2.0 * in[0] * params_.u_in - in[1];
-            g[2] = -in[2];
-            match_kinetic_energy(g, in);
-            break;
-        case BCType::VelInlet: g = ghost_state(top ? Face::Top : Face::Bottom, in); break;
-        case BCType::Periodic: g = at(top ? 1 : ny, ii); break;
-        default: break;
-        }
-        return g;
-    };
     for (int jj : {0, ny + 1}) {
-        const bool top = jj != 0;
-        if (mpi_axis == 0) {   // columns 0 / nx+1 come from the neighbour rank where it has one
-            if (mpi_lo) at(jj, 0) = ghost_y(top, 0); else at(jj, 0) = ghost(false, jj);
-            if (mpi_hi) at(jj, nx + 1) = ghost_y(top, nx + 1); else at(jj, nx + 1) = ghost(true, jj);
-            continue;
-        }
         const State l = ghost(false, jj), r = ghost(true, jj);
         at(jj, 0) = l;
         at(jj, nx + 1) = r;

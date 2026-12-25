@@ -256,7 +256,7 @@ TEST(cellparallel_equals_serial_bitwise_for_any_rank_count) {
 }
 
 TEST(cellparallel_with_tiles_equals_serial_bitwise) {
-    // Ranks large enough to hold blocks of leaves for the uniform solver's sweeps (each finds them in its own leaves, so they differ from the
+    // Ranks large enough to hold blocks of leaves for the sweeps over a uniform mesh (each finds them in its own leaves, so they differ from the
     // serial run's), with replicated and localized storage and the distributed remesh; the halos a rank does not hold are NaN.
     const BCType per = BCType::Periodic;
     const std::array<DistSpec, 6> specs = {{

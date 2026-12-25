@@ -784,7 +784,7 @@ void Simulation::solve_amr() {
             cut_sub = 0;
             cut_nsub = 1 << cm.max_level;
         }
-        if (cm.max_level == 0) {   // nothing can refine: the CFL step of the uniform solver, from its own first stage
+        if (cm.max_level == 0) {   // nothing can refine: the CFL step from its own first stage
             ProfileScope ps(Section::Step);
             const StepResult r = adv.step_cfl(dt_length, t, std::min(p.t_end, t_stop), p.dt_max);
             dt = r.dt;

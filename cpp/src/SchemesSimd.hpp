@@ -80,7 +80,7 @@ void viscous_row_yfaces_simd(double mu, double k_cond, double dx, double dy, con
                              int n, double* g1, double* g2, double* g3);
 // Interior viscous face fluxes of the uniform 3-D sweep (NavierStokes::viscous_residual_3d) for n faces (a multiple of 4) normal to axis d,
 // consecutive along x, bit-identical to its scalar face code. Every pointer addresses the LEFT cell of the first face (velocity
-// components, temperature, the four cross-derivative arrays in CrossGhosts order); the right cell of a face is `delta` cells further.
+// components, temperature, the four cross-derivative arrays in the order of NavierStokes::viscous_residual_3d); the right cell of a face is `delta` cells further.
 void viscous_faces3d_simd(int d, double mu, double k_cond, double h, double area, const double* const* vel, const double* T,
                           const double* const* gc, long delta, int n, State* out);
 // Cell quantities of the uniform 3-D viscous sweep for n cells (a multiple of 4) consecutive along x: velocity (3 arrays), temperature

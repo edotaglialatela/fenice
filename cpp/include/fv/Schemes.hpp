@@ -19,24 +19,7 @@ RiemannType parse_riemann(const std::string& s);
 
 enum class Limiter;   // defined below
 
-// The cut-cell wall's part of a fused 2-D pass: per face of the mesh, bit 0 / 1: the left / right state is the one in UL / UR (it replaces
-// the reconstruction, as the wall's states replace it in the two-pass path); bit 2: the face's flux is also written to `F` (the wall reads it).
-struct FaceOverride {
-    const std::vector<unsigned char>* bits = nullptr;
-    Field* F = nullptr;
-};
-
 // HLLC-family face-flux solver (stateless, thread-safe).
-// The faces whose wave speed counts in the maximum a flux routine returns: the faces of the cells i0 <= i < i1, j0 <= j < j1, k0 <= k < k1
-// (x faces i0 .. i1, y faces j0 .. j1, z faces k0 .. k1 along their own axis). An MPI strip that computes the flux balance on its cells and the
-// halo layers around them counts only its own faces: the others are partly reconstructed and are the neighbour's.
-struct SpeedBox {
-    int i0 = 0, i1 = 0, j0 = 0, j1 = 0, k0 = 0, k1 = 1;
-    bool counts(int axis, int i, int j, int k) const {
-        return i >= i0 && i < i1 + (axis == 0) && j >= j0 && j < j1 + (axis == 1) && k >= k0 && k < k1 + (axis == 2);
-    }
-};
-
 class RiemannSolver {
 public:
     RiemannSolver() = default;
@@ -44,8 +27,7 @@ public:
     RiemannSolver(const EOS& eos, RiemannType type, double shock_blend = 0.0) : eos_(eos), type_(type), shock_blend_(shock_blend) {}
 
     // Numerical flux at every face of `mesh`; returns the maximum wave speed.
-    // `box` (optional): only the faces of the box count in the returned speed.
-    double compute_flux(const FaceField& UL, const FaceField& UR, const Mesh& mesh, Field& F, const SpeedBox* box = nullptr) const;
+    double compute_flux(const FaceField& UL, const FaceField& UR, const Mesh& mesh, Field& F) const;
 
     // Flux through one face normal to xis (0 = x, 1 = y, 2 = z); smax receives max(|S_L|, |S_R|).
     State face_flux(const State& UL, const State& UR, int axis, double& smax) const;
@@ -57,10 +39,8 @@ public:
     // First-order scheme on a 2-D mesh (nz = 1) in one pass over rows of faces: R gets the flux balance of the cells,
     // ((0 - (Fr dy - Fl dy)) - (Ft dx - Fb dx)) / area, of the fluxes between the cell states U; the faces of the sides take UL / UR
     // (BoundaryManager::apply_boundary_conditions; the faces between two cells need not be set) and the face fluxes are never
-    // stored. Same values as compute_flux followed by the divergence. Returns the maximum wave speed. `ov`: the faces whose states are given and
-    // whose fluxes are kept (the cut-cell wall).
-    double first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R,
-                                   const FaceOverride* ov = nullptr) const;
+    // stored. Same values as compute_flux followed by the divergence. Returns the maximum wave speed.
+    double first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R) const;
     // The first-order scheme for a block of the adaptive mesh, as MusclReconstruction::block_residual: the cells two or more inside the sides of `m`.
     double block_residual(const Field& U, const Mesh& m, Field& R, const char* keep = nullptr) const;
 
@@ -148,11 +128,11 @@ inline double apply_limiter(Limiter l, double a, double b) {
 // MUSCL reconstruction
 // ---------------------------------------------------------------------------
 
-// Ghost-cell depth required by the MUSCL stencil (== MPI halo depth).
+// Ghost-cell depth required by the MUSCL stencil (the depth of Halos).
 constexpr int kHaloDepth = 2;
 
-// Optional halos (MPI neighbours or periodic wrap-around) in *conservative* variables,
-// kHaloDepth slices deep (d = 0 is the slice farthest from the interface):
+// The cells beyond the sides of a mesh (the ghost layers of a boundary condition, or the wrap-around of a periodic axis) in *conservative* variables,
+// kHaloDepth slices deep (d grows with the coordinate):
 //   b / t  : below / above  [ (d*nz + k)*nx + i ]
 //   l / r  : left / right   [ (k*ny + j)*kHaloDepth + d ]
 //   f / bk : front / back   [ (d*ny + j)*nx + i ]          (3-D only)
@@ -169,23 +149,12 @@ struct Halos {
     // WENO5-Z only: cells (row-major, 1 = solid cell of an immersed body). A face with such a cell among its six takes the
     // four-cell WENO3-Z stencil: the wall's ghost cells are two deep, the third cell would be a cell at rest inside the body.
     const std::vector<char>* narrow = nullptr;
-    // The same flags (1 = solid) for the cells of the MPI halos l, r, b, t, in the layout of the state halos: a face at a strip interface
-    // reads three cells across it. Null on a side without such a halo.
-    const std::vector<char>* narrow_l = nullptr;
-    const std::vector<char>* narrow_r = nullptr;
-    const std::vector<char>* narrow_b = nullptr;
-    const std::vector<char>* narrow_t = nullptr;
     // WENO only, two-pass path (positivity_fallback): cells (row-major, 1 = flagged) whose update left the admissible set. Every face with
     // a flagged cell on one side takes the two cell values as its states (first order). Null: nothing is overridden.
     const std::vector<char>* fallback = nullptr;
     // Per axis (x, y, z): the halo of that axis is the wrap-around of a periodic axis, so a flagged cell counts on the other side of the
     // seam too (both copies of a seam face must agree). A side without it (physical ghost layer) has no flags beyond the domain.
     bool fallback_wrap[3] = {false, false, false};
-    // The flags of the cells in the halos of an MPI interface, in the layout of the state halos l, r, b, t (slot 0 of each State: 0 or 1).
-    const Field* fallback_l = nullptr;
-    const Field* fallback_r = nullptr;
-    const Field* fallback_b = nullptr;
-    const Field* fallback_t = nullptr;
 };
 
 // Face states by MUSCL (limited slopes) or WENO3-Z / WENO5-Z, and the fused residuals built on them.
@@ -198,7 +167,7 @@ inline void keep_positive(State& w, const State& own, double p_inf) {
     if (!(w[0] >= kFaceFloor * own[0]) || !(w[3] + p_inf >= kFaceFloor * (own[3] + p_inf))) w = own;
 }
 
-// flux_quadrature = fourth: the arithmetic of one face, shared by the uniform two-pass path and the adaptive engine (the same bits).
+// flux_quadrature = fourth: the arithmetic of one face, shared by the sweeps over a uniform mesh and the face list (the same bits).
 // `g1` = gamma - 1 and `gp` = gamma p_inf (0 for an ideal gas): positive density and pressure without a division, the pressure, and the shock
 // sensor of the Riemann solver on the two states of a face.
 struct FourthEos {
@@ -303,11 +272,9 @@ public:
     // cells and of the two or three beyond its faces, and the fluxes of a row (3-D: of a plane) of faces, so nothing of the size of the
     // mesh is stored. R gets what muscl_fluxes and the divergence of the face fluxes give, bit for bit: ((0 - (Fr dy - Fl dy)) -
     // (Ft dx - Fb dx)) / area in 2-D, (((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) / volume in 3-D. Returns the maximum
-    // wave speed. `ov`: the faces whose states are given (they replace the reconstructed ones) and whose fluxes are kept (the cut-cell
-    // wall); the same bits as the two passes with those states. `tile`: the edge of the tiles in cells (tests; 0: from the mesh and the
-    // number of threads).
+    // wave speed. `tile`: the edge of the tiles in cells (tests; 0: from the mesh and the number of threads).
     double muscl_residual(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, const Halos& h,
-                          Field& R, const FaceOverride* ov = nullptr, int tile = 0) const;
+                          Field& R, int tile = 0) const;
 
     // The same for one tile that comes as a block of its own (the adaptive mesh): the residual of the cells of `m` that lie two or more cells
     // (WENO5-Z: three) inside its sides, on the calling thread. The cells beyond the inner ones are read straight across each side only: the edges
@@ -325,11 +292,11 @@ public:
     // for a few rows only. R gets what reconstruct_conserved, fourth_order_fluxes and the divergence of the face fluxes give, bit for bit; returns the
     // maximum wave speed. UL / UR must hold the faces of the sides (BoundaryManager::apply_boundary_conditions); `periodic` flags the x and y axes.
     double fourth_order_residual_2d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, const Halos& h,
-                                    const bool periodic[2], Field& R, const SpeedBox* box = nullptr) const;
+                                    const bool periodic[2], Field& R) const;
     // The same for a 3-D mesh (nz > 1), in tiles (a strip of rows times a block of planes, streamed plane by plane, with a ring of planes for the
     // transverse correction along z); the balance is ((0 - (Fr Ax - Fl Ax)) - (Ft Ay - Fb Ay)) - (Fk Az - Ff Az)) * (1 / volume). `periodic` flags x, y, z.
     double fourth_order_residual_3d(const RiemannSolver& riemann, const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, const Halos& h,
-                                    const bool periodic[3], Field& R, const SpeedBox* box = nullptr) const;
+                                    const bool periodic[3], Field& R) const;
     // Both for a block of the adaptive mesh (block_residual): the cells three or more inside the sides of `m`. Read beyond the inner cells: up to three
     // cells across a side, at most two beyond it (3-D: along both other axes together) beside the inner ones.
     double fourth_block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep = nullptr) const;
@@ -372,6 +339,6 @@ private:
 // the shock sensor of the Riemann solver firing on it or on them, or a non-positive density or pressure of a point value. Returns the maximum wave
 // speed. `h` tells which sides have a halo (their boundary faces are reconstructed).
 double fourth_order_fluxes(const RiemannSolver& riemann, const EOS& eos, const FaceField& UL, const FaceField& UR, const Mesh& m, const Halos& h,
-                           const bool periodic[3], Field& F, const SpeedBox* box = nullptr);
+                           const bool periodic[3], Field& F);
 
 }   // namespace fv
