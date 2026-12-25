@@ -709,6 +709,32 @@ TEST(sst_wall_law_profile_along_an_inclined_wall) {
     }
 }
 
+TEST(sst_nothing_outside_a_body_reads_k_inside_it) {
+    for (const char* rec : {"none", "muscl", "weno5"}) {
+        SstRig s({{"nx", "48"}, {"ny", "48"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", rec},
+                  {"use_ibm", "true"}, {"ibm_shape", "Cylinder"}, {"ibm_radius", "0.13"}, {"ibm_cx", "0.507"}, {"ibm_cy", "0.491"}});
+        for (int c = 0; c < s.m.num_leaves(); ++c)
+            s.m.U[c] = s.rig.sim.fluid.prim_to_cons({1.0 + 0.1 * std::sin(kPi2 * s.m.xc(c)), 0.5, 0.1 * std::sin(kPi2 * s.m.yc(c)), 18.0, 0.0});
+        s.fill([](double x, double y) { return 0.03 + 0.01 * std::sin(kPi2 * x) * std::cos(kPi2 * y); }, [](double x, double) { return 7.0 + 2.0 * std::cos(kPi2 * x); });
+        Field R, before, flow;
+        int inside = 0, differ = 0;
+        s.e.residual(s.m, s.m.U, R);
+        flow = R;
+        before = s.e.sst_residual();
+        for (int c = 0; c < s.m.num_leaves(); ++c)
+            if (!(s.fluid(c) > 0.0)) {
+                s.m.T[c][0] *= 1.0 + 40.0 * s.m.xc(c);
+                s.m.T[c][1] *= 0.1;
+                ++inside;
+            }
+        s.e.residual(s.m, s.m.U, R);
+        for (int c = 0; c < s.m.num_leaves(); ++c)
+            if (s.fluid(c) > 0.0 && !(s.e.sst_residual()[c] == before[c] && R[c] == flow[c])) ++differ;
+        std::printf("    %s: %d cells inside, %d outside differ\n", rec, inside, differ);
+        CHECK(inside > 50 && differ == 0);
+    }
+}
+
 TEST(sst_on_moving_levels_is_the_same_on_any_number_of_ranks) {
     for (const int walls : {0, 1, 2, 3})   // 1: a no-slip side, 2 and 3: a body
         for (const char* rec : {"muscl", "weno5"}) {
