@@ -95,12 +95,13 @@ stages of the time scheme, with the destruction implicit in each cell: that term
 time step. $k$ is kept from falling below zero and $\omega$ from giving more than $10^5$ times the molecular viscosity.
 
 **Walls.** At a `no_slip` side the shear is the one of the [equilibrium wall law](#equilibrium-wall-model) read in the third cell, $2.5$ cells from
-the wall, without heat flux. The flow slides along the wall: the velocity gradient of the first cell is the difference with its neighbour. In the two cells
+the wall, without heat flux. The flow slides along the wall: gradients and reconstructed
+velocities beside it follow the first two cells, not a velocity that falls to zero at the wall. In the two cells
 below the sample
 
 $$\omega^2=\Bigl(\frac{6\nu}{0.075\,y^2}\Bigr)^2+\Bigl(\frac{u_\tau}{0.3\cdot0.41\,y}\Bigr)^2,$$
 
-and $k$ is free, with no flux through the wall. In a channel at a friction Reynolds number of 3000 the skin friction is within 5 % of the
+and $k$ is free, with no flux through the wall. In a channel at a friction Reynolds number of 3000 the skin friction is within 3 % of the
 resolved solution of the same model for a sample at $y^+=30$, 100 and 300.
 
 **Free stream.** `turbulence_intensity` and `turbulence_viscosity_ratio` give $k$ and $\omega$ at the inlets and at the start, from the speed of

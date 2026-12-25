@@ -74,7 +74,7 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
         State& T = m.T[static_cast<size_t>(c)];
         const double rho = U[static_cast<size_t>(c)][0];
         if (T[0] < 0.0) T[0] = 0.0;   // (a NaN stays, for the scan)
-        const double least = std::max(rho * T[0] / (SstModel::kMaxRatio * sst.mu), 1e-10 * sst.omega_in) * rho;
+        const double least = std::max(T[0] / (SstModel::kMaxRatio * sst.mu), 1e-10 * sst.omega_in) * rho;
         if (T[1] < least) T[1] = least;
     }
     for (int pass = 0; pass < 2; ++pass)   // (a leaf near two walls takes the larger value: the first pass clears, the second one raises)

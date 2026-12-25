@@ -815,7 +815,7 @@ void Simulation::fill_turbulence() {
     const size_t n = static_cast<size_t>(m.num_leaves());
     const bool given = !turbulence.empty();
     if (given && turbulence.size() != static_cast<size_t>(mesh.num_cells())) throw std::runtime_error("k and omega of the start file are not those of this mesh");
-    if (!given && (start_step > 0 || p.use_hot_start))
+    if (!given && (start_step > 0 || p.use_hot_start) && cell_comm.rank == 0)
         std::printf("[WARNING] The start file has no k and omega (a run without the turbulence model): they start from the free stream\n");
     m.T.assign(n, State{});
     for (size_t c = 0; c < n; ++c) {

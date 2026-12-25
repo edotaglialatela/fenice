@@ -665,9 +665,10 @@ SimParams SimParams::from(const Params& input) {
         refuse(eos != "ideal gas", "requires Ideal Gas");
         refuse(!(std::hypot(s.u_in, s.v_in) > 0.0) || !(s.rho_in > 0.0), "takes its free stream from u_in, v_in and rho_in: set them (a periodic channel: its bulk velocity and density)");
         refuse(!(s.turbulence_intensity > 0.0) || !(s.turbulence_viscosity_ratio > 0.0), "requires positive turbulence_intensity and turbulence_viscosity_ratio");
-        for (const auto& [lo, hi] : sides) refuse(lower(*lo) == "moving_wall" || lower(*hi) == "moving_wall", "does not run with a moving_wall side");
+        for (const auto& [lo, hi] : sides) refuse(parse_bc(*lo) == BCType::MovingWall || parse_bc(*hi) == BCType::MovingWall, "does not run with a moving_wall side");
         const int least = 2 * (NavierStokes::kChannelSampleCell + 1);   // (the wall model samples the third cell from each no-slip side)
-        refuse((s.nx < least && (lower(s.bc_xmin) == "no_slip" || lower(s.bc_xmax) == "no_slip")) || (s.ny < least && (lower(s.bc_ymin) == "no_slip" || lower(s.bc_ymax) == "no_slip")),
+        const auto no_slip = [](const std::string& a, const std::string& b) { return parse_bc(a) == BCType::NoSlip || parse_bc(b) == BCType::NoSlip; };
+        refuse((s.nx < least && no_slip(s.bc_xmin, s.bc_xmax)) || (s.ny < least && no_slip(s.bc_ymin, s.bc_ymax)),
                "requires at least 6 cells across a no_slip side");
     }
     if (s.use_viscous && (!(s.mu >= 0.0) || !(s.pr > 0.0)))

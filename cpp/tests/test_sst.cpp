@@ -168,6 +168,44 @@ TEST(sst_walls_on_every_side_are_the_same_wall) {
     CHECK(found);
 }
 
+TEST(sst_eddy_viscosity_is_bounded_at_any_density) {
+    for (const double rho : {0.2, 5.0}) {
+        SstRig s({{"nx", "8"}, {"ny", "8"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"}, {"bc_ymax", "periodic"},
+                  {"use_viscous", "true"}, {"mu", "1e-4"}, {"reconstruction", "muscl"}});
+        for (State& U : s.m.U) U = s.rig.sim.fluid.prim_to_cons({rho, 0.3, 0.2, 2.0, 0.0});
+        s.fill([](double, double) { return 50.0; }, [](double, double) { return 1e-6; });
+        s.e.sst_limit(s.m, s.m.U, 0);
+        Field R;
+        s.e.residual(s.m, s.m.U, R);
+        for (int c = 0; c < s.m.num_leaves(); ++c) CHECK_NEAR(s.e.sst_point(c).mu_t, 1e5 * 1e-4, 1e-9);
+    }
+}
+
+TEST(sst_shear_along_a_wall_is_carried_as_shear) {
+    // a flow with a linear velocity along the wall and a uniform normal one through its cells, beside no-slip sides: the momentum balance of the
+    // first cells is that of the cells inside (no trace of a velocity that goes to zero at the wall), with MUSCL and WENO5-Z. The shear of the
+    // wall itself acts on the first row alone, left out here.
+    for (const char* rec : {"muscl", "weno5"}) {
+        SstRig s({{"nx", "12"}, {"ny", "12"}, {"Lx", "1.2"}, {"Ly", "1.2"}, {"bc_xmin", "transmissive"}, {"bc_xmax", "transmissive"}, {"bc_ymin", "no_slip"},
+                  {"bc_ymax", "no_slip"}, {"use_viscous", "true"}, {"mu", "0.01"}, {"reconstruction", rec}, {"boundary_order", "2"}});
+        for (int c = 0; c < s.m.num_leaves(); ++c) s.m.U[c] = s.rig.sim.fluid.prim_to_cons({1.0, 1.0 + 0.5 * s.m.yc(c), 0.1, 2.0, 0.0});
+        s.fill([](double, double) { return 0.0; }, [](double, double) { return 5.0; });
+        Field R;
+        s.e.residual(s.m, s.m.U, R);
+        // rows 1 to 10: no flux through the wall enters; d(rho u v)/dy = 0.1 * 0.5, all gradients constant: the same in every one
+        double worst = 0.0;
+        for (int c = 0; c < s.m.num_leaves(); ++c)
+            if (s.m.cj[c] > 0 && s.m.cj[c] < 11) worst = std::max(worst, std::abs(R[c][1] + 0.05));
+        CHECK(worst < 1e-3 * 0.05);
+        // the shear on an inlet or outlet face beside a wall is that of the faces inside: no difference along the first row
+        double row[12] = {};
+        for (int c = 0; c < s.m.num_leaves(); ++c)
+            if (s.m.cj[c] == 0) row[s.m.ci[c]] = R[c][2];
+        CHECK(std::abs(row[0] - row[5]) < 1e-10 && std::abs(row[11] - row[5]) < 1e-10);
+        if (worst >= 1e-3 * 0.05) std::printf("    %s: %.3e against 0.05\n", rec, worst);
+    }
+}
+
 TEST(sst_steady_state_does_not_depend_on_the_time_step) {
     // a uniform flow whose destruction a source balances stays as it is, however long the step is against the destruction's time
     SstRig s({{"nx", "8"}, {"ny", "8"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"}, {"bc_ymax", "periodic"},
@@ -326,6 +364,8 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(refused({{"use_ibm", "true"}}));
     CHECK(refused({{"u_in", "0"}}));
     CHECK(refused({{"bc_ymax", "moving_wall"}}));
+    CHECK(refused({{"bc_ymax", "Moving Wall"}}));
+    CHECK(refused({{"bc_ymin", "Viscous Wall (No-Slip)"}, {"ny", "5"}}));
     CHECK(refused({{"bc_ymin", "no_slip"}, {"ny", "5"}}));
     CHECK(refused({{"turbulence_intensity", "0"}}));
     CHECK(refused({{"turbulence_model", "sst2"}}));

@@ -82,6 +82,13 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     const auto ghost_w = [&](Face side, const State& Ui) {   // primitive ghost state of a cell next to `side`
         return eos.cons_to_prim(bc_.ghost_state(side, Ui, u_target[static_cast<int>(side)]));
     };
+    // With the SST model the flow slides along a no-slip side: the velocities along it of ghost layer `layer` (0: next to the side) go on
+    // linearly from the first leaf and the one behind it, instead of through zero at the wall
+    const auto slide = [&](State& g, Face side, int first, int behind, int layer) {
+        if (!phys_.sst || bc_.type(side) != BCType::NoSlip) return;
+        for (const int q : {1, 2})
+            if (q != static_cast<int>(side) / 2 + 1) g[q] = W_[first][q] - (layer + 1) * (W_[behind][q] - W_[first][q]);
+    };
     // the two face states from four consecutive primitive cells along the normal (the formulas of the interior faces)
     const auto recon4 = [&](const State& a, const State& b, const State& c, const State& d, State& wl, State& wr) {
         for (int q = 0; q < kNVar; ++q) {
@@ -298,11 +305,13 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                     const Face back = static_cast<Face>(2 * face.axis), fwd = static_cast<Face>(2 * face.axis + 1);
                     if (s[0] == s[1] && nbr_[static_cast<size_t>(ns_) * s[1] + 2 * face.axis] == -1 && side_ok(back)) {
                         gtmp0 = ghost_w(back, U[s[1]]);
+                        slide(gtmp0, back, s[1], s[2], 0);
                         p0 = &gtmp0;
                         wall = true;
                     }
                     if (s[3] == s[2] && nbr_[static_cast<size_t>(ns_) * s[2] + 2 * face.axis + 1] == -1 && side_ok(fwd)) {
                         gtmp3 = ghost_w(fwd, U[s[2]]);
+                        slide(gtmp3, fwd, s[2], s[1], 0);
                         p3 = &gtmp3;
                         wall = true;
                     }
@@ -367,16 +376,20 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                         const Face back = static_cast<Face>(2 * face.axis), fwd = static_cast<Face>(2 * face.axis + 1);
                         if (p0 == &gtmp0) {
                             gf0 = ghost_w(back, U[s[2]]);
+                            slide(gf0, back, s[1], s[2], 1);
                             pf0 = &gf0;
                         } else if (fr[0] == s[0] && nbr_[static_cast<size_t>(ns_) * s[0] + 2 * face.axis] == -1 && side_ok(back)) {
                             gf0 = ghost_w(back, U[s[0]]);
+                            slide(gf0, back, s[0], s[1], 0);
                             pf0 = &gf0;
                         }
                         if (p3 == &gtmp3) {
                             gf1 = ghost_w(fwd, U[s[1]]);
+                            slide(gf1, fwd, s[2], s[1], 1);
                             pf1 = &gf1;
                         } else if (fr[1] == s[3] && nbr_[static_cast<size_t>(ns_) * s[3] + 2 * face.axis + 1] == -1 && side_ok(fwd)) {
                             gf1 = ghost_w(fwd, U[s[3]]);
+                            slide(gf1, fwd, s[3], s[2], 0);
                             pf1 = &gf1;
                         }
                     }
@@ -890,6 +903,13 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
                 double ulo, vlo, uhi, vhi;
                 tface(tl, ulo, vlo);
                 tface(tl + 1, uhi, vhi);
+                if (sst)   // beside a no-slip side the flow slides along it: the one-sided difference
+                    for (int side = tl; side < tl + 2; ++side) {
+                        if (nbr_[static_cast<size_t>(4) * c + side] != -1 || bc_.type(static_cast<Face>(side)) != BCType::NoSlip) continue;
+                        double &un = side == tl ? ulo : uhi, &vn = side == tl ? vlo : vhi;
+                        un = 0.5 * (uL + uR) - ((side == tl ? uhi : ulo) - 0.5 * (uL + uR));
+                        vn = 0.5 * (vL + vR) - ((side == tl ? vhi : vlo) - 0.5 * (vL + vR));
+                    }
                 const double h2 = 2.0 * (ax == 0 ? m.dy(lv) : m.dx(lv));
                 ca = (uhi - ulo) / h2;
                 cb = (vhi - vlo) / h2;
