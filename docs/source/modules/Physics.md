@@ -73,6 +73,43 @@ equation. The limit enters the CFL estimate as an equivalent speed
 $S_{\rm visc} = \mathrm{CFL}\,h/\Delta t_{\rm visc}$, with the same length $h$ as the
 convective step (see [How Fenice works]({{root}}modules/overview.html#one-time-step)).
 
+## k-omega SST model
+
+`turbulence_model = "sst"` solves for the mean flow, steady or unsteady, with the shear-stress transport model of Menter (1994). The production
+comes from the vorticity $\Omega$ and is limited to 20 times the destruction of $k$:
+
+$$\partial_t(\rho k)+\nabla\cdot(\rho\mathbf u k)=\min(\mu_t\Omega^2,\,20\,\beta^*\rho k\omega)-\beta^*\rho k\omega
+ +\nabla\cdot[(\mu+\sigma_k\mu_t)\nabla k]$$
+
+$$\partial_t(\rho\omega)+\nabla\cdot(\rho\mathbf u\omega)=\gamma\rho\Omega^2-\beta\rho\omega^2
+ +\nabla\cdot[(\mu+\sigma_\omega\mu_t)\nabla\omega]+2(1-F_1)\frac{\rho\sigma_{\omega2}}{\omega}\nabla k\cdot\nabla\omega,\qquad
+ \mu_t=\frac{\rho a_1 k}{\max(a_1\omega,\,\Omega F_2)}$$
+
+$F_1$ blends the constants of the wall layer and of the outer flow and $F_2$ limits the shear stress in the layer; both use the distance to the
+nearest `no_slip` side (without one it is infinite and both are zero). The eddy viscosity adds to `mu` in the stresses and, over a turbulent Prandtl
+number of 0.9, to the conductivity. The term $\frac23\rho k$ of the stress is left out.
+
+**Discretisation.** $k$ and $\omega$ are carried by the mass flux of the Riemann solver, so a uniform $k$ stays uniform, with the limiter of the run
+(Van Leer with `weno5`; the upwind value at first order) on the value per unit mass. Diffusion takes the mean diffusivity of the two cells. They follow the
+stages of the time scheme, with the destruction implicit in each cell: that term is first order in time, and a steady state does not depend on the
+time step. $k$ is kept from falling below zero and $\omega$ from giving more than $10^5$ times the molecular viscosity.
+
+**Walls.** At a `no_slip` side the shear is the one of the [equilibrium wall law](#equilibrium-wall-model) read in the third cell, $2.5$ cells from
+the wall, without heat flux. The flow slides along the wall: the velocity gradient of the first cell is the difference with its neighbour. In the two cells
+below the sample
+
+$$\omega^2=\Bigl(\frac{6\nu}{0.075\,y^2}\Bigr)^2+\Bigl(\frac{u_\tau}{0.3\cdot0.41\,y}\Bigr)^2,$$
+
+and $k$ is free, with no flux through the wall. In a channel at a friction Reynolds number of 3000 the skin friction is within 5 % of the
+resolved solution of the same model for a sample at $y^+=30$, 100 and 300.
+
+**Free stream.** `turbulence_intensity` and `turbulence_viscosity_ratio` give $k$ and $\omega$ at the inlets and at the start, from the speed of
+(`u_in`, `v_in`) and `rho_in`. Nothing sustains them, so they decay on the way to a body. Outlets, `wall` and `transmissive` sides have no gradient.
+
+**Output.** Snapshots hold `TurbulentKineticEnergy`, `SpecificDissipationRate`, `EddyViscosityRatio` and, beside the walls, `WallShear`,
+`FrictionVelocity`, `MatchingYPlus` and `SkinFrictionCoefficient`. A checkpoint holds $\rho k$ and $\rho\omega$ (`turbulence`); a hot start from a run without
+them begins with the free stream's.
+
 ## Compressible LES
 
 Set `use_viscous = true` and `use_les = true` in `[physics]` on a 3-D

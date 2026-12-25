@@ -79,6 +79,9 @@ struct SimParams {
     bool use_channel_wall_model = false;
     std::string les_model = "smagorinsky";
     std::string ibm_wall_model = "resolved";
+    std::string turbulence_model = "none";   // none or sst
+    double turbulence_intensity = 0.00052, turbulence_viscosity_ratio = 0.009;   // the free stream of the turbulence model
+    bool sst() const { return turbulence_model == "sst"; }
     double mu, pr;
     double u_in, v_in, rho_in, p_out;
     double nrbc_sigma;   // non-reflecting outlet: relaxation of p towards p_out (0: none)

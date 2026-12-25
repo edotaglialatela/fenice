@@ -495,6 +495,11 @@ void Simulation::solve_amr() {
         rows_step = st;
         const LeafArrays lf = leaves();
         if (root) by_rows(lf, *lf.U, U);
+        if (p.sst()) {
+            Field all;
+            if (cell_par) cell_par->collect_field(cm.T, all, true);
+            if (root) by_rows(lf, cell_par ? all : cm.T, turbulence);
+        }
     };
     std::unique_ptr<PostprocessWriter> post;
     if (root) post = std::make_unique<PostprocessWriter>(*test_case, exporter.output_dir(), file_prefix, start_step);
@@ -550,6 +555,12 @@ void Simulation::solve_amr() {
             SnapshotScalars wall = les_scalars_leaves(eng, cm), out;   // of the leaves this rank holds
             gather_rows(st);
             if (root && p.use_channel_wall_model) out = les_scalars(U);
+            if (p.sst())
+                add_sst_fields(out, [&](const Field& mine, Field& rows) {
+                    Field all;
+                    if (cell_par) cell_par->collect_field(mine, all, true);
+                    if (root) by_rows({nullptr, local_run ? &g_ci : &cm.ci, local_run ? &g_cj : &cm.cj, nullptr, nullptr}, cell_par ? all : mine, rows);
+                });
             if (p.use_les && eng.cut_wall3()) {
                 std::vector<std::string> names;
                 for (const auto& entry : wall) names.push_back(entry.first);
@@ -629,7 +640,8 @@ void Simulation::solve_amr() {
         return speed;
     };
     // a uniform run: the residual of the monitor row is the first stage of the next step (not with a moving wall, which is remade before it)
-    const bool hand_over = uniform && !amr_body_;
+    // (nor with the SST model: k and omega need the engine's own last pass)
+    const bool hand_over = uniform && !amr_body_ && !p.sst();
     const double to_monitor = uniform ? 1.0 : mesh.cell_volume();   // (an adaptive run's averages carry the volume of a base cell: IO.md)
     const bool cut = eng.cut_wall();   // the cut-cell wall: fluid-fraction weighted inventory, the wall's own loads
     Field row_R;   // (kept between the rows)
@@ -881,7 +893,12 @@ void Simulation::solve_amr() {
         StateScan s;
         const char* solid = eng.solid().empty() ? nullptr : eng.solid().data();
         for (int l = 0; l <= cm.max_level; ++l)
+        {
             scan_states(fluid, cm.U.data(), eng.owned_begin(l), eng.owned_end(l), admissibility, solid, s);
+            if (p.sst())
+                for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c)
+                    if (!std::isfinite(cm.T[static_cast<size_t>(c)][0]) || !std::isfinite(cm.T[static_cast<size_t>(c)][1])) ++s.nonfinite;
+        }
         if (cell_par) {   // the counts of the whole mesh: every rank sees the same
             s.nonfinite = static_cast<long long>(cell_par->reduce_sum(static_cast<double>(s.nonfinite)));
             s.inadmissible = static_cast<long long>(cell_par->reduce_sum(static_cast<double>(s.inadmissible)));

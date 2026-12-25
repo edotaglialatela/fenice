@@ -39,6 +39,7 @@ add_library(fenice_core STATIC
   src/CellFluxResidual.cpp
   src/CellBlocks.cpp
   src/CellTiles.cpp
+  src/CellSst.cpp
   src/CellAdvance.cpp
   src/CellRemesh.cpp
   src/CellParallel.cpp
@@ -203,7 +204,7 @@ if(FV_BUILD_TESTS)
     tests/test_amr_mesh.cpp tests/test_amr_physics.cpp tests/test_amr_remesh.cpp tests/test_amr_distributed.cpp
     tests/test_amr_octree.cpp tests/test_amr_octree_flux.cpp tests/test_amr_octree_advance.cpp
     tests/test_amr_octree_physics.cpp tests/test_amr_octree_remesh.cpp
-    tests/test_amr_octree_distributed.cpp tests/test_amr_octree_io.cpp tests/test_cutcell.cpp tests/test_surface.cpp)
+    tests/test_amr_octree_distributed.cpp tests/test_amr_octree_io.cpp tests/test_cutcell.cpp tests/test_surface.cpp tests/test_sst.cpp)
   target_link_libraries(fenice_tests PRIVATE fenice_core)
   if(MSVC)
     target_sources(fenice_tests PRIVATE apps/utf8.manifest)

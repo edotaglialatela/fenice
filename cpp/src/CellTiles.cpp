@@ -162,7 +162,7 @@ int CellFluxEngine::swept_sides(const BoundaryManager& bc, const MusclReconstruc
 
 bool CellFluxEngine::tiles_allowed() const {
     static const bool off = switch_on("FENICE_NO_FUSED");
-    return use_tiles && !off && !fallback_on;
+    return use_tiles && !off && !fallback_on && !phys_.sst;
 }
 
 int CellFluxEngine::tiled_leaves(const CellMesh& m, int l) { return tiles_allowed() ? level_tiles(m, l).leaves : 0; }

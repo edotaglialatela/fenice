@@ -1,0 +1,332 @@
+// The k-omega SST model (Sst.hpp, CellSst.cpp): formulas, fluxes, wall model, order of accuracy.
+// Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
+#include "test_amr_common.hpp"
+
+namespace {
+
+constexpr double kPi2 = 6.283185307179586;
+
+// The model written out again from its publication (Menter 1994, production from the vorticity limited to 20 times the destruction):
+// everything as one expression per quantity, to compare SstModel::evaluate with.
+struct Written {
+    double f1, mut, gk, gw, sk, sw;
+};
+Written written(double rho, double k, double w, double d, double om, double grad, double mu) {
+    const double nu = mu / rho;
+    const double cd = std::max(2 * rho * 0.856 / w * grad, 1e-20);
+    const double arg1 = std::min(std::max(std::sqrt(k) / (0.09 * w * d), 500 * nu / (d * d * w)), 4 * rho * 0.856 * k / (cd * d * d));
+    const double arg2 = std::max(2 * std::sqrt(k) / (0.09 * w * d), 500 * nu / (d * d * w));
+    Written r;
+    r.f1 = std::tanh(std::pow(arg1, 4));
+    const double f2 = std::tanh(std::pow(arg2, 2)), f = r.f1;
+    r.mut = rho * 0.31 * k / std::max(0.31 * w, om * f2);
+    r.gk = mu + (f * 0.85 + (1 - f) * 1.0) * r.mut;
+    r.gw = mu + (f * 0.5 + (1 - f) * 0.856) * r.mut;
+    const double g1 = 0.075 / 0.09 - 0.5 * 0.41 * 0.41 / 0.3, g2 = 0.0828 / 0.09 - 0.856 * 0.41 * 0.41 / 0.3;
+    r.sk = std::min(r.mut * om * om, 20 * 0.09 * rho * k * w) - 0.09 * rho * k * w;
+    r.sw = (f * g1 + (1 - f) * g2) * rho * om * om - (f * 0.075 + (1 - f) * 0.0828) * rho * w * w + 2 * (1 - f) * rho * 0.856 / w * grad;
+    return r;
+}
+
+bool close(double a, double b, double tol) { return std::abs(a - b) <= tol * (std::abs(a) + std::abs(b)) + 1e-300; }
+
+// A uniform mesh with an engine that runs the model: the states of a smooth flow, k and omega from functions of the leaf centre.
+struct SstRig {
+    ParityRig rig;
+    SstModel model;
+    CellMesh& m;
+    CellFluxEngine& e;
+    explicit SstRig(std::initializer_list<std::pair<const char*, const char*>> kv) : rig(kv), m(*rig.cm), e(*rig.eng) {
+        model.mu = rig.sim.p.mu;
+        model.set_free_stream(0.73, 1.2, 0.05, 10.0);
+        rig.ph.sst = &model;
+        e.set_physics(rig.ph);
+        e.build(m);
+    }
+    template <class K, class W>
+    void fill(const K& k, const W& w) {
+        m.T.assign(m.U.size(), State{});
+        for (int c = 0; c < m.num_leaves(); ++c) {
+            m.T[c][0] = m.U[c][0] * k(m.xc(c), m.yc(c));
+            m.T[c][1] = m.U[c][0] * w(m.xc(c), m.yc(c));
+        }
+    }
+};
+
+}   // namespace
+
+TEST(sst_model_equals_the_published_formulas) {
+    SstModel s;
+    s.mu = 1e-4;
+    int blend = 0, limited = 0, capped = 0;
+    for (int i = 0; i < 4000; ++i) {
+        const auto r = [&](int q) { return 0.5 + 0.5 * std::sin(12.9898 * i + 78.233 * q + 0.37 * i * q); };
+        const double rho = 0.5 + r(1), k = std::pow(10.0, -4 + 4 * r(2)), w = std::pow(10.0, -1 + 4 * r(3)), d = std::pow(10.0, -3 + 3 * r(4));
+        const double om = std::pow(10.0, -1 + 4 * r(5)), grad = (r(6) - 0.5) * k * w * 100;
+        const SstModel::Point p = s.evaluate(rho, k, w, d, om, grad);
+        const Written q = written(rho, k, w, d, om, grad, s.mu);
+        CHECK(close(p.f1, q.f1, 1e-10) && close(p.mu_t, q.mut, 1e-12) && close(p.gk, q.gk, 1e-12) && close(p.gw, q.gw, 1e-12));
+        const double scale = rho * om * om + rho * w * w + std::abs(rho / w * grad);
+        CHECK(std::abs(p.sk - q.sk) <= 1e-11 * (q.mut * om * om + rho * k * w) && std::abs(p.sw - q.sw) <= 1e-11 * scale);
+        CHECK(p.jk > 0.0 && p.jw > 0.0);
+        blend += p.f1 > 0.05 && p.f1 < 0.95;
+        limited += p.mu_t < 0.99 * rho * k / w;
+        capped += p.mu_t * om * om > 20 * 0.09 * rho * k * w;
+    }
+    CHECK(blend > 100 && limited > 100 && capped > 100);   // every branch was met
+}
+
+TEST(sst_uniform_k_follows_the_density_and_zero_k_is_laminar) {
+    for (const char* rec : {"none", "muscl", "weno5"}) {
+        SstRig s({{"nx", "24"}, {"ny", "20"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"}, {"bc_ymax", "periodic"},
+                  {"use_viscous", "true"}, {"mu", "0.01"}, {"reconstruction", rec}});
+        s.fill([](double, double) { return 0.3; }, [](double, double) { return 7.0; });
+        Field R, L;
+        s.e.residual(s.m, s.m.U, R);
+        double worst = 0.0, size = 0.0;
+        for (int c = 0; c < s.m.num_leaves(); ++c) {
+            worst = std::max({worst, std::abs(s.e.sst_residual()[c][0] - 0.3 * R[c][0]) / 0.3, std::abs(s.e.sst_residual()[c][1] - 7.0 * R[c][0]) / 7.0});
+            size = std::max(size, std::abs(R[c][0]));
+            CHECK(s.e.sst_residual()[c][2] == R[c][0]);
+        }
+        CHECK(size > 0.1 && worst < 1e-12 * size);
+        // no k, no eddy viscosity: the residual and the speed of a run without the model, bit for bit
+        s.fill([](double, double) { return 0.0; }, [](double, double) { return 7.0; });
+        const double with = s.e.residual(s.m, s.m.U, R);
+        s.rig.ph.sst = nullptr;
+        s.e.set_physics(s.rig.ph);
+        s.e.build(s.m);
+        const double without = s.e.residual(s.m, s.m.U, L);
+        CHECK(with == without && bits_equal(R, L));
+    }
+}
+
+TEST(sst_walls_on_every_side_are_the_same_wall) {
+    // the wall below, an inlet on the left; then the picture mirrored, and turned over the diagonal
+    const auto k = [](double x, double y) { return 0.05 * (1.2 + std::sin(3 * x) * std::cos(2 * y)); };
+    const auto w = [](double x, double y) { return 9.0 * (1.3 + std::cos(2 * x) * std::sin(4 * y)); };
+    const int nx = 12, ny = 10;
+    SstRig a({{"nx", "12"}, {"ny", "10"}, {"Lx", "1.2"}, {"Ly", "1.0"}, {"bc_xmin", "vel_inlet"}, {"bc_xmax", "outlet"}, {"bc_ymin", "no_slip"}, {"bc_ymax", "wall"},
+              {"use_viscous", "true"}, {"mu", "0.001"}, {"reconstruction", "muscl"}, {"u_in", "0.7"}, {"v_in", "0.2"}});
+    SstRig b({{"nx", "12"}, {"ny", "10"}, {"Lx", "1.2"}, {"Ly", "1.0"}, {"bc_xmin", "vel_inlet"}, {"bc_xmax", "outlet"}, {"bc_ymin", "wall"}, {"bc_ymax", "no_slip"},
+              {"use_viscous", "true"}, {"mu", "0.001"}, {"reconstruction", "muscl"}, {"u_in", "0.7"}, {"v_in", "-0.2"}});
+    SstRig d({{"nx", "10"}, {"ny", "12"}, {"Lx", "1.0"}, {"Ly", "1.2"}, {"bc_ymin", "vel_inlet"}, {"bc_ymax", "outlet"}, {"bc_xmin", "no_slip"}, {"bc_xmax", "wall"},
+              {"use_viscous", "true"}, {"mu", "0.001"}, {"reconstruction", "muscl"}, {"u_in", "0.2"}, {"v_in", "0.7"}});
+    const auto at = [](const CellMesh& m, int i, int j) {
+        for (int c = 0; c < m.num_leaves(); ++c)
+            if (m.ci[c] == i && m.cj[c] == j) return c;
+        return -1;
+    };
+    a.fill(k, w);
+    b.fill(k, w);
+    d.fill(k, w);
+    for (int i = 0; i < nx; ++i)
+        for (int j = 0; j < ny; ++j) {
+            const int c = at(a.m, i, j), cb = at(b.m, i, ny - 1 - j), cd = at(d.m, j, i);
+            const State U = a.m.U[c];
+            b.m.U[cb] = {U[0], U[1], -U[2], U[3], U[4]};
+            d.m.U[cd] = {U[0], U[2], U[1], U[3], U[4]};
+            b.m.T[cb] = d.m.T[cd] = a.m.T[c];
+        }
+    Field Ra, Rb, Rd;
+    for (SstRig* r : {&a, &b, &d}) r->e.sst_limit(r->m, r->m.U, 0);
+    const double sa = a.e.residual(a.m, a.m.U, Ra), sb = b.e.residual(b.m, b.m.U, Rb), sd = d.e.residual(d.m, d.m.U, Rd);
+    CHECK(close(sa, sb, 1e-12) && close(sa, sd, 1e-12));
+    double size[7] = {}, worst = 0.0;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < nx; ++i)
+            for (int j = 0; j < ny; ++j) {
+                const int c = at(a.m, i, j), cb = at(b.m, i, ny - 1 - j), cd = at(d.m, j, i);
+                const double A[7] = {Ra[c][0], Ra[c][1], Ra[c][2], Ra[c][3], a.m.T[c][1], a.e.sst_residual()[c][0], a.e.sst_residual()[c][1]};
+                const double B[7] = {Rb[cb][0], Rb[cb][1], -Rb[cb][2], Rb[cb][3], b.m.T[cb][1], b.e.sst_residual()[cb][0], b.e.sst_residual()[cb][1]};
+                const double D[7] = {Rd[cd][0], Rd[cd][2], Rd[cd][1], Rd[cd][3], d.m.T[cd][1], d.e.sst_residual()[cd][0], d.e.sst_residual()[cd][1]};
+                // (the flow of the cells where the inlet meets a wall is not the same turned over, with or without the model: the ghost corners
+                // follow the x sides first)
+                const bool corner = i == 0 && (j == 0 || j == ny - 1);
+                for (int q = 0; q < 7; ++q) {
+                    if (pass == 0) size[q] = std::max(size[q], std::abs(A[q]));
+                    else worst = std::max({worst, std::abs(A[q] - B[q]) / size[q], corner && q < 4 ? 0.0 : std::abs(A[q] - D[q]) / size[q]});
+                }
+            }
+    CHECK(worst < 1e-12);
+    // the shear is the wall law's from the third cell, and omega below that cell the formula's
+    const int c0 = at(a.m, 5, 0), c1 = at(a.m, 5, 1), c2 = at(a.m, 5, 2);
+    const State W = a.rig.sim.fluid.cons_to_prim(a.m.U[c2]);
+    const double h = 0.1, tau = CutWall3::equilibrium_shear(std::abs(W[1]), 2.5 * h, W[0], W[3] / W[0], 0.001, 1.4 / 0.4, a.rig.sim.p.pr);
+    bool found = false;
+    for (const auto& [leaf, sample] : a.e.sst_wall_samples(a.m, a.m.U)) {
+        if (leaf != c0) continue;
+        found = true;
+        CHECK_NEAR(sample.tau, tau, 1e-12 * tau);
+        const int cells[2] = {c0, c1};
+        for (int q = 0; q < 2; ++q) {
+            const double y = (q + 0.5) * h, nu = 0.001 / a.m.U[cells[q]][0];
+            const double want = std::hypot(6 * nu / (0.075 * y * y), std::sqrt(tau / sample.rho) / (0.3 * 0.41 * y));
+            CHECK_NEAR(a.m.T[cells[q]][1] / a.m.U[cells[q]][0], want, 1e-12 * want);
+        }
+    }
+    CHECK(found);
+}
+
+TEST(sst_steady_state_does_not_depend_on_the_time_step) {
+    // a uniform flow whose destruction a source balances stays as it is, however long the step is against the destruction's time
+    SstRig s({{"nx", "8"}, {"ny", "8"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"}, {"bc_ymax", "periodic"},
+              {"use_viscous", "true"}, {"mu", "1e-4"}, {"reconstruction", "muscl"}});
+    for (State& U : s.m.U) U = s.rig.sim.fluid.prim_to_cons({1.1, 0.3, 0.2, 2.0, 0.0});
+    s.fill([](double, double) { return 0.02; }, [](double, double) { return 500.0; });
+    s.model.source = [](double, double, double* out) {
+        out[0] = 0.09 * 1.1 * 0.02 * 500.0;
+        out[1] = 0.0828 * 1.1 * 500.0 * 500.0;   // (no wall: the outer constants)
+    };
+    std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK3, 0.5);
+    CellAdvance adv(s.m, s.e, *ts);
+    const double dt = 0.02;   // 0.02 * 0.0828 * 500 = 0.8
+    for (int n = 0; n < 5; ++n) adv.step(dt, n * dt);
+    for (int c = 0; c < s.m.num_leaves(); ++c) {
+        CHECK_NEAR(s.m.T[c][0], 1.1 * 0.02, 1e-13);
+        CHECK_NEAR(s.m.T[c][1], 1.1 * 500.0, 1e-9);
+    }
+}
+
+namespace {
+
+// A smooth flow with k and omega, exact with the sources of its equations. The wall distance is prescribed so that F1 lies between 0 and 1;
+// every maximum and minimum of the model stays on one side.
+struct Exact {
+    static constexpr double mu = 1e-4, pr = 0.72, gam = 1.4, d = 0.45;
+    // rho, u, v, p, k, omega
+    static std::array<double, 6> q(double x, double y) {
+        const double X = kPi2 * x, Y = kPi2 * y;
+        return {1.0 + 0.1 * std::sin(X + 0.3) * std::cos(Y), 1.0 + 0.2 * std::sin(Y + 0.4) + 0.1 * std::cos(X), 0.5 + 0.2 * std::cos(X + 0.2) + 0.1 * std::sin(Y),
+                2.0 + 0.2 * std::cos(X) * std::sin(Y + 0.5), 0.1 * (1.0 + 0.2 * std::sin(X) * std::sin(Y + 0.1)), 10.0 * (1.0 + 0.2 * std::cos(X + 0.7) * std::cos(Y))};
+    }
+    static constexpr double e = 4e-3;   // step of the sixth-order differences below: their error is far below the solver's
+    template <class F>
+    static double diff(const F& f) {
+        return (45.0 * (f(e) - f(-e)) - 9.0 * (f(2 * e) - f(-2 * e)) + (f(3 * e) - f(-3 * e))) / (60.0 * e);
+    }
+    struct Local {
+        std::array<double, 6> q;
+        double gx[7], gy[7];   // gradients of q and (6) of T = p / rho
+        Written model;
+        double om;
+    };
+    static Local local(double x, double y) {
+        Local l;
+        l.q = q(x, y);
+        const auto comp = [](const std::array<double, 6>& a, int i) { return i < 6 ? a[static_cast<size_t>(i)] : a[3] / a[0]; };
+        for (int i = 0; i < 7; ++i) {
+            l.gx[i] = diff([&](double s) { return comp(q(x + s, y), i); });
+            l.gy[i] = diff([&](double s) { return comp(q(x, y + s), i); });
+        }
+        l.om = std::abs(l.gx[2] - l.gy[1]);
+        l.model = written(l.q[0], l.q[4], l.q[5], d, l.om, l.gx[4] * l.gx[5] + l.gy[4] * l.gy[5], mu);
+        return l;
+    }
+    // Flux number `eq` (rho, rho u, rho v, rho E, rho k, rho omega) along the axis.
+    static double flux(int eq, int axis, double x, double y) {
+        const Local l = local(x, y);
+        const auto& [rho, u, v, p, k, w] = l.q;
+        const double un = axis == 0 ? u : v, m = mu + l.model.mut, *g = axis == 0 ? l.gx : l.gy;
+        const double div = l.gx[1] + l.gy[2], txx = m * (2 * l.gx[1] - 2.0 / 3 * div), tyy = m * (2 * l.gy[2] - 2.0 / 3 * div), txy = m * (l.gy[1] + l.gx[2]);
+        const double tx = axis == 0 ? txx : txy, ty = axis == 0 ? txy : tyy, cp = gam / (gam - 1);
+        switch (eq) {
+        case 0: return rho * un;
+        case 1: return rho * u * un + (axis == 0 ? p : 0.0) - tx;
+        case 2: return rho * v * un + (axis == 1 ? p : 0.0) - ty;
+        case 3: return (cp * p + 0.5 * rho * (u * u + v * v)) * un - tx * u - ty * v - cp * (mu / pr + l.model.mut / 0.9) * g[6];
+        case 4: return rho * k * un - l.model.gk * g[4];
+        default: return rho * w * un - l.model.gw * g[5];
+        }
+    }
+    static std::array<double, 6> source(double x, double y) {
+        std::array<double, 6> s;
+        for (int eq = 0; eq < 6; ++eq)
+            s[static_cast<size_t>(eq)] = diff([&](double t) { return flux(eq, 0, x + t, y); }) + diff([&](double t) { return flux(eq, 1, x, y + t); });
+        const Local l = local(x, y);
+        s[4] -= l.model.sk;
+        s[5] -= l.model.sw;
+        return s;
+    }
+};
+
+}   // namespace
+
+TEST(sst_manufactured_solution_second_order) {
+    double err[3][3] = {}, f_low = 1.0, f_high = 0.0;   // [mesh][rho, k, omega], relative, mean over the cells
+    for (int level = 0; level < 3; ++level) {
+        const int n = 32 << level;
+        const std::string cells = std::to_string(n);
+        SstRig s({{"nx", cells.c_str()}, {"ny", cells.c_str()}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"},
+                  {"bc_ymax", "periodic"}, {"use_viscous", "true"}, {"mu", "1e-4"}, {"pr", "0.72"}, {"reconstruction", "muscl"}});
+        const auto cell = [n](double x, double y) { return static_cast<size_t>(static_cast<int>(y * n) * n + static_cast<int>(x * n)); };
+        std::vector<std::array<double, 6>> S(static_cast<size_t>(n) * n);
+#pragma omp parallel for schedule(static)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) S[static_cast<size_t>(j) * n + i] = Exact::source((i + 0.5) / n, (j + 0.5) / n);
+        s.model.distance = [](double, double) { return Exact::d; };
+        s.model.source = [&](double x, double y, double* out) {
+            out[0] = S[cell(x, y)][4];
+            out[1] = S[cell(x, y)][5];
+        };
+        RhsSourceTerms flow;
+        flow.add({[&](const CellMesh& m, const Field&, State* R, int b, int e, double, const Field*) {
+            for (int c = b; c < e; ++c)
+                for (int q = 0; q < 4; ++q) R[c - b][q] += S[cell(m.xc(c), m.yc(c))][static_cast<size_t>(q)];
+        }});
+        s.rig.ph.rhs_sources = &flow;
+        s.e.set_physics(s.rig.ph);
+        s.e.build(s.m);
+        for (int c = 0; c < s.m.num_leaves(); ++c) {
+            const auto q = Exact::q(s.m.xc(c), s.m.yc(c));
+            s.m.U[c] = s.rig.sim.fluid.prim_to_cons({q[0], q[1], q[2], q[3], 0.0});
+        }
+        s.fill([](double x, double y) { return Exact::q(x, y)[4]; }, [](double x, double y) { return Exact::q(x, y)[5]; });
+        std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.5);
+        CellAdvance adv(s.m, s.e, *ts);
+        const double t_end = 0.4;
+        for (double t = 0.0; t < t_end * (1 - 1e-12);) t += adv.step_cfl(1.0 / n, t, t_end, 0.0).dt;
+        for (int c = 0; c < s.m.num_leaves(); ++c) {
+            const auto q = Exact::q(s.m.xc(c), s.m.yc(c));
+            const double got[3] = {s.m.U[c][0], s.m.T[c][0] / s.m.U[c][0], s.m.T[c][1] / s.m.U[c][0]}, want[3] = {q[0], q[4], q[5]};
+            for (int v = 0; v < 3; ++v) err[level][v] += std::abs(got[v] / want[v] - 1.0) / s.m.num_leaves();
+            f_low = std::min(f_low, s.e.sst_point(c).f1);
+            f_high = std::max(f_high, s.e.sst_point(c).f1);
+        }
+    }
+    CHECK(f_low > 0.01 && f_high > 0.5 && f_high < 0.99);
+    std::printf("    F1 between %.3f and %.3f\n", f_low, f_high);
+    const char* names[3] = {"rho", "k", "omega"};
+    for (int v = 0; v < 3; ++v) {
+        const double p1 = std::log2(err[0][v] / err[1][v]), p2 = std::log2(err[1][v] / err[2][v]);
+        std::printf("    %-5s L1 error %.3e %.3e %.3e  orders %.2f %.2f\n", names[v], err[0][v], err[1][v], err[2][v], p1, p2);
+        if (v > 0) CHECK(p2 >= 1.8);
+    }
+}
+
+TEST(sst_refuses_what_it_does_not_run_with) {
+    const auto refused = [](std::initializer_list<std::pair<const char*, const char*>> extra) {
+        std::vector<std::pair<const char*, const char*>> kv = {{"turbulence_model", "sst"}, {"use_viscous", "true"}, {"mu", "1e-3"}};
+        kv.insert(kv.end(), extra.begin(), extra.end());
+        Params p = baseline_defaults();
+        p.set("u_in", "1.0");
+        for (const auto& e : kv) p.set(e.first, e.second);
+        try {
+            SimParams::from(p);
+        } catch (const std::invalid_argument& e) {
+            return std::string(e.what()).find("sst") != std::string::npos;
+        }
+        return false;
+    };
+    CHECK(!refused({}));
+    CHECK(refused({{"use_viscous", "false"}}));
+    CHECK(refused({{"mu", "0"}}));
+    CHECK(refused({{"nz", "8"}}));
+    CHECK(refused({{"use_amr", "true"}}));
+    CHECK(refused({{"use_ibm", "true"}}));
+    CHECK(refused({{"u_in", "0"}}));
+    CHECK(refused({{"bc_ymax", "moving_wall"}}));
+    CHECK(refused({{"bc_ymin", "no_slip"}, {"ny", "5"}}));
+    CHECK(refused({{"turbulence_intensity", "0"}}));
+    CHECK(refused({{"turbulence_model", "sst2"}}));
+}

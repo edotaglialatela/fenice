@@ -128,6 +128,7 @@ public:
     RiemannSolver riemann;                                      // convective flux
     std::unique_ptr<MusclReconstruction> muscl;                 // nullptr: 1st-order Godunov
     std::unique_ptr<NavierStokes> ns;                           // nullptr: Euler
+    SstModel sst;                                               // the turbulence model of the run (turbulence_model = sst)
     std::unique_ptr<ConstantBodyForce> body_force;              // optional source term
     RhsSourceTerms rhs_sources;                                  // ordered RHS contribution interface
     std::map<std::string, std::function<double(double)>> boundary_expressions_;
@@ -174,6 +175,7 @@ public:
     bool flat() const { return cells && !p.use_amr; }
 
     Field U;              // global conservative state (a uniform run: only at the start and for the files; a file mesh: the cells of this rank)
+    Field turbulence;     // with the SST model: rho k and rho omega (slots 0 and 1) of the same cells as U, for the files
     double t = 0.0;       // physical time [s]
     int start_step = 0;   // step to resume from
 
@@ -222,6 +224,10 @@ private:
     // Initial state of the leaves of `m` at their centres: the initial condition of the case evaluated on the uniform mesh of
     // each leaf's level, or the hot-start field interpolated.
     void fill_cells(CellMesh& m) const;
+    // k and omega of the leaves at the start: those of the checkpoint or the hot-start file, else the free stream's.
+    void fill_turbulence();
+    // The SST model's snapshot fields, from the state and turbulence row by row on rank 0 (collective).
+    void add_sst_fields(SnapshotScalars& out, const std::function<void(const Field&, Field&)>& to_rows) const;
     std::unique_ptr<GridInterp2D> hot_interp_;   // hot-start field of an AMR run
     std::unique_ptr<GridInterp3D> hot_interp3_;  // the same on an octree (3-D)
     Field hot_src_;                              // the hot-start source at its own resolution (set by load_hot_start)

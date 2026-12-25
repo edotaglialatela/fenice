@@ -828,8 +828,10 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
     }
     const int nlist = static_cast<int>(faces.size());
     const NavierStokes& ns = *phys_.ns;
-    const double mu = ns.mu();
-    const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
+    const double mu_mol = ns.mu();
+    const double k_mol = eos_.transport_law().thermal_conductivity(mu_mol, ns.prandtl());
+    const SstLeaf* const sst = phys_.sst ? sst_leaf_.data() : nullptr;
+    const double k_turb = eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl);
     const Field& U = *us_;
     const bool bo2 = bc_.params().boundary_order == 2;
     if (Fv_.size() != m.faces.size()) resize_work(Fv_, m.faces.size());
@@ -923,6 +925,12 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
         const double u_f = 0.5 * (uL + uR), v_f = 0.5 * (vL + vR);
         const double du_n = (uR - uL) / h, dv_n = (vR - vL) / h, dT_n = (TR - TL) / h;
         const double len = face.length;
+        double mu = mu_mol, k_cond = k_mol;
+        if (sst) {   // the mean eddy viscosity of the two leaves (at a side of the domain that of the leaf)
+            const double mu_t = 0.5 * (sst[face.left >= 0 ? face.left : face.right].p.mu_t + sst[face.right >= 0 ? face.right : face.left].p.mu_t);
+            mu += mu_t;
+            k_cond += mu_t * k_turb;
+        }
         if (ax == 0) {
             const double tau_xx = mu * (kMuDiag * du_n - kMuOff * cb);
             const double tau_xy = mu * (ca + dv_n);
@@ -1042,15 +1050,6 @@ void CellFluxEngine::update_dynamic_model(const CellMesh& m, const Field& U) {
     if (!dynamic_) dynamic_ = std::make_shared<detail::LeafDynamicLES>();
     const bool ranks = cut_ranks > 1 && !lown_b_.empty();
     dynamic_->update(m, U, eos_, ranks ? lown_b_[0] : 0, ranks ? lown_e_[0] : m.num_leaves(), cut_rank, ranks ? cut_ranks : 1, cut_exchange, cut_allgather);
-}
-
-// The leaf whose state the channel wall model takes at the wall face of leaf c on `side`.
-int CellFluxEngine::channel_sample_leaf(int c, Face side) const {
-    for (int q = 0; q < NavierStokes::kChannelSampleCell; ++q) {
-        c = nbr_[static_cast<size_t>(ns_) * c + (static_cast<int>(side) ^ 1)];
-        if (c < 0 || c >= nleaf_) throw std::logic_error("CellFluxEngine: the sampled cell of the channel wall model is not in the mesh");
-    }
-    return c;
 }
 
 double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces) {
@@ -1410,11 +1409,14 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         std::vector<int> all(static_cast<size_t>(N));
         for (int c = 0; c < N; ++c) all[c] = c;
         cell_quantities(m, all);
+        if (phys_.sst) sst_cells(m, all);
         const double s_les = viscous_fluxes(m, all_faces_);
-        s = std::max(s, phys_.ns->closure() ? s_les : viscous_speed(m, 0, N));
+        s = std::max(s, phys_.sst ? std::max(sst_wall_fluxes(m, all_faces_), sst_speed(m, 0, N)) : phys_.ns->closure() ? s_les : viscous_speed(m, 0, N));
+        if (phys_.sst) sst_fluxes(m, all_faces_);
     }
     if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
+    if (phys_.sst) sst_gather(m, 0, R.data());
     if (cut_ready_) cut_links(R, 0, N);
     return s;
 }
@@ -1474,10 +1476,14 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
     if (phys_.ns) {
         ProfileScope ps_cells(Section::AmrViscousCells);
         cell_quantities(m, T ? T->cells : vcells_[static_cast<size_t>(l)]);
+        if (phys_.sst) sst_cells(m, vcells_[static_cast<size_t>(l)]);
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
         const double s_les = viscous_fluxes(m, T ? T->faces : mine);
-        s = std::max(s, phys_.ns->closure() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr));
+        if (phys_.sst) {   // (no tiles)
+            s = std::max({s, sst_wall_fluxes(m, mine), sst_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)])});
+            sst_fluxes(m, mine);
+        } else s = std::max(s, phys_.ns->closure() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr));
     }
     if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
     return s;
@@ -1488,6 +1494,7 @@ void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field&
     const LevelTiles* T = tiled ? &tiles_.at(static_cast<size_t>(l)) : nullptr;
     if (T && (Rl.size() != (residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size()) || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
+    if (phys_.sst) sst_gather(m, l, Rl.data() + (residual_by_leaf ? lown_b_[static_cast<size_t>(l)] : 0));
     if (cut_ready_ && l == m.max_level) cut_links(Rl, residual_by_leaf ? 0 : lown_b_[static_cast<size_t>(l)], residual_by_leaf ? nleaf_ : lown_e_[static_cast<size_t>(l)]);
 }
 

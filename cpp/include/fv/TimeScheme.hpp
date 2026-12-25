@@ -82,6 +82,10 @@ public:
     // schemes run the code they always had.
     std::function<void(Field& R, double dt)> scale_residual;
 
+    // Called when a stage is complete, U_new = a U_start + b (U_stage + dt R): what is advanced beside the state (the SST model's k and omega)
+    // takes the same stages.
+    std::function<void(double a, double b, double dt)> stage_done;
+
     // The residual of the state the next step() starts from, evaluated by the caller (the monitor row) at the stage time now set, with the
     // wave speed `s` it returned. The first stage of that step takes it (swapped in, `R` is left with stale content) instead of evaluating
     // it again: the same bits, one residual less. It serves one step() and is dropped by it; a scheme with a stage guard evaluates its
@@ -100,6 +104,9 @@ public:
 
 
 protected:
+    void done(double a, double b, double dt) const {
+        if (stage_done) stage_done(a, b, dt);
+    }
     // out = v + dt * R, the stage's forward-Euler update, with R first scaled by scale_residual when it is set
     void stage_axpy(Field& out, const Field& v, double dt, Field& R);
     // Repeat a guarded stage while its result has new non-positive cells (at most kMaxRepairs times); `again` recomputes the

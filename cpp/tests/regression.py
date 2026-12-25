@@ -249,6 +249,9 @@ CASES = {
     "vortex_nrbc_fourth":  ("Isentropic Vortex", dict(nx=40, ny=40, max_steps=20, bc_xmin="transmissive", bc_xmax="nonreflecting",
                                                       reconstruction="weno5", flux_quadrature="fourth", time_scheme="SSP Runge-Kutta 3",
                                                       boundary_order=2)),
+    # k-omega SST (rho k and rho omega follow the state as two more columns): inlet, outlet and the wall model on two sides
+    "channel_sst":        ("Poiseuille Flow", dict(nx=96, ny=48, max_steps=150, reconstruction="muscl", boundary_order=2, u_in=0.5, mu=2e-5, turbulence_model="sst",
+                                                   turbulence_intensity=0.1, turbulence_viscosity_ratio=100)),
 }
 # Cases also run under MPI (the leaves of each level distributed in Morton order); they cover square and thin meshes,
 # viscous / IBM / MUSCL / periodic halos and the average of the mass-flow inlet.
@@ -261,7 +264,7 @@ MPI_CASES = ["unstructured_wedge", "unstructured_wedge_muscl", "unstructured_wed
              "blast_waves_100", "kelvin_helmholtz_32", "noh_40", "riemann2d_c3_32", "riemann2d_c6_32",
              "vortex_weno5_rk3", "tgv3d_weno5_rk3", "cavity_weno5_b2", "cavity3d_weno5_b2", "cavity_xdecomp_weno5_b2", "vortex_fourth_weno5", "tgv3d_fourth_weno5", "cavity_fourth_weno5_b2", "cavity_xdecomp_fourth_b2", "cavity3d_fourth_b2", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
              "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere", "amr_forced_rk2",
-             "cylinder_moving_weno5", "cylinder_driven", "cylinder_fallback_weno5", "sphere3d_moving_wale", "surface3d_free", "tgv3d_dmm1", "tgv3d_dmm1_thin", "channel3d_wall_model"]
+             "cylinder_moving_weno5", "cylinder_driven", "cylinder_fallback_weno5", "sphere3d_moving_wale", "surface3d_free", "tgv3d_dmm1", "tgv3d_dmm1_thin", "channel3d_wall_model", "channel_sst"]
 
 
 def riemann_case_file(k, tmp):
@@ -296,7 +299,8 @@ def run_cpp(name, tmp, n_mpi=0):
     if res.returncode != 0:
         raise RuntimeError(f"{name}: fenice failed ({res.returncode})\n{res.stdout[-1500:]}\n{res.stderr[-1500:]}")
     d = np.load(dump)
-    return d["U"], (d["leaf_meta"] if "leaf_meta" in d else None), int(d["step"]), time.perf_counter() - t0
+    U = np.hstack([d["U"], d["turbulence"]]) if "turbulence" in d else d["U"]
+    return U, (d["leaf_meta"] if "leaf_meta" in d else None), int(d["step"]), time.perf_counter() - t0
 
 
 def compare(name, U, meta, steps, tol):

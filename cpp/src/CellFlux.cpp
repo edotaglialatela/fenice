@@ -124,6 +124,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         old_special.swap(special_);
     }
     nleaf_ = m.num_leaves();
+    sst_leaf_.clear();   // (made again at the first use)
     // A rank's share built over the one before (CellMesh::build_from with reuse): the old tables are those of a partial mesh, where
     // kOutside stands for what that share did not hold. Such a leaf or face is computed, not copied.
     std::vector<char> stale;
@@ -879,6 +880,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     ghost_reads_leaf_.swap(nreads);
     // commit
     nleaf_ = new_n;
+    sst_leaf_.clear();
     nbr_raw_.swap(nraw);
     nbr_.swap(nnbr);
     stencil_.swap(nst);
@@ -1008,7 +1010,7 @@ void CellFluxEngine::mark_face(const CellMesh& m, int f, const Mark& mark) const
             const int in = static_cast<int>(face.side) ^ 1, n1 = nbr_[static_cast<size_t>(ns_) * c + in];
             if (n1 >= 0 && n1 < nleaf_) mark_code(nbr_[static_cast<size_t>(ns_) * n1 + in], mark);
         }
-        if (phys_.ns && phys_.ns->channel_wall_model() && face.axis == 1) mark(channel_sample_leaf(c, face.side));
+        if ((phys_.ns && phys_.ns->channel_wall_model() && face.axis == 1) || (sst_on() && bc_.type(face.side) == BCType::NoSlip)) mark(channel_sample_leaf(c, face.side));
         return;
     }
     for (int k = 0; k < 4; ++k) mark_code(stencil_[static_cast<size_t>(f)][k], mark);

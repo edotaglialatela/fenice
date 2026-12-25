@@ -33,6 +33,7 @@
 #include "fv/CutWall.hpp"
 #include "fv/Physics.hpp"
 #include "fv/Schemes.hpp"
+#include "fv/Sst.hpp"
 
 namespace fv {
 
@@ -43,6 +44,7 @@ struct LeafDynamicLES;
 // Optional physics of the residual (all pointers / functions must outlive the engine).
 struct CellPhysics {
     const NavierStokes* ns = nullptr;          // viscous terms (needs the cell sizes of the leaves)
+    const SstModel* sst = nullptr;             // k-omega SST (with ns): rho k and rho omega in CellMesh::T, a uniform 2-D mesh, the face list only
     const ConstantBodyForce* body = nullptr;   // body force
     const RhsSourceTerms* rhs_sources = nullptr;   // ordered contributions, applied after convective and viscous residuals
     const Params* source = nullptr;            // source_* expressions (null: none)
@@ -197,6 +199,21 @@ public:
     // or an upwind quadratic at level jumps. Correct the point states and flux where the transverse
     // stencil is complete and admissible. At level 0 the bits of fourth_order_residual_2d / _3d.
     bool fourth_flux = false;
+
+    // --- the SST model (CellPhysics::sst; CellSst.cpp) ---
+    bool sst_on() const { return phys_.sst != nullptr; }
+    // The stages of level l, by CellAdvance: keep rho k and rho omega of the start of the step (the leaves this rank owns), ...
+    void sst_begin(const CellMesh& mesh, int l);
+    // ... after a stage of the flow, T = a T_start + b (T + dt R), R the residual of its last pass with the destruction point-implicit, ...
+    void sst_update(CellMesh& mesh, int l, double a, double b, double dt);
+    // ... and, U being the new state of the flow, its halo included: k and omega limited, omega set beside the no-slip sides.
+    void sst_limit(CellMesh& mesh, const Field& U, int l);
+    // The model at leaf c as of the last pass.
+    const SstModel::Point& sst_point(int c) const { return sst_leaf_[static_cast<size_t>(c)].p; }
+    // The residual of rho k and rho omega (slots 0 and 1, one entry per leaf; slot 2: the density's) without their sources, as of the last pass and gather.
+    const Field& sst_residual() const { return sst_R_; }
+    // The wall model at the no-slip sides for the states U: one sample per leaf beside them that this rank owns.
+    std::vector<std::pair<int, CutWall3::WallSample>> sst_wall_samples(const CellMesh& mesh, const Field& U);
 
     // --- immersed body (no-ops without one) ---
     // Take the body forcing of the whole state U (solid leaves stopped, ghost leaves filled from the fluid); the level pieces read
@@ -415,7 +432,8 @@ private:
     // les_model = dmm1: the model's coefficients and similarity terms for the states U (an unrefined mesh; collective)
     void update_dynamic_model(const CellMesh& m, const Field& U);
     std::shared_ptr<detail::LeafDynamicLES> dynamic_;
-    int channel_sample_leaf(int c, Face side) const;
+    int channel_sample_leaf(int c, Face side) const { return inward_leaf(c, side, NavierStokes::kChannelSampleCell); }
+    int inward_leaf(int c, Face side, int steps) const;
     double viscous_speed_3d(const CellMesh& m, int cb, int ce, const char* in = nullptr) const;
     // `T`: R holds the balance of the fluxes of its tiled leaves already (null: of none)
     void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const LevelTiles* T = nullptr);
@@ -698,6 +716,27 @@ private:
     // 3-D: the body built once on the base mesh; a leaf is solid when ImmersedBoundary::solid_at of its centre says so (no mask
     // of a uniform mesh of a level)
     std::shared_ptr<ImmersedBoundary> ibm_geo_;
+    // the SST model: per leaf the wall distance and, from the last pass, k, omega and the model's values; the leaves below the wall model's
+    // samples (`from` cells from the side); per face the fluxes times its length; the residual without sources; the start of the step
+    struct SstLeaf {
+        double d = 0.0, k = 0.0, w = 0.0;
+        SstModel::Point p;
+    };
+    struct SstNear {
+        int leaf, side, from;
+    };
+    std::vector<SstLeaf> sst_leaf_;
+    std::vector<SstNear> sst_near_;
+    std::vector<std::array<double, 2>> sst_flux_;
+    Field sst_R_, sst_T0_;
+    long long sst_version_ = -1;
+    void sst_setup(const CellMesh& m);
+    void sst_cells(const CellMesh& m, const std::vector<int>& cells);
+    void sst_fluxes(const CellMesh& m, const std::vector<int>& faces);
+    double sst_wall_fluxes(const CellMesh& m, const std::vector<int>& faces);
+    double sst_speed(const CellMesh& m, int cb, int ce) const;
+    void sst_gather(const CellMesh& m, int l, const State* flow);
+    CutWall3::WallSample sst_wall(const State& W, int axis, double h) const;
     Field src_;                                    // source terms per leaf (empty: the run has none)
     // Mass-flow inlet: boundary faces of each side in increasing transverse position, and their weights
     // (1 << (finest level of the side - face level)), so a side with leaves of one size sums as the cells of a uniform mesh do

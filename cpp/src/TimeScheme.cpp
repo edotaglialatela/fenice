@@ -153,6 +153,7 @@ double TimeScheme::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) 
     const double s = res(U, R1_);
     stage_axpy(U, U, dt, R1_);
     if (post_stage) post_stage(U);
+    done(0.0, 1.0, dt);
     return s;
 }
 
@@ -169,10 +170,12 @@ StepResult ExplicitEuler::step(Field& U, const ResidualFn& res, double min_delta
     if (guard_) {
         guard_euler(g_, U, dt, R1_, [&] { res(U, R1_); });
         U.swap(g_);
+        done(0.0, 1.0, dt);
         return {dt, s};
     }
     stage_axpy(U, U, dt, R1_);
     if (post_stage) post_stage(U);
+    done(0.0, 1.0, dt);
     return {dt, s};
 }
 
@@ -181,10 +184,12 @@ double ExplicitEuler::advance_fixed_dt(Field& U, const ResidualFn& res, double d
     if (guard_) {
         guard_euler(g_, U, dt, R1_, [&] { res(U, R1_); });
         U.swap(g_);
+        done(0.0, 1.0, dt);
         return s;
     }
     stage_axpy(U, U, dt, R1_);
     if (post_stage) post_stage(U);   // (as step(): the stage's new state, e.g. the cut-cell wall's small cells redistributed)
+    done(0.0, 1.0, dt);
     return s;
 }
 
@@ -215,20 +220,24 @@ StepResult SSPRK2::step(Field& U, const ResidualFn& res, double min_delta, doubl
         stage_axpy(tmp_, U, dt, R1_);
         if (post_stage) post_stage(tmp_);
     }
+    done(0.0, 1.0, dt);
     stage_time = t + dt;
     const double s2 = res(tmp_, R2_);
     if (guard_) {
         guard_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
+        done(0.5, 0.5, dt);
         return {dt, std::max(s1, s2)};
     }
     if (post_stage) {   // the stage's forward-Euler part redistributed, then the combination
         stage_axpy(g_, tmp_, dt, R2_);
         post_stage(g_);
         euler_combine(U, U, 0.5, g_, 0.5);
+        done(0.5, 0.5, dt);
         return {dt, std::max(s1, s2)};
     }
     ssp_combine(U, tmp_, dt, R2_);
+    done(0.5, 0.5, dt);
     return {dt, std::max(s1, s2)};
 }
 
@@ -240,19 +249,23 @@ double SSPRK2::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
         stage_axpy(tmp_, U, dt, R1_);
         if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
     }
+    done(0.0, 1.0, dt);
     res(tmp_, R2_);
     if (guard_) {
         guard_combine(g_, U, 0.5, tmp_, 0.5, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
+        done(0.5, 0.5, dt);
         return s;
     }
     if (post_stage) {
         stage_axpy(g_, tmp_, dt, R2_);
         post_stage(g_);
         euler_combine(U, U, 0.5, g_, 0.5);
+        done(0.5, 0.5, dt);
         return s;
     }
     ssp_combine(U, tmp_, dt, R2_);
+    done(0.5, 0.5, dt);
     return s;
 }
 
@@ -284,6 +297,7 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
         stage_axpy(tmp_, U, dt, R1_);
         if (post_stage) post_stage(tmp_);
     }
+    done(0.0, 1.0, dt);
     stage_time = t + dt;
     const double s2 = res(tmp_, R2_);
     if (guard_) {
@@ -296,20 +310,24 @@ StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, doubl
     } else {
         ssp3_combine(tmp_, U, 0.75, tmp_, 0.25, dt, R2_);
     }
+    done(0.75, 0.25, dt);
     stage_time = t + 0.5 * dt;
     const double s3 = res(tmp_, R2_);
     if (guard_) {
         guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
+        done(1.0 / 3.0, 2.0 / 3.0, dt);
         return {dt, std::max(s1, std::max(s2, s3))};
     }
     if (post_stage) {
         stage_axpy(g_, tmp_, dt, R2_);
         post_stage(g_);
         euler_combine(U, U, 1.0 / 3.0, g_, 2.0 / 3.0);
+        done(1.0 / 3.0, 2.0 / 3.0, dt);
         return {dt, std::max(s1, std::max(s2, s3))};
     }
     ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_);
+    done(1.0 / 3.0, 2.0 / 3.0, dt);
     return {dt, std::max(s1, std::max(s2, s3))};
 }
 
@@ -321,6 +339,7 @@ double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
         stage_axpy(tmp_, U, dt, R1_);
         if (post_stage) post_stage(tmp_);   // (the post_stage calls of step())
     }
+    done(0.0, 1.0, dt);
     res(tmp_, R2_);
     if (guard_) {
         guard_combine(g_, U, 0.75, tmp_, 0.25, dt, R2_, [&] { res(tmp_, R2_); });
@@ -332,19 +351,23 @@ double SSPRK3::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) {
     } else {
         ssp3_combine(tmp_, U, 0.75, tmp_, 0.25, dt, R2_);
     }
+    done(0.75, 0.25, dt);
     res(tmp_, R2_);
     if (guard_) {
         guard_combine(g_, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_, [&] { res(tmp_, R2_); });
         U.swap(g_);
+        done(1.0 / 3.0, 2.0 / 3.0, dt);
         return s;
     }
     if (post_stage) {
         stage_axpy(g_, tmp_, dt, R2_);
         post_stage(g_);
         euler_combine(U, U, 1.0 / 3.0, g_, 2.0 / 3.0);
+        done(1.0 / 3.0, 2.0 / 3.0, dt);
         return s;
     }
     ssp3_combine(U, U, 1.0 / 3.0, tmp_, 2.0 / 3.0, dt, R2_);
+    done(1.0 / 3.0, 2.0 / 3.0, dt);
     return s;
 }
 

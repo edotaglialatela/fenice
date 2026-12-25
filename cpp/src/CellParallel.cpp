@@ -349,7 +349,7 @@ void CellParallel::exchange_flags(int level, std::vector<char>& flags) {
     }
 }
 
-void CellParallel::exchange_final(int level) { push_leaves(final_[static_cast<size_t>(level)], mesh_.U); }
+void CellParallel::exchange_final(int level, Field& U) { push_leaves(final_[static_cast<size_t>(level)], U); }
 
 void CellParallel::exchange_solid() {
     push_leaves(solid_, mesh_.U);

@@ -116,6 +116,9 @@ const std::vector<ParamSpec>& parameter_table() {
     {"use_channel_wall_model", "physics", "false"},
     {"les_model", "physics", "smagorinsky"},
     {"ibm_wall_model", "physics", "resolved"},
+    {"turbulence_model", "physics", "none"},
+    {"turbulence_intensity", "physics", "0.00052"},
+    {"turbulence_viscosity_ratio", "physics", "0.009"},
     {"mu", "physics", "1e-3"},
     {"reynolds", "physics", "0"},
     {"pr", "physics", "0.72"},
@@ -306,6 +309,9 @@ SimParams SimParams::from(const Params& input) {
     s.use_channel_wall_model = p.flag("use_channel_wall_model");
     s.ibm_wall_model = lower(p.str("ibm_wall_model", "resolved"));
     s.les_model = lower(p.str("les_model", "smagorinsky"));
+    s.turbulence_model = lower(p.str("turbulence_model", "none"));
+    s.turbulence_intensity = p.num("turbulence_intensity", 0.00052);
+    s.turbulence_viscosity_ratio = p.num("turbulence_viscosity_ratio", 0.009);
     s.mu = p.num("mu", 1e-3);
     s.pr = p.num("pr", 0.72);
     Mesh expression_mesh;
@@ -643,6 +649,27 @@ SimParams SimParams::from(const Params& input) {
         throw std::invalid_argument("ibm_wall_model must be resolved or equilibrium");
     if (s.ibm_wall_model == "equilibrium" && (!s.use_ibm || !s.use_les || !(s.mu > 0.0 || s.reynolds > 0.0)))
         throw std::invalid_argument("ibm_wall_model = equilibrium requires IBM, LES and positive viscosity");
+    if (s.turbulence_model != "none" && s.turbulence_model != "sst") throw std::invalid_argument("turbulence_model must be none or sst");
+    if (s.turbulence_model == "sst") {
+        const auto refuse = [](bool on, const std::string& what) {
+            if (on) throw std::invalid_argument("turbulence_model = sst " + what);
+        };
+        refuse(!s.use_viscous || !(s.mu > 0.0), "requires use_viscous = true and a positive mu");
+        refuse(!p.str("mesh_file").empty(), "does not run on a mesh file");
+        refuse(s.nz > 1, "requires a 2-D mesh (nz = 1)");
+        refuse(s.use_amr, "requires a uniform mesh, disable use_amr");
+        refuse(s.use_ibm, "does not run with an immersed body");
+        refuse(s.use_les, "and use_les exclude each other");
+        refuse(s.fourth_flux(), "requires flux_quadrature = midpoint");
+        refuse(s.positivity_fallback, "cannot use positivity_fallback");
+        refuse(eos != "ideal gas", "requires Ideal Gas");
+        refuse(!(std::hypot(s.u_in, s.v_in) > 0.0) || !(s.rho_in > 0.0), "takes its free stream from u_in, v_in and rho_in: set them (a periodic channel: its bulk velocity and density)");
+        refuse(!(s.turbulence_intensity > 0.0) || !(s.turbulence_viscosity_ratio > 0.0), "requires positive turbulence_intensity and turbulence_viscosity_ratio");
+        for (const auto& [lo, hi] : sides) refuse(lower(*lo) == "moving_wall" || lower(*hi) == "moving_wall", "does not run with a moving_wall side");
+        const int least = 2 * (NavierStokes::kChannelSampleCell + 1);   // (the wall model samples the third cell from each no-slip side)
+        refuse((s.nx < least && (lower(s.bc_xmin) == "no_slip" || lower(s.bc_xmax) == "no_slip")) || (s.ny < least && (lower(s.bc_ymin) == "no_slip" || lower(s.bc_ymax) == "no_slip")),
+               "requires at least 6 cells across a no_slip side");
+    }
     if (s.use_viscous && (!(s.mu >= 0.0) || !(s.pr > 0.0)))
         throw std::invalid_argument("mu must be >= 0 and pr > 0 with use_viscous");
     return s;

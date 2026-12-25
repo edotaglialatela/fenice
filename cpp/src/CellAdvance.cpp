@@ -260,6 +260,23 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
         Ul.resize(static_cast<size_t>(e - b));
         copy_states(mesh_.U.data() + b, e - b, Ul.data());
     }
+    // the SST model: k and omega take the stages of the flow; after each, with the halo of its new state in place, they are limited and set beside
+    // the walls, then sent to the ranks that read them
+    const bool sst = engine_.sst_on();
+    const auto sst_ready = [&](const Field& Unow, bool final) {
+        engine_.sst_limit(mesh_, Unow, l);
+        if (!par) return;
+        if (final) par->exchange_final(l, mesh_.T);
+        else par->exchange_stage(l, mesh_.T);
+    };
+    struct StageDone {
+        std::function<void(double, double, double)>& hook;
+        ~StageDone() { hook = nullptr; }
+    } stage_done{scheme_.stage_done};
+    if (sst) {
+        engine_.sst_begin(mesh_, l);
+        scheme_.stage_done = [this, l](double a, double b_, double h) { engine_.sst_update(mesh_, l, a, b_, h); };
+    }
     const ResidualFn res = [&](const Field& Uin, Field& R) {
         // a stage the guard repeats: the same stage again (same time, same weight), its registers replace the first pass's
         const bool again = repeat_;
@@ -283,6 +300,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
             else par->exchange_stage(l, whole ? const_cast<Field&>(Uin) : mesh_.U);   // (the scheme's own stage field)
             halo_is_new_ = false;
         }
+        if (sst && st > 0) sst_ready(whole ? Uin : mesh_.U, false);   // (at the first stage they are: the last step or the start did it)
         ProfileScope ps_time(Section::AmrStage);
         // stage time as TimeScheme::step() sets it
         const double o = offsets[st];
@@ -365,6 +383,7 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
         par->exchange_final(l);
         halo_is_new_ = cfl != nullptr && !engine_.has_body();
     }
+    if (sst) sst_ready(mesh_.U, true);
     if (move) finest_moved(t + dt, dt);   // the wall follows the body (before the forcing: the ghost fill of the new pose)
     if (!cfl) {   // for the passes of the other levels
         ProfileScope ps(Section::AmrForce);

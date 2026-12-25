@@ -205,7 +205,8 @@ public:
     // halo, along the lists of exchange_stage; the halo entries are overwritten.
     void exchange_flags(int level, std::vector<char>& flags);
     // Push the final state of the owned leaves of `level` to every rank that reads them.
-    void exchange_final(int level);
+    void exchange_final(int level) { exchange_final(level, mesh_.U); }
+    void exchange_final(int level, Field& U);   // another field of the leaves of the share
     // Push the owned solid leaves (after the solid reset).
     void exchange_solid();
     // Fine owners send the registers of the coarse-fine faces of `level` (level >= 1) to the owners of the coarse leaves.

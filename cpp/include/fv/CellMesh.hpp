@@ -111,6 +111,8 @@ public:
     std::vector<int> ck;              // the z coordinate: 0 for every leaf of a 2-D mesh
     // Conservative state of every leaf; empty = no state (adapt then skips the transfer).
     Field U;
+    // rho k and rho omega of every leaf in slots 0 and 1 (a run with turbulence_model = sst; else empty).
+    Field T;
 
     // Dimension: 2 or 3.
     int dim = 2;

@@ -530,7 +530,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         // which the engine marks: a mesh looks for them only once the engine and the pose of the body are there (initialize_field,
         // load_checkpoint). Several ranks cut their shares from this mesh, which itself is never advanced: its blocks need no marks.
         BlockRule rule;
-        if ((size == 1 || !replicated_storage()) && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
+        if ((size == 1 || !replicated_storage()) && !p.fourth_flux() && !p.positivity_fallback && !p.sst() && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
         {
             rule = {muscl && muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
             rule.sides = CellFluxEngine::swept_sides(boundaries, muscl.get());
@@ -543,6 +543,12 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             cells = std::make_unique<CellMesh>(p.Lx, p.Ly, p.nx, p.ny, p.amr_max_level, per_x, per_y, 0.0, 0.0, first);
         cell_physics = CellPhysics{};
         cell_physics.ns = ns.get();
+        if (p.sst()) {
+            sst.mu = p.mu;
+            sst.set_free_stream(std::hypot(p.u_in, p.v_in), p.rho_in, p.turbulence_intensity, p.turbulence_viscosity_ratio);
+            cell_physics.sst = &sst;
+            if (verbose) std::printf("[PHYSICS] Turbulence model: k-omega SST, free stream k = %g, omega = %g\n", sst.k_in, sst.omega_in);
+        }
         cell_physics.body = body_force.get();
         cell_physics.rhs_sources = rhs_sources.empty() ? nullptr : &rhs_sources;
         if (p.use_source) {
@@ -772,6 +778,7 @@ void Simulation::initialize_field() {
             mem_trace("after localize");
         }
     }
+    if (p.sst()) fill_turbulence();
     if (uniform) Field().swap(U);   // (the leaves hold the state now)
     mem_trace("init end");
     mem_init_ = memory_usage();
@@ -801,6 +808,23 @@ void Simulation::print_halo_reach(const char* when) const {
     for (size_t k = 0; k < hr.reads.size(); ++k) std::printf(" %zu: %lld", k, hr.reads[k]);
     std::printf("\n");
     std::fflush(stdout);
+}
+
+void Simulation::fill_turbulence() {
+    CellMesh& m = *cells;
+    const size_t n = static_cast<size_t>(m.num_leaves());
+    const bool given = !turbulence.empty();
+    if (given && turbulence.size() != static_cast<size_t>(mesh.num_cells())) throw std::runtime_error("k and omega of the start file are not those of this mesh");
+    if (!given && (start_step > 0 || p.use_hot_start))
+        std::printf("[WARNING] The start file has no k and omega (a run without the turbulence model): they start from the free stream\n");
+    m.T.assign(n, State{});
+    for (size_t c = 0; c < n; ++c) {
+        if (given) m.T[c] = turbulence[static_cast<size_t>(mesh.cell(m.ci[c], m.cj[c]))];
+        else m.T[c] = State{m.U[c][0] * sst.k_in, m.U[c][0] * sst.omega_in, 0.0, 0.0, 0.0};
+    }
+    Field().swap(turbulence);
+    cell_engine->sst_limit(m, m.U, 0);
+    if (cell_par) cell_par->exchange_final(0, m.T);
 }
 
 void Simulation::fill_cells(CellMesh& m) const {

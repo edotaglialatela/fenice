@@ -240,6 +240,7 @@ void Simulation::save_checkpoint(int step) {
     if (!cells || flat()) {   // (flat: U holds the leaves in row-major order, put there by the run loop)
         NpzArchive a = checkpoint_header(step);
         a["U"] = field_to_npy(U, mesh.is3d() ? kNVar : 4);
+        if (p.sst()) a["turbulence"] = field_to_npy(turbulence, 2);
         write_npz(tmp, a);
         rename_replace(tmp, path);
         return;
@@ -347,6 +348,18 @@ void Simulation::save_checkpoint_streamed(int step) {
     file->w->close();
     file.reset();
     rename_replace(tmp, path);
+}
+
+// rho k and rho omega of a checkpoint (key "turbulence", one row per cell); empty without them.
+static Field read_turbulence(const NpzArchive& a) {
+    if (!a.count("turbulence")) return {};
+    const NpyArray& f = a.at("turbulence");
+    if (f.shape.size() != 2 || f.shape[1] != 2) throw std::runtime_error("Expected an (n, 2) array of rho k and rho omega");
+    const std::vector<double> d = f.as_doubles();
+    Field T(static_cast<size_t>(f.shape[0]), State{});
+    for (size_t c = 0; c < T.size(); ++c)
+        for (size_t q = 0; q < 2; ++q) T[c][q] = d[2 * c + q];
+    return T;
 }
 
 int Simulation::load_checkpoint() {
@@ -465,6 +478,7 @@ int Simulation::load_checkpoint() {
         cell_speed_ = a.count("S") ? a.at("S").scalar() : 0.0;
     } else {
         U = npy_to_field(a.at("U"));
+        if (p.sst()) turbulence = read_turbulence(a);
     }
     t = a.at("t").scalar();
     const int step = static_cast<int>(a.at("step").scalar());
@@ -560,6 +574,11 @@ Field Simulation::load_hot_start(const std::string& path) {
     if (static_cast<int>(Uc.size()) != nx_c * ny_c * nz_c)
         throw std::runtime_error("Hot-start state has " + std::to_string(Uc.size()) + " cells, expected " +
                                  std::to_string(nx_c * ny_c * nz_c));
+    if (p.sst()) {   // (a 2-D run)
+        turbulence = read_turbulence(a);
+        if (!turbulence.empty() && turbulence.size() == Uc.size()) turbulence = map_solution(turbulence, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly);
+        else turbulence.clear();
+    }
     if (nz_c > 1) return map_solution_3d(Uc, nx_c, ny_c, nz_c, mesh.nx, mesh.ny, mesh.nz, mesh.Lx, mesh.Ly, mesh.Lz);
     Field U2 = map_solution(Uc, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly);
     if (!mesh.is3d()) return U2;
@@ -648,6 +667,7 @@ void Simulation::dump_final_state(int step, const LeafArrays* leaves) const {
         a["leaf_meta"] = NpyArray::from_doubles(meta, {static_cast<int64_t>(n), static_cast<int64_t>(cols)});
     } else {
         a["U"] = field_to_npy(U, mesh.is3d() ? kNVar : 4);
+        if (p.sst()) a["turbulence"] = field_to_npy(turbulence, 2);
     }
     write_npz(p.dump_state, a);
 }
