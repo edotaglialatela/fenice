@@ -39,8 +39,8 @@ DETECTORS = [
     ("reg4", "regression (+4 ranks)", "tolerance", [PY, "cpp/tests/regression.py", "--mpi", "4"], []),
     ("mms", "MMS convergence bands", "tolerance", [PY, "cases/validation/verification/mms.py"], ["mms"]),
     ("unit", "unit tests", "bitwise", [str(BUILD / ("fenice_tests" + EXT))], []),
-    ("amr", "AMR 1-7 ranks + restart", "bitwise", [PY, "cases/validation/amr/amr_mpi.py", "--check"], ["amr_mpi"]),
-    ("ibm", "immersed wall 1-7 ranks", "bitwise", [PY, "cases/validation/features/ibm_wall.py", "--check"], ["ibm_wall"]),
+    ("amr", "AMR on ranks + restart", "bitwise", [PY, "cases/validation/amr/amr_mpi.py", "--check", "--per-push"], ["amr_mpi"]),
+    ("ibm", "immersed wall on ranks", "bitwise", [PY, "cases/validation/features/ibm_wall.py", "--check", "--per-push"], ["ibm_wall"]),
 ]
 KEYS = [d[0] for d in DETECTORS]
 
@@ -97,7 +97,7 @@ FAULTS = [
          predicted=pred("unit"), msvc_only=True),
     dict(id="F09", title="Prandtl number 0.1 % high in every path", size="1e-3 in the heat flux",
          file="cpp/include/fv/Physics.hpp",
-         old="eos_(eos), mu_(mu), Pr_(Pr) {}", new="eos_(eos), mu_(mu), Pr_(Pr * 1.001) {}",
+         old="eos_(eos), mu_(mu), Pr_(Pr), les_(les)", new="eos_(eos), mu_(mu), Pr_(Pr * 1.001), les_(les)",
          predicted=pred("reg", "reg4")),
     dict(id="F10", title="flux-register weight 2e-7 too large (conservation)", size="2e-7 of a face flux",
          file="cpp/src/CellAdvance.cpp",
@@ -106,8 +106,8 @@ FAULTS = [
          predicted=pred("unit")),
     dict(id="F11", title="no-slip ghost velocity has the wrong sign (gross, control)", size="O(1)",
          file="cpp/src/Boundaries.cpp",
-         old="    case BCType::NoSlip:\n        Wg[1] = -Wi[1];\n        Wg[2] = -Wi[2];\n        Wg[4] = -Wi[4];\n        break;\n    case BCType::MovingWall:",
-         new="    case BCType::NoSlip:\n        Wg[1] = Wi[1];\n        Wg[2] = Wi[2];\n        Wg[4] = Wi[4];\n        break;\n    case BCType::MovingWall:",
+         old="    case BCType::NoSlip:\n        Wg[1] = -Wi[1];\n        Wg[2] = -Wi[2];\n        Wg[4] = -Wi[4];\n        break;\n    case BCType::VelInlet:",
+         new="    case BCType::NoSlip:\n        Wg[1] = Wi[1];\n        Wg[2] = Wi[2];\n        Wg[4] = Wi[4];\n        break;\n    case BCType::VelInlet:",
          predicted=pred("reg", "reg4", "mms", "unit")),
     dict(id="F12", title="AMR+MPI halo list: neighbours of the two face cells not marked", size="viscous reads across rank interfaces",
          file="cpp/src/CellFlux.cpp",
@@ -159,7 +159,9 @@ def detect(env, log):
     for key, label, group, cmd, caches in DETECTORS:
         for c in caches:   # cached runs are keyed by study and tag, not by the executable: drop them
             shutil.rmtree(ROOT / "results" / "validation" / c, ignore_errors=True)
-        code, out, sec = run(cmd, env=env)
+        code, out, sec = run(cmd, env=env, timeout=2400)
+        if code == 124:   # no verdict: a check that ran out of time has caught nothing
+            raise SystemExit(f"{label}: no result after {sec:.0f} s")
         failed = re.findall(r"\[\s*FAIL\w*\s*\]\s*(\S+)", out) if key == "unit" else []
         res[key] = dict(caught=code != 0, code=code, seconds=round(sec, 1), failed=failed[:6])
         log.write(f"--- {label}: exit {code}\n{out[-2000:]}\n")
