@@ -359,6 +359,7 @@ void CellParallel::exchange_solid() {
 void CellParallel::exchange_registers(int level) {
     if (comm_.size <= 1) return;
     const Lists& rl = reg_[static_cast<size_t>(level)];
+    const bool sst = engine_.sst_on();
     std::vector<std::vector<double>> send(static_cast<size_t>(comm_.size)), recv(static_cast<size_t>(comm_.size));
     for (int r = 0; r < comm_.size; ++r) {
         for (const int f : rl.send[static_cast<size_t>(r)]) {
@@ -366,8 +367,9 @@ void CellParallel::exchange_registers(int level) {
             engine_.get_register(f, conv, visc);
             send[static_cast<size_t>(r)].insert(send[static_cast<size_t>(r)].end(), conv.begin(), conv.end());
             send[static_cast<size_t>(r)].insert(send[static_cast<size_t>(r)].end(), visc.begin(), visc.end());
+            if (sst) send[static_cast<size_t>(r)].insert(send[static_cast<size_t>(r)].end(), engine_.sst_register(f).begin(), engine_.sst_register(f).end());
         }
-        recv[static_cast<size_t>(r)].resize(rl.recv[static_cast<size_t>(r)].size() * 2 * kNVar);
+        recv[static_cast<size_t>(r)].resize(rl.recv[static_cast<size_t>(r)].size() * (2 * kNVar + (sst ? 2 : 0)));
     }
     comm_.exchange(send, recv);
     for (int r = 0; r < comm_.size; ++r) {
@@ -377,6 +379,8 @@ void CellParallel::exchange_registers(int level) {
             for (int q = 0; q < kNVar; ++q) conv[static_cast<size_t>(q)] = recv[static_cast<size_t>(r)][k++];
             for (int q = 0; q < kNVar; ++q) visc[static_cast<size_t>(q)] = recv[static_cast<size_t>(r)][k++];
             engine_.set_register(f, conv, visc);
+            if (sst)
+                for (double& v : engine_.sst_register(f)) v = recv[static_cast<size_t>(r)][k++];
         }
     }
 }
@@ -590,9 +594,9 @@ void CellParallel::collect_field(const Field& values, Field& out, bool root_only
 
 void CellParallel::stream_owned(const std::function<void(const std::vector<std::vector<long long>>& counts)>& plan,
                                 const std::function<void(int r, const std::vector<double>& records)>& visit,
-                                const std::function<State(int c)>& extra) const {
+                                const std::vector<std::function<State(int c)>>& extra) const {
     const int R = comm_.size, M = mesh_.max_level, me = comm_.rank;
-    const size_t rec = static_cast<size_t>(3 + (mesh_.dim == 3 ? 1 : 0) + (extra ? 2 : 1) * kNVar), NL = static_cast<size_t>(M) + 1;
+    const size_t rec = static_cast<size_t>(3 + (mesh_.dim == 3 ? 1 : 0)) + (1 + extra.size()) * kNVar, NL = static_cast<size_t>(M) + 1;
     // the leaves each rank owns at each level
     std::vector<double> mine(NL), all(NL * static_cast<size_t>(R));
     for (int l = 0; l <= M; ++l) mine[static_cast<size_t>(l)] = engine_.owned_end(l) - engine_.owned_begin(l);
@@ -622,8 +626,8 @@ void CellParallel::stream_owned(const std::function<void(const std::vector<std::
             if (mesh_.dim == 3) records.push_back(mesh_.ck[static_cast<size_t>(c)]);
             const State& u = mesh_.U[static_cast<size_t>(c)];
             records.insert(records.end(), u.begin(), u.end());
-            if (extra) {
-                const State x = extra(c);
+            for (const auto& more : extra) {
+                const State x = more(c);
                 records.insert(records.end(), x.begin(), x.end());
             }
         }

@@ -104,6 +104,12 @@ $$\omega^2=\Bigl(\frac{6\nu}{0.075\,y^2}\Bigr)^2+\Bigl(\frac{u_\tau}{0.3\cdot0.4
 and $k$ is free, with no flux through the wall. In a channel at a friction Reynolds number of 3000 the skin friction is within 3 % of the
 resolved solution of the same model for a sample at $y^+=30$, 100 and 300.
 
+**Adaptive meshes.** $k$ and $\omega$ pass the level jumps like the flow: their fluxes at a coarse-fine face are replaced by the finer level's sums, a new
+leaf takes the $k$ and $\omega$ of its parent, and joined leaves their mass-weighted mean, so the totals of $\rho k$ and $\rho\omega$ are conserved and a
+uniform $k$ stays uniform. The finer levels read a coarse leaf's $k$ and $\omega$ at the start of its step: first order in time at the jumps. The six finest cells beside every
+`no_slip` side stay at the finest level, whatever the indicator says, so the wall model always reads cells of one size. In the channel above, a core one level coarser changes
+the friction by 0.05 %.
+
 **Free stream.** `turbulence_intensity` and `turbulence_viscosity_ratio` give $k$ and $\omega$ at the inlets and at the start, from the speed of
 (`u_in`, `v_in`) and `rho_in`. Nothing sustains them, so they decay on the way to a body. Outlets, `wall` and `transmissive` sides have no gradient.
 

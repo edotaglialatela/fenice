@@ -1,6 +1,12 @@
 // The k-omega SST model (Sst.hpp, CellSst.cpp): formulas, fluxes, wall model, order of accuracy.
 // Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
 #include "test_amr_common.hpp"
+#include "fake_hub.hpp"
+
+#include "fv/CellParallel.hpp"
+
+#include <mutex>
+#include <thread>
 
 namespace {
 
@@ -30,13 +36,13 @@ Written written(double rho, double k, double w, double d, double om, double grad
 
 bool close(double a, double b, double tol) { return std::abs(a - b) <= tol * (std::abs(a) + std::abs(b)) + 1e-300; }
 
-// A uniform mesh with an engine that runs the model: the states of a smooth flow, k and omega from functions of the leaf centre.
+// A mesh (uniform to begin with) with an engine that runs the model: the states of a smooth flow, k and omega from functions of the leaf centre.
 struct SstRig {
     ParityRig rig;
     SstModel model;
     CellMesh& m;
     CellFluxEngine& e;
-    explicit SstRig(std::initializer_list<std::pair<const char*, const char*>> kv) : rig(kv), m(*rig.cm), e(*rig.eng) {
+    explicit SstRig(std::initializer_list<std::pair<const char*, const char*>> kv, int max_level = 0) : rig(kv, max_level), m(*rig.cm), e(*rig.eng) {
         model.mu = rig.sim.p.mu;
         model.set_free_stream(0.73, 1.2, 0.05, 10.0);
         rig.ph.sst = &model;
@@ -290,56 +296,254 @@ struct Exact {
 
 }   // namespace
 
-TEST(sst_manufactured_solution_second_order) {
-    double err[3][3] = {}, f_low = 1.0, f_high = 0.0;   // [mesh][rho, k, omega], relative, mean over the cells
-    for (int level = 0; level < 3; ++level) {
-        const int n = 32 << level;
-        const std::string cells = std::to_string(n);
-        SstRig s({{"nx", cells.c_str()}, {"ny", cells.c_str()}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"},
-                  {"bc_ymax", "periodic"}, {"use_viscous", "true"}, {"mu", "1e-4"}, {"pr", "0.72"}, {"reconstruction", "muscl"}});
-        const auto cell = [n](double x, double y) { return static_cast<size_t>(static_cast<int>(y * n) * n + static_cast<int>(x * n)); };
-        std::vector<std::array<double, 6>> S(static_cast<size_t>(n) * n);
-#pragma omp parallel for schedule(static)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i) S[static_cast<size_t>(j) * n + i] = Exact::source((i + 0.5) / n, (j + 0.5) / n);
-        s.model.distance = [](double, double) { return Exact::d; };
-        s.model.source = [&](double x, double y, double* out) {
-            out[0] = S[cell(x, y)][4];
-            out[1] = S[cell(x, y)][5];
-        };
-        RhsSourceTerms flow;
-        flow.add({[&](const CellMesh& m, const Field&, State* R, int b, int e, double, const Field*) {
-            for (int c = b; c < e; ++c)
-                for (int q = 0; q < 4; ++q) R[c - b][q] += S[cell(m.xc(c), m.yc(c))][static_cast<size_t>(q)];
-        }});
-        s.rig.ph.rhs_sources = &flow;
-        s.e.set_physics(s.rig.ph);
+namespace {
+
+// The error of rho, k and omega (relative; the mean over the area, then the root of the mean square) after a run of the solution above on n x n cells, with a patch in the middle one
+// level finer if `patch`; widens f_low .. f_high by the F1 met.
+std::array<double, 6> manufactured_error(int n, bool patch, double& f_low, double& f_high) {
+    const std::string cells = std::to_string(n);
+    SstRig s({{"nx", cells.c_str()}, {"ny", cells.c_str()}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "periodic"},
+              {"bc_ymax", "periodic"}, {"use_viscous", "true"}, {"mu", "1e-4"}, {"pr", "0.72"}, {"reconstruction", "muscl"}},
+             patch ? 1 : 0);
+    if (patch) {
+        std::vector<char> fine(static_cast<size_t>(s.m.num_leaves()));
+        for (int c = 0; c < s.m.num_leaves(); ++c) fine[c] = std::abs(s.m.xc(c) - 0.45) < 0.25 && std::abs(s.m.yc(c) - 0.55) < 0.2;
+        s.m.adapt(fine);
         s.e.build(s.m);
-        for (int c = 0; c < s.m.num_leaves(); ++c) {
-            const auto q = Exact::q(s.m.xc(c), s.m.yc(c));
-            s.m.U[c] = s.rig.sim.fluid.prim_to_cons({q[0], q[1], q[2], q[3], 0.0});
+    }
+    const auto cell = [n](double x, double y) { return static_cast<size_t>(static_cast<int>(y * 4 * n) * 4 * n + static_cast<int>(x * 4 * n)); };   // (centres of both levels)
+    std::vector<std::array<double, 6>> S(static_cast<size_t>(16) * n * n);
+#pragma omp parallel for schedule(static)
+    for (int c = 0; c < s.m.num_leaves(); ++c) S[cell(s.m.xc(c), s.m.yc(c))] = Exact::source(s.m.xc(c), s.m.yc(c));
+    s.model.distance = [](double, double) { return Exact::d; };
+    s.model.source = [&](double x, double y, double* out) {
+        out[0] = S[cell(x, y)][4];
+        out[1] = S[cell(x, y)][5];
+    };
+    RhsSourceTerms flow;
+    flow.add({[&](const CellMesh& m, const Field&, State* R, int b, int e, double, const Field*) {
+        for (int c = b; c < e; ++c)
+            for (int q = 0; q < 4; ++q) R[c - b][q] += S[cell(m.xc(c), m.yc(c))][static_cast<size_t>(q)];
+    }});
+    s.rig.ph.rhs_sources = &flow;
+    s.e.set_physics(s.rig.ph);
+    s.e.build(s.m);
+    s.m.U.resize(static_cast<size_t>(s.m.num_leaves()));
+    for (int c = 0; c < s.m.num_leaves(); ++c) {
+        const auto q = Exact::q(s.m.xc(c), s.m.yc(c));
+        s.m.U[c] = s.rig.sim.fluid.prim_to_cons({q[0], q[1], q[2], q[3], 0.0});
+    }
+    s.fill([](double x, double y) { return Exact::q(x, y)[4]; }, [](double x, double y) { return Exact::q(x, y)[5]; });
+    std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.5);
+    CellAdvance adv(s.m, s.e, *ts);
+    const double t_end = 0.4;
+    double S_max = s.e.wave_speed(s.m, s.m.U);
+    for (double t = 0.0; t < t_end * (1 - 1e-12);) {
+        if (!patch) {
+            t += adv.step_cfl(1.0 / n, t, t_end, 0.0).dt;
+            continue;
         }
-        s.fill([](double x, double y) { return Exact::q(x, y)[4]; }, [](double x, double y) { return Exact::q(x, y)[5]; });
-        std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.5);
-        CellAdvance adv(s.m, s.e, *ts);
-        const double t_end = 0.4;
-        for (double t = 0.0; t < t_end * (1 - 1e-12);) t += adv.step_cfl(1.0 / n, t, t_end, 0.0).dt;
-        for (int c = 0; c < s.m.num_leaves(); ++c) {
-            const auto q = Exact::q(s.m.xc(c), s.m.yc(c));
-            const double got[3] = {s.m.U[c][0], s.m.T[c][0] / s.m.U[c][0], s.m.T[c][1] / s.m.U[c][0]}, want[3] = {q[0], q[4], q[5]};
-            for (int v = 0; v < 3; ++v) err[level][v] += std::abs(got[v] / want[v] - 1.0) / s.m.num_leaves();
-            f_low = std::min(f_low, s.e.sst_point(c).f1);
-            f_high = std::max(f_high, s.e.sst_point(c).f1);
+        const double dt = std::min(0.5 / n / S_max, t_end - t);
+        S_max = adv.step(dt, t);
+        t += dt;
+    }
+    std::array<double, 6> err{};
+    for (int c = 0; c < s.m.num_leaves(); ++c) {
+        const auto q = Exact::q(s.m.xc(c), s.m.yc(c));
+        const double got[3] = {s.m.U[c][0], s.m.T[c][0] / s.m.U[c][0], s.m.T[c][1] / s.m.U[c][0]}, want[3] = {q[0], q[4], q[5]};
+        for (size_t v = 0; v < 3; ++v) {
+            const double off = got[v] / want[v] - 1.0;
+            err[v] += std::abs(off) * s.m.area(c);
+            err[v + 3] += off * off * s.m.area(c);
+        }
+        f_low = std::min(f_low, s.e.sst_point(c).f1);
+        f_high = std::max(f_high, s.e.sst_point(c).f1);
+    }
+    for (size_t v = 3; v < 6; ++v) err[v] = std::sqrt(err[v]);
+    return err;
+}
+
+}   // namespace
+
+TEST(sst_manufactured_solution_second_order) {
+    // on a uniform mesh, and with a refined patch the solution runs through
+    for (const bool patch : {false, true}) {
+        double f_low = 1.0, f_high = 0.0;
+        std::array<std::array<double, 6>, 3> err;
+        for (int level = 0; level < 3; ++level) err[static_cast<size_t>(level)] = manufactured_error(32 << level, patch, f_low, f_high);
+        CHECK(f_low > 0.01 && f_high > 0.5 && f_high < 0.99);
+        std::printf("    %s, F1 between %.3f and %.3f\n", patch ? "refined patch" : "uniform", f_low, f_high);
+        const char* names[6] = {"L1 rho", "L1 k", "L1 omega", "L2 rho", "L2 k", "L2 omega"};
+        for (size_t v = 0; v < 6; ++v) {
+            const double p1 = std::log2(err[0][v] / err[1][v]), p2 = std::log2(err[1][v] / err[2][v]);
+            std::printf("    %-8s error %.3e %.3e %.3e  orders %.2f %.2f\n", names[v], err[0][v], err[1][v], err[2][v], p1, p2);
+            if (v % 3 > 0) CHECK(p2 >= 1.8);
         }
     }
-    CHECK(f_low > 0.01 && f_high > 0.5 && f_high < 0.99);
-    std::printf("    F1 between %.3f and %.3f\n", f_low, f_high);
-    const char* names[3] = {"rho", "k", "omega"};
-    for (int v = 0; v < 3; ++v) {
-        const double p1 = std::log2(err[0][v] / err[1][v]), p2 = std::log2(err[1][v] / err[2][v]);
-        std::printf("    %-5s L1 error %.3e %.3e %.3e  orders %.2f %.2f\n", names[v], err[0][v], err[1][v], err[2][v], p1, p2);
-        if (v > 0) CHECK(p2 >= 1.8);
+}
+
+namespace {
+
+// A vortex through a refined region that moves and is remeshed every step, three levels: the leaves with their state, k and omega after `steps`
+// steps, by key. ranks = 0: serial. The model's sources are off unless `sources`; walls: a no-slip side below (finest layer) and a flow along it.
+struct SstLeafState {
+    State U, T;
+    bool operator==(const SstLeafState& o) const { return bits_equal({U, T}, {o.U, o.T}); }
+};
+using SstLeaves = std::map<std::array<int, 3>, SstLeafState>;
+struct SstMoving {
+    bool uniform_k = true, sources = false, walls = false;
+    const char* rec = "muscl";
+    int steps = 12;
+};
+
+SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nullptr) {
+    SstLeaves out;
+    std::mutex lock;
+    std::vector<std::string> error(static_cast<size_t>(std::max(ranks, 1)));
+    FakeHub hub(std::max(ranks, 1));
+    const char* side = sp.walls ? "no_slip" : "periodic";
+    // (set up one after the other: a Simulation has global state)
+    std::vector<std::unique_ptr<SstRig>> rigs;
+    for (int r = 0; r < std::max(ranks, 1); ++r)
+        rigs.push_back(std::make_unique<SstRig>(std::initializer_list<std::pair<const char*, const char*>>{
+                                                    {"nx", "16"}, {"ny", "16"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", side},
+                                                    {"bc_ymax", sp.walls ? "wall" : "periodic"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", sp.rec}},
+                                                2));
+    const auto body = [&](int rank) {
+        try {
+            SstRig& s = *rigs[static_cast<size_t>(rank)];
+            s.model.no_sources = !sp.sources;
+            CellMesh& m = s.m;
+            const auto fill = [&](CellMesh& mm) {
+                mm.U.assign(static_cast<size_t>(mm.num_leaves()), State{});
+                mm.T = mm.U;
+                for (int c = 0; c < mm.num_leaves(); ++c) {
+                    const double x = mm.xc(c) - 0.4, y = mm.yc(c) - 0.5, g = std::exp(-40.0 * (x * x + y * y)), rho = 1.0 + 0.3 * g;
+                    mm.U[c] = s.rig.sim.fluid.prim_to_cons({rho, 1.0 - 6.0 * y * g, 0.4 + 6.0 * x * g, 2.0 - 0.3 * g, 0.0});
+                    mm.T[c][0] = rho * (sp.uniform_k ? 0.03 : 0.03 + 0.01 * std::sin(kPi2 * x) * std::cos(kPi2 * y));
+                    mm.T[c][1] = rho * (sp.uniform_k ? 7.0 : 7.0 + 2.0 * std::cos(kPi2 * x));
+                }
+            };
+            int step = 0;
+            // the leaves in a disk that moves, two levels; outside it they are joined
+            const auto want = [&](const CellMesh& mm, int c, char& refine, char& join) {
+                const double x = mm.xc(c) - 0.35 - 0.005 * step, y = mm.yc(c) - 0.5, r = std::sqrt(x * x + y * y);
+                const int l = mm.level[c];
+                refine = l < 2 && r < (l == 0 ? 0.28 : 0.17);
+                join = l > 0 && r > (l == 1 ? 0.33 : 0.21);
+                if (sp.walls && (mm.cj[c] << (2 - l)) < kSstWallCells) {
+                    refine = l < 2;
+                    join = 0;
+                }
+            };
+            CellIndicator ind;
+            CellAdaptor ad(m, s.e, s.rig.sim.fluid, ind);
+            m.fill = ad.child_fill();
+            const auto adapt = [&] {
+                std::vector<char> rf(static_cast<size_t>(m.num_leaves())), cf(rf.size());
+                for (int c = 0; c < m.num_leaves(); ++c) want(m, c, rf[c], cf[c]);
+                if (m.adapt(rf, cf)) s.e.build(m);
+            };
+            for (int pass = 0; pass < 3; ++pass) {
+                fill(m);
+                adapt();
+            }
+            fill(m);
+            std::unique_ptr<CellParallel> par;
+            if (ranks > 0) {
+                par = std::make_unique<CellParallel>(m, s.e, hub.comm(rank));
+                par->poison = true;
+                par->partition();
+                par->localize();
+                fill(m);
+                par->flag_hook = [&](const CellMesh& W, const std::vector<int>& which, std::vector<char>& r, std::vector<char>& c) {
+                    r.assign(which.size(), 0);
+                    c.assign(which.size(), 0);
+                    for (size_t k = 0; k < which.size(); ++k) want(W, which[k], r[k], c[k]);
+                };
+            }
+            std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.4);
+            CellAdvance adv(m, s.e, *ts);
+            adv.par = par.get();
+            adv.follow_mesh();
+            const double dt = 0.004;   // (within the limits of the finest level, whose eddy viscosity is about 5 times the molecular one)
+            for (step = 1; step <= sp.steps; ++step) {
+                adv.step(dt, (step - 1) * dt);
+                if (par) par->remesh(ad);
+                else adapt();
+                adv.follow_mesh();
+            }
+            const std::lock_guard<std::mutex> hold(lock);
+            for (int l = 0; l <= 2; ++l)
+                for (int c = s.e.owned_begin(l); c < s.e.owned_end(l); ++c) {
+                    out[{l, m.ci[c], m.cj[c]}] = {m.U[c], m.T[c]};
+                    if (area_total)
+                        for (int q = 0; q < 2; ++q) area_total[q] += m.T[c][q] * m.area(c);
+                }
+        } catch (const std::exception& e) {
+            error[static_cast<size_t>(rank)] = e.what();
+        }
+    };
+    std::vector<std::thread> threads;
+    for (int r = 1; r < ranks; ++r) threads.emplace_back(body, r);
+    body(0);
+    for (std::thread& t : threads) t.join();
+    for (const std::string& e : error) {
+        if (!e.empty()) std::printf("    %s\n", e.c_str());
+        CHECK(e.empty());
     }
+    return out;
+}
+
+}   // namespace
+
+TEST(sst_uniform_k_stays_uniform_through_jumps_and_remeshes) {
+    for (const char* rec : {"none", "muscl", "weno5"}) {
+        SstMoving sp;
+        sp.rec = rec;
+        sp.steps = 60;
+        const SstLeaves end = run_sst_moving(sp, 0);
+        double worst = 0.0, least = 1e300, most = 0.0;
+        int count[3] = {};
+        for (const auto& [key, v] : end) {
+            worst = std::max({worst, std::abs(v.T[0] / v.U[0] / 0.03 - 1.0), std::abs(v.T[1] / v.U[0] / 7.0 - 1.0)});
+            least = std::min(least, v.U[0]);
+            most = std::max(most, v.U[0]);
+            ++count[key[0]];
+        }
+        std::printf("    %s: k and omega uniform to %.1e, density %.3f to %.3f, leaves %d %d %d\n", rec, worst, least, most, count[0], count[1], count[2]);
+        CHECK(worst < 1e-11 && most > 1.05 * least && count[0] > 0 && count[1] > 0 && count[2] > 0);
+    }
+}
+
+TEST(sst_k_and_omega_are_conserved_through_jumps_and_remeshes) {
+    SstMoving sp;
+    sp.uniform_k = false;
+    double before[2] = {}, after[2] = {};
+    sp.steps = 0;
+    run_sst_moving(sp, 0, before);
+    sp.steps = 60;
+    run_sst_moving(sp, 0, after);
+    std::printf("    drift of the totals %.1e %.1e\n", after[0] / before[0] - 1.0, after[1] / before[1] - 1.0);
+    for (int q = 0; q < 2; ++q) CHECK(std::abs(after[q] / before[q] - 1.0) < 1e-12);
+}
+
+TEST(sst_on_moving_levels_is_the_same_on_any_number_of_ranks) {
+    for (const bool walls : {false, true})
+        for (const char* rec : {"muscl", "weno5"}) {
+            SstMoving sp;
+            sp.uniform_k = false;
+            sp.sources = true;
+            sp.walls = walls;
+            sp.rec = rec;
+            const SstLeaves serial = run_sst_moving(sp, 0);
+            for (const int ranks : {1, 2, 3, 5}) {
+                const bool same = run_sst_moving(sp, ranks) == serial;
+                CHECK(same);
+                if (!same) std::printf("    %s, %s: %d ranks differ\n", rec, walls ? "walls" : "periodic", ranks);
+            }
+        }
 }
 
 TEST(sst_refuses_what_it_does_not_run_with) {
@@ -360,7 +564,8 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(refused({{"use_viscous", "false"}}));
     CHECK(refused({{"mu", "0"}}));
     CHECK(refused({{"nz", "8"}}));
-    CHECK(refused({{"use_amr", "true"}}));
+    CHECK(!refused({{"use_amr", "true"}}));
+    CHECK(refused({{"use_amr", "true"}, {"flux_quadrature", "fourth"}, {"reconstruction", "weno5"}}));
     CHECK(refused({{"use_ibm", "true"}}));
     CHECK(refused({{"u_in", "0"}}));
     CHECK(refused({{"bc_ymax", "moving_wall"}}));

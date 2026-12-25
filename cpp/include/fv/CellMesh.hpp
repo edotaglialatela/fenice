@@ -27,6 +27,12 @@ enum class CellFaceKind : uint8_t {
 // A leaf that is not in a partial mesh (a face end, a neighbour); never -1, which is the missing side of a boundary face.
 constexpr int kOutside = -2;
 
+// rho k and rho omega (CellMesh::T) through a remesh: a child has its parent's k and omega with its own density; a parent the mean of its four children.
+inline State child_turbulence(const State& T, double rho, double rho_child) { return {T[0] / rho * rho_child, T[1] / rho * rho_child, 0.0, 0.0, 0.0}; }
+inline State mean_turbulence(const State& a, const State& b, const State& c, const State& d) {
+    return {((a[0] + b[0]) + (c[0] + d[0])) * 0.25, ((a[1] + b[1]) + (c[1] + d[1])) * 0.25, 0.0, 0.0, 0.0};
+}
+
 // One face between two leaves, or between a leaf and a domain edge.  `left` / `right` are the leaves on the
 // lower / higher side along `axis` (-1 on the missing side of a boundary face, kOutside in a partial mesh for a leaf that is not
 // kept); across a periodic wrap `left` is the last column (row, layer) and `right` the first.  The face belongs to the level of

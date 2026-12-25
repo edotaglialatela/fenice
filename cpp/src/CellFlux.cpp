@@ -77,6 +77,7 @@ void CellFluxEngine::size_work_arrays(const CellMesh& m) {
     reg_level_begin_[static_cast<size_t>(m.max_level) + 1] = nreg;
     reg_.resize(static_cast<size_t>(nreg));
     regv_.resize(static_cast<size_t>(nreg));
+    if (phys_.sst) sst_reg_.resize(static_cast<size_t>(nreg));
     if (phys_.ns) resize_work(Fv_, m.faces.size());
     else FaceField().swap(Fv_);
     for (CellArray* a : {&su_, &sv_, &sT_, &dudx_, &dudy_, &dvdx_, &dvdy_}) resize_work(*a, static_cast<size_t>(nleaf_));
@@ -1430,6 +1431,7 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const
     double u_target[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // mass-flow inlets: the ghost of a coarse leaf on such a side
     if (i1 > i0 && muscl_ && bc_.params().boundary_order == 2) mass_flow_targets(m, u_target);
     eval_interp(m, u_target, i0, i1);
+    if (phys_.sst) sst_virtuals(m, v0, v1, i0, i1);
     if (muscl_) {
         if (level < 0)
             refresh_all(nleaf_);

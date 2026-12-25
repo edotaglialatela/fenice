@@ -197,19 +197,26 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
     // 5) the new leaves this rank makes, with their state: the children of its refined leaves (as CellMesh::fill says), the parents of the groups
     // it anchors (mean of the 2^D, as CellMesh::adapt makes it), the leaves that stay
     NewLeaves nl(M);
-    const auto push = [&](int l, int i, int j, int z, const State& u) { nl.add(dim, l, i, j, z, u); };
+    const bool sst = engine_.sst_on();   // k and omega (2-D) go with the state: a leaf's own ones, or those of its owned parent or children
+    const auto push = [&](int l, int i, int j, int z, const State& u, const State& T) {
+        nl.add(dim, l, i, j, z, u);
+        if (sst) nl.T.push_back(T);
+    };
     const int nch = W.children();
     size_t next_kid = 0;
     for (size_t k = 0; k < owned.size(); ++k) {
         const int w = owned_w[k], l = W.level[static_cast<size_t>(w)], i = W.ci[static_cast<size_t>(w)], j = W.cj[static_cast<size_t>(w)],
                   z = W.ck[static_cast<size_t>(w)];
+        const State T = sst ? mesh_.T[static_cast<size_t>(owned[k])] : State{};
         switch (role[k]) {
-        case Keep: push(l, i, j, z, W.U[static_cast<size_t>(w)]); break;
+        case Keep: push(l, i, j, z, W.U[static_cast<size_t>(w)], T); break;
         case Refine:
             for (int q = 0; q < nch; ++q) {
                 int o[3];
                 child_offset(q, o);
-                push(l + 1, 2 * i + o[0], 2 * j + o[1], dim == 3 ? 2 * z + o[2] : 0, W.fill.quadratic ? kid_states[next_kid++] : W.U[static_cast<size_t>(w)]);
+                const State& u = W.fill.quadratic ? kid_states[next_kid++] : W.U[static_cast<size_t>(w)];
+                push(l + 1, 2 * i + o[0], 2 * j + o[1], dim == 3 ? 2 * z + o[2] : 0, u,
+                     sst ? child_turbulence(T, W.U[static_cast<size_t>(w)][0], u[0]) : State{});
             }
             break;
         case Anchor: {
@@ -233,7 +240,16 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
                     m[q] = (p0 + p1) * 0.125;
                 }
             }
-            push(l - 1, i >> 1, j >> 1, z >> 1, m);
+            State mT{};
+            if (sst) {   // (the siblings are neighbours of the anchor and of its neighbours: in the halo)
+                const auto at = [&](int di, int dj) -> const State& {
+                    const int c = mesh_.find(l, i + di, j + dj);
+                    if (c < 0) throw std::logic_error("CellParallel::remesh: k and omega of a joined leaf are not at hand");
+                    return mesh_.T[static_cast<size_t>(c)];
+                };
+                mT = mean_turbulence(T, at(1, 0), at(0, 1), at(1, 1));
+            }
+            push(l - 1, i >> 1, j >> 1, z >> 1, m, mT);
             break;
         }
         default: break;   // absorbed into the parent of its anchor
@@ -304,10 +320,11 @@ GlobalFacts CellParallel::settle(NewLeaves& nl, const std::vector<int>& owned, c
         hr[static_cast<size_t>(me)] = std::move(kept);
         history->unpack(dim, hr);
     }
-    const size_t d3 = dim == 3 ? 1 : 0, rec = 3 + d3 + static_cast<size_t>(kNVar);
+    const bool sst = engine_.sst_on();
+    const size_t d3 = dim == 3 ? 1 : 0, rec = 3 + d3 + static_cast<size_t>(kNVar) + (sst ? 2 : 0);
     std::vector<std::vector<double>> out(static_cast<size_t>(R)), in;
     std::vector<int> ml, mi, mj, mk;
-    Field mu;
+    Field mu, mt;
     for (size_t k = 0; k < nl.lv.size(); ++k) {
         const int o = owner_in(gf.split, nl.lv[k], detail::cell_morton(dim, nl.ii[k], nl.jj[k], nl.kk[k]));
         if (o == me) {
@@ -316,6 +333,7 @@ GlobalFacts CellParallel::settle(NewLeaves& nl, const std::vector<int>& owned, c
             mj.push_back(nl.jj[k]);
             mk.push_back(nl.kk[k]);
             mu.push_back(nl.U[k]);
+            if (sst) mt.push_back(nl.T[k]);
         } else {
             std::vector<double>& s = out[static_cast<size_t>(o)];
             s.push_back(nl.lv[k]);
@@ -323,6 +341,7 @@ GlobalFacts CellParallel::settle(NewLeaves& nl, const std::vector<int>& owned, c
             s.push_back(nl.jj[k]);
             if (d3) s.push_back(nl.kk[k]);
             s.insert(s.end(), nl.U[k].begin(), nl.U[k].end());
+            if (sst) s.insert(s.end(), nl.T[k].begin(), nl.T[k].begin() + 2);
         }
     }
     exchange_sized(out, in);
@@ -336,6 +355,7 @@ GlobalFacts CellParallel::settle(NewLeaves& nl, const std::vector<int>& owned, c
             State u;
             for (size_t q = 0; q < static_cast<size_t>(kNVar); ++q) u[q] = a[k + 3 + d3 + q];
             mu.push_back(u);
+            if (sst) mt.push_back({a[k + 3 + d3 + static_cast<size_t>(kNVar)], a[k + 4 + d3 + static_cast<size_t>(kNVar)], 0.0, 0.0, 0.0});
         }
     }
     {   // the share must be the block the facts give
@@ -353,6 +373,7 @@ GlobalFacts CellParallel::settle(NewLeaves& nl, const std::vector<int>& owned, c
     nl.jj.swap(mj);
     nl.kk.swap(mk);
     nl.U.swap(mu);
+    nl.T.swap(mt);
     return gf;
 }
 
@@ -363,6 +384,11 @@ std::chrono::steady_clock::time_point CellParallel::rebuild_share(NewLeaves& nl,
     if (mesh_.dim != 3) nl.kk.clear();
     build_share_fetched(nl.lv, nl.ii, nl.jj, nl.kk, nl.U, gf, &built);
     for (int l = 0; l <= mesh_.max_level; ++l) exchange_final(l);
+    if (engine_.sst_on()) {
+        mesh_.T.assign(static_cast<size_t>(mesh_.num_leaves()), State{});
+        for (size_t k = 0; k < nl.lv.size(); ++k) mesh_.T[static_cast<size_t>(mesh_.find(nl.lv[k], nl.ii[k], nl.jj[k]))] = nl.T[k];
+        for (int l = 0; l <= mesh_.max_level; ++l) exchange_final(l, mesh_.T);
+    }
     return built;
 }
 
@@ -378,6 +404,7 @@ bool CellParallel::follow_body() {
             const size_t q = static_cast<size_t>(c);
             owned.push_back(c);
             nl.add(mesh_.dim, l, mesh_.ci[q], mesh_.cj[q], mesh_.ck[q], mesh_.U[q]);
+            if (engine_.sst_on()) nl.T.push_back(mesh_.T[q]);
         }
     const GlobalFacts gf = settle(nl, owned, std::vector<char>(owned.size(), 1));   // (the weights follow the body, so leaves may change hands)
     rebuild_share(nl, gf);

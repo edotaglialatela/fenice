@@ -44,7 +44,7 @@ struct LeafDynamicLES;
 // Optional physics of the residual (all pointers / functions must outlive the engine).
 struct CellPhysics {
     const NavierStokes* ns = nullptr;          // viscous terms (needs the cell sizes of the leaves)
-    const SstModel* sst = nullptr;             // k-omega SST (with ns): rho k and rho omega in CellMesh::T, a uniform 2-D mesh, the face list only
+    const SstModel* sst = nullptr;             // k-omega SST (with ns): rho k and rho omega in CellMesh::T, 2-D, the face list only
     const ConstantBodyForce* body = nullptr;   // body force
     const RhsSourceTerms* rhs_sources = nullptr;   // ordered contributions, applied after convective and viscous residuals
     const Params* source = nullptr;            // source_* expressions (null: none)
@@ -352,6 +352,8 @@ public:
         reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(face)])] = conv;
         regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(face)])] = visc;
     }
+    // The same register of rho k and rho omega (times length) with the SST model.
+    std::array<double, 2>& sst_register(int face) { return sst_reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(face)])]; }
 
     // Time the unsteady sources are evaluated at (CellAdvance sets it from the scheme's stage time).
     double stage_time = 0.0;
@@ -727,7 +729,8 @@ private:
     };
     std::vector<SstLeaf> sst_leaf_;
     std::vector<SstNear> sst_near_;
-    std::vector<std::array<double, 2>> sst_flux_;
+    std::vector<std::array<double, 2>> sst_flux_, sst_reg_;   // sst_reg_: the registers of the coarse-fine faces (reg_slot_)
+    std::vector<std::array<double, 4>> sst_virtual_;          // per virtual cell k, omega and (interpolated ones) their values at the fine face
     Field sst_R_, sst_T0_;
     long long sst_version_ = -1;
     void sst_setup(const CellMesh& m);
@@ -735,7 +738,9 @@ private:
     void sst_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double sst_wall_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double sst_speed(const CellMesh& m, int cb, int ce) const;
-    void sst_gather(const CellMesh& m, int l, const State* flow);
+    void sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow);
+    double sst_value(const CellMesh& m, int code, int q) const;
+    void sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int i1);
     CutWall3::WallSample sst_wall(const State& W, int axis, double h) const;
     Field src_;                                    // source terms per leaf (empty: the run has none)
     // Mass-flow inlet: boundary faces of each side in increasing transverse position, and their weights

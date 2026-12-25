@@ -59,6 +59,7 @@ public:
         const std::vector<int>* cj = nullptr;
         const Field* U = nullptr;
         const std::vector<int>* ck = nullptr;   // 3-D adaptive mesh only
+        const Field* T = nullptr;               // rho k and rho omega with the SST model (dump_final_state)
     };
     // Atomic checkpoint: U, t, step, nx, ny, Lx, Ly and the .pvd index.
     void save_checkpoint(int step);
@@ -226,6 +227,13 @@ private:
     void fill_cells(CellMesh& m) const;
     // k and omega of the leaves at the start: those of the checkpoint or the hot-start file, else the free stream's.
     void fill_turbulence();
+    void free_stream_turbulence(CellMesh& m) const;
+    // The SST model's snapshot fields of the leaves this rank holds (collective).
+    SnapshotScalars sst_scalars_leaves() const;
+    // The flow of the leaves, without the model's k and omega (fill_cells).
+    void fill_flow(CellMesh& m) const;
+    std::unique_ptr<GridInterp2D> hot_interp_turbulence_;   // rho k and rho omega of a hot-start file, for an adaptive run
+    bool turbulence_read_ = false;                          // the checkpoint of an adaptive run gave them to its leaves
     // The SST model's snapshot fields, from the state and turbulence row by row on rank 0 (collective).
     void add_sst_fields(SnapshotScalars& out, const std::function<void(const Field&, Field&)>& to_rows) const;
     std::unique_ptr<GridInterp2D> hot_interp_;   // hot-start field of an AMR run

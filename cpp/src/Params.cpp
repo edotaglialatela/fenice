@@ -657,7 +657,6 @@ SimParams SimParams::from(const Params& input) {
         refuse(!s.use_viscous || !(s.mu > 0.0), "requires use_viscous = true and a positive mu");
         refuse(!p.str("mesh_file").empty(), "does not run on a mesh file");
         refuse(s.nz > 1, "requires a 2-D mesh (nz = 1)");
-        refuse(s.use_amr, "requires a uniform mesh, disable use_amr");
         refuse(s.use_ibm, "does not run with an immersed body");
         refuse(s.use_les, "and use_les exclude each other");
         refuse(s.fourth_flux(), "requires flux_quadrature = midpoint");

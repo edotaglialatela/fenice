@@ -96,6 +96,13 @@ public:
         has_box_ = true;
     }
 
+    // Keep every leaf within `cells` finest cells of the given sides of the domain (left, right, bottom, top) at the finest level. Call before
+    // remesh / init_adapt.
+    void set_wall_sides(const std::array<bool, 4>& sides, int cells) {
+        wall_sides_ = sides;
+        wall_cells_ = cells;
+    }
+
     // One adaptation of the leaves from the current state; the engine is rebuilt when the leaves changed.
     // Returns whether they did.  xi of the call is kept in last_xi (per leaf of the mesh BEFORE the call).
     // rebuild: the engine is built again even if the topology did not change (the body moved: CellFluxEngine::body_changed).
@@ -157,6 +164,8 @@ private:
     int margin_ = 2;
     std::array<double, 6> box_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     bool has_box_ = false;
+    std::array<bool, 4> wall_sides_ = {false, false, false, false};
+    int wall_cells_ = 0;
     // body + margin on the uniform mesh of the finest level (2-D): the box [band_i0_, band_i0_ + band_w_) x [band_j0_, band_j0_ + band_h_) of it (the
     // whole level for a body that is not moving; a moving body is made from its bounding box, with no array over the level)
     std::vector<char> band_;

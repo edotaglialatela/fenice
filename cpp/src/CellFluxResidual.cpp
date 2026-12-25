@@ -1436,7 +1436,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
     }
     if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
-    if (phys_.sst) sst_gather(m, 0, R.data());
+    if (phys_.sst) sst_gather(m, 0, N, false, R.data());
     if (cut_ready_) cut_links(R, 0, N);
     return s;
 }
@@ -1514,7 +1514,7 @@ void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field&
     const LevelTiles* T = tiled ? &tiles_.at(static_cast<size_t>(l)) : nullptr;
     if (T && (Rl.size() != (residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size()) || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
-    if (phys_.sst) sst_gather(m, l, Rl.data() + (residual_by_leaf ? lown_b_[static_cast<size_t>(l)] : 0));
+    if (phys_.sst) sst_gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl.data() + (residual_by_leaf ? lown_b_[static_cast<size_t>(l)] : 0));
     if (cut_ready_ && l == m.max_level) cut_links(Rl, residual_by_leaf ? 0 : lown_b_[static_cast<size_t>(l)], residual_by_leaf ? nleaf_ : lown_e_[static_cast<size_t>(l)]);
 }
 
@@ -1522,6 +1522,7 @@ void CellFluxEngine::clear_registers(const CellMesh& /*m*/, int l) {
     for (int s = reg_level_begin_[static_cast<size_t>(l)]; s < reg_level_begin_[static_cast<size_t>(l) + 1]; ++s) {
         reg_[static_cast<size_t>(s)] = State{};
         regv_[static_cast<size_t>(s)] = State{};
+        if (phys_.sst) sst_reg_[static_cast<size_t>(s)] = {0.0, 0.0};
     }
 }
 
@@ -1540,6 +1541,8 @@ void CellFluxEngine::accumulate_registers(const CellMesh& m, int l, double w) {
                 reg_[s][q] += w * F_[f][q];
                 if (visc) regv_[s][q] += w * Fv_[f][q];
             }
+            if (phys_.sst)
+                for (size_t q = 0; q < 2; ++q) sst_reg_[s][q] += w * sst_flux_[static_cast<size_t>(f)][q];
         }
     }
 }

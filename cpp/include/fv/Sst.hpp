@@ -11,6 +11,9 @@
 
 namespace fv {
 
+// Finest cells beside a no-slip side that an adaptive run keeps at the finest level (the width of a body's band).
+constexpr int kSstWallCells = 6;
+
 // The model of a run: what the engine needs besides the flow. It must outlive the engine.
 struct SstModel {
     static constexpr double kKappa = 0.41, kBetaStar = 0.09, kA1 = 0.31;
@@ -27,6 +30,7 @@ struct SstModel {
     // of rho k and rho omega (out[0], out[1]).
     std::function<double(double x, double y)> distance;
     std::function<void(double x, double y, double* out)> source;
+    bool no_sources = false;   // no production, destruction and cross diffusion: k and omega are only carried and diffused
 
     // k and omega of a free stream from its speed, density, turbulence intensity (a fraction) and eddy viscosity ratio.
     void set_free_stream(double speed, double rho, double intensity, double ratio) {

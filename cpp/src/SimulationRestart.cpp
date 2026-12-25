@@ -204,11 +204,11 @@ namespace {
 // The checkpoint of an adaptive run whose leaves arrive in pieces: the leaf columns and the states are reserved, the rest is written at once.
 struct LeafFile {
     std::unique_ptr<NpzWriter> w;
-    int state = -1, prev = -1, column[4] = {-1, -1, -1, -1};   // the entries U, U_prev and leaf_level, leaf_i, leaf_j, leaf_k
+    int state = -1, prev = -1, turbulence = -1, column[4] = {-1, -1, -1, -1};   // the entries U, U_prev, turbulence and leaf_level, leaf_i, leaf_j, leaf_k
     int ncomp;
 
-    // `tps`: the times of the history at the level jumps (null: none, the keys are left out)
-    LeafFile(const std::string& path, NpzArchive small, long long n, bool octree, const std::vector<double>* tps) : ncomp(octree ? kNVar : 4) {
+    // `tps`: the times of the history at the level jumps (null: none, the keys are left out); `sst`: with rho k and rho omega
+    LeafFile(const std::string& path, NpzArchive small, long long n, bool octree, const std::vector<double>* tps, bool sst) : ncomp(octree ? kNVar : 4) {
         // the entries in key order, as write_npz stores an archive
         std::map<std::string, int*> large = {{"U", &state}, {"leaf_level", &column[0]}, {"leaf_i", &column[1]}, {"leaf_j", &column[2]}};
         if (octree) large["leaf_k"] = &column[3];
@@ -216,12 +216,14 @@ struct LeafFile {
             large["U_prev"] = &prev;
             small["t_prev"] = NpyArray::from_doubles(*tps, {static_cast<int64_t>(tps->size())});
         }
+        if (sst) large["turbulence"] = &turbulence;
         w = std::make_unique<NpzWriter>(path);
         auto li = large.begin();
         auto si = small.begin();
         while (li != large.end() || si != small.end()) {
             if (si == small.end() || (li != large.end() && li->first < si->first)) {
-                *li->second = li->second == &state || li->second == &prev ? w->reserve(li->first, {static_cast<int64_t>(n), ncomp})
+                *li->second = li->second == &turbulence                     ? w->reserve(li->first, {static_cast<int64_t>(n), 2})
+                              : li->second == &state || li->second == &prev ? w->reserve(li->first, {static_cast<int64_t>(n), ncomp})
                                                                           : w->reserve(li->first, {static_cast<int64_t>(n)});
                 ++li;
             } else {
@@ -252,7 +254,7 @@ void Simulation::save_checkpoint(int step) {
     const std::vector<double> tps = history_times();
     const bool hist = std::any_of(tps.begin(), tps.end(), [](double v) { return !std::isnan(v); });
     {
-        LeafFile f(tmp, checkpoint_header(step), m.num_leaves(), octree, hist ? &tps : nullptr);
+        LeafFile f(tmp, checkpoint_header(step), m.num_leaves(), octree, hist ? &tps : nullptr, p.sst());
         constexpr int kBlock = 1 << 16;
         std::vector<double> buf;
         const std::vector<int>* const columns[4] = {&m.level, &m.ci, &m.cj, &m.ck};
@@ -271,6 +273,11 @@ void Simulation::save_checkpoint(int step) {
                     f.w->put(entry, static_cast<uint64_t>(b) * nc, buf.data(), static_cast<size_t>(n) * nc);
                 };
                 put(f.state, m.U.data() + b);
+                if (p.sst()) {
+                    std::vector<double> kw(static_cast<size_t>(n) * 2);
+                    for (int c = 0; c < n; ++c) std::copy_n(m.T[static_cast<size_t>(b + c)].begin(), 2, kw.begin() + static_cast<size_t>(c) * 2);
+                    f.w->put(f.turbulence, static_cast<uint64_t>(b) * 2, kw.data(), kw.size());
+                }
                 if (hist) put(f.prev, P ? P->data() + (b - own) : m.U.data() + b);
                 for (int q = 0; q < (octree ? 4 : 3); ++q) {
                     std::copy(columns[q]->begin() + b, columns[q]->begin() + b + n, buf.begin());
@@ -294,14 +301,15 @@ void Simulation::save_checkpoint_streamed(int step) {
         double tp = 0.0;
         if (!std::isnan(tps[static_cast<size_t>(l)])) ckpt_adv_->time_history(l, tp, prevs[static_cast<size_t>(l)]);
     }
-    std::function<State(int)> extra;
+    std::vector<std::function<State(int)>> extra;
     if (hist)
-        extra = [&](int c) {
+        extra.push_back([&](int c) {
             const int l = cells->level[static_cast<size_t>(c)];
             const Field* P = prevs[static_cast<size_t>(l)];
             return P ? (*P)[static_cast<size_t>(c - cell_engine->owned_begin(l))] : cells->U[static_cast<size_t>(c)];
-        };
-    const size_t rec = static_cast<size_t>(3 + d3 + (hist ? 2 : 1) * kNVar);
+        });
+    if (p.sst()) extra.push_back([&](int c) { return cells->T[static_cast<size_t>(c)]; });
+    const size_t rec = static_cast<size_t>(3 + d3) + (1 + extra.size()) * kNVar;
     const std::string path = checkpoint_path();
     const std::string tmp = path.substr(0, path.size() - 4) + "_tmp.npz";
     std::unique_ptr<LeafFile> file;
@@ -316,7 +324,7 @@ void Simulation::save_checkpoint_streamed(int step) {
                     first[r][l] = n;
                     n += counts[r][l];
                 }
-            file = std::make_unique<LeafFile>(tmp, checkpoint_header(step), n, octree, hist ? &tps : nullptr);   // the file save_checkpoint writes
+            file = std::make_unique<LeafFile>(tmp, checkpoint_header(step), n, octree, hist ? &tps : nullptr, p.sst());   // the file save_checkpoint writes
         },
         [&](int r, const std::vector<double>& records) {
             std::vector<double> buf;
@@ -334,6 +342,11 @@ void Simulation::save_checkpoint_streamed(int step) {
                     for (size_t q = 0; q < m; ++q)
                         std::memcpy(&buf[q * static_cast<size_t>(ncomp)], p + q * rec + 3 + d3 + kNVar, static_cast<size_t>(ncomp) * sizeof(double));
                     file->w->put(file->prev, pos * static_cast<uint64_t>(ncomp), buf.data(), buf.size());
+                }
+                if (this->p.sst()) {   // (the last of the extra states)
+                    buf.resize(2 * m);
+                    for (size_t q = 0; q < m; ++q) std::memcpy(&buf[2 * q], p + (q + 1) * rec - kNVar, 2 * sizeof(double));
+                    file->w->put(file->turbulence, pos * 2, buf.data(), buf.size());
                 }
                 buf.resize(m);
                 for (int col = 0; col < 3 + d3; ++col) {
@@ -443,6 +456,14 @@ int Simulation::load_checkpoint() {
                 m.U.assign(n, State{});
                 for (size_t c = 0; c < n; ++c)
                     for (int q = 0; q < ncol; ++q) m.U[c][static_cast<size_t>(q)] = d[c * static_cast<size_t>(ncol) + static_cast<size_t>(q)];
+                if (p.sst() && file.has("turbulence")) {
+                    int kcol = 0;
+                    const std::vector<double> kw = file.read_rows("turbulence", rows, kcol);
+                    if (kcol != 2) throw std::runtime_error("Expected an (n, 2) array of rho k and rho omega");
+                    m.T.assign(n, State{});
+                    for (size_t c = 0; c < n; ++c) m.T[c] = {kw[2 * c], kw[2 * c + 1], 0.0, 0.0, 0.0};
+                    turbulence_read_ = true;
+                }
                 if (!resume_tp_.empty()) {
                     int pcol = 0;
                     const std::vector<double> dp = file.read_rows("U_prev", rows, pcol);
@@ -476,6 +497,13 @@ int Simulation::load_checkpoint() {
         }
         cell_engine->build(*cells);
         cell_speed_ = a.count("S") ? a.at("S").scalar() : 0.0;
+        if (const Field T = p.sst() ? read_turbulence(a) : Field{}; !T.empty()) {   // (the leaves were sorted)
+            const std::vector<int> lv = ints("leaf_level"), li = ints("leaf_i"), lj = ints("leaf_j");
+            if (T.size() != lv.size()) throw std::runtime_error("The checkpoint's k and omega are not those of its leaves");
+            cells->T.assign(T.size(), State{});
+            for (size_t r = 0; r < T.size(); ++r) cells->T[static_cast<size_t>(cells->find(lv[r], li[r], lj[r]))] = T[r];
+            turbulence_read_ = true;
+        }
     } else {
         U = npy_to_field(a.at("U"));
         if (p.sst()) turbulence = read_turbulence(a);
@@ -576,8 +604,26 @@ Field Simulation::load_hot_start(const std::string& path) {
                                  std::to_string(nx_c * ny_c * nz_c));
     if (p.sst()) {   // (a 2-D run)
         turbulence = read_turbulence(a);
-        if (!turbulence.empty() && turbulence.size() == Uc.size()) turbulence = map_solution(turbulence, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly);
-        else turbulence.clear();
+        if (!turbulence.empty() && a.count("leaf_level")) {
+            const auto ints = [&](const char* key) {
+                const std::vector<double> d = a.at(key).as_doubles();
+                std::vector<int> v(d.size());
+                for (size_t q = 0; q < d.size(); ++q) v[q] = static_cast<int>(d[q]);
+                return v;
+            };
+            int nxf = 0, nyf = 0;
+            turbulence = leaves_to_uniform(turbulence, ints("leaf_level"), ints("leaf_i"), ints("leaf_j"), static_cast<int>(a.at("nx").scalar()),
+                                           static_cast<int>(a.at("ny").scalar()), nxf, nyf);
+        }
+        if (turbulence.size() != Uc.size()) turbulence.clear();
+        const bool own = hot_src_nx_ > 0;   // (an adaptive target samples an adaptive source at its own resolution, as the flow)
+        if (!turbulence.empty() && !own) turbulence = map_solution(turbulence, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly);
+        if (!turbulence.empty() && !flat()) {   // sampled at the leaf centres
+            const int nx = own ? nx_c : mesh.nx, ny = own ? ny_c : mesh.ny;
+            const double hx = mesh.Lx / nx, hy = mesh.Ly / ny;
+            hot_interp_turbulence_ = std::make_unique<GridInterp2D>(linspace(hx / 2.0, mesh.Lx - hx / 2.0, nx), linspace(hy / 2.0, mesh.Ly - hy / 2.0, ny), turbulence);
+            turbulence.clear();
+        }
     }
     if (nz_c > 1) return map_solution_3d(Uc, nx_c, ny_c, nz_c, mesh.nx, mesh.ny, mesh.nz, mesh.Lx, mesh.Ly, mesh.Lz);
     Field U2 = map_solution(Uc, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly);
@@ -665,6 +711,7 @@ void Simulation::dump_final_state(int step, const LeafArrays* leaves) const {
         }
         a["U"] = field_to_npy(*lf.U, octree ? kNVar : 4);   // (3-D: rho w too)
         a["leaf_meta"] = NpyArray::from_doubles(meta, {static_cast<int64_t>(n), static_cast<int64_t>(cols)});
+        if (p.sst()) a["turbulence"] = field_to_npy(leaves && leaves->T ? *leaves->T : cells->T, 2);
     } else {
         a["U"] = field_to_npy(U, mesh.is3d() ? kNVar : 4);
         if (p.sst()) a["turbulence"] = field_to_npy(turbulence, 2);

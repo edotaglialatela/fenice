@@ -596,7 +596,7 @@ void Simulation::solve_amr() {
             for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) owned.push_back(c);
         exporter.export_cells(file_prefix, fluid, cm, owned, t, st, rank, nranks, [&] {
             if (cell_par) cell_par->reduce_max(0.0);   // a barrier
-        }, les_scalars_leaves(eng, cm));
+        }, p.sst() ? sst_scalars_leaves() : les_scalars_leaves(eng, cm));
     };
 
     // Monitor: area-weighted means over the leaves and the IBM loads. Every rank sums its owned leaves in leaf order and the
@@ -1004,6 +1004,11 @@ void Simulation::solve_amr() {
     const bool whole = !cell_par || !p.dump_state.empty();
     LeafArrays lf;
     if (whole) lf = leaves();
+    Field g_T;
+    if (whole && p.sst()) {
+        if (cell_par) cell_par->collect_field(cm.T, g_T, true);
+        lf.T = cell_par ? &g_T : &cm.T;
+    }
     if (!root) return;
     exporter.write_pvd(file_prefix);
     if (whole) dump_final_state(step, &lf);

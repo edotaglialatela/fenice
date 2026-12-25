@@ -75,6 +75,14 @@ void CellAdvance::follow_mesh() {
     halo_is_new_ = false;
     for (int l = 0; l < static_cast<int>(hist_.level.size()); ++l)
         if (hist_.level[static_cast<size_t>(l)].have) hist_.align(mesh_, l, engine_.owned_begin(l), engine_.owned_end(l));
+    if (engine_.sst_on()) limit_turbulence();   // (the new leaves beside the walls)
+}
+
+void CellAdvance::limit_turbulence() {
+    for (int l = 0; l <= mesh_.max_level; ++l) {
+        engine_.sst_limit(mesh_, mesh_.U, l);
+        if (par) par->exchange_final(l, mesh_.T);
+    }
 }
 
 double CellAdvance::step(double dt, double t) {
@@ -125,6 +133,7 @@ double CellAdvance::advance(int l, double dt, double t) {
             if (!X.finer.empty()) fine = &X;
             hist_.align(mesh_, l, b, e);
             X.S.assign(mesh_.U.begin() + b, mesh_.U.begin() + e);
+            if (engine_.sst_on()) X.T.assign(mesh_.T.begin() + b, mesh_.T.begin() + e);
             X.t = t;
             if (rate) {
                 const size_t nb = X.band.size();
@@ -157,6 +166,8 @@ double CellAdvance::advance(int l, double dt, double t) {
         }
         if (ex) {   // back to the state at t before level l advances
             for (const int i : X.band) mesh_.U[static_cast<size_t>(X.b + i)] = X.S[static_cast<size_t>(i)];
+            if (engine_.sst_on())
+                for (const int i : X.band) mesh_.T[static_cast<size_t>(X.b + i)] = X.T[static_cast<size_t>(i)];
             X.on = false;
         }
         if (par) {
@@ -171,6 +182,7 @@ double CellAdvance::advance(int l, double dt, double t) {
 }
 
 void CellAdvance::extrapolate_coarser(int l, double tau) {
+    const bool sst = engine_.sst_on();
     for (int k = 0; k < l && k < static_cast<int>(ext_.size()); ++k) {
         Extrap& X = ext_[static_cast<size_t>(k)];
         if (!X.on) continue;
@@ -184,7 +196,13 @@ void CellAdvance::extrapolate_coarser(int l, double tau) {
             const double ke = 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / (u[0] > 0.0 ? u[0] : 1.0);
             const bool ok = admissible_ ? admissible_(u) : (u[0] > 0.0 && u[3] - ke > 0.0);
             mesh_.U[static_cast<size_t>(X.b) + c] = ok ? u : X.S[c];
+            if (sst) {
+                const double ratio = ok ? u[0] / X.S[c][0] : 1.0;
+                State& T = mesh_.T[static_cast<size_t>(X.b) + c];
+                for (size_t q = 0; q < 2; ++q) T[q] = X.T[c][q] * ratio;
+            }
         }
+        if (par && sst) par->exchange_final(k, mesh_.T);
         if (par) par->exchange_final(k);   // to every rank that reads them (the stage lists hold the readers of level k's own faces only)
     }
 }
@@ -300,6 +318,8 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
             else par->exchange_stage(l, whole ? const_cast<Field&>(Uin) : mesh_.U);   // (the scheme's own stage field)
             halo_is_new_ = false;
         }
+        // (the ranks still hold the k and omega the finer levels read, at their own times)
+        if (sst && st == 0 && par && mesh_.max_level > 0) par->exchange_stage(l, mesh_.T);
         if (sst && st > 0) sst_ready(whole ? Uin : mesh_.U, false);   // (at the first stage they are: the last step or the start did it)
         ProfileScope ps_time(Section::AmrStage);
         // stage time as TimeScheme::step() sets it

@@ -180,10 +180,10 @@ public:
     // are called on rank 0 only. `plan(counts)` comes first, with counts[r][l] = the leaves of level l that rank r owns; then
     // `visit(r, records)` for r = 0, 1, ..., with the records (level, i, j, [k,] the state: 3 + kNVar doubles, one more in 3-D)
     // of rank r's leaves, level after level, each level in key order. The whole mesh in (level, key) order is, level by level,
-    // the blocks of the ranks 0, 1, ... With `extra` every record is followed by extra(c) of its leaf c (kNVar more doubles).
+    // the blocks of the ranks 0, 1, ... Every record is followed by the states extra(c) of its leaf c (kNVar more doubles each).
     void stream_owned(const std::function<void(const std::vector<std::vector<long long>>& counts)>& plan,
                       const std::function<void(int r, const std::vector<double>& records)>& visit,
-                      const std::function<State(int c)>& extra = nullptr) const;
+                      const std::vector<std::function<State(int c)>>& extra = {}) const;
 
     // Test switch: after partition() the state of the leaves this rank does not hold is set to NaN, so that a missing halo
     // cell cannot go unnoticed.
@@ -269,7 +269,7 @@ private:
     // The second half of a remesh. The leaves this rank brings to the new mesh, with their state and, per level, their keys:
     struct NewLeaves {
         std::vector<int> lv, ii, jj, kk;
-        Field U;
+        Field U, T;   // T: rho k and rho omega with the SST model, else empty
         std::vector<std::vector<uint64_t>> keys;
         explicit NewLeaves(int max_level) : keys(static_cast<size_t>(max_level) + 1) {}
         void add(int dim, int l, int i, int j, int k, const State& u);

@@ -598,6 +598,14 @@ void Simulation::setup(const SimParams& params, bool verbose) {
             else
                 throw std::invalid_argument("amr_force_box needs x0, x1, y0, y1 (and z0, z1 in 3-D)");
         }
+        if (p.sst() && p.use_amr && size > 1 && replicated_storage()) throw std::runtime_error("turbulence_model = sst on an adaptive mesh does not run with FENICE_REPLICATED_REMESH");
+        if (p.sst() && p.use_amr) {   // the wall model samples the third cell from a no-slip side: a layer as thick as a body's band
+            const auto no_slip = [](const std::string& bc) { return parse_bc(bc) == BCType::NoSlip; };
+            const std::array<bool, 4> sides = {no_slip(p.bc_xmin), no_slip(p.bc_xmax), no_slip(p.bc_ymin), no_slip(p.bc_ymax)};
+            cell_adaptor->set_wall_sides(sides, kSstWallCells);
+            if (verbose && (sides[0] || sides[1] || sides[2] || sides[3]))
+                std::printf("[AMR] Wall model: finest-level layer of %d cells beside the no-slip sides\n", kSstWallCells);
+        }
         if (p.use_ibm && mesh.is3d()) {
             // 3-D: a shell of finest leaves around the surface (near_body_surface), wide enough for the ghost cells and their images; the
             // cut-cell wall reads cells up to 6.06 finest widths from the surface (three cells from a cut cell, diagonally): seven
@@ -813,21 +821,46 @@ void Simulation::print_halo_reach(const char* when) const {
 void Simulation::fill_turbulence() {
     CellMesh& m = *cells;
     const size_t n = static_cast<size_t>(m.num_leaves());
+    const auto settle = [&] {   // into range, and set beside the walls
+        for (int l = 0; l <= m.max_level; ++l) {
+            cell_engine->sst_limit(m, m.U, l);
+            if (cell_par) cell_par->exchange_final(l, m.T);
+        }
+    };
+    const auto warn = [&] {
+        if (cell_comm.rank == 0)
+            std::printf("[WARNING] The start file has no k and omega (a run without the turbulence model): they start from the free stream\n");
+    };
+    if (!flat()) {   // the leaves have them: fill_cells, or the checkpoint
+        if ((start_step > 0 && !turbulence_read_) || (start_step == 0 && p.use_hot_start && !hot_interp_turbulence_)) warn();
+        if (start_step > 0 && !turbulence_read_) free_stream_turbulence(m);
+        settle();
+        return;
+    }
     const bool given = !turbulence.empty();
     if (given && turbulence.size() != static_cast<size_t>(mesh.num_cells())) throw std::runtime_error("k and omega of the start file are not those of this mesh");
-    if (!given && (start_step > 0 || p.use_hot_start) && cell_comm.rank == 0)
-        std::printf("[WARNING] The start file has no k and omega (a run without the turbulence model): they start from the free stream\n");
-    m.T.assign(n, State{});
-    for (size_t c = 0; c < n; ++c) {
-        if (given) m.T[c] = turbulence[static_cast<size_t>(mesh.cell(m.ci[c], m.cj[c]))];
-        else m.T[c] = State{m.U[c][0] * sst.k_in, m.U[c][0] * sst.omega_in, 0.0, 0.0, 0.0};
-    }
+    if (!given && (start_step > 0 || p.use_hot_start)) warn();
+    free_stream_turbulence(m);
+    if (given)
+        for (size_t c = 0; c < n; ++c) m.T[c] = turbulence[static_cast<size_t>(mesh.cell(m.ci[c], m.cj[c]))];
     Field().swap(turbulence);
-    cell_engine->sst_limit(m, m.U, 0);
-    if (cell_par) cell_par->exchange_final(0, m.T);
+    settle();
+}
+
+void Simulation::free_stream_turbulence(CellMesh& m) const {
+    m.T.resize(m.U.size());
+    for (size_t c = 0; c < m.U.size(); ++c) m.T[c] = State{m.U[c][0] * sst.k_in, m.U[c][0] * sst.omega_in, 0.0, 0.0, 0.0};
 }
 
 void Simulation::fill_cells(CellMesh& m) const {
+    fill_flow(m);
+    if (!p.sst() || flat()) return;   // (a uniform run: fill_turbulence)
+    free_stream_turbulence(m);
+    if (hot_interp_turbulence_)
+        for (int c = 0; c < m.num_leaves(); ++c) m.T[static_cast<size_t>(c)] = (*hot_interp_turbulence_)(m.xc(c), m.yc(c));
+}
+
+void Simulation::fill_flow(CellMesh& m) const {
     m.U.assign(static_cast<size_t>(m.num_leaves()), State{});
     if (flat()) {
         for (int c = 0; c < m.num_leaves(); ++c) {

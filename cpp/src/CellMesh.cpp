@@ -1254,8 +1254,11 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
     }
     prev_leaf.resize(nn);
     if (record_sources) source.resize(nn);
-    Field nU;
+    Field nU, nT;
     if (has_u) nU.resize(nn);
+    const bool has_t = has_u && !T.empty();   // (2-D)
+    if (has_t && static_cast<int>(T.size()) != N) throw std::logic_error("CellMesh::adapt: k and omega are not those of the leaves");
+    if (has_t) nT.resize(nn);
     // the children's states of the refined leaves, once per parent (kid_at: where its children() entries start)
     std::vector<int> kid_at;
     std::vector<State> kid_states;
@@ -1306,11 +1309,13 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
                                              ? U[n.src]
                                              : kid_states[static_cast<size_t>(kid_at[static_cast<size_t>(n.src)] + (n.i & 1) + 2 * (n.j & 1) +
                                                                               4 * (n.k & 1))];
+            if (has_t) nT[static_cast<size_t>(k)] = n.kept ? T[n.src] : child_turbulence(T[n.src], U[n.src][0], nU[static_cast<size_t>(k)][0]);
         } else if (nch == 4) {
             const State &a = U[g[0]], &b = U[g[1]], &cc = U[g[2]], &d = U[g[3]];
             State m;
             for (int q = 0; q < kNVar; ++q) m[q] = ((a[q] + b[q]) + (cc[q] + d[q])) * 0.25;
             nU[static_cast<size_t>(k)] = m;
+            if (has_t) nT[static_cast<size_t>(k)] = mean_turbulence(T[g[0]], T[g[1]], T[g[2]], T[g[3]]);
         } else {   // 3-D: each z-plane as in 2-D, then the two planes
             State m;
             for (int q = 0; q < kNVar; ++q) {
@@ -1326,6 +1331,7 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
     cj.swap(nj);
     ck.swap(nkz);
     if (has_u) U.swap(nU);
+    if (has_t) T.swap(nT);
     rebuild(true);
     return true;
 }

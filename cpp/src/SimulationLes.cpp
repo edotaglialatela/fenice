@@ -104,28 +104,44 @@ SnapshotScalars Simulation::les_scalars(const Field& state) const {
     return out;
 }
 
-void Simulation::add_sst_fields(SnapshotScalars& out, const std::function<void(const Field&, Field&)>& to_rows) const {
+SnapshotScalars Simulation::sst_scalars_leaves() const {
     const CellMesh& m = *cells;
     CellFluxEngine& eng = *cell_engine;
-    const bool root = cell_comm.rank == 0;
     eng.wave_speed(m, m.U);   // the model at the state saved (the last pass was a stage's)
     // per leaf: k, omega, the eddy viscosity ratio; beside a no-slip side the wall model's values
-    SnapshotScalars wall;
+    SnapshotScalars wall, out;
     const double q = 0.5 * p.rho_in * (p.u_in * p.u_in + p.v_in * p.v_in);
     const auto record = wall_fields(wall, static_cast<size_t>(m.num_leaves()), q);
     for (const auto& [leaf, sample] : eng.sst_wall_samples(m, m.U)) record(leaf, sample);
     const bool walls = parse_bc(p.bc_xmin) == BCType::NoSlip || parse_bc(p.bc_xmax) == BCType::NoSlip || parse_bc(p.bc_ymin) == BCType::NoSlip ||
                        parse_bc(p.bc_ymax) == BCType::NoSlip;
-    std::vector<std::string> names = {"TurbulentKineticEnergy", "SpecificDissipationRate", "EddyViscosityRatio"};
     if (walls)
-        for (const char* key : {"WallShear", "FrictionVelocity", "MatchingYPlus", "SkinFrictionCoefficient"}) names.push_back(key);
+        for (const char* key : {"WallShear", "FrictionVelocity", "MatchingYPlus", "SkinFrictionCoefficient"}) out[key] = wall.at(key);
+    std::vector<double>&k = out["TurbulentKineticEnergy"], &omega = out["SpecificDissipationRate"], &ratio = out["EddyViscosityRatio"];
+    for (std::vector<double>* v : {&k, &omega, &ratio}) v->resize(static_cast<size_t>(m.num_leaves()));
+    for (int l = 0; l <= m.max_level; ++l)
+        for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) {
+            const size_t i = static_cast<size_t>(c);
+            k[i] = m.T[i][0] / m.U[i][0];
+            omega[i] = m.T[i][1] / m.U[i][0];
+            ratio[i] = eng.sst_point(c).mu_t / p.mu;
+        }
+    return out;
+}
+
+void Simulation::add_sst_fields(SnapshotScalars& out, const std::function<void(const Field&, Field&)>& to_rows) const {
+    const CellMesh& m = *cells;
+    const CellFluxEngine& eng = *cell_engine;
+    const bool root = cell_comm.rank == 0;
+    const SnapshotScalars values = sst_scalars_leaves();
+    std::vector<std::string> names;
+    for (const auto& entry : values) names.push_back(entry.first);
     for (size_t first = 0; first < names.size(); first += kNVar) {
         const size_t count = std::min<size_t>(kNVar, names.size() - first);
         Field mine(static_cast<size_t>(m.num_leaves()), State{}), rows;
         for (int c = eng.owned_begin(0); c < eng.owned_end(0); ++c) {
             const size_t i = static_cast<size_t>(c);
-            const double model[3] = {m.T[i][0] / m.U[i][0], m.T[i][1] / m.U[i][0], eng.sst_point(c).mu_t / p.mu};
-            for (size_t v = 0; v < count; ++v) mine[i][v] = first + v < 3 ? model[first + v] : wall.at(names[first + v])[i];
+            for (size_t v = 0; v < count; ++v) mine[i][v] = values.at(names[first + v])[i];
         }
         to_rows(mine, rows);
         if (!root) continue;

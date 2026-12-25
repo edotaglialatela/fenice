@@ -252,6 +252,10 @@ CASES = {
     # k-omega SST (rho k and rho omega follow the state as two more columns): inlet, outlet and the wall model on two sides
     "channel_sst":        ("Poiseuille Flow", dict(nx=96, ny=48, max_steps=150, reconstruction="muscl", boundary_order=2, u_in=0.5, mu=2e-5, turbulence_model="sst",
                                                    turbulence_intensity=0.1, turbulence_viscosity_ratio=100)),
+    # the same model on three moving levels: a shock tube along a no-slip side, which keeps its layer of finest leaves
+    "amr_sod_sst":        ("Sod Shock Tube", dict(nx=32, ny=16, Lx=1.0, Ly=0.5, t_end=0.2, reconstruction="muscl", boundary_order=2, use_viscous=True, mu=1e-4, u_in=1.0,
+                                                  bc_ymin="no_slip", turbulence_model="sst", turbulence_intensity=0.1, turbulence_viscosity_ratio=20, use_amr=True,
+                                                  amr_max_level=2, amr_refine_every=2)),
 }
 # Cases also run under MPI (the leaves of each level distributed in Morton order); they cover square and thin meshes,
 # viscous / IBM / MUSCL / periodic halos and the average of the mass-flow inlet.
@@ -264,7 +268,7 @@ MPI_CASES = ["unstructured_wedge", "unstructured_wedge_muscl", "unstructured_wed
              "blast_waves_100", "kelvin_helmholtz_32", "noh_40", "riemann2d_c3_32", "riemann2d_c6_32",
              "vortex_weno5_rk3", "tgv3d_weno5_rk3", "cavity_weno5_b2", "cavity3d_weno5_b2", "cavity_xdecomp_weno5_b2", "vortex_fourth_weno5", "tgv3d_fourth_weno5", "cavity_fourth_weno5_b2", "cavity_xdecomp_fourth_b2", "cavity3d_fourth_b2", "mms_walls_b2", "mms_outflow_xdecomp_b2", "sod3d_walls_z_b2", "cavity3d_noslip_z_b2", "cavity_xdecomp_b2", "cavity3d_xdecomp_b2",
              "amr3d_sod_muscl", "amr3d_mms", "amr3d_tgv_box", "amr3d_sphere", "amr_forced_rk2",
-             "cylinder_moving_weno5", "cylinder_driven", "cylinder_fallback_weno5", "sphere3d_moving_wale", "surface3d_free", "tgv3d_dmm1", "tgv3d_dmm1_thin", "channel3d_wall_model", "channel_sst"]
+             "cylinder_moving_weno5", "cylinder_driven", "cylinder_fallback_weno5", "sphere3d_moving_wale", "surface3d_free", "tgv3d_dmm1", "tgv3d_dmm1_thin", "channel3d_wall_model", "channel_sst", "amr_sod_sst"]
 
 
 def riemann_case_file(k, tmp):

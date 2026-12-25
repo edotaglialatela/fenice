@@ -101,6 +101,7 @@ private:
         Field S, R;              // S: every owned leaf of the level; R: the band
         std::vector<int> finer;  // finer leaves read by this level, including halo copies (fourth-order quadrature)
         Field fine[2];           // their states at the start of each half-step
+        Field T;                 // the SST model: rho k and rho omega with S; tau's hold the k and omega of S with the density at tau
     };
     std::vector<Extrap> ext_;
     double advance_own(int level, double dt, double t, Extrap* fine, StepResult* cfl = nullptr);
@@ -114,6 +115,7 @@ private:
     void size_levels();
     void extrapolate_coarser(int l, double tau);
     void time_band(int k, Extrap& X);
+    void limit_turbulence();   // CellFluxEngine::sst_limit on every level
 
 public:
     // Forget the rates of the coarse levels (the same on every rank).
