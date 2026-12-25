@@ -191,7 +191,7 @@ public:
     ImmersedBoundary(const Mesh& mesh, const Polygon2D& section, double rho_ref, double p_ref);
     // Body bounded by a closed triangulated surface (3-D meshes).
     ImmersedBoundary(const Mesh& mesh, std::shared_ptr<const Surface> surface, double rho_ref, double p_ref);
-    // From a precomputed mask (an MPI strip cut from the global mask): the solid cells only, for the loads; no wall.
+    // From a precomputed mask: the solid cells only, no wall and no geometry.
     ImmersedBoundary(int nx, int ny, std::vector<char> mask, double rho_ref, double p_ref, int nz = 1)
         : nx_(nx), ny_(ny), nz_(nz), rho_ref_(rho_ref), p_ref_(p_ref), mask_(std::move(mask)) {}
 

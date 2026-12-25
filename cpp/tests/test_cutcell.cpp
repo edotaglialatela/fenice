@@ -610,7 +610,7 @@ TEST(cutcell_moving_wall_does_not_depend_on_its_window) {
             next.y -= 0.19 * m.dy;
             next.angle += airfoil ? 0.11 * m.dx / s.ibm->rotation_reach() : 0.0;
             ImmersedBoundary moved = body;
-            moved.set_pose(m, next);
+            moved.set_pose(m, next, false);   // (its boundary only: the ghost table of the engine has no mask over the mesh)
             const Polygon2D poly2 = moved.boundary_polygon();
             struct Out {
                 std::map<int, std::array<double, 12>> geo;   // per global cell: alpha, root, beta and face_mid of its left and bottom faces, cut data

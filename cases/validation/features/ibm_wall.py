@@ -7,9 +7,9 @@
 
 Runs short immersed-body cases serially and on 2 to 7 MPI ranks and compares the final states bit for bit, and the loads the
 monitor writes (Cd, Cl) to roundoff: fixed bodies (a viscous and an inviscid cylinder, a cylinder touching a grid line, a channel
-whose strips are a few rows thick or cut along x, the Mach 2 cylinder, the NACA 0012 airfoil), bodies on a prescribed path and
+thin enough that a rank holds a few rows, or cut along x, the Mach 2 cylinder, the NACA 0012 airfoil), bodies on a prescribed path and
 bodies driven by the flow, and in 3-D spheres and bodies extruded along z, on uniform meshes and on the quadtree and
-octree. Every rank fetches what the wall reads from the other strips or shares and runs the wall in the serial order, so the states
+octree. Every rank fetches what the wall reads from the other ranks and runs the wall in the serial order, so the states
 must not depend on the rank count. Moving bodies are also stopped halfway and resumed, on another number of ranks too. CI runs it on
 every platform.
 
@@ -34,22 +34,22 @@ BRICK_FILE = study.study_dir(STUDY) / "brick.stl"   # the same with three differ
 BRICK = ["ibm_shape=Surface", f"ibm_file={BRICK_FILE}", "ibm_cz=0.5"]
 BLOCK = ["ibm_shape=Surface", f"ibm_file={BLOCK_FILE}", "ibm_cz=0.5"]
 CHECK_CASES = {   # name: (case, overrides)
-    # WENO5-Z next to the wall (three-cell strip halos; the faces beside the wall take the four-cell stencil)
+    # WENO5-Z next to the wall (the halo is three cells deep; the faces beside the wall take the four-cell stencil)
     "cylinder_weno5": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=30", "reconstruction=weno5",
                                                   "time_scheme=SSP Runge-Kutta 3"]),
-    # WENO5-Z with the body on x strips (4 ranks: ny = 10 gives strips along x; the interface at x = 1 cuts the body)
+    # WENO5-Z with the body on a thin mesh (ny = 10: the ranks meet along x, one interface cuts the body)
     "cylinder_weno5_x": ("IBM Flow over Cylinder", ["nx=100", "ny=10", "ibm_radius=0.35", "max_steps=30", "reconstruction=weno5",
                                                     "time_scheme=SSP Runge-Kutta 3"]),
     # a slip airfoil (the curved-wall ghost values the stencils read inside the body; slivers at the trailing edge)
     "airfoil_slip": ("IBM Airfoil", ["use_viscous=false", "reynolds=0", "nx=192", "ny=96", "max_steps=20"]),
-    # prescribed motion (uniform mesh): thin strips, a slip cylinder, a rotation that holds; the body crosses 1 to 3 cells
+    # prescribed motion (uniform mesh): a thin mesh, a slip cylinder, a rotation that holds; the body crosses 1 to 3 cells
     "moving_thin_strips": ("IBM Flow over Cylinder", ["Lx=1.5", "Ly=0.5", "nx=150", "ny=50", "ibm_cx=0.5", "ibm_cy=0.25", "max_steps=30",
                                                       "ibm_vx=2.0", "ibm_vy=0.3"]),
     "moving_slip_cylinder": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0", "ibm_vy=-0.5"]),
     # a rotation that stops (ibm_omega_until) inside the run: the angle is held and the wall velocity of the rotation goes to zero
     "moving_airfoil_hold": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20", "ibm_vx=1.0", "ibm_omega=-2.0", "ibm_omega_from=0.01", "ibm_omega_until=0.05"]),
     # a body driven by the flow (uniform mesh): the wall's loads of the first stage of each step, summed in the serial order on every rank,
-    # advance the same body on every rank (the strips are cut along y, and along x in the last case); the body moves one to four cells
+    # advance the same body on every rank (the ranks meet along y, and along x in the last case); the body moves one to four cells
     # gravity: the ghost values follow the hydrostatic gradient (weight on the body, driven by the flow)
     "dynamic_gravity_cylinder": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "max_steps=80", "use_bodyforce=true", "gx=0.0", "gy=-3.0", "ibm_mass=0.02",
                                                             "ibm_stiff_y=5", "ibm_damp_y=0.05"]),
@@ -69,7 +69,7 @@ CHECK_CASES = {   # name: (case, overrides)
     "dynamic_plunge_airfoil_xstrips": ("IBM Airfoil", ["use_viscous=false", "reynolds=0", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5", "ibm_cy=0.04", "ibm_shape=NACA 0040", "ibm_chord=0.07",
                                                        "max_steps=60", "ibm_inertia=0.00005", "ibm_omega=3", "ibm_stiff_theta=0.01", "ibm_mass=0.02", "ibm_stiff_y=0.5",
                                                        "ibm_stiff_x=5", "ibm_vy=0.2", "ibm_cm_x=0.01", "ibm_cm_y=0.002"]),
-    # a sphere in 3-D (uniform mesh): prescribed, and driven by the flow with the strips cut along y (2-4 ranks) and along x (more ranks on the thin mesh)
+    # a sphere in 3-D (uniform mesh): prescribed, and driven by the flow, on a mesh of ordinary shape and on a thin one cut along x
     "les_equilibrium": ("IBM Flow over Cylinder", ["use_viscous=true", "use_les=true", "ibm_wall_model=equilibrium", "ibm_shape=Sphere",
                                                   "ibm_cz=0.5", "ibm_radius=0.22", "nx=48", "ny=24", "nz=12", "Lz=1.0", "bc_zmin=wall",
                                                   "bc_zmax=wall", "max_steps=12", "ibm_vx=1.0"]),
@@ -102,8 +102,8 @@ CHECK_CASES = {   # name: (case, overrides)
     "cut_airfoil": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20"]),
     "cut_xstrips": ("IBM Flow over Cylinder", ["use_viscous=false", "Lx=1.5", "Ly=0.08", "nx=150", "ny=8", "ibm_cx=0.5",
                                                "ibm_cy=0.04", "ibm_radius=0.025", "max_steps=30"]),
-    # the cut-cell wall in 3-D (bodies extruded along z; the strips span every layer): slip and no-slip, a sliver at a strip interface, the
-    # airfoil, strips cut along x
+    # the cut-cell wall in 3-D (bodies extruded along z): slip and no-slip, a sliver at a rank interface, the
+    # airfoil, a thin mesh cut along x
     "cut3_cylinder": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
     "cut3_cylinder_visc": ("IBM Flow over Cylinder", ["nx=100", "ny=50", "nz=6", "Lz=2.0", "max_steps=30"]),
     "cut3_pole": ("IBM Flow over Cylinder", ["nx=200", "ny=100", "nz=4", "Lz=0.08", "ibm_cy=0.9005", "max_steps=20"]),
@@ -172,7 +172,7 @@ CHECK_CASES = {   # name: (case, overrides)
                                                            "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15",
                                                            "ibm_vx=1.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=2.0", "ibm_omega_x=1.5", "ibm_omega_y=-1.0"]),
     # the cut-cell wall of a body given as triangles (a block about a point that is not its centre) that moves and turns about a tilted axis:
-    # no-slip with a rotation that stops inside the run, slip on strips cut along x (from 3 ranks on: weno5 needs three rows a strip), and on the octree
+    # no-slip with a rotation that stops inside the run, slip on a thin mesh cut along x, and on the octree
     "cut3_moving_surface": ("IBM Flow over Cylinder", [*BLOCK, "ibm_scale=0.75", "nx=64", "ny=32", "nz=16", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=16",
                                                        "ibm_vx=2.0", "ibm_vy=0.3", "ibm_vz=0.1", "ibm_omega=4.0", "ibm_omega_x=3.0", "ibm_omega_y=-2.0",
                                                        "ibm_omega_until=0.03"]),
@@ -406,7 +406,7 @@ RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the fir
 # there for (a remesh that changes leaves on both sides of the stop, cells covered and uncovered by the body, the end of a rotation).
 # --part K/3 runs a third of the rows (all three rank counts in each); CI runs the whole table on Linux x64 and one part on each of the
 # other platforms. The comparisons of the adaptive and the uniform mesh (bands, not bits) are weekly only.
-PER_PUSH_RANKS = {"amr_dynamic_pitch_airfoil": 4, "cylinder_weno5_x": 4, "cut3_moving_surface_xstrips": 4}   # np 2, 4 and 6 cut its body band; strips along x
+PER_PUSH_RANKS = {"amr_dynamic_pitch_airfoil": 4, "cylinder_weno5_x": 4, "cut3_moving_surface_xstrips": 4}   # np 2, 4 and 6 cut its body band; cut along x
 PER_PUSH_RESUME_PAIRS = ((None, 3), (2, 4))
 PER_PUSH_SETS = {
     "amr_dynamic_plunge_airfoil": ["max_steps=16"],
@@ -431,7 +431,7 @@ PER_PUSH_RESUME_CASES = (
     "moving_airfoil_hold",              # 2-D uniform, a rotation that stops inside the run
     "dynamic_spin_cylinder",            # 2-D uniform, driven translation and rotation
     "cut_dynamic_plunge_airfoil",       # 2-D uniform, driven pitch and plunge, centre of mass off the pivot
-    "cut_amr_pole",                     # quadtree, fixed body, slivers at a strip interface
+    "cut_amr_pole",                     # quadtree, fixed body, slivers at a rank interface
     "amr_moving_slow_cylinder",         # quadtree, prescribed: the geometry lags the pose
     "amr_moving_airfoil_hold",          # quadtree, a rotation that stops
     "amr_dynamic_spin_cylinder",        # quadtree, driven translation and rotation
@@ -685,7 +685,7 @@ def loads_study(args):
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="MPI (2..N ranks) against serial, bit for bit")
-    ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7; strips cut along x need 5)")
+    ap.add_argument("--ranks", type=int, default=7, help="with --check: the largest number of ranks (default 7)")
     ap.add_argument("--only", help="with --check: only the cases whose name starts with this")
     ap.add_argument("--per-push", action="store_true", help="with --check: the shorter check CI runs on every push (one rank count per row, "
                     "one resume per family, shorter runs, no adaptive-vs-uniform bands); --ranks is ignored")

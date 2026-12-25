@@ -1519,6 +1519,7 @@ void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose, bool 
 
 void ImmersedBoundary::set_pose(const Mesh& m, const BodyPose& pose, bool mask) {
     if (!moving_) throw std::logic_error("ImmersedBoundary::set_pose: enable_motion first");
+    if (mask && mask_.size() != static_cast<size_t>(m.num_cells())) throw std::logic_error("ImmersedBoundary::set_pose: the body's mask is not one of this mesh");
     mesh_ = m;
     pose_ = pose;
     built_ = pose;
