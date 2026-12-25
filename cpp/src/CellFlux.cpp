@@ -1020,7 +1020,9 @@ void CellFluxEngine::mark_face(const CellMesh& m, int f, const Mark& mark) const
             const int in = static_cast<int>(face.side) ^ 1, n1 = nbr_[static_cast<size_t>(ns_) * c + in];
             if (n1 >= 0 && n1 < nleaf_) mark_code(nbr_[static_cast<size_t>(ns_) * n1 + in], mark);
         }
-        if ((phys_.ns && phys_.ns->channel_wall_model() && face.axis == 1) || (sst_on() && bc_.type(face.side) == BCType::NoSlip)) mark(channel_sample_leaf(c, face.side));
+        if ((phys_.ns && phys_.ns->channel_wall_model() && face.axis == 1) ||
+            (sst_on() && bc_.type(face.side) == BCType::NoSlip && m.level[static_cast<size_t>(c)] == m.max_level))
+            mark(channel_sample_leaf(c, face.side));   // (the SST model: the side's leaves are at the finest level once the first mesh is refined, sst_setup)
         return;
     }
     for (int k = 0; k < 4; ++k) mark_code(stencil_[static_cast<size_t>(f)][k], mark);

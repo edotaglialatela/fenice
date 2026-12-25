@@ -85,6 +85,9 @@ CHECK_CASES = {   # name: (case, overrides)
     "les3d": ("LES Compressible HIT", ["nx=12", "ny=12", "nz=12", "amr_max_level=1", "amr_criterion=1e6", "max_steps=8",
                                        "amr_force_box=1.6 4.7 1.6 4.7 1.6 4.7"]),
     "les_sphere3d": ("IBM Flow over Cylinder", LES_SPHERE + ["max_steps=20"]),
+    # the k-omega SST model on four levels, beside a no-slip side and an airfoil (the first mesh is refined on the ranks as well)
+    "sst_airfoil": ("IBM Airfoil", ["nx=64", "ny=32", "amr_max_level=3", "amr_refine_every=4", "max_steps=12", "use_viscous=true", "turbulence_model=sst",
+                                    "mu=1e-5", "bc_ymin=no_slip"]),
 }
 
 
@@ -102,7 +105,7 @@ def check(ranks, per_push=False):
         for n in [2 + row % 3] if per_push and row else range(1, ranks + 1):
             fenice.run(case, *sets, "save_interval=1000000000", out_root=out / f"np{n}", mpi=n, dump=out / f"np{n}.npz")
             got = fenice.read_dump(out / f"np{n}.npz")
-            same = np.array_equal(got["U"], ref["U"]) and np.array_equal(got["leaf_meta"], ref["leaf_meta"])
+            same = all(np.array_equal(got[k], ref[k]) for k in ("U", "leaf_meta", "turbulence") if k in ref)
             ok = ok and same
             line += f" | np{n} {'==' if same else 'DIFFERS'}"
         print(line, flush=True)
