@@ -105,7 +105,8 @@ public:
     // on the domain's boundary).
     // positivity_fallback: with `first_order` (one entry per cell of the mesh, set over the zone; a link group flagged as a whole) a band
     // cell's side of a face next to a flagged cell is its cell value, and a flagged cut cell's wall state too (in fluxes()).
-    void reconstruct(const FaceState& set_face_state, const std::vector<char>* first_order = nullptr);
+    // `fitted`: fit() has been called for these states.
+    void reconstruct(const FaceState& set_face_state, const std::vector<char>* first_order = nullptr, bool fitted = false);
     // The cut cells' balances from their wetted faces (the host's convective fluxes per unit length) and the wall pressure: set_R gets
     // -(sum of the face fluxes x wetted length + wall) / fluid volume. The wall pressure's state is the band gradient's value at the wall
     // midpoint when `reconstructed` (after reconstruct), else the cell's. S takes the wall's and the small cells' wave speeds. Sets loads().

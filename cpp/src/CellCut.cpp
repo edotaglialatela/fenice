@@ -797,28 +797,33 @@ void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into
         cut_zone_exchange(src, b, e, Ug, true);
         return;
     }
-    std::vector<double> mine;
+    if (!cut_allgather) {
+        const std::vector<int>& zone = w.zone();
+        const int nz = static_cast<int>(zone.size());
+        int missing = 0;
+#pragma omp parallel for schedule(static) reduction(+ : missing) if (nz >= kOmpMinWork)
+        for (int t = 0; t < nz; ++t) {
+            const int c = zone[static_cast<size_t>(t)], l = cut_leaf_[static_cast<size_t>(c)];
+            if (!cut_owns(c) || l < b || l >= e) ++missing;
+            else Ug[static_cast<size_t>(c)] = src[static_cast<size_t>(l - b)];
+        }
+        if (missing > 0) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
+        return;
+    }
+    std::vector<double> mine, all;
     std::vector<char> filled(Ug.size(), 0);   // (before a partition every rank sends the whole zone: the same states several times)
     for (const int c : w.zone()) {
         const int l = cut_leaf_[static_cast<size_t>(c)];
         if (!cut_owns(c) || l < b || l >= e) continue;
         const State& u = src[static_cast<size_t>(l - b)];
-        if (!cut_allgather) {
-            Ug[static_cast<size_t>(c)] = u;
-            filled[static_cast<size_t>(c)] = 1;
-            continue;
-        }
         mine.push_back(static_cast<double>(c));
         mine.insert(mine.end(), u.begin(), u.end());
     }
-    if (cut_allgather) {
-        std::vector<double> all;
-        cut_allgather(mine, all);
-        for (size_t k = 0; k + 6 <= all.size(); k += 6) {
-            const size_t c = static_cast<size_t>(all[k]);
-            for (int q = 0; q < kNVar; ++q) Ug[c][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
-            filled[c] = 1;
-        }
+    cut_allgather(mine, all);
+    for (size_t k = 0; k + 6 <= all.size(); k += 6) {
+        const size_t c = static_cast<size_t>(all[k]);
+        for (int q = 0; q < kNVar; ++q) Ug[c][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+        filled[c] = 1;
     }
     for (const int c : w.zone())
         if (!filled[static_cast<size_t>(c)]) throw std::logic_error("cut-cell wall: the states of its zone are not all at hand");
@@ -888,7 +893,7 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
                 const int f = face_of(wf);
                 if (f >= 0) (right ? PR_ : PL_)[static_cast<size_t>(f)] = st;
             },
-            fallback_on ? &cut_fo_ : nullptr);
+            fallback_on ? &cut_fo_ : nullptr, gathered && phys_.sst != nullptr);   // (the model's gradients: the fits of this pass are made)
         cut_first_order_ += w.num_first_order() - f0;
         cut_solve_faces(m, s);
     }

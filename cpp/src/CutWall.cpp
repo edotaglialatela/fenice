@@ -685,12 +685,12 @@ void CutWall2::fit() {
     }
 }
 
-void CutWall2::reconstruct(const FaceState& set_face_state, const std::vector<char>* first_order) {
+void CutWall2::reconstruct(const FaceState& set_face_state, const std::vector<char>* first_order, bool fitted) {
     const CutGeometry& g = *g_;
     const Mesh& m = m_;
     const Field& U = Ug_;
     const int nx = m.nx, ny = m.ny, nb = static_cast<int>(band_.size());
-    fit();
+    if (!fitted) fit();
     gx_.resize(band_.size());
     gy_.resize(band_.size());
     // the points where a band cell's state is needed: its faces' wetted midpoints (and, for a cut cell, its wall midpoint)
@@ -1193,6 +1193,7 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
     srd_gx_.resize(srd_.size());
     srd_gy_.resize(srd_.size());
     std::vector<std::array<double, 2>> mean(scalars ? srd_.size() : 0);   // per unit mass
+#pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
     for (int s = 0; s < ns; ++s) {
         if (!avg_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
@@ -1215,6 +1216,7 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
         return sk >= 0 ? srd_Q_[sk] : U[k];
     };
     // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
+#pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
     for (int s = 0; s < ns; ++s) {
         if (!grad_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
@@ -1275,7 +1277,10 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
     // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
     srd_acc_.resize(srd_touched_.size());
     std::vector<std::array<double, 2>> carried(scalars ? srd_touched_.size() : 0);
-    for (size_t t = 0; t < srd_touched_.size(); ++t) {
+    const int nt = static_cast<int>(srd_touched_.size());
+#pragma omp parallel for schedule(static) if (nt >= kOmpMinHeavyWork)
+    for (int it = 0; it < nt; ++it) {
+        const size_t t = static_cast<size_t>(it);
         if (!cell_on[t]) continue;
         const int c = srd_touched_[t];
         const int sc = srd_of_[c];
@@ -1290,6 +1295,15 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
         for (size_t q = 0; q < (scalars ? 2u : 0u); ++q)
             carried[t][q] = srd_alpha_[c] * (sc >= 0 ? own[0] * mean[static_cast<size_t>(sc)][q] : (*scalars)[static_cast<size_t>(c)][q]);
     }
+    // (what each neighbourhood gives in parallel, then the sums in their order: the same bits on any thread count)
+    std::vector<size_t> first(static_cast<size_t>(ns) + 1, 0);
+    for (int s = 0; s < ns; ++s) first[static_cast<size_t>(s) + 1] = first[static_cast<size_t>(s)] + static_cast<size_t>(srd_[s].nm);
+    struct Share {
+        State u;
+        std::array<double, 2> t;
+    };
+    std::vector<Share> given(first.back());
+#pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
     for (int s = 0; s < ns; ++s) {
         if (!grad_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
@@ -1299,10 +1313,20 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
             double x, y;
             pos(c, x, y);
             const double wgt = e.beta / srd_count_[c];
-            State& acc = srd_acc_[srd_slot_[c]];
-            for (int q = 0; q < kNVar; ++q) acc[q] += wgt * (srd_Q_[s][q] + srd_gx_[s][q] * (x - e.x) + srd_gy_[s][q] * (y - e.y));
+            Share& to = given[first[static_cast<size_t>(s)] + static_cast<size_t>(t)];
+            for (int q = 0; q < kNVar; ++q) to.u[q] = wgt * (srd_Q_[s][q] + srd_gx_[s][q] * (x - e.x) + srd_gy_[s][q] * (y - e.y));
             for (size_t q = 0; q < (scalars ? 2u : 0u); ++q)
-                carried[static_cast<size_t>(srd_slot_[c])][q] += wgt * (srd_Q_[s][0] + srd_gx_[s][0] * (x - e.x) + srd_gy_[s][0] * (y - e.y)) * mean[static_cast<size_t>(s)][q];
+                to.t[q] = wgt * (srd_Q_[s][0] + srd_gx_[s][0] * (x - e.x) + srd_gy_[s][0] * (y - e.y)) * mean[static_cast<size_t>(s)][q];
+        }
+    }
+    for (int s = 0; s < ns; ++s) {
+        if (!grad_on[static_cast<size_t>(s)]) continue;
+        for (int t = 0; t < srd_[s].nm; ++t) {
+            const size_t slot = static_cast<size_t>(srd_slot_[srd_[s].mem[t]]);
+            if (!cell_on[slot]) continue;
+            const Share& from = given[first[static_cast<size_t>(s)] + static_cast<size_t>(t)];
+            for (int q = 0; q < kNVar; ++q) srd_acc_[slot][q] += from.u[q];
+            for (size_t q = 0; q < (scalars ? 2u : 0u); ++q) carried[slot][q] += from.t[q];
         }
     }
     for (size_t t = 0; t < srd_touched_.size(); ++t)
@@ -1487,7 +1511,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     // per cut cell its wall traction and speed bound (a rank's share: those it holds, the others gathered), then the sums in their order
     std::vector<double> txs(g.cut.size(), 0.0), tys(g.cut.size(), 0.0), vss(g.cut.size(), 0.0);
     const int ncut = static_cast<int>(g.cut.size());
-#pragma omp parallel for schedule(static) if (ncut >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (ncut >= (opt_.slide ? kOmpMinHeavyWork : kOmpMinWork))   // (the wall law is an iteration)
     for (int ic = 0; ic < ncut; ++ic) {
         const size_t kc = static_cast<size_t>(ic);
         const int c = g.cut[kc], k = band_of_[c];

@@ -746,7 +746,7 @@ private:
     };
     std::vector<SstBody> sst_body_;
     std::vector<SstCut> sst_cut_;
-    std::vector<int> sst_bface_;   // cut_bface_ in ascending order
+    std::vector<std::array<int, 2>> sst_bface_;   // the faces of the wall's band this engine holds, each once: the face and the wall's index of it
     Field sst_zone_;
     SstCut sst_cut_law(int kc, const State& sampled) const;   // the wall law of a cut cell from the state of its sample
     void sst_cut_samples(const Field& U);
