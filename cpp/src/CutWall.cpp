@@ -1223,8 +1223,9 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
         if (e.grad) {
             // a no-slip wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
             // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
-            // (no-slip only: on a slip wall the gas slides along it, and the wall's velocity is not the gas's there)
-            if (no_slip()) {
+            // (not on a slip wall: the gas slides along it, and the wall's velocity is not the gas's there; with a wall law the gas slides too, but
+            // its layer slows down towards the wall's velocity)
+            if (no_slip() || opt_.slide) {
                 double uw[3] = {0.0, 0.0, 0.0};
                 if (opt_.moving) body_.rigid_velocity(e.wp[0], e.wp[1], 0.0, uw[0], uw[1], uw[2]);
                 for (int a = 0; a < 2; ++a) {

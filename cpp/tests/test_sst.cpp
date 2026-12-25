@@ -709,6 +709,39 @@ TEST(sst_wall_law_profile_along_an_inclined_wall) {
     }
 }
 
+TEST(sst_redistribution_keeps_a_straight_shear_along_a_wall) {
+    // the small cells beside a wall at 15 degrees: a velocity that grows linearly with the distance passes a stage's redistribution unchanged
+    const std::string file = block_file("sst_block15.dat", 0.125);
+    SstRig s({{"nx", "80"}, {"ny", "80"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "4.2e-6"}, {"reconstruction", "muscl"},
+              {"use_ibm", "true"}, {"ibm_shape", "Airfoil"}, {"ibm_file", file.c_str()}, {"ibm_chord", "0.8"}, {"ibm_aoa", "15"}, {"ibm_cx", "0.3"}, {"ibm_cy", "0.45"}});
+    const double angle = 15.0 * kPi2 / 360.0, tx = std::cos(angle), ty = -std::sin(angle), h = 0.0125;
+    const CutWall2& w = *s.e.cut_wall2();
+    const Mesh& wm = w.mesh();
+    std::vector<std::array<double, 2>> at(static_cast<size_t>(s.m.num_leaves()));
+    for (int c = 0; c < s.m.num_leaves(); ++c) {
+        const int i = s.m.ci[c] - w.geometry().i0, j = s.m.cj[c] - w.geometry().j0;
+        const bool in = i >= 0 && i < wm.nx && j >= 0 && j < wm.ny && s.fluid(c) > 0.0;
+        const std::array<double, 2> x = in ? w.position(wm.cell(i, j)) : std::array<double, 2>{s.m.xc(c), s.m.yc(c)};
+        at[static_cast<size_t>(c)] = {(x[0] - 0.3) * tx + (x[1] - 0.45) * ty, -(x[0] - 0.3) * ty + (x[1] - 0.45) * tx - 0.05};
+        const double u = 0.5 + 4.0 * at[static_cast<size_t>(c)][1];
+        s.m.U[c] = s.rig.sim.fluid.prim_to_cons({1.0, u * tx, u * ty, 18.0, 0.0});
+    }
+    s.fill([](double, double) { return 0.004; }, [](double, double) { return 50.0; });
+    Field R, U = s.m.U, T = s.m.T;
+    s.e.residual(s.m, s.m.U, R);
+    s.e.cut_post_stage(s.m, U, 0, &T);
+    double worst = 0.0;
+    int cells = 0;
+    for (int c = 0; c < s.m.num_leaves(); ++c) {
+        const auto [along, d] = at[static_cast<size_t>(c)];
+        if (!(s.fluid(c) > 0.0) || std::abs(d) > 1.5 * h || along < 0.0 || along > 0.4) continue;
+        worst = std::max({worst, std::abs(U[c][1] - s.m.U[c][1]), std::abs(U[c][2] - s.m.U[c][2]), std::abs(T[c][0] - s.m.T[c][0])});
+        ++cells;
+    }
+    std::printf("    %d cells beside the wall: momentum changed by %.1e at most\n", cells, worst);
+    CHECK(cells > 50 && worst < 1e-12);
+}
+
 TEST(sst_nothing_outside_a_body_reads_k_inside_it) {
     for (const char* rec : {"none", "muscl", "weno5"}) {
         SstRig s({{"nx", "48"}, {"ny", "48"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", rec},
