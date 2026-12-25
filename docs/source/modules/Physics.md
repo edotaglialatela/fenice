@@ -58,8 +58,6 @@ cell volume.
 * *At walls*, the ghost velocities and temperatures come from the padded state. The
   wall shear is therefore correct for no-slip walls, and the adiabatic ghost
   temperature gives zero wall heat flux.
-* *Across an MPI interface*, the neighbour's gradients are rebuilt from the halo
-  (`CrossGhosts`), so the stencil matches the serial run.
 * *At a periodic boundary*, the cross derivatives use the opposite edge cell. The
   stencil is then the same as in the interior, and a periodic domain is exactly
   translation-invariant (checked bit for bit in 2-D and 3-D).
@@ -268,8 +266,8 @@ uses $(1,14,1)/16$ to give one quarter of the test filter's second moment.
 The solver filters density-weighted products before forming Favre moments,
 then averages the cell similarity terms onto faces. The fit reuses the cell
 velocity gradients and adds the cell temperature gradient and test-field
-derivatives. The three directions of a filter are applied in one sweep over the z planes, and each filtered field exchanges one plane
-across strip boundaries.
+derivatives. The three directions of a filter are applied in one sweep over the z planes, and on several MPI ranks
+the states are moved to strips of rows for the filter, and each filtered field exchanges one plane across the strip boundaries.
 Global sums accumulate vertical columns in mesh order.
 
 ### Periodic decay cases

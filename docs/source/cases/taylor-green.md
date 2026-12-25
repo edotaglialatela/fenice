@@ -83,7 +83,7 @@ The automated checks in `fenice_tests` run smaller versions:
   shift the solution bit for bit, with MUSCL and viscous terms on or off.
 
 The last check holds because periodic boundaries are not seams: MUSCL reconstructs the
-periodic boundary faces from wrap-around halos (2nd order like any interior face), and
+periodic boundary faces across the seam (2nd order like any interior face), and
 the viscous cross-derivatives there use the opposite edge cell.
 
 ## Reference

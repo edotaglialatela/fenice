@@ -22,7 +22,7 @@ Figures:
   ibm_step.png             one coupled step n -> n+1: explicit, no sub-iterations
   amr_coarse_fine.png      a coarse-fine face: one face per fine leaf, the virtual cell, the flux register
   amr_subcycling.png       the order in which three levels advance in one coarse step
-  mpi_strips.png           y-strips with their two-row halo, and x-strips for a flat mesh
+  mpi_blocks.png           the cells cut into blocks along the Morton curve, and the halo of one rank
 """
 import os
 import sys
@@ -860,50 +860,42 @@ def amr_subcycling():
     save(fig, "amr_subcycling.png")
 
 
-def mpi_strips():
-    fig, (ax, bx) = plt.subplots(1, 2, figsize=(FULL, 2.63), gridspec_kw={"wspace": 0.1})
-    N, nx, ny = 4, 8, 12
+def mpi_blocks():
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(FULL, 3.0), gridspec_kw={"wspace": 0.08, "top": 0.86})
+    N, nx, ny = 4, 16, 12
     cols = ["#dbe7f3", "#f6e3d3", "#dcefdc", "#eee0f1"]
-    per = ny // N
-    for j in range(ny):
-        for i in range(nx):
-            ax.add_patch(Rectangle((i, j), 1, 1, fc=cols[j // per], ec=GRID, lw=0.33))
-    for r in range(N):
-        ax.text(nx + 0.25, r * per + per / 2, f"rank {r}", va="center", fontsize=8)
-        if r:
-            ax.plot([0, nx], [r * per, r * per], color="k", lw=1.04, zorder=4)
-    r = 1                                       # the two-cell halo of rank 1: the outer rows of its neighbours
-    for y0 in (r * per - 2, (r + 1) * per):
-        ax.add_patch(Rectangle((0, y0), nx, 2, fc="none", ec=ACCENT, lw=1.04, hatch="///", zorder=3))
-    arrow(ax, (nx / 2, r * per + 0.5), (nx / 2, r * per - 1.4), color=ACCENT, lw=1.04)
-    arrow(ax, (nx / 2, (r + 1) * per - 0.5), (nx / 2, (r + 1) * per + 1.4), color=ACCENT, lw=1.04)
-    ax.set_xlim(-0.1, nx + 1.8)
-    ax.set_ylim(-0.1, ny + 0.1)
-    ax.set_aspect("equal")
-    ax.axis("off")
-    ax.set_title("y-strips: rank 1 sends its two outer rows (arrows)\nand receives those of its neighbours (hatched)", fontsize=8)
+    key = lambda i, j: sum(((i >> b & 1) << 2 * b) | ((j >> b & 1) << (2 * b + 1)) for b in range(8))
+    cells = sorted(((i, j) for j in range(ny) for i in range(nx)), key=lambda c: key(*c))
+    rank = {c: next(r for r in range(N) if len(cells) * r // N <= n < len(cells) * (r + 1) // N) for n, c in enumerate(cells)}
 
-    nx2, ny2 = 16, 2                            # a mesh too flat for y-strips: x-strips
-    per2 = nx2 // 4
-    for j in range(ny2):
-        for i in range(nx2):
-            bx.add_patch(Rectangle((i, j), 1, 1, fc=cols[i // per2], ec=GRID, lw=0.33))
-    for r in range(1, 4):
-        bx.plot([r * per2, r * per2], [0, ny2], color="k", lw=1.04)
-    for r in range(4):
-        bx.text(r * per2 + per2 / 2, -0.6, f"rank {r}", ha="center", fontsize=8)
-    bx.text(nx2 / 2, 4.2, "x-strips when $n_y<2N$ (here $n_y=2$, $N=4$):\neach rank keeps at least two columns", ha="center", va="center", fontsize=8)
-    bx.set_xlim(-0.2, nx2 + 0.2)
-    bx.set_ylim(-1.2, 6)
-    bx.set_aspect("equal")
-    bx.axis("off")
-    save(fig, "mpi_strips.png")
+    def draw(a):
+        for (i, j), r in rank.items():
+            a.add_patch(Rectangle((i, j), 1, 1, fc=cols[r], ec=GRID, lw=0.33))
+            for di, dj, xs, ys in ((1, 0, (1, 1), (0, 1)), (0, 1, (0, 1), (1, 1))):   # the edges between two ranks
+                if rank.get((i + di, j + dj), r) != r:
+                    a.plot([i + xs[0], i + xs[1]], [j + ys[0], j + ys[1]], color="k", lw=1.04, zorder=4)
+        a.set_xlim(-0.1, nx + 0.1)
+        a.set_ylim(-0.1, ny + 0.1)
+        a.set_aspect("equal")
+        a.axis("off")
+
+    draw(ax)
+    ax.plot([i + 0.5 for i, _ in cells], [j + 0.5 for _, j in cells], color=WALL, lw=0.6, zorder=5)
+    ax.set_title("the cells in the order of the Morton curve,\ncut into blocks of equal length", fontsize=8)
+    for r, at in enumerate(((2, 2), (12, 2), (13.4, 7), (12, 11))):
+        bx.text(*at, f"rank {r}", ha="center", va="center", fontsize=8, zorder=6)
+    draw(bx)
+    for (i, j), r in rank.items():   # the halo of rank 1: the cells its viscous MUSCL faces read
+        if r != 1 and any(rank.get((i + a, j + b)) == 1 for a in range(-2, 3) for b in range(-2, 3) if abs(a) + abs(b) <= 2):
+            bx.add_patch(Rectangle((i, j), 1, 1, fc="none", ec=ACCENT, lw=0.6, hatch="////", zorder=3))
+    bx.set_title("the halo of rank 1 (hatched): the cells of other\nranks that its faces read", fontsize=8)
+    save(fig, "mpi_blocks.png")
 
 
 FIGURES = {"ibm_cut_overview": cut_overview, "ibm_cut_cell": cut_cell_anatomy, "ibm_cut_redistribution": cut_redistribution,
            "ibm_cut_loads": cut_loads, "ibm_cut_motion": cut_motion, "ibm_cut_sphere": cut_sphere,
            "ibm_ghost_geometry": ghost_geometry, "ibm_kinematics": kinematics, "ibm_coupling": coupling, "ibm_step": step,
-           "amr_coarse_fine": amr_coarse_fine, "amr_subcycling": amr_subcycling, "mpi_strips": mpi_strips}
+           "amr_coarse_fine": amr_coarse_fine, "amr_subcycling": amr_subcycling, "mpi_blocks": mpi_blocks}
 
 if __name__ == "__main__":
     pick = sys.argv[1:]

@@ -158,7 +158,7 @@ $\hat x=m v_0/\bigl(s^2(m+m_a(s))+k\bigr)$ (spring) and $\hat y=F/\bigl(s^3(m+m_
 
 | Study | What it checks |
 |---|---|
-| `features/ibm_wall.py --check` | serial $=$ 2-7 ranks bit for bit, uniform and adaptive (quadtree and octree), prescribed and driven bodies (a sphere with strips along y and along x); a sphere started in a gas at rest on the octree against the uniform mesh of its finest resolution (the 40-step mean of the force within 2 % of the peak); resume with `--only resume` |
+| `features/ibm_wall.py --check` | serial $=$ 2-7 ranks bit for bit, uniform and adaptive (quadtree and octree), prescribed and driven bodies (a sphere among them); a sphere started in a gas at rest on the octree against the uniform mesh of its finest resolution (the 40-step mean of the force within 2 % of the peak); resume with `--only resume` |
 | `features/ibm_spring.py` | a cylinder on a spring started impulsively, against the exact linear response: frequency within 0.32 %, rms error of the trajectory within 1.5 % of the amplitude at 20 cells per diameter (1.1 % at 40), stable down to $m=0.3\rho V$ |
 | `features/ibm_gravity.py`, `ibm_gravity3d.py` | bodies released in a stratified isothermal gas at mass ratios 3, 1 and 0.5: the cylinder against the exact linear response of a force step, the sphere against $(m+m_a)\ddot{\mathbf x}=-(m-\rho_cV)\mathbf g$ |
 | `features/ibm_spin_sphere.py` | a sphere spun up in a viscous gas at rest: the torque against the exact Stokes transient (within 2 % at 10 cells per diameter), spin about x and y equal to spin about z with the axes relabelled (roundoff) |

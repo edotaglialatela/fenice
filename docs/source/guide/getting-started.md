@@ -214,10 +214,9 @@ capped at the logical cores (a message tells when a request was cut), because mo
 slower. On one node threads alone (`use_mpi = false`) are as fast as ranks for uniform meshes and faster for AMR; use MPI
 for more than one node or more memory than one node has.
 
-Each rank owns a strip of rows or columns; see
-[MPIDecomposition]({{root}}modules/MPIDecomposition.html). The MPI result is
-identical to the serial one, also for AMR (the leaves of each level are distributed over
-the ranks; see [AMR]({{root}}modules/AMR.html)).
+Each rank owns a compact block of cells; see
+[Domain decomposition]({{root}}modules/DomainDecomposition.html). The MPI result is
+identical to the serial one, on uniform and on adaptive meshes.
 
 ## Graphical interface
 

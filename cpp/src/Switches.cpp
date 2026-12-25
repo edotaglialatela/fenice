@@ -12,8 +12,8 @@ const std::vector<EnvSwitch>& env_switches() {
          "Run the scalar Riemann and viscous kernels instead of the vector ones (AVX2, NEON). The results are identical bit for bit; use it to time "
          "the vector kernels or to check the equivalence."},
         {"FENICE_NO_FUSED", "flag", "solver", "developer",
-         "For file-mesh MUSCL and uniform-mesh MUSCL or WENO, reconstruct the face states into arrays and run the Riemann solver on them in a second pass, "
-         "instead of the one pass that does both; on an adaptive mesh, compute every leaf from the face list instead of the regular blocks with the uniform sweeps. "
+         "Compute every cell from the face list instead of sweeping the regular blocks of cells row by row; for file-mesh MUSCL, reconstruct the face states "
+         "into arrays and run the Riemann solver on them in a second pass, instead of the one pass that does both. "
          "The results are identical bit for bit."},
         {"FENICE_NO_PIN", "flag", "solver", "developer",
          "Leave the OpenMP threads to the scheduler. By default a run with several threads, no more than the physical cores the process may use, on a machine with SMT, puts one thread on each physical core (about 10 % faster at 8 threads where the scheduler would put two on the siblings of one core). Nothing is placed under MPI, or when OMP_PLACES, OMP_PROC_BIND, GOMP_CPU_AFFINITY or KMP_AFFINITY is set. The results do not depend on the placement; for A/B timing."},

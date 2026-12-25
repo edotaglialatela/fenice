@@ -40,8 +40,8 @@ source_my  = "..."
 source_E   = "..."
 ```
 
-Each expression is evaluated at the cell centres and added to the residual of every stage. An MPI strip evaluates its part of the
-whole mesh: `Lx`, `ny` and the other mesh parameters are those of the domain, and the values are the bits of the serial run. It may use the time `t`: then it is evaluated at the time of every stage (see
+Each expression is evaluated at the cell centres and added to the residual of every stage. On several MPI ranks `Lx`, `ny` and
+the other mesh parameters are those of the domain, and the values are the bits of the serial run. It may use the time `t`: then it is evaluated at the time of every stage (see
 [An unsteady solution](#an-unsteady-solution-time-accuracy)); without `t` it is evaluated once. Sources also work with AMR and
 the immersed boundary.
 
@@ -259,8 +259,7 @@ In the walls, outflow and inlet cases the other axis is periodic, so there are n
 $\sin(\pi y)$ (odd about both) and $\sin(\pi y/2)$ (odd about 0, even about 1), mixed into the phases of the
 periodic waves so that the solution stays non-separable. The momentum slot of a wall is the mirrored one, so the
 no-slip, moving-wall and slip-wall ghosts, the viscous padded state and the adiabatic heat flux at the wall are all
-compared with the exact solution. The cases are in the regression too (`mms_walls`, and `mms_outflow_xdecomp`
-on x-strips), serial and on 2 to 4 MPI ranks.
+compared with the exact solution. The cases are in the regression too (`mms_walls` and `mms_outflow_xdecomp`), serial and on 2 to 4 MPI ranks.
 
 **What the study found** (with `boundary_order = 1`, which these runs set; the second-order boundary faces are in the next section). With the first-order scheme the orders are those of the periodic cases (0.9 to 1.0; one
 $L_\infty$ entry at 0.84). With MUSCL they are **not**: $L_1$ and $L_2$ fall at 1.0 to 1.9 instead of 2, and $L_\infty$

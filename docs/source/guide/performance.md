@@ -13,11 +13,10 @@ Every kernel is native C++. Three levels of parallelism combine:
 
 | Level | Mechanism | Used for |
 |---|---|---|
-| Vector | four faces or cells at a time: AVX2 (x86-64) or NEON (ARM64) | Riemann solvers, the MUSCL and WENO5-Z reconstructions (uniform meshes; the interior faces of AMR meshes), the viscous cell quantities and time-step bound of AMR meshes |
-| Loop | OpenMP `parallel for` over faces / cells | Riemann fluxes, MUSCL, BCs, gradients, viscous terms, time-scheme updates |
-| AMR faces | OpenMP over the faces and leaves of one refinement level | AMR runs |
-| Domain | MPI strips with halo exchange | large uniform meshes, multiple nodes |
-| AMR leaves | MPI over the leaves of each level, cut along a Morton curve | AMR runs (correct on any rank count; see the limits below) |
+| Vector | four faces or cells at a time: AVX2 (x86-64) or NEON (ARM64) | Riemann solvers, the MUSCL and WENO5-Z reconstructions, the viscous cell quantities and time-step bound |
+| Tiles | OpenMP over regular blocks of cells | the convective and viscous terms of uniform meshes and of the smooth regions of adaptive ones |
+| Faces | OpenMP over the faces and leaves of one refinement level | the cells beside a level jump, a body or a special side; time-scheme updates |
+| Domain | MPI over the cells of each level, cut along a Morton curve | large meshes, multiple nodes (any rank count; see the limits below) |
 
 **Vector kernels.** On x86-64 CPUs with AVX2 and on ARM64 (NEON) the Riemann solver (the three HLLC variants, ideal and stiffened gas) runs four faces
 at a time, and the MUSCL and WENO5-Z reconstructions run four faces at a time too (on AMR meshes for the interior faces whose stencil is made
@@ -46,32 +45,20 @@ loops.
 face flux stays scalar: its vector version was slower than the scalar loop (1.1 to 1.25 s against 0.88 s), the kernel being dominated
 by scattered loads with three divisions per face.
 
-**Fused passes.** On a uniform mesh the convective residual is computed in one pass: the reconstruction (MUSCL or
-WENO5-Z, or the cell states, first order), the Riemann solver and the flux balance of the cells run on a row of faces at a time, so the face
-fluxes and the left / right states never go to memory. `FENICE_NO_FUSED=1` takes the
-separate passes; the two give the same bits (`fused_residual_passes_equal_the_two_pass_residual_bit_for_bit`).
+**Fused passes.** Uniform and adaptive meshes go through the same engine. It takes the regular cells in square or cubic **tiles** of
+8, 16, 32 or 64 cells a side (8, 16 or 32 in 3-D), the [blocks of regular leaves]({{root}}modules/AMR.html#blocks-of-regular-leaves), and computes the residual of a tile in one pass: the reconstruction (MUSCL or
+WENO5-Z, or the cell states, first order), the Riemann solver and the flux balance run on a row of faces at a time, so the face
+fluxes and the left / right states never go to memory. `FENICE_NO_FUSED=1` goes face by face
+over a list of all faces instead; the two give the same bits (`cellflux_tiles_equal_the_face_list_bit_for_bit`).
 
-* With a reconstruction the pass goes over square or cubic tiles of the mesh. A tile converts its own cells, and the two (WENO5-Z: three)
+* A tile converts its own cells, and the two (WENO5-Z: three)
 beyond each of its faces, to primitive variables in a small per-thread block, so the primitive state of the whole mesh is never stored.
-The edge of the tiles is the largest of 64, 32, 16 and 8 cells (32, 16, 8 and 4 in 3-D) that shares out evenly among the threads. A face
-between two tiles is solved by both, with the same bits, so the tiles do not show in the results
-(`tiled_residual_equals_the_two_pass_residual_wherever_the_seams_fall`).
-
-* On an adaptive mesh the same sweeps, convective and viscous, take the [blocks of regular leaves]({{root}}modules/AMR.html); the leaves beside a level jump, a side or a body stay on the face list.
-How much this saves depends on how many leaves lie in such blocks: most of them in a smooth region refined as a whole, none in a thin refined layer round a body.
-
-* The 2-D viscous
-residual is one sweep over rows as well: the velocity, temperature and their derivatives of a row and of the row above stay in a
-small per-thread buffer, a cell's primitive state is converted with its row, and the padded state of the diffusive ghosts is never
-built, only its ghost ring (`get_padded_frame`, a few entries per row and column; the interior is read from the cell field).
-* On
-large meshes, where the arrays do not fit in cache, this matters: viscous MUSCL RK2 on 2048^2 takes 109 / 22 / 20 ns per
-cell-stage on 1 / 8 / 16 threads, about 1.2x less than with a padded and a primitive copy on 8-16 threads (1.03x on one); a 512^2
-mesh, which stays in cache, takes the same time either way.
-* The 3-D viscous residual is one sweep over tiles: a thread takes a block of planes and goes through it a few rows at a time, plane
-by plane, and keeps the velocity, temperature and derivatives of two planes of the tile only. The ghosts are again a frame
-(`get_padded_frame`), so no array of the whole mesh is stored for the viscous terms and nothing but the state and the residual goes
-through memory. The dynamic subgrid model is the exception: it filters the cell quantities of the whole mesh, which are stored for it.
+A face between two tiles is solved by both, with the same bits, so the tiles do not show in the results.
+* The viscous terms of a tile are one sweep over its rows as well. The velocity, temperature and their derivatives of two rows (in 3-D: of two planes)
+stay in a small per-thread buffer, and nothing but the state and the residual goes through memory. The dynamic subgrid model is the
+exception: it filters the cell quantities of the whole mesh, which are stored for it.
+* The cells beside a level jump or a body, and beside a few special sides, go face by face. On a uniform mesh nearly every cell lies in a tile.
+On an adaptive one the gain depends on how many leaves do: most of them in a smooth region refined as a whole, none in a thin refined layer round a body.
 * Passes that only copy or convert a whole array run at the same
 rate on one thread and on sixteen, so they limit the thread scaling of a large mesh; that is why removing them pays most on many
 threads.
@@ -92,16 +79,16 @@ therefore **bit-identical for any thread count**.
 ordinary OpenMP loops (and, like the others, serial below `kOmpMinWork`). The result does not depend on
 the thread count.
 
-**AMR on MPI.** Under MPI the leaves of each level are distributed over the ranks along a Morton
-(Z-order) curve. The result is identical to the serial one for any number of ranks, but the speed-up is
+**MPI.** The cells of each level are [distributed over the ranks]({{root}}modules/DomainDecomposition.html) along a Morton
+(Z-order) curve. On an adaptive mesh the result is identical to the serial one for any number of ranks, but the speed-up is
 limited: the indicator and the flags are local to each rank, but the adaptation of the whole mesh (its leaves and face list) and the
 build of the stencils are repeated on every rank, while between remeshes a rank stores only its leaves and the halo. On one rank or thread the update after a remesh is
 incremental: only the leaves the adaptation touched and their face neighbours are recomputed, the rest is copied. OpenMP threads
 are faster on one node; see [AMR]({{root}}modules/AMR.html) for the timings.
 
-**MPI.** Each rank runs one OpenMP thread by default, to avoid oversubscription. Pass
+Each rank runs one OpenMP thread by default, to avoid oversubscription. Pass
 `--threads N` or set `OMP_NUM_THREADS` for hybrid MPI + OpenMP runs. The MPI result is
-identical to the serial one (see [MPIDecomposition]({{root}}modules/MPIDecomposition.html)).
+identical to the serial one.
 
 ## Cost of the reconstructions
 

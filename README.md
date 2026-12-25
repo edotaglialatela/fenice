@@ -43,12 +43,12 @@ validation scripts and full documentation.
   (translation and spin). MPI runs reproduce the serial run bit for bit.
 - **Adaptive meshes in 2-D and 3-D:** cell-based AMR, a quadtree in 2-D and an octree in 3-D (`use_amr`, one engine for both), with
   subcycling, conservative flux replacement, 2:1 balance, immersed bodies (also moving ones), bitwise restart and distributed MPI runs. On a 3-D sphere
-  the octree takes 0.1-0.2 of the uniform solver's time at the same finest resolution, with the drag within 1 %.
+  the octree takes 0.1-0.2 of the time of a uniform run at the same finest resolution, with the drag within 1 %.
 - **Uniform meshes:** 2-D (`nz = 1`) or 3-D (`nz > 1`) Cartesian grids.
 - **Unstructured meshes:** a `.msh` file (MSH 4.1, linear elements: triangles and quadrangles; tetrahedra, hexahedra, prisms and
   pyramids) with a boundary condition per named group, for Euler and laminar Navier-Stokes, first order or MUSCL, on any number
   of threads and MPI ranks.
-- **Parallelism:** OpenMP everywhere, plus MPI (strips of rows or columns; for AMR, the leaves distributed over the ranks along a
+- **Parallelism:** OpenMP everywhere, plus MPI (the cells distributed over the ranks along a
   Morton curve). Results match the serial run bit for bit for any number of threads or ranks.
 - **Graphical interface:** a PyQt6 workbench where Geometry, Solver, Monitor, Postprocessing and Analysis Tools modules connect on a
   canvas. One Geometry can feed several Solvers. The workbench provides live monitors, result viewing, general-purpose field,

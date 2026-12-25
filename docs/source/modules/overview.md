@@ -38,7 +38,7 @@ keeps its original layout; in 2-D it stays exactly zero.
 
 1. **Ghost cells** ([Boundaries]({{root}}modules/Boundaries.html)). Each boundary
    face receives a ghost state from its boundary condition. Under MPI, faces on a rank interface
-   take the neighbour's halo instead. AMR faces between levels use the virtual
+   read the neighbour's cells instead. Faces between two refinement levels use the virtual
    cells of the face list.
 2. **Reconstruction** ([Schemes]({{root}}modules/Schemes.html)). Optional MUSCL or WENO
    reconstruction of the primitive variables lifts the face states to higher order.
@@ -66,7 +66,7 @@ The orchestration lives in [Simulation]({{root}}modules/Simulation.html).
 | the equation of state | `eos_type`, `gamma` | [Core]({{root}}modules/Core.html) |
 | adaptive refinement | `use_amr` | [AMR]({{root}}modules/AMR.html) |
 | restart, hot start, snapshots | `resume`, `use_hot_start`, `save_interval` | [IO]({{root}}modules/IO.html), [SolutionMapping]({{root}}modules/SolutionMapping.html) |
-| threads and ranks | `n_cpus`, `use_mpi` | [MPIDecomposition]({{root}}modules/MPIDecomposition.html), [Performance]({{root}}guide/performance.html) |
+| threads and ranks | `n_cpus`, `use_mpi` | [Domain decomposition]({{root}}modules/DomainDecomposition.html), [Performance]({{root}}guide/performance.html) |
 
 Every key, with its default, is on the [Parameters]({{root}}guide/parameters.html) page.
 

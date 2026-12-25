@@ -101,13 +101,11 @@ face before the Riemann problem is solved. At face $i+\tfrac12$:
 $$W_{L,i+1/2} = W_i + \tfrac12\phi(a, b), \qquad W_{R,i+1/2} = W_{i+1} - \tfrac12\phi(a', b)$$
 
 with $a = W_i - W_{i-1}$, $b = W_{i+1} - W_i$ and $a' = W_{i+2} - W_{i+1}$. The stencil
-needs two cells on each side of a face (`kHaloDepth = 2`), the same depth as the MPI
-halo exchange. Faces on a rank interface are therefore also reconstructed to 2nd
-order, and so are periodic boundary faces, through wrap-around halos. The other
+needs two cells on each side of a face (`kHaloDepth = 2`). Faces between two MPI ranks are reconstructed like any other, and so are periodic boundary faces, across the seam. The other
 physical-boundary faces get ghost layers by default (`boundary_order = 2`: the mirror of the boundary condition) and are reconstructed too; with
 `boundary_order = 1`, or with a first-order scheme, they keep their 1st-order ghost states ([measured]({{root}}cases/manufactured-solution.html)). In 3-D,
 `reconstruct_3d` applies the same 1-D reconstruction along x, y and z; each direction
-reads its own pair of halo slabs (`Halos::l/r`, `b/t`, `f/bk`).
+reads its own pair of ghost slabs (`Halos::l/r`, `b/t`, `f/bk`).
 
 Without limiting ($\phi = b$) the scheme is 2nd order but oscillatory near shocks.
 With limiting it is TVD and drops locally to 1st order at extrema.
@@ -156,8 +154,7 @@ one-dimensional order; the higher order shows as a smaller error constant.
 
 ### Limits
 
-* `weno5` reads three cells on each side: on MPI ranks the strip halos are three cells deep, and the results are identical to the serial run bit
-  for bit and independent of the thread count (a strip needs at least three cells).
+* `weno5` reads three cells on each side. The results are identical bit for bit for any number of threads and MPI ranks.
 * Faces on a non-periodic physical boundary are reconstructed through ghost layers with `boundary_order = 2` (the default; three layers for `weno5`); with 1 they keep the first-order ghost states, as with MUSCL.
 * `weno5` does not run with SSP-RK2 (rejected when the case is read).
 * With `flux_quadrature = midpoint`, `weno5` on the adaptive mesh uses its six cells only where they are fluid leaves of the face's level; the faces at and next to a level jump or the
@@ -166,7 +163,6 @@ one-dimensional order; the higher order shows as a smaller error constant.
   from its own cell, its neighbour away from the face and the mean of the fine leaves. The interpolated value itself still uses the limited
   slopes of the coarse leaf, and those and the averaged values are second order; the halo, the virtual cells and the flux registers are those of MUSCL.
   * The transmissive ends of a WENO run leak about 1e-10 of the mass (the tails of the waves), also on a uniform grid.
-  * The level-0 mesh equals the uniform solver bit for bit, and the state is the same on any number of ranks.
 
 <details markdown="1">
 <summary>Positivity: the face floor, the repair, and the strong-shock and near-vacuum evidence</summary>
@@ -245,11 +241,8 @@ On an [adaptive mesh]({{root}}modules/AMR.html), virtual cell averages and a sho
 allow the transverse correction to extend to level jumps. The short reconstruction falls back to primitive
 variables when it fails the positivity or pressure jump check.
 
-On a uniform mesh under MPI the correction of a face next to an interface reads faces up to two cells across it, and the faces that give those states need the
-three-deep halos. A rank therefore computes the whole fourth-order residual on its cells together with the three layers of each halo, as one block, and keeps
-its own cells: the result is the serial one bit for bit for any number of ranks (strips along x or y, 2-D and 3-D). Only the faces of its own cells count
-in its wave speed (the faces of the halo layers are the neighbour's, and are partly reconstructed). The price is the redundant work on six rows (planes) per
-rank. The mass-flow inlet and the non-reflecting outlet are not supported with MPI yet.
+Under MPI the correction of a face beside another rank's cells reads faces up to two cells beyond it. A rank computes those faces too, from a
+halo that holds their stencils, but only the faces of its own cells count in its wave speed: the result is the serial one bit for bit for any number of ranks. The mass-flow inlet and the non-reflecting outlet are not supported with MPI yet.
 
 Measured on the isentropic vortex with exact cell-averaged initial data (a restart file written from $5 \times 5$ Gauss points per cell,
 `cases/validation/verification/flux_quadrature_order.py`), `weno5` and SSP-RK3, density $L_2$ error at $t = 1$:
@@ -279,8 +272,7 @@ Measured on the isentropic vortex with exact cell-averaged initial data (a resta
 <summary>Cost of the fourth-order flux, measured</summary>
 
 Cost: a `fourth` step does more work than a `midpoint` one (the reconstruction of the conserved variables, the point values and the transverse correction, with one Riemann solve per face). The whole step
-(reconstruction, point values, Riemann solves, correction and flux balance) runs in one pass, over blocks of rows in 2-D and over tiles (a strip of rows times a block of planes, streamed plane by plane) in 3-D, the face states and fluxes kept for a few rows or planes only
-(`FENICE_NO_FUSED=1` runs the separate passes, with identical bits), so that it scales over threads like the other schemes. Measured on the workstation of the [performance guide]({{root}}guide/performance.html) (`cases/validation/benchmarks/flux_quadrature_cost.py`, vortex and Taylor-Green box, SSP-RK3, ms per step):
+(reconstruction, point values, Riemann solves, correction and flux balance) runs in one pass, over blocks of rows in 2-D and over tiles (a strip of rows times a block of planes, streamed plane by plane) in 3-D, the face states and fluxes kept for a few rows or planes only (`FENICE_NO_FUSED=1` goes face by face, with identical bits), so that it scales over threads like the other schemes. Measured on the workstation of the [performance guide]({{root}}guide/performance.html) (`cases/validation/benchmarks/flux_quadrature_cost.py`, vortex and Taylor-Green box, SSP-RK3, ms per step):
 a `fourth` step takes 1.7 to 2.1 times a `midpoint` step on one thread, and 1.3 to 1.8 times on 16 or 48 threads on the larger meshes ($1024^2$ and above, $128^3$ and $256^3$: 1.33 to 1.83; $2048^2$ 1.56 to 1.62), up to 2.4 times on the small $512^2$ mesh on 48 threads.
 It scales better than `midpoint`: at $2048^2$ from 1 to 48 threads `fourth` gains 14.3 times with `weno5`, `midpoint` 12.1. For example `weno5` at $2048^2$: 1073 / 105 / 88 ms with `midpoint` and 1987 / 164 / 139 ms with `fourth` on 1 / 16 / 48 threads;
 at $256^3$: 11.0 / 2.0 / 1.7 s and 19.0 / 3.0 / 2.7 s.

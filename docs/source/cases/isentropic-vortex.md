@@ -47,8 +47,7 @@ other limiters at N = 80. MC is the most accurate, followed by Van Leer, Koren a
 
 The automated check `isentropic_vortex_convergence` in `fenice_tests` runs N = 20, 40, 80 to
 t = 1 and requires an order above 1.7 (measured 2.2). The regression suite also runs the
-vortex under MPI in both decomposition directions, including a thin 64×6 mesh that forces
-column strips with periodic wrap-around.
+vortex under MPI, including a thin 64×6 mesh whose periodic seam lies between ranks.
 
 ## Reference
 

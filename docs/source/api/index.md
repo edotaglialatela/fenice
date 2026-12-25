@@ -22,10 +22,10 @@ declaration. Each page starts with a link to the Methods page that explains what
 | `Schemes.hpp` | [Schemes]({{root}}api/Schemes.html) | Riemann solvers, limiters, reconstruction |
 | `Physics.hpp` | [Physics]({{root}}api/Physics.html) | viscous fluxes, body forces, immersed boundary |
 | `TimeScheme.hpp` | [TimeScheme]({{root}}api/TimeScheme.html) | Runge-Kutta integrators |
-| `CellMesh.hpp` | [CellMesh]({{root}}api/AMR.html) | adaptive leaf mesh |
+| `CellMesh.hpp` | [CellMesh]({{root}}api/AMR.html) | leaf mesh, uniform or adaptive |
 | `SolutionMapping.hpp` | [SolutionMapping]({{root}}api/SolutionMapping.html) | interpolation and restriction |
 | `IO.hpp` | [IO]({{root}}api/IO.html) | VTK output, checkpoints, monitors |
-| `MPIDecomposition.hpp` | [MPIDecomposition]({{root}}api/MPIDecomposition.html) | domain decomposition |
+| `CellParallel.hpp` | [CellParallel]({{root}}api/CellParallel.html) | domain decomposition, halo exchange |
 | `Simulation.hpp` | [Simulation]({{root}}api/Simulation.html) | the run driver |
 | `CaseFile.hpp` | [CaseFile]({{root}}api/CaseFile.html) | case file reader and writer |
 | `TestCases.hpp` | [TestCases]({{root}}api/TestCases.html) | the case registry |

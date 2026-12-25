@@ -1,0 +1,121 @@
+<div class="w-panel">
+    <h4>MPI Domain Decomposition &amp; Halo Exchange</h4>
+    <p class="w-intro">
+        See how the cells of a uniform mesh are shared out, as the solver does it: sorted along the Morton curve and cut into blocks of equal length, one per rank.
+        Switch on the <b>halo cells</b> of a rank to see the cells it receives from the others before every residual evaluation (viscous flow with MUSCL).
+    </p>
+
+    <div class="w-row">
+        <div class="w-field">
+            <label class="w-field-name">Ranks:</label>
+            <select id="ranksSelect" onchange="drawMPI()">
+                <option value="1">1 rank (serial run)</option>
+                <option value="2">2 ranks</option>
+                <option value="3">3 ranks</option>
+                <option value="4" selected>4 ranks</option>
+                <option value="8">8 ranks</option>
+            </select>
+        </div>
+
+        <div class="w-field">
+            <label class="w-field-name">Mesh (nx &times; ny):</label>
+            <select id="meshSelect" onchange="drawMPI()">
+                <option value="24x10" selected>24 &times; 10</option>
+                <option value="16x16">16 &times; 16</option>
+                <option value="24x2">24 &times; 2 (nearly 1-D, like Shu-Osher)</option>
+                <option value="12x12">12 &times; 12</option>
+            </select>
+        </div>
+
+        <div class="w-check">
+            <input type="checkbox" id="haloCheck" onchange="drawMPI()" checked>
+            <label class="w-field-name" for="haloCheck">Show the halo of the rank you click</label>
+        </div>
+    </div>
+
+    <div class="w-legend" id="mpiLegend"></div>
+    <div class="w-info" id="mpiInfo"></div>
+
+    <canvas id="mpiCanvas" width="650" height="300"></canvas>
+
+    <script>
+        (function() {
+            const canvas = document.getElementById('mpiCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            const pad = 20;
+            let shown = 1;   // the rank whose halo is drawn
+
+            const rankColors = ["#217488", "#b64e40", "#4c8c6a", "#7b6a9b", "#d0952f", "#5fb0b8", "#6f8388", "#b64e40"];
+
+            // Interleaved bits of (i, j): the place of a cell on the Morton curve
+            function morton(i, j) {
+                let k = 0;
+                for (let b = 0; b < 8; b++) k += ((i >> b) & 1) * 2 ** (2 * b) + ((j >> b) & 1) * 2 ** (2 * b + 1);
+                return k;
+            }
+
+            window.drawMPI = function() {
+                const N = parseInt(document.getElementById('ranksSelect').value);
+                const [nx, ny] = document.getElementById('meshSelect').value.split('x').map(Number);
+                const showHalo = document.getElementById('haloCheck').checked;
+                const info = document.getElementById('mpiInfo');
+
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                let legend = '';
+                for (let r = 0; r < N; r++) legend += `<span><i style="background: ${rankColors[r]};"></i>Rank ${r}</span>`;
+                document.getElementById('mpiLegend').innerHTML = legend;
+
+                const size = Math.min((canvas.width - 2 * pad) / nx, (canvas.height - 2 * pad) / ny);
+                const left = (canvas.width - nx * size) / 2, top = (canvas.height - ny * size) / 2;
+                const cells = [];
+                for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) cells.push([i, j]);
+                cells.sort((a, b) => morton(...a) - morton(...b));
+
+                // Block r: the cells from floor(n r / N) to floor(n (r + 1) / N) of the curve
+                const rank = new Map(), counts = [];
+                for (let r = 0; r < N; r++) {
+                    const b = Math.floor(cells.length * r / N), e = Math.floor(cells.length * (r + 1) / N);
+                    counts.push(e - b);
+                    for (let n = b; n < e; n++) rank.set(cells[n].join(), r);
+                }
+                const x = i => left + i * size, y = j => top + (ny - 1 - j) * size;
+
+                // 1. Owned cells, and the edges between two ranks
+                for (const [i, j] of cells) {
+                    ctx.fillStyle = rankColors[rank.get([i, j].join())];
+                    ctx.globalAlpha = 0.85;
+                    ctx.fillRect(x(i) + 1, y(j) + 1, size - 2, size - 2);
+                }
+                ctx.globalAlpha = 1;
+                // 2. The halo of one rank: the cells that its faces read (two along an axis, one across a corner)
+                shown = Math.min(shown, N - 1);
+                let halo = 0;
+                for (const [i, j] of cells) {
+                    if (rank.get([i, j].join()) === shown) continue;
+                    let read = false;
+                    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++)
+                        read = read || (Math.abs(a) + Math.abs(b) <= 2 && rank.get([i + a, j + b].join()) === shown);
+                    if (!read) continue;
+                    halo++;
+                    if (!showHalo) continue;
+                    ctx.strokeStyle = rankColors[shown]; ctx.lineWidth = 3;
+                    ctx.strokeRect(x(i) + 3, y(j) + 3, size - 6, size - 6);
+                }
+                // 3. The curve
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.75)"; ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                cells.forEach(([i, j], n) => { if (n) ctx.lineTo(x(i) + size / 2, y(j) + size / 2); else ctx.moveTo(x(i) + size / 2, y(j) + size / 2); });
+                ctx.stroke();
+                canvas.onclick = e => {
+                    const box = canvas.getBoundingClientRect(), px = (e.clientX - box.left) * canvas.width / box.width, py = (e.clientY - box.top) * canvas.height / box.height;
+                    const r = rank.get([Math.floor((px - left) / size), ny - 1 - Math.floor((py - top) / size)].join());
+                    if (r !== undefined) { shown = r; drawMPI(); }
+                };
+                if (N === 1) info.innerHTML = 'One rank owns the whole mesh: nothing to exchange.';
+                else info.innerHTML = `<b>${counts.join(' + ')} cells</b>, at most one of difference. Rank ${shown} receives <b>${halo} cells</b> per exchange.`;
+            };
+            drawMPI();
+        })();
+    </script>
+</div>

@@ -30,8 +30,8 @@ $$\rho_R(x) = 1 + \varepsilon\sin\bigl(k(x - x_0)\bigr), \quad u_R = 0, \quad p_
 The fine-scale post-shock oscillations are physical: they appear in the exact reference of
 Titarev & Toro (2004). A too-diffusive scheme smears them, and a non-TVD scheme adds
 spurious oscillations at the shock. Good results need a high-resolution reconstruction (MUSCL with the MC
-or Van Leer limiter, or WENO), a TVD-preserving integrator (SSP-RK2 / RK3) and $n_x \ge 400$. With $n_y = 2$, MPI
-uses the **X-direction** decomposition.
+or Van Leer limiter, or WENO), a TVD-preserving integrator (SSP-RK2 / RK3) and $n_x \ge 400$. MPI ranks
+share the tube out along its length.
 
 ```powershell
 build\release\fenice.exe --case "Shu-Osher Test"

@@ -38,7 +38,7 @@ where $D$ is the diffusivity of the fastest mode of the viscous stencil (a froze
 analysis on a uniform mesh: the longitudinal stress mode and the energy mode; the decay rate is bounded by
 $4D\sum_d\Delta x_d^{-2}$),
 
-and takes the maximum over the cells, so it is the same on every MPI strip and AMR rank. A viscosity
+and takes the maximum over the cells, so it is the same for any number of MPI ranks. A viscosity
 that goes to zero leaves $S$ at the convective wave speed. Taking only the smaller of the two
 limits is not enough: at CFL 0.5 the convective part alone uses the whole 2-D budget, and a viscous
 flow with a cell Reynolds number of order one (Taylor-Green at $\nu = 0.1$) then loses energy too fast

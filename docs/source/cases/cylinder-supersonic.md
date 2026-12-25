@@ -41,7 +41,7 @@ is the start-up wave of the impulsive start, which travels downstream, not a bou
 * **MUSCL with Minmod** is preferred over MC here. The strong bow shock makes the more
   compressive limiters prone to carbuncle instabilities on Cartesian grids.
 * **SSP-RK2** provides TVD-preserving time integration.
-* **MPI:** 16 ranks by default (Y-direction strips).
+* **MPI:** 16 ranks by default.
 
 ```powershell
 build\release\fenice.exe --case "IBM Supersonic Flow over Cylinder"

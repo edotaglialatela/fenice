@@ -1,10 +1,10 @@
 """positivity_fallback on MPI ranks: bitwise equal to serial.
 
-    python cases/validation/features/positivity_mpi.py --check     # serial against 2 to 4 ranks, strips in x and in y
+    python cases/validation/features/positivity_mpi.py --check     # serial against 2 to 4 ranks, tubes along x and along y
 
 Two periodic jets collide head on (Mach ~ 90 against a pressure of 0.4: the stage leaves the admissible set and is repeated with
 first-order faces around the cells that lost density or pressure). The jump sits at a few places around the interface of two
-strips: the flags of the cells across the interface are exchanged like the states, and the "the set grew" decision is the OR over
+ranks: the flags of the cells across the interface are exchanged like the states, and the "the set grew" decision is the OR over
 the ranks, so the ranks repeat a stage together. Serial and ranks must give the same bits whatever the position of the jump.
 The same on the adaptive mesh (three levels, a forced finest region): there the flags travel along the stage lists of each level.
 
@@ -53,7 +53,7 @@ state = {{ rho = 1.0, u = {u1}, v = {v1}, p = 0.45 }}
 
 
 def case_file(axis, jump):
-    """A 400 x 4 (axis x) or 4 x 400 (axis y) strip; the jump at cell `jump` of the long axis."""
+    """A 400 x 4 (axis x) or 4 x 400 (axis y) tube; the jump at cell `jump` of the long axis."""
     x = axis == "x"
     s = CASE.format(axis=axis, lx=1.0 if x else 0.01, ly=0.01 if x else 1.0, nx=400 if x else 4, ny=4 if x else 400,
                     u0=-80.0 if x else 0.0, v0=0.0 if x else -80.0, u1=72.0 if x else 0.0, v1=0.0 if x else 72.0,
@@ -65,12 +65,12 @@ def case_file(axis, jump):
     return d
 
 
-# the adaptive mesh: three levels, the middle fifth of the strip forced to the finest level (the opening of the vacuum sits in it for
+# the adaptive mesh: three levels, the middle fifth of the tube forced to the finest level (the opening of the vacuum sits in it for
 # the jump at the middle; with the jump at 0.3 / 0.7 of the length the opening is on coarser leaves and a seam of levels)
 AMR = ["use_amr=true", "amr_max_level=2", "amr_force_box=0.4 0.6 0.0 0.01", "cfl=0.95"]
 
 
-# the cut-cell wall in the jets: a cylinder of radius 0.1 at the opening of the vacuum, across the strips' interfaces
+# the cut-cell wall in the jets: a cylinder of radius 0.1 at the opening of the vacuum, across the ranks' interfaces
 CUT_CASE = """[case]
 name = "jets_cut"
 [mesh]
@@ -166,7 +166,7 @@ def check_cut(ranks):
 
 def check(ranks):
     ok = True
-    runs = [("x", j, []) for j in (133, 198, 199, 200, 201, 202)]   # the strips of 2 and 4 ranks meet at 200 and 100 / 300; 3 ranks at 133 / 267
+    runs = [("x", j, []) for j in (133, 198, 199, 200, 201, 202)]   # the blocks of 2 and 4 ranks meet at 200 and 100 / 300; 3 ranks at 133 / 267
     runs += [("y", j, []) for j in (133, 198, 199, 200, 201, 202)]
     runs += [("x", j, AMR) for j in (120, 200, 280)]
     for axis, jump, sets in runs:

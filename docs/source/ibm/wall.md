@@ -301,9 +301,10 @@ wall reads up to three cells from a cut cell, and the faces of its band cells re
 a coarse-fine face, and the subcycling and its flux registers never meet it. The solid leaves of the finest level are the cells with no fluid; the coarser levels keep
 the centre test. After each flux pass of the finest level the faces of the band cells are computed again from the fits, the band leaves take their residuals from the
 wall, and after every stage of the finest level the small cells are redistributed. A run starts only when the wall is set up, and stops if a remesh ever undoes it.
-At level 0 the adaptive mesh gives the uniform wall's residual to roundoff; its body forcing rounds the state through the primitive variables.
+A uniform mesh is the case of a single level. An adaptive run whose mesh never refines gives its residual to roundoff only, because the adaptive body forcing
+rounds the state through the primitive variables.
 
-A moving body follows the finest level's $2^M$ substeps of a coarse step: the wall moves after every one of them, with the move of the uniform mesh on the substep's
+A moving body follows the finest level's $2^M$ substeps of a coarse step: the wall moves after every one of them, with the move of a uniform mesh on the substep's
 length and stage weights. Its window is the body's and four finest cells more, and its band four finest cells wider than a fixed body's; it is remeshed round the body
 at the start of a coarse step when the cells the wall and its ghost values read, widened by one finest cell, are not all finest leaves. That test depends only on the
 pose and the leaves, so a resumed run remeshes at the same steps. A body driven by the flow advances its law after every finest substep, from the wall's loads of the
@@ -311,11 +312,9 @@ substep's first stage.
 
 ## Under MPI
 
-On a 2-D uniform mesh every rank holds the wall's tables and fetches the states of the cells within three cells of a cut cell (each residual and each stage) and the
-residuals of the linked slivers' partners on other strips; it then runs the band fits, wall pressures and shear, redistribution and links of the whole wall in the serial
-order and writes only its own cells and faces. On a 3-D uniform mesh and on the adaptive meshes (2-D and octree) the ranks share the wall out instead: each fits only
+The ranks share the wall out: each fits only
 the band cells its own cells and faces read and balances only its own cut cells, and the wall pressure, transpiration and traction of every cut cell are gathered and
-summed in the serial order. On the adaptive meshes a rank also redistributes only the small-cell neighbourhoods its own cells take part in (and those their gradients
+summed in the serial order. A rank also redistributes only the small-cell neighbourhoods its own cells take part in (and those their gradients
 read), and receives only the states of the wall's zone that its share reads, from the ranks that own them. A moving
 wall is moved by every rank on a view of the mesh into which the cells the move reads are fetched. The ghost values' image points are fetched from the ranks that own
 them. The states and the loads are those of the serial run bit for bit for any number of ranks, and a checkpoint resumes bit for bit on another number of ranks

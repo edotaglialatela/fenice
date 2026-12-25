@@ -122,7 +122,7 @@ CASES = {
     "hot_start_from_amr":   ("Sod Shock Tube", dict(Lx=1.0, nx=64, ny=8, Ly=0.125, t_end=0.03, use_hot_start=True,
                                                    hot_start_file="{REF}/hot_source_amr.npz", reconstruction="muscl", time_scheme="Explicit Euler")),
     # Manufactured solutions with source terms (generated cases, see fenice.mms); covered by the order study
-    # verification/mms.py. The thin variants make the MPI strips run along x.
+    # verification/mms.py. The thin variants (`xdecomp`) are cut along x on several ranks.
     "mms_ns_2d":           ("Manufactured Solution", dict(nx=24, ny=24, t_end=0.1)),
     "mms_euler_xdecomp":   ("Manufactured Solution Euler", dict(nx=32, ny=6, t_end=0.1)),
     "mms_ns_3d":           ("Manufactured Solution 3D", dict(nx=12, ny=12, nz=12, t_end=0.05)),
@@ -130,7 +130,7 @@ CASES = {
     "mms_unsteady_rk3":    ("Manufactured Solution Unsteady Euler", dict(nx=16, ny=16, t_end=0.1, time_scheme="SSP Runge-Kutta 3")),
     "mms_unsteady_rk2":    ("Manufactured Solution Unsteady Euler", dict(nx=16, ny=16, t_end=0.1, time_scheme="SSP Runge-Kutta 2")),
     "mms_outflow_xdecomp": ("Manufactured Solution Outflow", dict(nx=32, ny=6, t_end=0.1)),
-    # A source written with the domain's variables, on rows whose centres round differently from a strip's origin: a strip must
+    # A source written with the domain's variables, on rows whose centres depend on how they are computed: a rank must
     # evaluate it as a part of the whole mesh. The serial state is the one of the same source with the numbers written out.
     "source_domain_vars":  ("Manufactured Solution Euler", dict(nx=26, ny=13, Lx=2.0, t_end=0.1, source_rho="0.1*sin(2*pi*y/Ly)",
                                                                 source_mx="0.1*cos(2*pi*x/Lx)*y/Ly", source_my="0.001*(x*nx - y*ny)", source_E="0")),
@@ -181,8 +181,8 @@ CASES = {
                                                   time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
     "tgv3d_weno5_rk3":     ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, t_end=0.5, 
                                                        reconstruction="weno5", time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
-    # boundary_order = 2: ghost layers on the physical sides, the faces on the boundary reconstructed (the x strip decomposition
-    # makes the left side physical on rank 0 and an interface on the others; the cavity has a moving and no-slip walls)
+    # boundary_order = 2: ghost layers on the physical sides, the faces on the boundary reconstructed (the thin cases
+    # are cut along x: the left side belongs to rank 0 alone; the cavity has a moving and no-slip walls)
     "mms_walls_b2":        ("Manufactured Solution Walls", dict(nx=24, ny=24, t_end=0.1, reconstruction="muscl", boundary_order=2)),
     "mms_outflow_xdecomp_b2": ("Manufactured Solution Outflow", dict(nx=32, ny=6, t_end=0.1, reconstruction="muscl", boundary_order=2)),
     "sod3d_walls_z_b2":    ("Sod Shock Tube", dict(nx=40, ny=4, nz=4, Lz=0.1, t_end=0.05, bc_zmin="wall", bc_zmax="wall",
@@ -197,11 +197,11 @@ CASES = {
     "cavity_xdecomp_b2":   ("Lid Driven Cavity", dict(nx=40, ny=6, t_end=0.1, reconstruction="muscl", boundary_order=2)),
     "cavity3d_xdecomp_b2": ("Lid Driven Cavity", dict(nx=24, ny=6, nz=6, Lz=1.0, t_end=0.1, bc_zmin="no_slip",
                                                  bc_zmax="no_slip", reconstruction="muscl", boundary_order=2)),
-    # WENO5-Z on x strips (ny < 3 ranks x ... : the three-deep halos cut along x), walls with ghost layers
+    # WENO5-Z on a thin mesh cut along x, walls with ghost layers
     "cavity_xdecomp_weno5_b2": ("Lid Driven Cavity", dict(nx=40, ny=6, t_end=0.1, reconstruction="weno5",
                                                  time_scheme="SSP Runge-Kutta 3", boundary_order=2)),
-    # flux_quadrature = fourth (the transverse corrections read faces two cells across a rank interface: the strips compute them on their
-    # cells with the halo layers): periodic vortex, walls with ghost layers on y and x strips, 3-D box with walls
+    # flux_quadrature = fourth (the transverse corrections read faces two cells beyond another rank's): periodic vortex, walls with
+    # ghost layers on a square and on a thin mesh, 3-D box with walls
     "vortex_fourth_weno5": ("Isentropic Vortex", dict(nx=48, ny=48, t_end=0.5, reconstruction="weno5", flux_quadrature="fourth",
                                                   time_scheme="SSP Runge-Kutta 3", cfl=0.4)),
     "tgv3d_fourth_weno5":  ("Taylor-Green Vortex 3D", dict(nx=16, ny=16, nz=16, t_end=0.3, reconstruction="weno5", flux_quadrature="fourth",
@@ -250,8 +250,8 @@ CASES = {
                                                       reconstruction="weno5", flux_quadrature="fourth", time_scheme="SSP Runge-Kutta 3",
                                                       boundary_order=2)),
 }
-# Cases also run under MPI (AMR: replicated mesh, leaves distributed per level in Morton order); they cover Y- and X-decomposition,
-# viscous / IBM / MUSCL / periodic halos and the mass-flow inlet reduction.
+# Cases also run under MPI (the leaves of each level distributed in Morton order); they cover square and thin meshes,
+# viscous / IBM / MUSCL / periodic halos and the average of the mass-flow inlet.
 MPI_CASES = ["unstructured_wedge", "unstructured_wedge_muscl", "unstructured_wedge_muscl_vl", "sod_muscl_vl_rk2", "shu_osher", "cavity_rk3_visc", "cavity_periodic_x", "poiseuille_euler",
              "cylinder_ibm_source", "amr_cylinder_source", "taylor_green_visc", "isentropic_vortex", "vortex_thin_xdecomp",
              "tgv3d_16", "tgv3d_xdecomp", "cavity3d_noslip_z", "sod3d_walls_z",

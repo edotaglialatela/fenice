@@ -53,11 +53,11 @@ describe the engine; the last one measures it.
 | 2:1 balance | across sides, edges and corners: $3^d - 1$ neighbours | 8 | 26 |
 | fine faces on a coarse-fine face | $2^{d-1}$ | 2 | 4 |
 | mean over a split cell (virtual cell, indicator) | of $2^d$ children | 4 | 8 |
-| time-step length | as in the uniform solver | $\min(\Delta x, \Delta y)$ | $2 / (1/\Delta x + 1/\Delta y + 1/\Delta z)$ |
+| time-step length | as on a uniform mesh | $\min(\Delta x, \Delta y)$ | $2 / (1/\Delta x + 1/\Delta y + 1/\Delta z)$ |
 | state per leaf | | $\rho, \rho u, \rho v, \rho E$ | five variables, with $\rho w$ |
 
 The face fluxes, the virtual cells, the jump closure, the subcycling with flux registers and the indicator are the same expressions in every
-dimension. The level-0 mesh reproduces the uniform solver bit for bit (the quadtree the 2-D one, the octree the 3-D one), and an adaptive
+dimension. A run on a uniform mesh (`use_amr = false`) goes through the same engine, with all leaves at level 0 and nothing to refine, and every
 run is bit-identical for any number of OpenMP threads and of MPI ranks.
 
 The immersed body is classified **per leaf** (there is no uniform mask over the finest level, which would be as large as the uniform
@@ -79,7 +79,7 @@ On a smooth solution the seam, not the reconstruction, limits the adaptive error
 
 ## Faces and the residual
 
-The solver works on a **face list** (`CellFluxEngine`), except for regular blocks of leaves, which the sweeps of the uniform solver take
+The solver works on a **face list** (`CellFluxEngine`), except for regular blocks of leaves, which are swept row by row
 (below). Every face is one of
 
 * an **interior** face between two leaves of the same level,
@@ -88,16 +88,14 @@ The solver works on a **face list** (`CellFluxEngine`), except for regular block
 * a **boundary** face on the edge of the domain.
 
 A face computes its flux once (HLLC in any of its variants, MUSCL reconstruction from the
-same limiters as the uniform solver, the viscous flux, the immersed-body and boundary
+same limiters everywhere, the viscous flux, the immersed-body and boundary
 treatment) and adds it, with opposite signs, to the two cells it separates. Conservation
 therefore follows from the data layout, not from a correction. The MUSCL stencil of a face
 takes the cell on each side and one more beyond it. Where a stencil point falls on a
 different level it is a **virtual cell**: the mean of the finer leaves under it, or an
-interpolation of the coarser leaf. The level-0 mesh reproduces the uniform solver bit for
-bit (the same expressions in the same order), so refinement is switched on without a second
+interpolation of the coarser leaf. Refinement is therefore switched on without a second
 implementation of the physics. Periodic axes are supported at level 0 and at every level
-(the stencil wraps), the other boundary conditions use the same ghost states as the uniform
-solver.
+(the stencil wraps), the other boundary conditions use the same ghost states at every level.
 
 <img src="{{root}}img/amr_coarse_fine.svg" class="w-80">
 
@@ -107,7 +105,7 @@ solver.
 
 Away from the level jumps and an immersed body a level of the mesh is a uniform mesh. The leaves are sorted along a Morton curve, so an
 aligned block of 8, 16, 32 or 64 leaves a side (in 3-D 8, 16 or 32) is one run of the list. Such a **tile** is copied into a small row-major block
-with two (WENO5-Z: three) more cells on each side, the tile sweep of the uniform solver computes its convective terms and the viscous sweep its
+with two (WENO5-Z: three) more cells on each side, the tile sweep of a uniform mesh ([Performance]({{root}}guide/performance.html)) computes its convective terms and the viscous sweep its
 viscous terms, and the residual is copied back (`CellTiles.cpp`). No face of the tile is stored, and the vector kernels run along whole rows.
 
 A leaf is regular when every cell its fluxes read is a leaf of its own level or lies beyond a side of the domain, when neither it nor a leaf beside it belongs to the band of the
@@ -329,8 +327,8 @@ bit, also on a different number of ranks. A checkpoint resumes only on the base 
 (`dump_state`) is the per-leaf `U` plus `leaf_meta` with columns `x0, x1, y0, y1, level` (`x0, x1, y0, y1, z0, z1, level` in 3-D).
 A hot start from a uniform or an adaptive checkpoint (of the same dimension) interpolates the source at the leaf centres, bilinearly
 in 2-D and trilinearly in 3-D. Probes, sample lines and time averages work on the leaves in 3-D too, and so do the body loads
-(`[[force]]`): Fx, Fy and Mz (about z) are the momentum balance of the solid leaves, summed in leaf order, the quantity the monitor and the
-uniform 3-D solver report, so a 3-D row equals the serial one for any number of ranks.
+(`[[force]]`): Fx, Fy and Mz (about z) are the momentum balance of the solid leaves, summed in leaf order, the quantity the monitor
+reports, so a 3-D row equals the serial one for any number of ranks.
 
 ## Parallel runs
 
@@ -390,7 +388,7 @@ Machine for all numbers: a workstation with a Threadripper PRO 5965WX (24 cores,
 machine (the solver was also built and run on other x86-64 and ARM64 machines, see [Getting started]({{root}}guide/getting-started.html)). The right question is what an adaptive run costs **against a uniform run that gives the same answer**, that is, on the same finest mesh;
 the adaptive run against itself on more cores (further below) only says how well it parallelises.
 
-### Against the uniform solver on the same finest mesh
+### Against a uniform run on the same finest mesh
 
 <figure>
 <img src="{{root}}img/amr_advantage.svg">
@@ -430,7 +428,7 @@ The same airfoil run (720×360 base mesh, 2 levels, 50 steps, 268 287 leaves):
 | MPI, 2 / 4 / 8 / 16 ranks, each rank its share of the mesh | 3.74 / 2.36 / 1.53 / 0.91 s | 1.3 / 2.0 / 3.1 / 5.1 | 1.56 / 0.98 / 0.66 / 0.46 s |
 
 Every final state is bit for bit the serial one (`amr_mpi.py`). Up to 16 workers OpenMP threads are ahead of MPI ranks at every count, and the two meet at 16 (5.7× and 5.1×);
-the uniform solver gains 7.7× on 16 threads and its time stays 15 times higher.
+the uniform run gains 7.7× on 16 threads and its time stays 15 times higher.
 
 * The adaptive step parallelises less well than the uniform sweep because its levels are small (loops
 under 4096 items run on one thread), the remesh scales less than the stepping, and 50 steps are short (the remesh and the setup are a fixed part of them, which a long run
@@ -445,7 +443,7 @@ of the other adaptive and uniform cases is on the [Performance]({{root}}guide/pe
 <img src="{{root}}img/amr_mpi.svg">
 <figcaption>AMR airfoil on a 720×360 base mesh with 2 levels, 50 steps, 1 to 16 workers on the 24-core workstation
 (<code>cases/validation/amr/amr_mpi.py</code>). Left: speed-up over the serial adaptive run on OpenMP threads and on MPI ranks,
-for the time stepping alone and with the remesh. Right: time of the uniform solver on the
+for the time stepping alone and with the remesh. Right: time of the uniform run on the
 same finest mesh over the time of the adaptive run, on the same number of threads. Every final state is bit for bit the serial one.</figcaption>
 </figure>
 

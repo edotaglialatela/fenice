@@ -46,7 +46,7 @@ The flow field at 80 cells per diameter is in the figure of the next section.</f
 
 ### Finer meshes on the octree
 
-The octree reaches finest cell sizes that the uniform solver cannot afford here (80 cells per diameter would be 28 million cells). Workstation, Re 20 (the 80-cell run on 48 threads):
+The octree reaches finest cell sizes that a uniform mesh cannot afford here (80 cells per diameter would be 28 million cells). Workstation, Re 20 (the 80-cell run on 48 threads):
 
 ```powershell
 # 20 and 40 cells per diameter, to t = 30 (1-2 h each at 40)
@@ -97,7 +97,7 @@ vorticity of the boundary layer and is steady, with no shedding at Re 20. Only t
   so the 0.23 % between $t = 30$ and $t = 60$ is two thirds of the GCI above. The two coarser runs stop at $t = 30$ and may drift in the same way, so the
   extrapolated value is indicative; a longer run would be needed to say where the drag at 80 cells per diameter settles.
 
-On the adaptive octree (`cases/validation/amr/octree_q8.py`) the same sphere at an equal finest resolution of 20 cells per diameter gives $C_d$ within about 0.1 % of the uniform solver (Re 20 and 100), in 0.23-0.33 of the time (whole runs) and with 76 k leaves against 432 k cells; see [AMR]({{root}}modules/AMR.html).
+On the adaptive octree (`cases/validation/amr/octree_q8.py`) the same sphere at an equal finest resolution of 20 cells per diameter gives $C_d$ within about 0.1 % of the uniform run (Re 20 and 100), in 0.23-0.33 of the time (whole runs) and with 76 k leaves against 432 k cells; see [AMR]({{root}}modules/AMR.html).
 
 ## Related
 
