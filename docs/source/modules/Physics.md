@@ -86,7 +86,7 @@ $$\partial_t(\rho\omega)+\nabla\cdot(\rho\mathbf u\omega)=\gamma\rho\Omega^2-\be
  \mu_t=\frac{\rho a_1 k}{\max(a_1\omega,\,\Omega F_2)}$$
 
 $F_1$ blends the constants of the wall layer and of the outer flow and $F_2$ limits the shear stress in the layer; both use the distance to the
-nearest `no_slip` side (without one it is infinite and both are zero). The eddy viscosity adds to `mu` in the stresses and, over a turbulent Prandtl
+nearest `no_slip` side or body (without one it is infinite and both are zero). The eddy viscosity adds to `mu` in the stresses and, over a turbulent Prandtl
 number of 0.9, to the conductivity. The term $\frac23\rho k$ of the stress is left out.
 
 **Discretisation.** $k$ and $\omega$ are carried by the mass flux of the Riemann solver, so a uniform $k$ stays uniform, with the limiter of the run
@@ -104,6 +104,12 @@ $$\omega^2=\Bigl(\frac{6\nu}{0.075\,y^2}\Bigr)^2+\Bigl(\frac{u_\tau}{0.3\cdot0.4
 and $k$ is free, with no flux through the wall. In a channel at a friction Reynolds number of 3000 the skin friction is within 3 % of the
 resolved solution of the same model for a sample at $y^+=30$, 100 and 300.
 
+**Bodies.** A fixed [immersed body]({{root}}ibm/wall.html) in 2-D is treated the same way. Each cut cell reads the wall law in the fluid cell
+about $2.5$ cells out along its normal and puts that shear on its piece of wall, without heat flux, and the flow slides along the wall.
+The leaves closer than two cells take $\omega$ from the formula above with the friction velocity of the nearest cut cell. $k$ and $\omega$ do not
+cross the wall, and the small cells are redistributed with their mass, so the totals of $\rho k$ and $\rho\omega$ are conserved. A wall along the
+grid lines has the same friction as a `no_slip` side.
+
 **Adaptive meshes.** $k$ and $\omega$ pass the level jumps like the flow: their fluxes at a coarse-fine face are replaced by the finer level's sums, a new
 leaf takes the $k$ and $\omega$ of its parent, and joined leaves their mass-weighted mean, so the totals of $\rho k$ and $\rho\omega$ are conserved and a
 uniform $k$ stays uniform. The finer levels read a coarse leaf's $k$ and $\omega$ at the start of its step: first order in time at the jumps. The six finest cells beside every
@@ -113,7 +119,7 @@ the friction by 0.05 %.
 **Free stream.** `turbulence_intensity` and `turbulence_viscosity_ratio` give $k$ and $\omega$ at the inlets and at the start, from the speed of
 (`u_in`, `v_in`) and `rho_in`. Nothing sustains them, so they decay on the way to a body. Outlets, `wall` and `transmissive` sides have no gradient.
 
-**Output.** Snapshots hold `TurbulentKineticEnergy`, `SpecificDissipationRate`, `EddyViscosityRatio` and, beside the walls, `WallShear`,
+**Output.** Snapshots hold `TurbulentKineticEnergy`, `SpecificDissipationRate`, `EddyViscosityRatio` and, beside the walls and the body, `WallShear`,
 `FrictionVelocity`, `MatchingYPlus` and `SkinFrictionCoefficient`. A checkpoint holds $\rho k$ and $\rho\omega$ (`turbulence`); a hot start from a run without
 them begins with the free stream's.
 

@@ -275,7 +275,7 @@ face list. The immersed boundary forcing acts in every residual, the solid reset
 In 3-D the [Smagorinsky and WALE closures]({{root}}modules/Physics.html#compressible-les) run on it too, each leaf with the filter width of its own
 size and a coarse-fine face with the finer one's, so its flux is replaced and conserved like the molecular one
 (`cases/validation/amr/les_octree.py`).
-The [k-omega SST model]({{root}}modules/Physics.html#k-omega-sst-model) runs on it in 2-D, with a layer of finest leaves beside the `no_slip` sides.
+The [k-omega SST model]({{root}}modules/Physics.html#k-omega-sst-model) runs on it in 2-D, with a layer of finest leaves beside the `no_slip` sides and the body's band of finest leaves.
 A closed viscous box conserves energy to roundoff, and the airfoil study below uses the full
 Navier-Stokes + IBM path.
 
