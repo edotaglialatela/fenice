@@ -108,7 +108,8 @@ resolved solution of the same model for a sample at $y^+=30$, 100 and 300.
 about $2.5$ cells out along its normal and puts that shear on its piece of wall, without heat flux, and the flow slides along the wall.
 The leaves closer than two cells take $\omega$ from the formula above with the friction velocity of the nearest cut cell. $k$ and $\omega$ do not
 cross the wall, and the small cells are redistributed with their mass, so the totals of $\rho k$ and $\rho\omega$ are conserved. A wall along the
-grid lines has the same friction as a `no_slip` side.
+grid lines has the same friction as a `no_slip` side. A wall at an angle to the grid needs a finer mesh: on a flat plate at a Reynolds number of 5 million per unit length,
+0.97 behind the nose, the friction is 3 % above the reference along the grid and 6 % and 12 % (the two sides) below it at 15 degrees with 25 cells across the layer, and 1 % above, 1 % and 6 % below with 50.
 
 **Adaptive meshes.** $k$ and $\omega$ pass the level jumps like the flow: their fluxes at a coarse-fine face are replaced by the finer level's sums, a new
 leaf takes the $k$ and $\omega$ of its parent, and joined leaves their mass-weighted mean, so the totals of $\rho k$ and $\rho\omega$ are conserved and a
