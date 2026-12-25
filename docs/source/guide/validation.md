@@ -111,7 +111,7 @@ uncertainty of the reference too.
 | `sod_amr.py` | AMR vs uniform meshes at the two finest levels (cells and L1 error) |
 | `sod_amr_animation.py` | animation of the AMR leaves following the waves of the Sod tube |
 | `airfoil_amr.py` | AMR airfoil against uniform 192×96 and 768×384 meshes (cells, time, rms error of Cd and Cl) |
-| `amr_advantage.py` | AMR airfoil against the uniform solver on the same finest mesh, 1 to 16 threads: time and memory |
+| `amr_advantage.py` | AMR airfoil against a uniform run on the same finest mesh, 1 to 16 threads: time and memory |
 | `les_octree.py` | decaying isotropic turbulence (Smagorinsky) on an octree refined in the middle of the periodic cube, between the uniform runs on its coarse and its fine cells: kinetic energy, conservation, and how far from the jump the finer scales are missing |
 | `amr_mpi.py` | AMR airfoil on OpenMP threads and MPI ranks: states identical to serial, time and remesh share; `--check`: the adaptive cases (2-D and 3-D) on 1 to 7 ranks, a stop and resume on another rank count (2-D and 3-D), and a 3-D hot start on 1 to 4 ranks, bit for bit |
 
@@ -363,6 +363,8 @@ in a disposable checkout. A full run takes about two hours (nine minutes per def
 * **The MMS bands see only one of these defects**, the one-sided cross derivative (F03), an O(h) error in every viscous face of a kind. None
   of the others moved an observed order out of its band, not even the sign of the no-slip ghost (F11; the MMS cases with walls use other
   conditions). A band check certifies the order of the error, not the absence of every defect.
+* **The same error as F03 in the scalar twin of the kernel is caught by the unit tests only.** A run on a processor with vector kernels takes the scalar
+  code for a few faces at most, so the regression and the bands pass; the comparison of the two twins bit for bit does not.
 * **F07 was first missed by the regression references**, none of which had a time-dependent source under SSP-RK2; the case
   `mms_unsteady_rk2` was added and the defect is caught now.
 * **F05 is an equivalent mutant**: the dropped branch adds nothing to the set of cells a face reads. The neighbour marks of

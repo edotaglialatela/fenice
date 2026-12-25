@@ -3,7 +3,7 @@
     python cases/validation/benchmarks/les_pipe.py --quick      # do the closure and the wall model act? (about a minute)
     python cases/validation/benchmarks/les_pipe.py              # the scored run (long: a batch job)
     python cases/validation/benchmarks/les_pipe.py --octree     # the same on an adaptive mesh whose core is one level coarser (also with --quick)
-    python cases/validation/benchmarks/les_pipe.py --mpi 8      # on MPI ranks (the uniform mesh splits into strips of its 46 rows, two at least)
+    python cases/validation/benchmarks/les_pipe.py --mpi 8      # on MPI ranks
     python cases/validation/benchmarks/les_pipe.py --octree --together --threads 12     # both scored runs side by side
 
 A body force along the periodic z axis fixes the friction velocity (0.05) and the friction Reynolds number (1000 on the radius); the bulk

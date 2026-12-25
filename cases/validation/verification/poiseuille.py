@@ -6,8 +6,10 @@
 Runs the "Poiseuille Flow" case (t = 80) on ny = 10, 20, 40 (nx = 3 ny) and
 compares u(y) at x = 0.95 Lx with the parabola u = 6 u_in y (Ly - y) / Ly^2. Runs the ny = 20
 grid again on 4 MPI ranks (needs mpiexec) and checks it against the serial run, which must
-agree to round-off (the all-reduced mass-flow inlet average sums in a different order). Figures: poiseuille_convergence.png, poiseuille_mpi.png.
+give the same bits. Figure: poiseuille_convergence.png.
 """
+import sys
+
 import numpy as np
 
 import fenice
@@ -65,28 +67,13 @@ def main():
     study.save(fig, STUDY, "poiseuille_convergence.png", args.docs)
 
     ny = 20
-    serial = profile(run(f"ny{ny}", ny, args.mpi), ny)
-    par = profile(run(f"ny{ny}_mpi{MPI_RANKS}", ny, MPI_RANKS), ny)
+    run(f"ny{ny}_mpi{MPI_RANKS}", ny, MPI_RANKS)
     U_s = fenice.read_dump(study.study_dir(STUDY) / f"ny{ny}" / "final.npz")["U"]
     U_p = fenice.read_dump(study.study_dir(STUDY) / f"ny{ny}_mpi{MPI_RANKS}" / "final.npz")["U"]
-    diff = np.max(np.abs(U_s - U_p))
-    print(f"serial vs {MPI_RANKS} MPI ranks, whole field: max |dU| = {diff:.3e}")
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(study.FULL, 2.52))
-    a1.plot(6 * U_IN * yf * (LY - yf) / LY ** 2, yf, color="#2c3e50", lw=2.2, label="Exact")
-    a1.plot(serial[1], serial[0], "o", color="#2e86c1", ms=7, mfc="none", mew=1.2, label="Serial")
-    a1.plot(par[1], par[0], "x", color="#e74c3c", ms=6, mew=1.4, label=f"MPI, {MPI_RANKS} ranks")
-    for k in range(1, MPI_RANKS):   # y-strip interfaces
-        a1.axhline(k * LY / MPI_RANKS, color="#e74c3c", lw=0.8, ls=":")
-    a1.set_xlabel("$u$")
-    a1.set_ylabel("$y$")
-    a1.set_title("(a) velocity $u$; dotted: rank interfaces", loc="left")
-    a1.set_xticks([0, 0.005, 0.01, 0.015], ["0", "0.005", "0.010", "0.015"])
-    a1.legend()
-    a2.plot(np.abs(serial[1] - par[1]), serial[0], "D-", color="#8e44ad", ms=5)
-    a2.set_xlabel(r"$|u_{\rm serial} - u_{\rm MPI}|$")
-    a2.set_title(f"(b) serial minus MPI, largest {diff:.1e}", loc="left")
-    study.save(fig, STUDY, "poiseuille_mpi.png", args.docs)
+    same = np.array_equal(U_s, U_p)
+    print(f"serial vs {MPI_RANKS} MPI ranks, whole field: {'the same bits' if same else f'DIFFER, max |dU| = {np.max(np.abs(U_s - U_p)):.3e}'}")
+    return 0 if same else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

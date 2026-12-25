@@ -103,8 +103,8 @@ then rebuilt from its wetted faces and its wall:
 
 $$\alpha_c V\,\mathbf R_c = -\sum_{f\in\partial c}\beta_f A_f\,\mathbf F_f - \bigl[0,\ p_w\mathbf L_c,\ 0\bigr]^\top + \bigl[0,\ \boldsymbol\tau_w\mathbf L_c,\ 0\bigr]^\top .$$
 
-The mass and energy rows have no wall term: a fixed wall lets no gas through and does no work. On a uniform 2-D mesh the one-pass residual takes the wall's
-face fluxes directly; the fourth-order flux, the positivity repairs, 3-D and the adaptive mesh store every face flux in two passes, with the same bits.
+The mass and energy rows have no wall term: a fixed wall lets no gas through and does no work. The cells round the
+wall go face by face, on uniform and adaptive meshes alike; the cells away from it are swept in [blocks]({{root}}modules/AMR.html#blocks-of-regular-leaves), with the same bits.
 
 **Reconstruction next to the wall.** The cut cells and their neighbours are reconstructed from where their averages sit, the fluid centroids, by least squares over
 the fluid cells of the $3\times3$ block ($3\times3\times3$ in 3-D), with the wall in the fit: on a slip wall zero normal velocity at each wall midpoint and the normal

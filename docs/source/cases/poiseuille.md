@@ -44,8 +44,4 @@ python cases\validation\verification\poiseuille.py
 relative L2 error against the parabola: second order (observed 2.10 and 1.93).</figcaption>
 </figure>
 
-<figure>
-<img src="{{root}}img/poiseuille_mpi.svg">
-<figcaption>Serial vs 4 MPI ranks (y-strips, dotted): the fields agree to 1.8e-15, the
-round-off of the all-reduced mass-flow inlet average.</figcaption>
-</figure>
+The run on 4 MPI ranks gives the field of the serial one bit for bit, the average over the mass-flow inlet included.

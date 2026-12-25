@@ -153,7 +153,7 @@ The measurements, and the error each pair reaches, are on the [AMR]({{root}}modu
 * **MPI against OpenMP** is close on the uniform cases (ranks ahead on the 3-D mesh, 8.7x against 6.0x on 16 workers). On the adaptive meshes OpenMP is ahead up to 16 workers, and the remesh grows with the ranks:
   on the octree sphere 16 ranks take 1.77 s with 1.19 s in the remesh, 48 ranks take 2.9 s with 2.3 s in it, and 16 threads take 1.17 s. Use MPI to go beyond one node; on one node prefer threads, or a few ranks of several threads.
 * **`weno5` scales better than MUSCL on the adaptive airfoil** (7.7x against 5.3x on 48 ranks): the larger arithmetic cost per cell hides part of the remesh (36 % of the time loop against 45 % for MUSCL on 48 ranks). On the uniform meshes the schemes differ little (10.1x for MUSCL and 10.8x for `weno3` on 48 ranks).
-* A mesh of a few thousand cells gains nothing from threads: loops under 4096 items run on one thread, so the fork/join of a longer loop would cost more than the work; MPI strips or one thread suit such cases.
+* A mesh of a few thousand cells gains nothing from threads: loops under 4096 items run on one thread, so the fork/join of a longer loop would cost more than the work; MPI ranks or one thread suit such cases.
 * The results are bitwise equal for every rank and thread count; only the time changes.
 
 The weak scaling keeps $1024\times512$ cells per rank (viscous Taylor-Green vortex, MUSCL, 40 steps): the time grows from 2.6 s on one rank to 3.4 s on 4, 4.7 s on 16 and 11.6 s on 48, an efficiency of 0.78, 0.55 and 0.23;
@@ -196,5 +196,5 @@ The table of every run, with the time split by section, is `results/validation/w
 
 ## Adaptive meshes
 
-The cost of an adaptive run against the uniform solver on the same finest mesh, its scaling on threads and ranks and the split of its time
+The cost of an adaptive run against a uniform run on the same finest mesh, its scaling on threads and ranks and the split of its time
 (the step, the remesh, the fetch) are measured on the [AMR]({{root}}modules/AMR.html#cost-and-scaling) page.
