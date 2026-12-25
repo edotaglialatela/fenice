@@ -26,7 +26,7 @@ add_library(fenice_core STATIC
   src/CellCut.cpp
   src/CellCut3.cpp
   src/CutWall3.cpp
-  src/SimulationCut3.cpp
+  src/SimulationLes.cpp
   src/Boundaries.cpp
   src/Schemes.cpp
   src/SchemesSimd.cpp
@@ -51,7 +51,6 @@ add_library(fenice_core STATIC
   src/Switches.cpp
   src/Profile.cpp
   src/ThreadPlacement.cpp
-  src/MPIDecomposition.cpp
   src/Unstructured.cpp
   src/UnstructuredMesh.cpp
   src/Simulation.cpp

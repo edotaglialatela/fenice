@@ -30,12 +30,10 @@ void swap_planes(const StripLink* part, const std::vector<Row>& first, const std
 template<class Row>
 void exchange(const Mesh& m, const StripLink* part, const std::vector<Row>& v, std::vector<Row>& lo, std::vector<Row>& hi) {
     if (!part) return;
-    const bool x = part->dir == 'x';
-    const int count = (x ? m.ny : m.nx) * m.nz;
-    const int offset = x ? m.nx - 1 : (m.ny - 1) * m.nx;
+    const int count = m.nx * m.nz, offset = (m.ny - 1) * m.nx;
     std::vector<Row> first(count), last(count);
     for (int s = 0; s < count; ++s) {
-        const int c = x ? s * m.nx : (s / m.nx) * m.nx * m.ny + s % m.nx;
+        const int c = (s / m.nx) * m.nx * m.ny + s % m.nx;
         first[s] = v[c];
         last[s] = v[c + offset];
     }
@@ -50,7 +48,6 @@ void filter_line(const double* left, const double* centre, const double* right, 
 struct Box {
     const Mesh& m;
     const StripLink* part;
-    int split = -1;
     int n = m.num_cells();
     int stride[3] = {1, m.nx, m.nx * m.ny};
     int width[3] = {m.nx, m.ny, m.nz};
@@ -59,7 +56,7 @@ struct Box {
     const Row& neighbor(const std::vector<Row>& v, const std::vector<Row>& halo, int c, int d, int sign) const {
         const int t = (c / stride[d]) % width[d] + sign;
         if (t >= 0 && t < width[d]) return v[c + sign * stride[d]];
-        if (d == split) return halo[d == 0 ? c / m.nx : (c / stride[2]) * m.nx + c % m.nx];
+        if (part && d == 1) return halo[(c / stride[2]) * m.nx + c % m.nx];
         return v[c - sign * (width[d] - 1) * stride[d]];
     }
 
@@ -72,36 +69,24 @@ struct Box {
         const int nx = m.nx, ny = m.ny, nz = m.nz, plane = nx * ny;
         const size_t line = static_cast<size_t>(nx) * N, size = static_cast<size_t>(plane) * N;
 
-        // Strip halos: the source itself across x strips, its x-filtered rows across y strips.
+        // Strip halos: the x-filtered rows.
         std::vector<Row> first, last, lo, hi;
         const auto x_line = [&](int j, int k, double* out) {   // the source row (j, k), filtered in x
             thread_local std::vector<Row> src;
             src.resize(nx + 2);
             for (int i = 0; i < nx; ++i) src[i + 1] = source((k * ny + j) * nx + i);
-            if (split == 0) {
-                src[0] = lo[k * ny + j];
-                src[nx + 1] = hi[k * ny + j];
-            } else {
-                src[0] = src[nx];
-                src[nx + 1] = src[1];
-            }
+            src[0] = src[nx];
+            src[nx + 1] = src[1];
             const double* v = src[0].data();
             filter_line(v, v + N, v + 2 * N, w, line, out);
         };
-        if (split >= 0) {
-            const int count = (split == 0 ? ny : nx) * nz;
+        if (part) {
+            const int count = nx * nz;
             first.resize(count);
             last.resize(count);
-            if (split == 0) {
-                for (int s = 0; s < count; ++s) {
-                    first[s] = source(s * nx);
-                    last[s] = source(s * nx + nx - 1);
-                }
-            } else {
-                for (int k = 0; k < nz; ++k) {
-                    x_line(0, k, first[k * nx].data());
-                    x_line(ny - 1, k, last[k * nx].data());
-                }
+            for (int k = 0; k < nz; ++k) {
+                x_line(0, k, first[k * nx].data());
+                x_line(ny - 1, k, last[k * nx].data());
             }
             swap_planes(part, first, last, lo, hi);
         }
@@ -123,8 +108,8 @@ struct Box {
                 k = (k + nz) % nz;
                 for (int j = 0; j < ny; ++j) x_line(j, k, x + j * line);
                 for (int j = 0; j < ny; ++j) {
-                    const double* below = j > 0 ? x + (j - 1) * line : split == 1 ? lo[k * nx].data() : x + (ny - 1) * line;
-                    const double* above = j < ny - 1 ? x + (j + 1) * line : split == 1 ? hi[k * nx].data() : x;
+                    const double* below = j > 0 ? x + (j - 1) * line : part ? lo[k * nx].data() : x + (ny - 1) * line;
+                    const double* above = j < ny - 1 ? x + (j + 1) * line : part ? hi[k * nx].data() : x;
                     filter_line(below, x + j * line, above, w, line, out + j * line);
                 }
             };
@@ -243,7 +228,7 @@ struct Gradients {
     }
 };
 
-// Preserve global summation order for either strip direction. Each column has one owner.
+// The sums in the order of one rank. Each column has one owner.
 using Fit = std::array<double, 7>;
 Fit sum_columns(const StripLink* part, const std::vector<Fit>& columns) {
     std::vector<double> all;
@@ -280,7 +265,6 @@ void DynamicLES::compute(const Mesh& m, const State* prim, double* const (*G)[3]
         return fit({});
     }
     Box box{m, part};
-    if (part) box.split = part->dir == 'x' ? 0 : 1;
     const int n = box.n;
     cells.resize(n);
     if (!work) work = std::make_shared<Work>();

@@ -14,9 +14,8 @@ struct Similarity {
     std::array<double, 3> heat, triple;
 };
 
-// This rank's strip of a box cut across y (or x) over several ranks, and what the model needs of the others.
+// This rank's strip of a box cut across y over several ranks, and what the model needs of the others.
 struct StripLink {
-    char dir = 'y';
     // `first` (n doubles) to the rank before, which receives it as its `hi`; `last` to the one after, as its `lo`. Periodic.
     std::function<void(const double* first, const double* last, double* lo, double* hi, size_t n)> swap;
     // The sums of this rank's (x, y) columns (row-major, `width` doubles each) into those of the whole box, on every rank.

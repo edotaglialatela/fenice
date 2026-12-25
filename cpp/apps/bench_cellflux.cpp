@@ -1,5 +1,5 @@
-// Wall-time gate of the cell-based AMR: residual cost per cell of the face engine against the uniform
-// Simulation::residual on the same physics, plus the cost of adapting and rebuilding the stencils.
+// Residual cost per cell of the engine's face list against its tiles and blocks (what a uniform run takes) on the same physics, plus the
+// cost of adapting and rebuilding the stencils.
 //   bench_cellflux [nx ny reps]
 #include <chrono>
 #include <cmath>
@@ -20,6 +20,17 @@ double seconds(Clock::time_point a, Clock::time_point b) { return std::chrono::d
 State smooth_state(const EOS& eos, double x, double y) {
     return eos.prim_to_cons({1.0 + 0.1 * std::sin(1.3 * x) * std::cos(0.9 * y), 1.0 + 0.2 * std::sin(0.7 * y),
                              0.15 * std::cos(1.1 * x), 17.0 + 0.5 * std::cos(0.6 * x + 0.4 * y)});
+}
+
+// The residual of a uniform run (R by leaf): its regular leaves in blocks, swept by tiles.
+void uniform_residual(Simulation& s, Field& R) {
+    s.cell_engine->compute_level_fluxes(*s.cells, s.cells->U, 0, &R);
+    s.cell_engine->gather_level(*s.cells, 0, true, R);
+}
+
+void fill_smooth(Simulation& s) {
+    s.initialize_field();
+    for (int c = 0; c < s.cells->num_leaves(); ++c) s.cells->U[c] = smooth_state(s.fluid, s.cells->xc(c), s.cells->yc(c));
 }
 
 }   // namespace
@@ -46,12 +57,11 @@ int main(int argc, char** argv) {
     const Mesh& u = sim.mesh;
 
     // uniform
-    Field Uu(static_cast<size_t>(u.num_cells())), R;
-    for (int j = 0; j < u.ny; ++j)
-        for (int i = 0; i < u.nx; ++i) Uu[j * u.nx + i] = smooth_state(sim.fluid, u.xc(i), u.yc(j));
-    sim.residual(Uu, R);
+    Field R;
+    fill_smooth(sim);
+    uniform_residual(sim, R);
     auto t0 = Clock::now();
-    for (int r = 0; r < reps; ++r) sim.residual(Uu, R);
+    for (int r = 0; r < reps; ++r) uniform_residual(sim, R);
     const double t_uni = seconds(t0, Clock::now()) / reps;
 
     // face engine on the same level-0 mesh
@@ -66,11 +76,11 @@ int main(int argc, char** argv) {
     const double t_face0 = seconds(t0, Clock::now()) / reps;
     {
         Field Ru, Rf;
-        sim.residual(Uu, Ru);
+        uniform_residual(sim, Ru);
         e0.residual(m0, m0.U, Rf);
         for (int c = 0; c < m0.num_leaves(); ++c)
             for (int q = 0; q < kNVar; ++q)
-                if (!(Ru[m0.cj[c] * u.nx + m0.ci[c]][q] == Rf[c][q])) {
+                if (!(Ru[c][q] == Rf[c][q])) {
                     std::printf("MISMATCH between the uniform and the face residual\n");
                     return 1;
                 }
@@ -81,12 +91,11 @@ int main(int argc, char** argv) {
     p.set("ny", std::to_string(ny / 2));
     Simulation small;
     small.setup(SimParams::from(p), false);
-    Field Us(static_cast<size_t>(small.mesh.num_cells())), Rs;
-    for (int j = 0; j < small.mesh.ny; ++j)
-        for (int i = 0; i < small.mesh.nx; ++i) Us[j * small.mesh.nx + i] = smooth_state(small.fluid, small.mesh.xc(i), small.mesh.yc(j));
-    small.residual(Us, Rs);
+    Field Rs;
+    fill_smooth(small);
+    uniform_residual(small, Rs);
     t0 = Clock::now();
-    for (int r = 0; r < reps; ++r) small.residual(Us, Rs);
+    for (int r = 0; r < reps; ++r) uniform_residual(small, Rs);
     const double cus = seconds(t0, Clock::now()) / reps / small.mesh.num_cells();
 
     // face engine on an adapted mesh: two levels, refined around a moving-front-like band

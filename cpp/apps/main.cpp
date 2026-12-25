@@ -400,17 +400,9 @@ int main(int argc, char** argv) {
     int rc = 0;
     try {
         fv::Simulation sim;
-        sim.one_engine = true;
-        if (size > 1 && !sp.use_amr && !fv::Simulation::leaf_engine_takes(sp) && sp.source.str("mesh_file").empty()) {
-#ifdef FV_USE_MPI
-            sim.p = sp;
-            sim.run_mpi(MPI_COMM_WORLD);
-#endif
-        } else {   // serial, or AMR and file meshes (distributed over the ranks inside solve)
-            sim.setup(sp, rank == 0);
-            sim.initialize_field();
-            sim.solve();
-        }
+        sim.setup(sp, rank == 0);   // (several ranks: the cells are distributed over them inside)
+        sim.initialize_field();
+        sim.solve();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "[ERROR] %s\n", e.what());
         rc = 1;

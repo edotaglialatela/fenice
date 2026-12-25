@@ -213,48 +213,6 @@ TEST(source_terms_3d_slots) {
     CHECK(other == 0.0);
 }
 
-TEST(source_of_a_strip_equals_the_whole_mesh_bit_for_bit) {
-    // The strips of an MPI run, built as run_mpi does (also with the three halo layers of the fourth-order flux): the domain's
-    // Lx, Ly, nx, ny in the expression and the serial cell centres, on mesh sizes where start * dy + (j + 0.5) * dy rounds differently
-    for (const bool three_d : {false, true})
-        for (const char* unsteady : {"", " + t*y"}) {
-            const std::string energy = std::string("exp(x)*cos(3*y)") + unsteady;
-            const SimParams sp = params_for(three_d ? "Taylor-Green Vortex 3D" : "Taylor-Green Vortex",
-                                            {{"nx", "14"}, {"ny", "13"}, {"nz", three_d ? "3" : "1"}, {"Lx", "1.3"}, {"Ly", "0.7"},
-                                             {"source_rho", "sin(2*pi*x/Lx)*y/Ly"}, {"source_mx", "x*nx + y*ny"},
-                                             {"source_E", energy.c_str()}});
-            Simulation sim;
-            sim.setup(sp, false);
-            const Mesh& m = sim.mesh;
-            const Field whole = sim.source_for(m, 0.3);
-            long long wrong = 0, cells = 0;
-            for (const bool y : {true, false})
-                for (int ranks = 1; ranks <= 4; ++ranks)
-                    for (const int halo : {0, 3}) {
-                        const int n = y ? m.ny : m.nx;
-                        for (int r = 0, start = 0; r < ranks; ++r) {
-                            const int count = n / ranks + (r < n % ranks ? 1 : 0), lo = r > 0 ? halo : 0, hi = r + 1 < ranks ? halo : 0;
-                            const double h = y ? m.dy : m.dx, origin = start * h - lo * h, length = h * (count + lo + hi);
-                            Mesh s = y ? generate_cartesian_mesh_3d(m.Lx, length, m.Lz, m.nx, count + lo + hi, m.nz, 0.0, origin)
-                                       : generate_cartesian_mesh_3d(length, m.Ly, m.Lz, count + lo + hi, m.ny, m.nz, origin, 0.0);
-                            s.dx = m.dx;
-                            s.dy = m.dy;
-                            s.dz = m.dz;
-                            const Field S = sim.source_for(s, 0.3);
-                            CHECK(static_cast<int>(S.size()) == s.num_cells());
-                            const int first = start - lo;
-                            for (int k = 0; k < s.nz; ++k)
-                                for (int j = 0; j < s.ny; ++j)
-                                    for (int i = 0; i < s.nx; ++i, ++cells)
-                                        wrong += S[s.cell(i, j, k)] != whole[m.cell(i + (y ? 0 : first), j + (y ? first : 0), k)];
-                            start += count;
-                        }
-                    }
-            std::printf("    %s%s: %lld of %lld cells differ\n", three_d ? "3-D" : "2-D", *unsteady ? " unsteady" : "", wrong, cells);
-            CHECK(wrong == 0);
-        }
-}
-
 namespace {
 // Density after one step of the scheme on a uniform periodic state with only source_rho = f(t), started at t0.
 // A uniform state has no flux divergence, so the step integrates drho/dt = f(t) with the scheme's own stage times.

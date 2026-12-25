@@ -14,7 +14,6 @@
 
 #include "fv/CutCell.hpp"
 #include "fv/CutWall.hpp"
-#include "fv/MPIDecomposition.hpp"
 #include "fv/MemoryBytes.hpp"
 #include "fv/Profile.hpp"
 #include "fv/Surface.hpp"
@@ -560,31 +559,6 @@ double NavierStokes::channel_wall_flux(State& flux, const State& w, double dy, d
     return std::max(mu_, drag * wall.h);
 }
 
-// What the dynamic model needs of the other ranks of a strip decomposition (null: nothing).
-static detail::StripLink strip_link(const MPIDecomposition* part) {
-    detail::StripLink link;
-#ifdef FV_USE_MPI
-    if (!part) return link;
-    link.dir = part->dir;
-    link.swap = [part](const double* first, const double* last, double* lo, double* hi, size_t count) {
-        const int prev = (part->rank + part->n_ranks - 1) % part->n_ranks, next = (part->rank + 1) % part->n_ranks, n = static_cast<int>(count);
-        MPI_Sendrecv(first, n, MPI_DOUBLE, prev, 71, hi, n, MPI_DOUBLE, next, 71, part->comm, MPI_STATUS_IGNORE);
-        MPI_Sendrecv(last, n, MPI_DOUBLE, next, 72, lo, n, MPI_DOUBLE, prev, 72, part->comm, MPI_STATUS_IGNORE);
-    };
-    link.columns = [part](const std::vector<double>& mine, std::vector<double>& all, int width) {
-        const size_t w = static_cast<size_t>(width);
-        all.assign(static_cast<size_t>(part->nx) * part->ny * w, 0.0);
-        for (int j = 0; j < part->ny_local; ++j)
-            std::copy_n(mine.data() + static_cast<size_t>(j) * part->nx_local * w, part->nx_local * w,
-                        all.data() + (static_cast<size_t>(j + part->j_start) * part->nx + part->i_start) * w);
-        MPI_Allreduce(MPI_IN_PLACE, all.data(), static_cast<int>(all.size()), MPI_DOUBLE, MPI_SUM, part->comm);
-    };
-#else
-    (void)part;
-#endif
-    return link;
-}
-
 // 3-D viscous residual.  For a face normal to axis d the velocity-gradient tensor
 // G[a][b] = du_a/dx_b uses compact differences across the face for b == d and
 // face averages of the cell-centre gradients otherwise (the "cross" terms).
@@ -708,9 +682,7 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) G[a][b] = scratch_.data() + grad_at(a, b) * n;
         if (!dynamic_) dynamic_ = std::make_shared<detail::DynamicLES>();
-        const MPIDecomposition* const part = cg ? cg->decomposition : nullptr;
-        const detail::StripLink link = strip_link(part);
-        dynamic_->compute(m, W_.data(), G, filter_width * filter_width, part ? &link : nullptr);
+        dynamic_->compute(m, W_.data(), G, filter_width * filter_width, nullptr);
     }
     const detail::DynamicLES* model = box ? box->model : dynamic_.get();
     const double cp = dmm_ ? eos_.transport_law().thermal_conductivity(1.0, 1.0) : 0.0;

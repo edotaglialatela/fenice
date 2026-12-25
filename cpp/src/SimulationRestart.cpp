@@ -26,9 +26,6 @@
 
 #include "fv/Geometry.hpp"
 #include "fv/SolutionMapping.hpp"
-#ifdef FV_USE_MPI
-#include "fv/MPIDecomposition.hpp"
-#endif
 
 namespace fs = std::filesystem;
 
@@ -82,7 +79,7 @@ NpzArchive Simulation::checkpoint_header(int step) const {
 // body_pose = {x, y, angle of the geometry, x, y, u, v, ax, ay, dt of the body driven by the flow (zeros otherwise)}
 std::vector<double> Simulation::body_checkpoint() const {
     if (!p.use_ibm || !p.ibm_moving()) return {};
-    const ImmersedBoundary::BodyPose g = amr_body_ ? amr_body_->geo : ibm->built_pose();
+    const ImmersedBoundary::BodyPose& g = amr_body_->geo;
     std::vector<double> v = {g.x, g.y, g.angle, body_.x, body_.y, body_.u, body_.v, body_.ax, body_.ay, body_.dt};
     if (p.nz > 1) v.insert(v.end(), {g.z, body_.z, body_.w, body_.az});   // a 3-D body: the z entries follow (a 2-D file keeps its ten)
     if (p.ibm_drives_rotation()) {   // a driven rotation: its angle, angular velocity and acceleration (a sphere: also the x and y components and their accelerations)
@@ -161,17 +158,7 @@ void Simulation::restore_body_from_checkpoint() {
         g.omega_x = now.omega_x;
         g.omega_y = now.omega_y;
     }
-    if (amr_body_) {
-        amr_body_->geo = g;   // the factory builds the body at this pose
-    } else {
-        const ImmersedBoundary::BodyPose now = p.ibm_dynamic() ? ImmersedBoundary::BodyPose{} : prescribed_pose(file.read("t").scalar());
-        g.omega = p.ibm_drives_rotation() ? body_.om : now.omega;
-        g.omega_x = p.ibm_drives_rotation() ? body_.omx : now.omega_x;
-        g.omega_y = p.ibm_drives_rotation() ? body_.omy : now.omega_y;
-        ibm->restore_geometry(mesh, g);
-        if (cut_) cut_move(g, nullptr);   // the cut-cell wall at that pose (the checkpoint's states are on it)
-        if (cut3_) cut3_move(g, nullptr);
-    }
+    amr_body_->geo = g;   // the factory builds the body at this pose
 }
 
 std::vector<double> Simulation::history_times() const {

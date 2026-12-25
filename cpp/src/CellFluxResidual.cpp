@@ -1326,7 +1326,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             if (!phys_.rhs_sources && phys_.source)
                 for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
         }
-        if (phys_.rhs_sources) phys_.rhs_sources->apply_adaptive(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
+        if (phys_.rhs_sources) phys_.rhs_sources->apply(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
         return;
     }
 #pragma omp parallel for schedule(static, chunk) if (count >= least)
@@ -1377,7 +1377,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
     }
     if (phys_.rhs_sources)
-        phys_.rhs_sources->apply_adaptive(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
+        phys_.rhs_sources->apply(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
 }
 
 double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {

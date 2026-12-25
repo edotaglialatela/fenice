@@ -17,7 +17,6 @@
 namespace fv {
 
 class CellMesh;
-class MPIDecomposition;
 class Surface;
 struct TriMesh;
 namespace detail {
@@ -28,11 +27,9 @@ struct Similarity;
 // Contribution to the right-hand side of dU/dt = R.  A term is called once per mesh/range; its implementation owns the cell loop,
 // so adding new source types does not add virtual dispatch inside a face or cell kernel.
 struct RhsSourceTerm {
-    using UniformApply = std::function<void(const Mesh&, const Field&, Field&, double stage_time)>;
-    using AdaptiveApply =
+    using Apply =
         std::function<void(const CellMesh&, const Field&, State* R, int begin, int end, double stage_time, const Field* cached)>;   // R: the entry of leaf `begin`
-    UniformApply uniform;
-    AdaptiveApply adaptive;
+    Apply apply;
 };
 
 // The ordered source terms of a run; each apply call adds every term's contribution in turn.
@@ -42,16 +39,11 @@ public:
     void clear() { terms_.clear(); }
     bool empty() const { return terms_.empty(); }
 
-    // Adds every term on a uniform mesh at `stage_time`.
-    void apply_uniform(const Mesh& mesh, const Field& U, Field& R, double stage_time) const {
-        for (const RhsSourceTerm& term : terms_)
-            if (term.uniform) term.uniform(mesh, U, R, stage_time);
-    }
-    // Adds every term to the leaves [begin, end) of an adaptive mesh; R points to the entry of leaf `begin`.
-    void apply_adaptive(const CellMesh& mesh, const Field& U, State* R, int begin, int end, double stage_time,
+    // Adds every term to the leaves [begin, end) at `stage_time`; R points to the entry of leaf `begin`.
+    void apply(const CellMesh& mesh, const Field& U, State* R, int begin, int end, double stage_time,
                         const Field* cached = nullptr) const {
         for (const RhsSourceTerm& term : terms_)
-            if (term.adaptive) term.adaptive(mesh, U, R, begin, end, stage_time, cached);
+            if (term.apply) term.apply(mesh, U, R, begin, end, stage_time, cached);
     }
 
 private:
@@ -84,7 +76,6 @@ struct CrossGhosts {
     const double* hi_f = nullptr;
     // Periodic axes inside this (sub)domain: boundary faces take the opposite edge cell.
     bool periodic_x = false, periodic_y = false, periodic_z = false;
-    const MPIDecomposition* decomposition = nullptr;  // filter halos and global averages
 };
 
 // The cells lo <= (i, j, k) < hi of a mesh. `keep`: per cell of the mesh, whether its residual is wanted (null: all of them); the speed
