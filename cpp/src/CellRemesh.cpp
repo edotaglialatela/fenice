@@ -549,6 +549,21 @@ void CellAdaptor::set_body(std::function<ImmersedBoundary(const Mesh&)> factory,
     band_geo_.reset();
 }
 
+// Leave of a body's cells (a mask of w x h cells) those with a neighbour outside it: the band is made round these, so that the inside of the
+// body may be coarse. The cells beyond the edges of the mask count as the body's.
+static void keep_rim(std::vector<char>& mask, int w, int h) {
+    const std::vector<char> body = mask;
+#pragma omp parallel for schedule(static) if (body.size() >= static_cast<size_t>(kOmpMinWork))
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i) {
+            if (!body[static_cast<size_t>(j) * w + i]) continue;
+            bool rim = false;
+            for (int b = std::max(0, j - 1); b <= std::min(h - 1, j + 1) && !rim; ++b)
+                for (int a = std::max(0, i - 1); a <= std::min(w - 1, i + 1) && !rim; ++a) rim = !body[static_cast<size_t>(b) * w + a];
+            if (!rim) mask[static_cast<size_t>(j) * w + i] = 0;
+        }
+}
+
 void CellAdaptor::build_band() {
     if (mesh_.dim == 3) {   // no array over the finest level: the body's geometry, built once on the base mesh
         if (!band_geo_) {
@@ -584,6 +599,7 @@ void CellAdaptor::build_band() {
             band_h_ = std::min(NY - 1, hi_j + margin_) - band_j0_ + 1;
             std::vector<char> sol(static_cast<size_t>(band_w_) * band_h_, 0), tmp(sol.size(), 0);
             for (const int c : cells) sol[static_cast<size_t>(c / NX - band_j0_) * band_w_ + (c % NX - band_i0_)] = 1;
+            keep_rim(sol, band_w_, band_h_);
             band_.assign(sol.size(), 0);
             for (int j = 0; j < band_h_; ++j)   // the dilation of the dense band, inside the box
                 for (int i = 0; i < band_w_; ++i)
@@ -600,12 +616,10 @@ void CellAdaptor::build_band() {
     }
     const ImmersedBoundary ib = body_(generate_cartesian_mesh(mesh_.Lx, mesh_.Ly, NX, NY, mesh_.x0, mesh_.y0));
     // the cut-cell wall: its cut cells too (a part of the body thinner than a cell has cut cells with no solid centre near them)
-    std::vector<char> with_cut;
-    if (engine_.cut_wall()) {
-        with_cut = ib.mask();
-        for (const int c : engine_.cut_fine_cells(mesh_)) with_cut[static_cast<size_t>(c)] = 1;
-    }
-    const std::vector<char>& mk = engine_.cut_wall() ? with_cut : ib.mask();
+    std::vector<char> mk = ib.mask();
+    if (engine_.cut_wall())
+        for (const int c : engine_.cut_fine_cells(mesh_)) mk[static_cast<size_t>(c)] = 1;
+    keep_rim(mk, NX, NY);
     band_i0_ = band_j0_ = 0;
     band_w_ = NX;
     band_h_ = NY;

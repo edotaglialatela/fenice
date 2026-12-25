@@ -514,7 +514,9 @@ TEST(cellremesh_step_is_stable_conservative_and_deterministic) {
     check_cell_mesh(m1);
 }
 
-TEST(cellremesh_keeps_the_immersed_body_on_the_finest_level) {
+// Every finest cell within two of the surface outside, and within one inside, lies in a finest leaf (the band is counted from the cut cells, which
+// lie up to one cell outside the solid ones); the inside of the body and the far flow are coarse.
+TEST(cellremesh_keeps_the_surface_of_the_body_on_the_finest_level) {
     ParityRig rig({{"nx", "36"}, {"ny", "24"}, {"use_ibm", "true"}, {"ibm_shape", "Cylinder"}, {"ibm_radius", "0.25"},
                    {"ibm_cx", "0.8"}, {"ibm_cy", "0.55"}, {"reconstruction", "muscl"}},
                   2);
@@ -528,20 +530,33 @@ TEST(cellremesh_keeps_the_immersed_body_on_the_finest_level) {
     ad.init_adapt(initial);
     const auto check_body = [&]() {
         const ImmersedBoundary fine = rig.sim.ibm_factory(generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(2), m.ny_at(2), m.x0, m.y0));
-        int body_leaves = 0, coarse_leaves = 0;
+        const int nx = m.nx_at(2), ny = m.ny_at(2);
+        const auto solid = [&](int i, int j) { return fine.mask()[static_cast<size_t>(j) * nx + i] != 0; };
+        std::vector<char> near(fine.mask().size(), 0);   // near a solid cell that has a fluid one beside it
+        for (int j = 1; j < ny - 1; ++j)
+            for (int i = 1; i < nx - 1; ++i) {
+                bool rim = false;
+                for (int q = 0; q < 9; ++q) rim = rim || !solid(i + q % 3 - 1, j + q / 3 - 1);
+                if (!solid(i, j) || !rim) continue;
+                for (int b = std::max(0, j - 2); b <= std::min(ny - 1, j + 2); ++b)
+                    for (int a = std::max(0, i - 2); a <= std::min(nx - 1, i + 2); ++a)
+                        if (!solid(a, b) || std::max(std::abs(a - i), std::abs(b - j)) < 2) near[static_cast<size_t>(b) * nx + a] = 1;
+            }
+        int body_leaves = 0, coarse_leaves = 0, coarse_solid = 0;
         for (int c = 0; c < m.num_leaves(); ++c) {
             const int r = 1 << (2 - m.level[c]);
-            bool has_solid = false;
+            bool at_surface = false;
             for (int j = m.cj[c] * r; j < (m.cj[c] + 1) * r; ++j)
-                for (int i = m.ci[c] * r; i < (m.ci[c] + 1) * r; ++i) has_solid = has_solid || fine.mask()[static_cast<size_t>(j) * m.nx_at(2) + i];
-            if (has_solid) {
+                for (int i = m.ci[c] * r; i < (m.ci[c] + 1) * r; ++i) at_surface = at_surface || near[static_cast<size_t>(j) * nx + i];
+            if (at_surface) {
                 ++body_leaves;
                 CHECK(m.level[c] == 2);
             }
             coarse_leaves += m.level[c] == 0;
-            if (rig.eng->solid()[c]) CHECK(m.level[c] == 2);
+            coarse_solid += rig.eng->solid()[c] && m.level[c] < 2;
         }
         CHECK(body_leaves > 20);
+        CHECK(coarse_solid > 4);
         CHECK(coarse_leaves > 100);   // a uniform flow refines nothing else
     };
     check_body();

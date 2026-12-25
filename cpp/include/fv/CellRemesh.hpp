@@ -78,11 +78,11 @@ public:
     CellAdaptor(CellMesh& mesh, CellFluxEngine& engine, const EOS& eos, const CellIndicator& ind)
         : mesh_(mesh), engine_(engine), eos_(eos), ind_(ind) {}
 
-    // Keep the immersed body, and `margin` finest-level cells around it (the ghost cells of the wall and the cells they read), on the finest
-    // level: `factory` gives the body mask on any uniform mesh. Call before remesh / init_adapt.
+    // Keep the surface of the immersed body, and `margin` finest-level cells on both sides of it (the ghost cells of the wall and the cells they
+    // read), on the finest level: `factory` gives the body mask on any uniform mesh. In 2-D the band is every finest cell within `margin` of the
+    // body's outermost cells (solid and cut ones); deeper inside, the indicator decides. Call before remesh / init_adapt.
     // 3-D: no mask of the finest level; a leaf is in the band when a finest cell inside it has its centre within `margin` finest widths
-    // (the largest of dx, dy, dz) of the body's surface (near_body_surface): a shell of `margin` cells on both sides of the surface (the
-    // deep interior of the body is not kept at the finest level). The ghost table is ready with margin 6 (its own rule).
+    // (the largest of dx, dy, dz) of the body's surface (near_body_surface). The ghost table is ready with margin 6 (its own rule).
     void set_body(std::function<ImmersedBoundary(const Mesh&)> factory, int margin = 2);
     // Keep every leaf that overlaps the box [x0, x1] x [y0, y1] at the finest level, whatever the indicator says (a static refined
     // region, `amr_force_box`). Call before remesh / init_adapt.
@@ -166,7 +166,7 @@ private:
     bool has_box_ = false;
     std::array<bool, 4> wall_sides_ = {false, false, false, false};
     int wall_cells_ = 0;
-    // body + margin on the uniform mesh of the finest level (2-D): the box [band_i0_, band_i0_ + band_w_) x [band_j0_, band_j0_ + band_h_) of it (the
+    // the body's outermost cells + margin on the uniform mesh of the finest level (2-D): the box [band_i0_, band_i0_ + band_w_) x [band_j0_, band_j0_ + band_h_) of it (the
     // whole level for a body that is not moving; a moving body is made from its bounding box, with no array over the level)
     std::vector<char> band_;
     int band_i0_ = 0, band_j0_ = 0, band_w_ = 0, band_h_ = 0;

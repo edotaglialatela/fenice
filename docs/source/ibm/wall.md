@@ -297,7 +297,7 @@ The wall lives at the finest level, on a window of it round the body (the body's
 through every layer, spanning the whole of z whenever it reaches a z side). Every position in the window is formed from the whole level's origin, so the window gives
 the numbers of the whole level bit for bit. The wall's operations are those above, shared with the uniform mesh (`CutWall.hpp`).
 
-The body band of the remesh keeps every cell within six finest cells of a solid or cut cell at the finest level in 2-D (seven round the surface on the octree): the
+The body band of the remesh keeps every cell within six finest cells of the body's outermost cells (solid and cut ones) at the finest level in 2-D (seven round the surface on the octree): the
 wall reads up to three cells from a cut cell, and the faces of its band cells read three more. The wall's cells are therefore leaves of one size, none of its faces is
 a coarse-fine face, and the subcycling and its flux registers never meet it. The solid leaves of the finest level are the cells with no fluid; the coarser levels keep
 the centre test. After each flux pass of the finest level the faces of the band cells are computed again from the fits, the band leaves take their residuals from the

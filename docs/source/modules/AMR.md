@@ -241,12 +241,12 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
   initial adaptation then repeats indicator and remesh until nothing changes. A hot start is
   interpolated at the leaf centres.
 * **Immersed bodies.** With `use_ibm` every leaf whose footprint touches the
-  body, or lies in the band of the ghost cells' interpolation stencils around it (about 6
+  body's surface, or lies in the band of the ghost cells' interpolation stencils on both sides of it (about 6
   finest cells), is kept at the finest level from $t = 0$ and never joined, so the sharp wall works on the finest level.
   The test is on the finest-level cells, so a thin trailing edge cannot slip between cell centres. With the
-  [immersed wall](../ibm/wall.html#on-the-adaptive-mesh) the band is at least six finest cells round the solid and the cut cells in 2-D, seven finest cells
+  [immersed wall](../ibm/wall.html#on-the-adaptive-mesh) the band is at least six finest cells round the body's outermost cells (solid and cut ones) in 2-D, seven finest cells
   round the surface in 3-D, and the wall works on the finest level alone; for a moving body four cells more, remeshed round the body when
-  it is about to leave them.
+  it is about to leave them. Deeper inside the body nothing flows and nothing is read, so the mesh coarsens there.
 * **New leaves.** A joined cell takes the mean of its children. With a reconstruction, the children of a refined leaf take the
   averages of the parent's quadratic, built from the leaves of the parent's size round it: $u_P$ plus its central slopes at
   $\pm\tfrac14$ and its cross terms (the curvature averages out over a child), so it is exact for a quadratic and the children's
