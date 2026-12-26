@@ -250,7 +250,7 @@ TEST(nonreflecting_outlet_lets_strong_vortices_leave) {
     // Low Mach numbers with the low-Mach correction. Through the side: a vortex four times as fast as the stream, which turns the flow on the
     // side back. Along the side: a vortex a quarter of a unit below a non-reflecting top. The box keeps its mass and its pressure.
     struct Run { const char* name; double Ly, mach, swirl, x, y; const char* top; double t; };
-    for (const Run& r : {Run{"through the side", 3.0, 0.05, 4.0, 3.4, 1.5, "wall", 1.5}, Run{"along the side", 1.5, 0.15, 1.0, 1.0, 1.25, "nonreflecting", 6.0}}) {
+    for (const Run& r : {Run{"through the side", 3.0, 0.05, 4.0, 3.4, 1.5, "wall", 1.5}, Run{"along the side", 1.5, 0.15, 1.0, 1.0, 1.25, "nonreflecting", 10.0}}) {
         const double p0 = 1.0 / (1.4 * r.mach * r.mach);
         const std::string ly = std::to_string(r.Ly), ny = std::to_string(static_cast<int>(16 * r.Ly)), p_out = std::to_string(p0);
         Simulation sim;
