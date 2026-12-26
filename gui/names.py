@@ -6,11 +6,13 @@ _NAMES = {
     # colour maps
     "viridis": "Viridis", "turbo": "Turbo", "coolwarm": "Cool-warm", "magma": "Magma", "gray": "Gray", "Spectral_r": "Spectral (blue to red)",
     # settings
-    "smagorinsky": "Smagorinsky", "wale": "WALE", "dmm1": "Dynamic mixed (DMM-1)", "resolved": "Resolved", "equilibrium": "Equilibrium",
+    "none": "None", "sst": "k-omega SST", "smagorinsky": "Smagorinsky", "wale": "WALE", "dmm1": "Dynamic mixed (DMM-1)", "resolved": "Resolved", "equilibrium": "Equilibrium",
     "linear": "Linear", "quadratic": "Quadratic", "midpoint": "Midpoint", "fourth": "Fourth order",
     # fields of a snapshot
     "Temperature_nondim": "Temperature", "|Velocity|": "Speed", "Velocity_x": "Velocity x", "Velocity_y": "Velocity y",
     "Velocity_z": "Velocity z", "AMR_Level": "Refinement level", "MPI_Rank": "MPI rank",
+    "EddyViscosityRatio": "Eddy viscosity / viscosity", "TurbulentKineticEnergy": "Turbulent kinetic energy", "SpecificDissipationRate": "Specific dissipation rate",
+    "SkinFrictionCoefficient": "Skin friction coefficient", "WallShear": "Wall shear", "FrictionVelocity": "Friction velocity", "MatchingYPlus": "y+ of the wall law",
     # columns of a monitor file
     "mass": "Mass", "kinetic_energy": "Kinetic energy", "total_energy": "Total energy", "res_rho": "Density residual",
     "res_mom": "Momentum residual", "res_E": "Energy residual", "leaves": "Leaves",

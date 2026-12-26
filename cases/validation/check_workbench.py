@@ -616,6 +616,25 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         panel.shutdown()
         panel.close()
 
+    # the fields of the turbulence model can be chosen and drawn, on an adaptive and on a uniform mesh
+    from gui.viewer_data import Frame  # noqa: E402
+    model = ["turbulence_model=sst", "use_viscous=true", "reynolds=0", "mu=1e-5", "save_interval=1000000", "max_steps=4"]
+    for tag, sets in (("adaptive", ["Lx=4", "Ly=2", "nx=40", "ny=20", "ibm_cx=1.4", "ibm_cy=1", "ibm_radius=0.3", "use_amr=true", "amr_max_level=2"]),
+                      ("uniform", ["Lx=4", "Ly=2", "nx=80", "ny=40", "ibm_cx=1.4", "ibm_cy=1", "ibm_radius=0.3"])):
+        fenice.run("IBM Flow over Cylinder", *model, *sets, out_root=Path(folder) / tag)
+        series = Series(next((Path(folder) / tag).glob("*/run_record")).parent)
+        series.refresh()
+        panel = ViewerPanel(str(series.folder))
+        panel.show()
+        pump(0.3)
+        for name in ("EddyViscosityRatio", "TurbulentKineticEnergy", "SkinFrictionCoefficient"):
+            panel.cb_field.setCurrentText(name)
+            pump(0.1)
+            image = panel.field._im
+            shown = image.get_array() if image is not None else np.zeros(1)
+            ok(panel.cb_field.currentText() == name and panel.field.name == name and float(np.nanmax(shown)) > 0.0, f"{tag} mesh: {name} is drawn")
+        panel.close()
+
     session = Path(folder) / "app" / "last-session.fenice.json"
     b = Workbench(session_path=session)
     b.resize(1360, 900)

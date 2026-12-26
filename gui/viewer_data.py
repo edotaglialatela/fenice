@@ -23,7 +23,8 @@ from fenice.msh import FACES
 
 _SNAPSHOT = re.compile(r"^(?P<prefix>.+)_(?P<step>\d+)\.(?P<ext>vtr|vtu|pvtu)$")
 _FIELD_ORDER = ("Density", "Pressure", "Temperature_nondim", "Mach", "|Velocity|", "Velocity_x", "Velocity_y", "Velocity_z",
-                "AMR_Level", "MPI_Rank")
+                "EddyViscosityRatio", "TurbulentKineticEnergy", "SpecificDissipationRate", "SkinFrictionCoefficient", "WallShear", "FrictionVelocity",
+                "MatchingYPlus", "AMR_Level", "MPI_Rank")
 _KEY_SHIFT = 32   # leaf (i, j) at a level is packed as i << 32 | j
 _VOLUME_TYPES = {10: 4, 12: 5, 13: 6, 14: 7}   # output cell type of a volume mesh -> element type
 
@@ -309,7 +310,7 @@ class Frame:
                 self.fields["AMR_Level"] = v.astype(float)
             elif k == "rank":
                 self.fields["MPI_Rank"] = v.astype(float)   # only a .pvtu (an MPI run) has it
-            elif k in ("Density", "Pressure", "Temperature_nondim", "Mach"):
+            elif k in _FIELD_ORDER:
                 self.fields[k] = v
         if self.kind == "grid":
             self.x, self.y, self.z = raw["x"], raw["y"], raw["z"]
