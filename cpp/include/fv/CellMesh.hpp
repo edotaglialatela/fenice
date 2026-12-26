@@ -92,6 +92,7 @@ struct BlockRule {
     // What the leaves alone do not show, asked for whenever the blocks are looked for (one mark per leaf; left empty: none). Without a body: not set.
     std::function<void(const CellMesh&, std::vector<BlockMark>&)> marks = {};
     int sides = 0;
+    int apart = 0;   // the sides (bits as above) that a leaf of a block has two leaves or more away
     bool on() const { return reach > 0; }
 };
 

@@ -65,7 +65,8 @@ $$z = \operatorname{clip}\bigl(\max(\mathrm{Ma}_L, \mathrm{Ma}_R),\ 10^{-4},\ 1\
 
 with $\bar u = \tfrac12(u_L+u_R)$ and $\delta u = \tfrac12(u_L - u_R)$ (and the same for $v$ and $w$).
 Standard HLLC is then applied to the modified states. Shock capturing is unaffected,
-because $z = 1$ above Mach 1.
+because $z = 1$ above Mach 1. The faces of the cells beside a
+[non-reflecting side]({{root}}modules/Boundaries.html#non-reflecting-outlet) keep standard HLLC.
 
 ## TVD slope limiters
 

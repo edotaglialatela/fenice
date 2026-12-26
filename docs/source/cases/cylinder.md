@@ -174,9 +174,7 @@ $3200\times2400 = 7.7$ million cells, so the case uses the [cell-based AMR]({{ro
 * the body kept at the finest level with the [immersed wall]({{root}}ibm/wall.html), which needs about
   20 cells per diameter at $\mathrm{Re} = 40$,
 * the wake followed by the speed indicator (`amr_indicator = "velocity"`: the density hardly varies at this Mach number),
-* a velocity inlet, a **transmissive** right side and slip walls above and below.
-  The `nonreflecting` outlet was tried first and was unstable at this pressure ($p = 100$, sound speed 11.8):
-  the pressure grew from 100 to over 300 within eight time units,
+* a velocity inlet, a **transmissive** right side and slip walls above and below,
 * a small transverse kick behind the cylinder (`[[initial.region]]`) that starts the shedding at once; a symmetric start takes
   about 25 time units.
 

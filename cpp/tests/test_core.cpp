@@ -206,6 +206,82 @@ TEST(nonreflecting_outlet) {
     }
 }
 
+TEST(nonreflecting_outlet_transverse_terms) {
+    // The incoming wave of a cell whose neighbours along the side differ: weight 1 - (mean Mach number out of the side), transport along
+    // the side relative to the side's mean velocity.
+    const EOS eos = EOS::ideal(1.4);
+    BoundaryManager bm(generate_cartesian_mesh(2.0, 1.0, 8, 4), eos);
+    BCParams bp;
+    bp.p_out = 1.1;
+    bp.length[1] = 1.0;
+    const State W = {1.2, 0.5, 0.3, 1.25, 0.0}, lo = {1.2, 0.4, 0.1, 1.2, 0.0}, hi = {1.2, 0.7, 0.4, 1.3, 0.0};
+    const double hs[3] = {0.25, 0.2, 1.0}, c = eos.sound_speed(W[3], W[0]), rho = W[0];
+    BoundaryManager::NrbcTangent tg;
+    tg.use[0] = true;
+    tg.Wlo[0] = lo;
+    tg.Whi[0] = hi;
+    for (const Face side : {Face::Bottom, Face::Top}) {
+        const double s = side == Face::Top ? 1.0 : -1.0;
+        // the averages: three cells of the side, one twice as wide
+        BoundaryManager::NrbcMean mean;
+        mean.add(bm, side, eos.prim_to_cons(W), 2.0);
+        mean.add(bm, side, eos.prim_to_cons(lo), 1.0);
+        mean.add(bm, side, eos.prim_to_cons(hi), 1.0);
+        mean.finish();
+        const double M = (2 * W[2] / c + lo[2] / eos.sound_speed(lo[3], lo[0]) + hi[2] / eos.sound_speed(hi[3], hi[0])) / 4, u = (2 * W[1] + lo[1] + hi[1]) / 4;
+        CHECK_NEAR(mean.mach, M, 1e-13);   // (the size: also where the flow comes in on average)
+        CHECK_NEAR(mean.velocity[0], u, 1e-13);
+        for (const double beta : {-1.0, 0.4, 1.0}) {
+            bp.nrbc_beta = beta;
+            bm.set_params(bp);
+            CHECK(bm.nrbc_averages() == (beta < 1.0));
+            const State g = eos.cons_to_prim(bm.nonreflecting_ghost(side, eos.prim_to_cons(W), tg, hs, mean));
+            const double out = s * W[2], K = bp.nrbc_sigma * c * (1 - out * out / (c * c)), dx = 2 * hs[0];
+            const double T = (W[1] - u) * ((hi[3] - lo[3]) / dx - rho * c * s * (hi[2] - lo[2]) / dx) + rho * c * c * (hi[1] - lo[1]) / dx;
+            const double want = -hs[1] * (K * (W[3] - bp.p_out) - (1 - (beta < 0 ? M : beta)) * T) / (c - out);
+            CHECK_NEAR((g[3] - W[3]) - rho * c * s * (g[2] - W[2]), want, 1e-12);
+            CHECK_NEAR((g[3] - W[3]) + rho * c * s * (g[2] - W[2]), 0.0, 1e-12);
+            CHECK_NEAR(g[1], W[1], 1e-14);
+        }
+    }
+}
+
+TEST(nonreflecting_outlet_lets_strong_vortices_leave) {
+    // Low Mach numbers with the low-Mach correction. Through the side: a vortex four times as fast as the stream, which turns the flow on the
+    // side back. Along the side: a vortex a quarter of a unit below a non-reflecting top. The box keeps its mass and its pressure.
+    struct Run { const char* name; double Ly, mach, swirl, x, y; const char* top; double t; };
+    for (const Run& r : {Run{"through the side", 3.0, 0.05, 4.0, 3.4, 1.5, "wall", 1.5}, Run{"along the side", 1.5, 0.15, 1.0, 1.0, 1.25, "nonreflecting", 6.0}}) {
+        const double p0 = 1.0 / (1.4 * r.mach * r.mach);
+        const std::string ly = std::to_string(r.Ly), ny = std::to_string(static_cast<int>(16 * r.Ly)), p_out = std::to_string(p0);
+        Simulation sim;
+        sim.setup(params_for("Sod Shock Tube", {{"Lx", "4"}, {"Ly", ly.c_str()}, {"nx", "64"}, {"ny", ny.c_str()}, {"bc_xmin", "vel_inlet"}, {"bc_xmax", "nonreflecting"},
+                                                {"bc_ymin", "wall"}, {"bc_ymax", r.top}, {"u_in", "1"}, {"v_in", "0"}, {"rho_in", "1"}, {"p_out", p_out.c_str()}, {"reconstruction", "muscl"},
+                                                {"riemann_solver", "HLLC (Low-Mach Thornber)"}, {"time_scheme", "SSP Runge-Kutta 2"}, {"cfl", "0.5"}}),
+                  false);
+        sim.U.resize(static_cast<size_t>(sim.mesh.num_cells()));
+        for (int c = 0; c < sim.mesh.num_cells(); ++c) {
+            const double x = (c % 64 + 0.5) / 16 - r.x, y = (c / 64 + 0.5) / 16 - r.y, g = std::exp(0.5 * (1 - 16 * (x * x + y * y)));
+            sim.U[c] = sim.fluid.prim_to_cons({1.0, 1 - 4 * r.swirl * y * g, 4 * r.swirl * x * g, p0 - 0.5 * r.swirl * r.swirl * g * g, 0.0});
+        }
+        const auto mass = [&] {
+            double m = 0.0;
+            for (const State& u : sim.U) m += u[0];
+            return m / static_cast<double>(sim.U.size());
+        };
+        const double before = mass();
+        const ResidualFn res = [&](const Field& Uin, Field& R) { return flat_residual(sim, Uin, R); };
+        double t = 0.0, worst = 0.0;
+        for (int step = 0; step < 4000 && t < r.t && worst < 0.2; ++step) {
+            t += sim.scheme->step(sim.U, res, sim.dt_length, t, r.t).dt;
+            worst = std::max(worst, std::abs(mass() / before - 1));
+        }
+        double dp = 0.0;
+        for (const State& u : sim.U) dp = std::max(dp, std::abs(sim.fluid.cons_to_prim(u)[3] - p0));
+        std::printf("    %s: t %.2f, mass off by at most %.2f %%, pressure at the end by %.4f (rho U^2)\n", r.name, t, 100 * worst, dp);
+        CHECK(t > r.t - 1e-9 && worst < 0.03 && dp < 3.0);
+    }
+}
+
 TEST(airfoil_geometry) {
     // NACA 0012: symmetric, 12 % thick at 30 % chord, closed trailing edge
     const Polygon2D naca = naca4("0012");

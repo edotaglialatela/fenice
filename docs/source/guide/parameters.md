@@ -111,7 +111,7 @@ cells are reset to rest after the step, so the source acts on the fluid only.
 | `u_in_table`, `v_in_table` | *(empty)* | Optional CSV path with `t,value` columns for the inlet / wall velocity component; linearly interpolated, holding the first and last values outside the table range |
 | `rho_in_table`, `p_out_table` | *(empty)* | Optional CSV path with `t,value` columns for inlet density or outlet pressure; linearly interpolated, holding end values outside the table range |
 | `nrbc_sigma` | `0.28` | `nonreflecting`: relaxation of the pressure towards `p_out` ($\sigma$; 0: none) |
-| `nrbc_beta` | `-1` | `nonreflecting`: weight of the transverse terms in [0, 1] (1: none, 0: full); negative: local Mach number |
+| `nrbc_beta` | `-1` | `nonreflecting`: the transverse terms count with the weight 1 - `nrbc_beta`, in [0, 1] (1: none, 0: full); negative: the Mach number averaged over the side |
 
 Each test case sets its boundary conditions in its case file, and `--config` and `--set`
 override them. See the [BC formulas]({{root}}modules/Boundaries.html).

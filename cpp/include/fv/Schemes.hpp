@@ -31,6 +31,8 @@ public:
 
     // Flux through one face normal to xis (0 = x, 1 = y, 2 = z); smax receives max(|S_L|, |S_R|).
     State face_flux(const State& UL, const State& UR, int axis, double& smax) const;
+    // The same without the low-Mach correction, whatever the variant (the cells beside a non-reflecting side).
+    State plain_flux(const State& UL, const State& UR, int axis, double& smax) const { return hllc(UL, UR, axis, smax); }
 
     // Fluxes of n faces: face k lies between UL[k] and UR[k] and is normal to axis[k] (0, 1, 2); F[k] and smax[k] get
     // what face_flux gives, bit for bit (four faces at a time with AVX2 where the CPU has it, else one by one).

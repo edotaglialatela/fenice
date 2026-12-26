@@ -130,10 +130,14 @@ public:
     // 3-D: some leaf of `mesh` coarser than the finest level lies near the surface (the readiness rule of the wall): a rank tests its
     // own leaves and the ranks reduce the answer.
     bool ghost_band_violated(const CellMesh& mesh);
-    // True if the side s (Face) has a mass-flow inlet.
-    bool mass_flow_side(int s) const { return bc_.type(static_cast<Face>(s)) == BCType::MassflowInlet; }
+    // True if the ghost of the side s (Face) reads an average over the side: the density at a mass-flow inlet, the velocity at a
+    // non-reflecting outlet.
+    bool averaged_side(int s) const {
+        const BCType t = bc_.type(static_cast<Face>(s));
+        return t == BCType::MassflowInlet || (t == BCType::NonReflecting && bc_.nrbc_averages());
+    }
     // True if every table of the build (virtual cells, neighbour codes, stencils, per-level lists, solid mask, steady sources,
-    // mass-flow faces) equals that of `other`, bit for bit (tests: an incremental build against a full one).
+    // faces of the side averages) equals that of `other`, bit for bit (tests: an incremental build against a full one).
     // With `edge_mesh` (this engine's partial mesh) the special_ flag of a leaf with an unknown side may differ.
     bool same_tables(const CellFluxEngine& other, const CellMesh* edge_mesh = nullptr) const;
     bool same_special(const CellFluxEngine& other, const CellMesh* edge_mesh) const;
@@ -296,6 +300,10 @@ public:
     // The sides of the domain (bit 2 axis + upper) whose faces the uniform sweeps give the fluxes of the face list, from the ghost layers beyond
     // (BlockRule::sides): every reconstructed one with boundary_order = 2, the first-order faces without a reconstruction; not a non-reflecting one.
     static int swept_sides(const BoundaryManager& bc, const MusclReconstruction* muscl);
+    // The non-reflecting sides of a run with the low-Mach correction, as bits: the faces of the leaves beside them take the flux without it.
+    // The correction leaves the velocity jumps between these leaves and the next ones undamped, and the transverse terms of the outlet then
+    // feed waves of some cells along the side.
+    static int plain_sides(const BoundaryManager& bc, const RiemannSolver& riemann);
     // The marks of a run with a body (BlockRule::marks): the leaves whose faces the wall computes and, with WENO5-Z, the solid leaves; round a
     // moving wall kCutMoveSlack finest cells more. A mesh with regular blocks and a body needs them.
     void mark_wall(const CellMesh& mesh, std::vector<BlockMark>& marks);
@@ -340,10 +348,10 @@ public:
     void face_dependencies(const CellMesh& mesh, int face, std::vector<int>& out, std::vector<char>* visited = nullptr) const;
     // Append the leaves the sources of the SST model read for leaf c (none without the model): those round it.
     void source_dependencies(const CellMesh& m, int c, std::vector<int>& out) const;
-    // The leaves along the sides with a mass-flow inlet (their average is summed in position order on every rank).
-    void mass_flow_dependencies(const CellMesh& mesh, std::vector<char>& mask) const;
-    // Mark in `mask` (one entry per face) the boundary faces of the mass-flow inlets.
-    void mass_flow_faces(std::vector<char>& mask) const;
+    // The leaves along the sides with an average (averaged_side; it is summed in position order on every rank).
+    void average_dependencies(const CellMesh& mesh, std::vector<char>& mask) const;
+    // Mark in `mask` (one entry per face) the boundary faces of the sides with an average.
+    void average_faces(std::vector<char>& mask) const;
     // A rank's share of the mesh (CellParallel::localize): the engine was built for the whole mesh and has a partition set; `m` is
     // that mesh after CellMesh::keep_partial, leaf_map / face_map its maps. Re-indexes every table to the kept leaves and faces
     // (the numbers are the same as a build would give for them, only renumbered), keeps the virtual cells whose leaves are all
@@ -432,7 +440,10 @@ private:
     void prepare(const CellMesh& m, const Field& U, int level, const std::vector<int>* need = nullptr);
     void refresh_all(int N);
     void refresh_some(int N, const std::vector<int>& idx);
-    void mass_flow_targets(const CellMesh& m, double* u_target) const;
+    // Per side what its ghosts read of the average: the velocity of a mass-flow inlet (u_target), the motion of a non-reflecting outlet (outlet_mean_).
+    void side_averages(const CellMesh& m, double* u_target);
+    // True if a leaf of the face lies beside one of `sides` (plain_sides).
+    bool plain_face(const CellMesh& m, const CellFace& f, int sides) const;
     // `tiles`: the tiles of the level too, their residual (with the viscous terms) into *R (null: not kept), by the same threads
     double fluxes(const CellMesh& m, const std::vector<int>& faces, const double* u_target, const LevelTiles* tiles = nullptr, Field* R = nullptr);
     void cell_quantities(const CellMesh& m, const std::vector<int>& cells);
@@ -786,10 +797,11 @@ private:
     void sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int i1);
     CutWall3::WallSample sst_wall(const State& W, int axis, double h) const;
     Field src_;                                    // source terms per leaf (empty: the run has none)
-    // Mass-flow inlet: boundary faces of each side in increasing transverse position, and their weights
+    // Sides with an average: boundary faces of each side in increasing transverse position, and their weights
     // (1 << (finest level of the side - face level)), so a side with leaves of one size sums as the cells of a uniform mesh do
-    std::vector<int> mf_face_[6];
-    std::vector<double> mf_weight_[6];
+    std::vector<int> avg_face_[6];
+    std::vector<double> avg_weight_[6];
+    BoundaryManager::NrbcMean outlet_mean_[6];   // of the state of the latest side_averages
 };
 
 }   // namespace fv

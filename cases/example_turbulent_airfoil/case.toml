@@ -24,7 +24,6 @@ use_bodyforce = false
 [boundaries]
 bc_xmin = "vel_inlet"
 bc_xmax = "nonreflecting"     # lets sound leave the box
-nrbc_beta = 1.0               # holds the outlet's pressure while the starting vortex leaves
 bc_ymin = "wall"
 bc_ymax = "wall"
 u_in = 1.0

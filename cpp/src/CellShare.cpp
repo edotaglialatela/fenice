@@ -88,9 +88,9 @@ void CellParallel::region_mask(const CellMesh& topo, const std::vector<int>& own
             });
         }
     }
-    // the leaves along a mass-flow inlet (its average reads them on every rank)
+    // the leaves along a side with an average (every rank reads them)
     for (int s = 0; s < topo.sides(); ++s) {
-        if (!engine_.mass_flow_side(s)) continue;
+        if (!engine_.averaged_side(s)) continue;
         for (int c = 0; c < N; ++c)
             if (on_side(topo, c, s)) keep[static_cast<size_t>(c)] = 1;
     }
@@ -163,8 +163,8 @@ void CellParallel::build_share_fetched(const std::vector<int>& lv, const std::ve
             it.tmax = M;
             items.push_back(std::move(it));
         }
-        for (int s = 0; s < mesh_.sides(); ++s) {   // the leaves along a mass-flow inlet (its average reads them on every rank)
-            if (!engine_.mass_flow_side(s)) continue;
+        for (int s = 0; s < mesh_.sides(); ++s) {   // the leaves along a side with an average (every rank reads them)
+            if (!engine_.averaged_side(s)) continue;
             for (int t = 0; t <= M; ++t) {
                 if (gf.count[static_cast<size_t>(t)] == 0) continue;
                 const int n3[3] = {mesh_.nx_at(t), mesh_.ny_at(t), mesh_.nz_at(t)};

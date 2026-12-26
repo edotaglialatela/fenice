@@ -24,6 +24,7 @@ struct DistSpec {
     Reconstruction rec = Reconstruction::Muscl;
     bool cut = false;       // the body with the cut-cell wall (ibm_wall = cut: slip when inviscid, no-slip with viscosity)
     int fine_base = 1;      // > 1: a base mesh this many times finer with one level, refined in the middle (room for tiles)
+    bool low_mach = false;  // the flux with the low-Mach correction
 };
 
 // The leaves in tiles at the end of the last run_distributed, over the ranks.
@@ -41,7 +42,7 @@ struct DistEnv {
     Mesh base;
     CellPhysics ph;
     explicit DistEnv(const DistSpec& sp)
-        : rs(eos, RiemannType::HLLC), mu(eos, Limiter::VanLeer, sp.rec), bm(generate_cartesian_mesh(1.5, 1.0, 6 * sp.fine_base, 5 * sp.fine_base), eos),
+        : rs(eos, sp.low_mach ? RiemannType::LowMachHLLC : RiemannType::HLLC), mu(eos, Limiter::VanLeer, sp.rec), bm(generate_cartesian_mesh(1.5, 1.0, 6 * sp.fine_base, 5 * sp.fine_base), eos),
           ns(eos, 0.03, 0.72), bf{0.3, -0.5, 0.0}, base(generate_cartesian_mesh(1.5, 1.0, 6 * sp.fine_base, 5 * sp.fine_base)) {
         bm.set_boundary_types(sp.bc[0], sp.bc[1], sp.bc[2], sp.bc[3]);
         BCParams bp;
@@ -152,6 +153,7 @@ Field run_distributed(const DistSpec& sp, int ranks, int steps, std::vector<int>
                 CellMesh topo(m);
                 topo.set_faceless(true);
                 m.block_rule = {sp.rec == Reconstruction::Weno5 ? 3 : 2, sp.viscous};
+                m.block_rule.apart = CellFluxEngine::plain_sides(env.bm, env.rs);
                 if (sp.body) m.block_rule.marks = [&eng](const CellMesh& x, std::vector<BlockMark>& marks) { eng.mark_wall(x, marks); };
                 par->resume_share(topo, [&](CellMesh& x) {
                     for (int c = 0; c < x.num_leaves(); ++c) x.U[c] = test_state(env.eos, x.xc(c), x.yc(c));
@@ -236,6 +238,7 @@ TEST(cellparallel_equals_serial_bitwise_for_any_rank_count) {
         {"second-order boundary faces, walls and inlet", false, false, {BCType::Wall, BCType::Outlet, BCType::MovingWall, BCType::VelInlet}, false, false, false, false, false, 17u, true, 2},
         {"second-order boundary faces, mass flow, nrbc", false, false, {BCType::MassflowInlet, BCType::NonReflecting, BCType::Wall, BCType::Transmissive}, false, false, false, false, false, 18u, true, 2},
         {"second-order boundary faces, viscous cavity", false, false, {BCType::NoSlip, BCType::MovingWall, BCType::NoSlip, BCType::MovingWall}, true, false, false, false, false, 19u, true, 2},
+        {"nrbc on two sides, low-Mach correction", false, false, {BCType::VelInlet, BCType::NonReflecting, BCType::Wall, BCType::NonReflecting}, true, false, false, false, false, 20u, true, 1, Reconstruction::Muscl, false, 1, true},
         // WENO5-Z: six cells where they are fluid leaves of the level, the outer two in the halo
         {"weno5 euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 31u, true, 1, Reconstruction::Weno5},
         {"weno5 second-order boundary faces, walls and inlet", false, false, {BCType::Wall, BCType::Outlet, BCType::MovingWall, BCType::VelInlet}, false, false, false, false, false, 32u, true, 2, Reconstruction::Weno5},
@@ -259,9 +262,10 @@ TEST(cellparallel_with_tiles_equals_serial_bitwise) {
     // Ranks large enough to hold blocks of leaves for the sweeps over a uniform mesh (each finds them in its own leaves, so they differ from the
     // serial run's), with replicated and localized storage and the distributed remesh; the halos a rank does not hold are NaN.
     const BCType per = BCType::Periodic;
-    const std::array<DistSpec, 6> specs = {{
+    const std::array<DistSpec, 7> specs = {{
         {"euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 11u, true, 1, Reconstruction::Muscl, false, 12},
         {"first order, viscous", false, true, {BCType::NoSlip, BCType::Outlet, per, per}, true, false, false, false, false, 14u, true, 1, Reconstruction::Muscl, false, 12},
+        {"nrbc, low-Mach correction", false, false, {BCType::VelInlet, BCType::NonReflecting, BCType::Wall, BCType::Wall}, true, false, false, false, false, 21u, true, 1, Reconstruction::Muscl, false, 12, true},
         {"fourth, viscous", true, false, {per, per, BCType::Wall, BCType::Transmissive}, true, false, false, false, false, 15u, true, 1, Reconstruction::Weno5, false, 12},
         {"viscous + force + source", false, false, {BCType::NoSlip, BCType::Outlet, BCType::MovingWall, BCType::Wall}, true, true, true, false, false, 12u, true, 1, Reconstruction::Muscl, false, 12},
         {"weno5, viscous", true, true, {per, per, per, per}, true, false, false, false, false, 13u, true, 1, Reconstruction::Weno5, false, 12},
@@ -290,6 +294,7 @@ TEST(cellparallel_with_blocks_equals_serial_bitwise) {
     const DistSpec specs[] = {
         {"euler periodic", true, true, {per, per, per, per}, false, false, false, false, false, 11u, true, 1, Reconstruction::Muscl, false, 12},
         {"first order, viscous", false, true, {BCType::NoSlip, BCType::Outlet, per, per}, true, false, false, false, false, 14u, true, 1, Reconstruction::Muscl, false, 12},
+        {"nrbc, low-Mach correction", false, false, {BCType::VelInlet, BCType::NonReflecting, BCType::Wall, BCType::Wall}, true, false, false, false, false, 21u, true, 1, Reconstruction::Muscl, false, 12, true},
         {"viscous + force + source", false, false, {BCType::NoSlip, BCType::Outlet, BCType::MovingWall, BCType::Wall}, true, true, true, false, false, 12u, true, 1, Reconstruction::Muscl, false, 12},
         {"weno5 euler, mass flow", false, false, {BCType::MassflowInlet, BCType::NonReflecting, BCType::Wall, BCType::Transmissive}, false, false, false, false, false, 18u, true, 2, Reconstruction::Weno5, false, 12},
         {"weno5, viscous", true, true, {per, per, per, per}, true, false, false, false, false, 13u, true, 1, Reconstruction::Weno5, false, 12},
@@ -1111,7 +1116,7 @@ TEST(halo_reach_bounds_the_halo_of_any_partition) {
         for (int k = 0; k < CellParallel::HaloReach::NumKinds; ++k)
             for (size_t d = 0; d < bound.size(); ++d) bound[d] = std::max(bound[d], hr.ring[k][d]);
         std::vector<char> mf(static_cast<size_t>(m.num_leaves()), 0);
-        eng.mass_flow_dependencies(m, mf);
+        eng.average_dependencies(m, mf);
         int outside = 0, halo = 0;
         for (const int R : {1, 2, 3, 5, 7, 16}) {
             // partition() exchanges its requests: one thread per rank, each with its own copy of the mesh and engine

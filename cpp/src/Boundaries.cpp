@@ -152,7 +152,20 @@ State BoundaryManager::ghost_state(Face side, const State& Ui, double u_target) 
     return eos_.prim_to_cons(Wg);
 }
 
-State BoundaryManager::nonreflecting_ghost(Face side, const State& Ui, const NrbcTangent& tg, const double* hs) const {
+void BoundaryManager::NrbcMean::add(const BoundaryManager& bc, Face side, const State& Ui, double w) {
+    const State W = bc.eos_.cons_to_prim(Ui);
+    const double out = (static_cast<int>(side) & 1) ? 1.0 : -1.0;
+    mach += w * (out * W[kMom[face_axis(side)]] / bc.eos_.sound_speed(W[3], W[0]));
+    for (int a = 0; a < 3; ++a) velocity[a] += w * W[kMom[a]];
+    weight += w;
+}
+
+void BoundaryManager::NrbcMean::finish() {
+    mach = std::min(std::abs(mach / weight), 1.0);
+    for (double& v : velocity) v /= weight;
+}
+
+State BoundaryManager::nonreflecting_ghost(Face side, const State& Ui, const NrbcTangent& tg, const double* hs, const NrbcMean& mean) const {
     const bool isR = (side == Face::Right || side == Face::Top || side == Face::Back);
     const int axis = face_axis(side);
     const State Wi = eos_.cons_to_prim(Ui);
@@ -161,7 +174,9 @@ State BoundaryManager::nonreflecting_ghost(Face side, const State& Ui, const Nrb
     // terms: Lodato, Domingo & Vervisch 2008). The ghost differs from the cell only in
     // the incoming acoustic characteristic w1 = p - rho c u_out, whose amplitude is
     //   L1 = K (p - p_out) - (1 - beta) T1,   K = sigma c (1 - M^2) / L,
-    // with T1 the transverse terms of the w1 equation. Across one cell the jump is
+    // with T1 the transverse terms of the w1 equation. A pattern that leaves is carried by the mean velocity of the side: beta is
+    // the mean Mach number (Granet et al. 2010; the local one fails where a strong vortex stops or reverses the flow), and the
+    // transport along the side in T1 is relative to the mean velocity (w1 moves along the side with that one). Across one cell the jump is
     // dw1 = -h L1 / (c - u_out); the K part alone gives -sigma (1 + M) h / L (p - p_out).
     // Outgoing acoustic, entropy and vorticity waves are extrapolated (as transmissive).
     const double s = isR ? 1.0 : -1.0;   // outward normal along the axis
@@ -172,16 +187,17 @@ State BoundaryManager::nonreflecting_ghost(Face side, const State& Ui, const Nrb
     if (M >= 1.0) return eos_.prim_to_cons(Wg);   // supersonic outflow: nothing enters
     const double h = hs[axis];
     const double K = params_.nrbc_sigma * c * (1.0 - M * M) / params_.length[axis];
-    const double beta = params_.nrbc_beta >= 0.0 ? params_.nrbc_beta : std::abs(M);
-    double T1 = 0.0;   // sum over tangential axes t: v_t dp/dt + rho c^2 dv_t/dt - rho c s v_t du_n/dt
+    const double beta = params_.nrbc_beta >= 0.0 ? params_.nrbc_beta : mean.mach;
+    double T1 = 0.0;   // sum over tangential axes t, v_t' = v_t - its mean: v_t' dp/dt + rho c^2 dv_t/dt - rho c s v_t' du_n/dt
     if (beta < 1.0)
         for (int t = 0; t < 3; ++t) {
             if (!tg.use[t]) continue;
             const State &Wl = tg.Wlo[t], &Wh = tg.Whi[t];
             const double ht = tg.span[t] * hs[t];
             const int qt = kMom[t];
-            T1 += Wi[qt] * (Wh[3] - Wl[3]) / ht + Wi[0] * c * c * (Wh[qt] - Wl[qt]) / ht -
-                  Wi[0] * c * s * Wi[qt] * (Wh[qv] - Wl[qv]) / ht;
+            const double vt = Wi[qt] - mean.velocity[t];
+            T1 += vt * (Wh[3] - Wl[3]) / ht + Wi[0] * c * c * (Wh[qt] - Wl[qt]) / ht -
+                  Wi[0] * c * s * vt * (Wh[qv] - Wl[qv]) / ht;
         }
     const double dw1 = -h * (K * (Wi[3] - params_.p_out) - (1.0 - beta) * T1) / (c - u_out);
     Wg[3] = Wi[3] + 0.5 * dw1;
@@ -293,6 +309,11 @@ void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, F
         u_target = (params_.rho_in * params_.u_in) / rho_avg;
     }
     u_target_[static_cast<int>(side)] = u_target;
+    NrbcMean mean;
+    if (bc == BCType::NonReflecting && nrbc_averages()) {
+        for (int k = 0; k < n; ++k) mean.add(*this, side, U[mesh_.boundary_cell(side, k)], 1.0);
+        mean.finish();
+    }
 
     for (int k = 0; k < n; ++k) {
         const int f = mesh_.boundary_face(side, k);
@@ -349,7 +370,7 @@ void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, F
                 tg.span[t] = span;
             }
             const double hs[3] = {mesh_.dx, mesh_.dy, mesh_.dz};
-            Ug = nonreflecting_ghost(side, Ui, tg, hs);
+            Ug = nonreflecting_ghost(side, Ui, tg, hs, mean);
         }
 
         if (isR) {

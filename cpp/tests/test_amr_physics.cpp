@@ -807,6 +807,58 @@ TEST(cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit) {
         }
 }
 
+TEST(cellflux_tiles_keep_off_a_nonreflecting_side_with_the_low_mach_correction) {
+    // The faces of the leaves beside the side take the flux without the correction: no tile holds one of them, nor does a block of the mesh.
+    for (const int scheme : {0, 1, 2, 3})
+        for (const bool own_blocks : {false, true}) {
+            if (own_blocks && scheme == 3) continue;
+            CellSetup su(false, Limiter::VanLeer, scheme >= 2 ? Reconstruction::Weno5 : Reconstruction::Muscl);
+            su.bm.set_type(Face::Right, BCType::NonReflecting);
+            su.bm.set_type(Face::Top, BCType::NonReflecting);
+            const RiemannSolver low(su.eos, RiemannType::LowMachHLLC);
+            const MusclReconstruction* const mu = scheme == 0 ? nullptr : &su.mu;
+            const auto fill = [&](CellMesh& m) {
+                m.U.resize(static_cast<size_t>(m.num_leaves()));
+                for (int c = 0; c < m.num_leaves(); ++c) m.U[c] = test_state(su.eos, m.xc(c), m.yc(c));
+            };
+            CellMesh m(1.5, 1.0, 96, 64, 0);
+            fill(m);
+            CellFluxEngine eng(su.eos, low, mu, su.bm);
+            eng.fourth_flux = scheme == 3;
+            eng.build(m);
+            Field R, plain;
+            const double S = eng.residual(m, m.U, R);
+            int tiled = 0;
+            if (own_blocks) {
+                BlockRule rule{scheme == 2 ? 3 : 2};
+                rule.sides = CellFluxEngine::swept_sides(su.bm, mu);
+                rule.apart = CellFluxEngine::plain_sides(su.bm, low);
+                CHECK(rule.apart == ((1 << 1) | (1 << 3)));
+                CellMesh b(1.5, 1.0, 96, 64, 0, false, false, 0.0, 0.0, rule);
+                fill(b);
+                CellFluxEngine e2(su.eos, low, mu, su.bm);
+                e2.build(b);
+                CHECK(tiled_levels_equal(e2, b, R, S, tiled));
+            } else {
+                CHECK(tiled_levels_equal(eng, m, R, S, tiled));
+            }
+            CHECK(tiled > 0 && tiled < m.num_leaves());
+            // the same run with the plain flux differs, but not beside the side
+            CellFluxEngine other(su.eos, su.rs, mu, su.bm);
+            other.fourth_flux = scheme == 3;
+            other.build(m);
+            other.residual(m, m.U, plain);
+            bool beside = true, inside = true;
+            for (int c = 0; c < m.num_leaves(); ++c) {
+                const bool same = R[c] == plain[c];
+                if (m.ci[c] == 95 || m.cj[c] == 63) beside = beside && same;
+                else inside = inside && same;
+            }
+            CHECK(beside);
+            CHECK(!inside);
+        }
+}
+
 TEST(cellflux_tiles_equal_the_face_list_bit_for_bit) {
     // The blocks of leaves the sweeps over a uniform mesh take against the face list: residual and speed of every level, for first order, MUSCL, WENO5-Z and fourth-order fluxes,
     // inviscid and viscous, periodic (tiles across the seam) and with sides, refined in the middle and at random, on 1, 3 and 7 threads.

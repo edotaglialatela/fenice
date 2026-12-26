@@ -182,9 +182,9 @@ bool CellParallel::partition_local(const CellMesh* whole, const GlobalFacts* fac
             if (stage[static_cast<size_t>(gr.first)]) stage[static_cast<size_t>(gr.second)] = held[static_cast<size_t>(gr.second)] = 1;
         for (int c = 0; c < N; ++c)   // (a ghost leaf with an image leaf this rank does not keep: the images are not complete)
             if (engine_.ghost_incomplete(c) && (stage[static_cast<size_t>(c)] || owner_[static_cast<size_t>(c)] == me)) return false;
-        // the mass-flow averages read their side leaves on every rank, at every stage
+        // the averages over a side read its leaves on every rank, at every stage
         std::vector<char> mf(static_cast<size_t>(N), 0);
-        engine_.mass_flow_dependencies(mesh_, mf);
+        engine_.average_dependencies(mesh_, mf);
         for (int c = 0; c < N; ++c)
             if (mf[static_cast<size_t>(c)]) stage[static_cast<size_t>(c)] = held[static_cast<size_t>(c)] = 1;
         // the solid reset reads the neighbours of the solid leaves it updates (ghost values: the image leaves of the ghost leaves)
@@ -401,14 +401,14 @@ void CellParallel::localize() {
     if (face_keep_.size() != mesh_.faces.size() || held_.size() != static_cast<size_t>(mesh_.num_leaves()))
         throw std::logic_error("CellParallel::localize: partition() was not called for this mesh");
     const int me = comm_.rank;
-    // Add every face of an owned leaf (residual gather, registers) and the mass-flow inlet faces to the flux stencils.
+    // Add every face of an owned leaf (residual gather, registers) and the faces of the side averages to the flux stencils.
     std::vector<char>& keep_face = face_keep_;
     for (size_t f = 0; f < keep_face.size(); ++f) {
         const CellFace& face = mesh_.faces[f];
         if ((face.left >= 0 && owner_[static_cast<size_t>(face.left)] == me) || (face.right >= 0 && owner_[static_cast<size_t>(face.right)] == me))
             keep_face[f] = 1;
     }
-    engine_.mass_flow_faces(keep_face);
+    engine_.average_faces(keep_face);
     std::vector<int> leaf_map, face_map;
     mesh_.keep_partial(held_, keep_face, leaf_map, face_map);
     engine_.localize(mesh_, leaf_map, face_map);

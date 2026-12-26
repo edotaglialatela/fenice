@@ -553,7 +553,7 @@ SimParams SimParams::from(const Params& input) {
     if (s.vtk_format != "binary" && s.vtk_format != "ascii")
         throw std::invalid_argument("Unknown vtk_format: '" + s.vtk_format + "' (use binary or ascii)");
     if (!(s.nrbc_sigma >= 0.0)) throw std::invalid_argument("nrbc_sigma must be >= 0");
-    if (!(s.nrbc_beta <= 1.0)) throw std::invalid_argument("nrbc_beta must be <= 1 (< 0: local Mach number)");
+    if (!(s.nrbc_beta <= 1.0)) throw std::invalid_argument("nrbc_beta must be <= 1 (< 0: Mach number averaged over the side)");
     if (!(s.cfl > 0.0)) throw std::invalid_argument("cfl must be positive");
     if (!(s.t_end > 0.0)) throw std::invalid_argument("t_end must be positive");
     if (!(s.write_interval_time >= 0.0) || !std::isfinite(s.write_interval_time))

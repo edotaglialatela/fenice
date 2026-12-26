@@ -120,7 +120,7 @@ A stage repeated by the positivity fallback uses the face list alone; `FENICE_NO
 
 Beyond a side of the domain the cells of a tile are ghost layers, made from the leaves inside as the boundary faces make theirs: the states of the boundary condition for
 the convective sweep, the diffusive ghost states for the viscous one. The viscous fluxes of the faces on the side are computed by the face list first and handed to the sweep
-(`cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit`). The leaves beside a side stay on the face list in three cases: a non-reflecting side, a reconstruction with
+(`cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit`). The leaves beside a side stay on the face list in three cases: a non-reflecting side (with the low-Mach correction the two rows beside it), a reconstruction with
 `boundary_order = 1`, whose boundary faces are first order, and the fourth-order flux, for the leaves within three cells of a side.
 
 The mesh finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it

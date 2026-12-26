@@ -148,7 +148,7 @@ void CellMesh::find_blocks() {
                     for (int t = 1; t <= (across ? reach : 1); ++t) {
                         const int o = leaf_at(y, t * d[0], t * d[1], t * d[2]);
                         // the ghost layers of a side of the domain (across an edge: the steps across its two sides decide)
-                        if (o < 0 && (t > 1 || !across || (block_rule.sides >> side & 1)) && outside(y, t * d[0], t * d[1], t * d[2])) break;
+                        if (o < 0 && (t > ((block_rule.apart >> side & 1) ? 2 : 1) || !across || (block_rule.sides >> side & 1)) && outside(y, t * d[0], t * d[1], t * d[2])) break;
                         if (o < 0 || (across && (mark(o) == BlockMark::Reach || (t == 1 && mark(o) == BlockMark::Beside)))) return false;
                     }
                     return true;

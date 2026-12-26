@@ -85,7 +85,7 @@ struct SimParams {
     double mu, pr;
     double u_in, v_in, rho_in, p_out;
     double nrbc_sigma;   // non-reflecting outlet: relaxation of p towards p_out (0: none)
-    double nrbc_beta;    // NRBC transverse weight in [0, 1] (1: LODI only); < 0: local Mach number
+    double nrbc_beta;    // NRBC transverse weight in [0, 1] (1: LODI only); < 0: Mach number averaged over the side
     bool use_bodyforce;
     double gx, gy, gz;
     bool use_source;   // any of source_rho / source_mx / source_my / source_mz / source_E is not 0 (see SimParams::source)

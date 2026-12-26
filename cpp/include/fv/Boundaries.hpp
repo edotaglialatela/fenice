@@ -24,7 +24,7 @@ std::string bc_name(BCType t);
 struct BCParams {
     double u_in = 0.0, v_in = 0.0, rho_in = 1.0, p_out = 1.0;   // inlet/wall velocity, inlet density, outlet pressure
     double nrbc_sigma = 0.28;             // non-reflecting outlet: relaxation towards p_out (0: none)
-    double nrbc_beta = -1.0;              // NRBC transverse weight (1: none, 0: full; < 0: local Mach number)
+    double nrbc_beta = -1.0;              // NRBC transverse weight (1: none, 0: full; < 0: Mach number averaged over the side)
     double length[3] = {1.0, 1.0, 1.0};   // global domain size per axis (relaxation length of the NRBC)
     int boundary_order = 1;               // 2: the viscous ghost of a moving wall keeps the internal energy of the interior cell
 };
@@ -73,8 +73,18 @@ public:
         State Wlo[3], Whi[3];
         double span[3] = {2.0, 2.0, 2.0};
     };
+    // Averages over a non-reflecting side, the motion that carries a pattern across it: the Mach number out of the domain and the velocity.
+    // The cells beside the side are added with their weights (in the order of the side's cells, whatever the partition), then `finish`.
+    struct NrbcMean {
+        double mach = 0.0, velocity[3] = {0.0, 0.0, 0.0}, weight = 0.0;
+        void add(const BoundaryManager& bc, Face side, const State& Ui, double w);
+        // The averages from the sums; the size of the Mach number, at most 1.
+        void finish();
+    };
+    // Whether the ghosts of a non-reflecting side read these averages (the transverse terms are on).
+    bool nrbc_averages() const { return params_.nrbc_beta < 1.0; }
     // Ghost state of the non-reflecting outlet for the interior state Ui; `hs` are the cell sizes per axis.
-    State nonreflecting_ghost(Face side, const State& Ui, const NrbcTangent& tg, const double* hs) const;
+    State nonreflecting_ghost(Face side, const State& Ui, const NrbcTangent& tg, const double* hs, const NrbcMean& mean) const;
     // Ghost layers of a physical side in the slab layout of Halos (Schemes.hpp: b/t [(d*nz + k)*nx + i],
     // l/r [(k*ny + j)*depth + d], f/bk [(d*ny + j)*nx + i]; d grows with the coordinate): layer l (l = 0 next to the
     // boundary) is the ghost state of the interior cell l cells from the boundary, i.e. the even / odd extension of

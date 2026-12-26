@@ -160,6 +160,25 @@ int CellFluxEngine::swept_sides(const BoundaryManager& bc, const MusclReconstruc
     return sides;
 }
 
+int CellFluxEngine::plain_sides(const BoundaryManager& bc, const RiemannSolver& riemann) {
+    int sides = 0;
+    if (riemann.type() == RiemannType::LowMachHLLC)
+        for (int s = 0; s < 6; ++s)
+            if (bc.type(static_cast<Face>(s)) == BCType::NonReflecting) sides |= 1 << s;
+    return sides;
+}
+
+bool CellFluxEngine::plain_face(const CellMesh& m, const CellFace& f, int sides) const {
+    for (const int c : {f.left, f.right}) {
+        if (c < 0) continue;
+        const size_t i = static_cast<size_t>(c);
+        const int l = m.level[i], at[3] = {m.ci[i], m.cj[i], dim_ == 3 ? m.ck[i] : 0}, n[3] = {m.nx_at(l), m.ny_at(l), dim_ == 3 ? m.nz_at(l) : 1};
+        for (int s = 0; s < ns_; ++s)
+            if ((sides >> s & 1) && at[s / 2] == ((s & 1) ? n[s / 2] - 1 : 0)) return true;
+    }
+    return false;
+}
+
 bool CellFluxEngine::tiles_allowed() const {
     static const bool off = switch_on("FENICE_NO_FUSED");
     return use_tiles && !off && !fallback_on && !phys_.sst;
@@ -232,11 +251,12 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     std::vector<CellBlock> found;
     const CellBlock *first = nullptr, *last = nullptr;
     const bool no_solid = pad == 3 && !solid_.empty();
-    const int swept = swept_sides();
+    const int swept = swept_sides(), apart = plain_sides(bc_, riemann_);
     const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
     const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
     if (m.block_rule.on()) {   // the mesh has found the blocks, and has no face inside them
         if (fourth || m.block_rule.reach < pad || (phys_.ns && !m.block_rule.diagonal)) throw std::logic_error("CellFluxEngine: the blocks of the mesh do not suit the reconstruction or the viscous terms");
+        if (apart & ~m.block_rule.apart) throw std::logic_error("CellFluxEngine: the blocks of the mesh reach the leaves beside a non-reflecting side");
         if (m.block_rule.sides & ~swept) throw std::logic_error("CellFluxEngine: the blocks of the mesh reach sides of the domain the sweeps cannot take");
         if (m.inner.size() != static_cast<size_t>(m.num_leaves())) throw std::logic_error("CellFluxEngine: the blocks of the mesh were not looked for after its rule was set");
         if (!leaf_cut_.empty() || no_solid) {   // the blocks must know the wall of the body as it is now (BlockRule::marks)
@@ -295,7 +315,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                 int g = c;
                 for (int d = 1; d <= pad && ok; ++d) {
                     g = beside(g, s);
-                    if (g == -1 && (d > 1 || (swept >> s & 1))) break;   // beyond a side of the domain: its ghost layers, the mirror of the leaves passed
+                    if (g == -1 && (d > ((apart >> s & 1) ? 2 : 1) || (swept >> s & 1))) break;   // beyond a side of the domain: its ghost layers, the mirror of the leaves passed
                     ok = g >= lb && g < le && !solid(g) && !(d == 1 && band(g));
                 }
             }

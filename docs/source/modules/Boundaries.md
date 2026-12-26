@@ -77,8 +77,8 @@ sharing the inlet, so the inlet behaves exactly as in a serial run.
 
 ## Non-reflecting outlet
 
-`transmissive` passes plane waves at normal incidence almost perfectly (reflection
-~$10^{-5}$): with $\mathbf{U}_g = \mathbf{U}_i$ the Riemann solver lets no wave enter. But
+`transmissive` passes plane waves at normal incidence almost perfectly with the plain `HLLC`
+flux: with $\mathbf{U}_g = \mathbf{U}_i$ the Riemann solver lets no wave enter. But
 nothing fixes the pressure level, so in subsonic flow it drifts, and oblique waves and
 vortices crossing the boundary reflect. `nonreflecting` is a characteristic outlet in the
 LODI / NSCBC framework (Rudy & Strikwerda 1980; Poinsot & Lele 1992; Lodato, Domingo &
@@ -96,21 +96,38 @@ applied across the boundary face as the jump $\delta w_1 = -h\,\mathcal{L}_1/(c 
   pressure at $p_{\rm out}$ (`nrbc_sigma`, default 0.28, Rudy & Strikwerda's optimum;
   0 gives no anchoring);
 * the **transverse terms**
-  $\mathcal{T}_1 = \sum_t \big(v_t\,\partial_t p + \rho c^2\,\partial_t v_t - \rho c\,v_t\,\partial_t u_{\rm out}\big)$,
+  $\mathcal{T}_1 = \sum_t \big(v_t'\,\partial_t p + \rho c^2\,\partial_t v_t - \rho c\,v_t'\,\partial_t u_{\rm out}\big)$,
   differentiated along the boundary, let vortices and oblique waves leave with less
-  reflection. `nrbc_beta` weighs them: the default (negative) uses the local Mach number,
-  as Yoo & Im recommend; 1 switches them off; 0 compensates them fully, which is unstable
-  for strong vortices.
+  reflection. A pattern that leaves is carried by the mean velocity of the side, which enters twice: $\beta$ is
+  the Mach number out of the domain averaged over the side (Granet et al. 2010), and $v_t' = v_t - \bar v_t$ is measured from
+  the mean velocity along the side. With local values the terms would vanish or change sign where a strong
+  vortex stops the flow or turns it back. A number in `nrbc_beta` replaces the averaged Mach number; 1 switches the terms off.
 
-At supersonic outflow nothing enters and the ghost is the cell. Measured on a pressure
-pulse, a cylindrical wave and an isentropic vortex leaving the domain (MUSCL, SSP-RK2):
+The averages are sums over the cells beside the side in a fixed order, weighted with their faces, so that they are the same for every number
+of MPI ranks. The flow may come back in through a part of the side, as it does when a strong vortex passes: no special treatment is
+needed there.
 
-| Test | `transmissive` | `nonreflecting` |
-|---|---|---|
-| plane wave, normal incidence | $1\times10^{-5}$ | $1\times10^{-2}$ (the $p_{\rm out}$ relaxation) |
-| cylindrical wave, all angles and corners | 3.3 % | 2.5 % |
-| isentropic vortex exit | 8.3 % | 3.8 % |
-| mean pressure, tube open at both ends | drifts | relaxes to $p_{\rm out}$ |
+With the [low-Mach correction]({{root}}modules/Schemes.html) of the Riemann solver, the faces of the cells beside the side take the flux
+without it (`CellFluxEngine::plain_sides`). The correction leaves small velocity jumps undamped: between the cells beside the side and the
+next ones, waves of about eight cells along the side would grow on the transverse terms, and part of the sound would be sent back.
+
+At supersonic outflow nothing enters and the ghost is the cell. Measured on a pulse of pressure travelling normal to the side, a
+round pulse that meets sides and corners at all angles, and a vortex carried out at Mach 0.3 with half the speed of the stream
+(MUSCL, 32 cells per unit length): the largest difference in pressure from the same run in a box so large that nothing reaches its sides,
+over the amplitude of the pulse or of the vortex's own pressure drop.
+
+| Test | Riemann solver | `transmissive` | `nonreflecting` |
+|---|---|---|---|
+| plane wave, normal incidence | `HLLC` | 0.02 % | 0.9 % (the $p_{\rm out}$ relaxation) |
+| | with the low-Mach correction | 68 % | 1.1 % |
+| round wave, all angles and corners | `HLLC` | 0.5 % | 1.0 % |
+| | with the low-Mach correction | 7 % | 4 % |
+| vortex, after it has left | `HLLC` | 39 % | 4 % |
+| | with the low-Mach correction | 35 % | 4 % |
+| mean pressure, tube open at both ends | `HLLC` | drifts | relaxes to $p_{\rm out}$ |
+
+With the low-Mach correction and a fluid at rest beside it, a `transmissive` side sends back most of a plane wave: take `nonreflecting` for
+sound in slow flow.
 
 `nonreflecting` is meant for **subsonic** outlets (the cylinder, the airfoil, acoustics). Keep
 `transmissive` for sides that carry supersonic flow or are crossed by shocks: on the Mach 2

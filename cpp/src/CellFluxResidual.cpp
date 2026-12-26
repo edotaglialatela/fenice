@@ -69,8 +69,9 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             tg.span[t] = span;
         }
         const double hs[3] = {m.dx(l), m.dy(l), dim_ == 3 ? m.dz(l) : 0.0};
-        return bc_.nonreflecting_ghost(side, Ui, tg, hs);
+        return bc_.nonreflecting_ghost(side, Ui, tg, hs, outlet_mean_[static_cast<int>(side)]);
     };
+    const int plain_side = plain_sides(bc_, riemann_);
     // boundary_order = 2: the faces on a physical side and the interior faces next to it are reconstructed through ghost layers (the
     // boundary condition's own extension of the leaf, as BoundaryManager::fill_ghost_slab builds them). A periodic or non-reflecting
     // side keeps the first-order treatment.
@@ -234,6 +235,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             if (st4) rec4_[static_cast<size_t>(f)] = 0;
             // positivity_fallback: a face next to a flagged leaf is first order (the two leaf values), a boundary face too
             const bool fb_face = fb_on && (fb_leaf(face.left) || fb_leaf(face.right));
+            const bool plain = plain_side && !st4 && plain_face(m, face, plain_side);
             if (face.kind == CellFaceKind::Boundary) {
                 const bool ghost_right = face.left >= 0;
                 const int c = ghost_right ? face.left : face.right;
@@ -393,7 +395,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             pf1 = &gf1;
                         }
                     }
-                    if (pf0 == &W_[fr[0]] && pf1 == &W_[fr[1]] && p0 == &W_[s[0]] && p3 == &W_[s[3]]) {
+                    if (!plain && pf0 == &W_[fr[0]] && pf1 == &W_[fr[1]] && p0 == &W_[s[0]] && p3 == &W_[s[3]]) {
                         const int cells[6] = {fr[0], s[0], s[1], s[2], s[3], fr[1]};
                         for (int k = 0; k < 6; ++k) wst6[6 * nw6 + k] = cells[k];
                         wax6[nw6] = face.axis;
@@ -491,13 +493,13 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             }
                         }
                     }
-                } else if (weno && !wall) {   // WENO3-Z on four leaves: the vector kernel (also the states the wall's band collects)
+                } else if (weno && !wall && !plain) {   // WENO3-Z on four leaves: the vector kernel (also the states the wall's band collects)
                     for (int k = 0; k < 4; ++k) wst4[4 * nw4 + k] = s[k];
                     wax4[nw4] = face.axis;
                     wface4[nw4] = f;
                     if (++nw4 == kChunk) flush_weno(false);
                     continue;
-                } else if (wall || collect) {   // a face with a ghost layer (or the collected states): the same four cells, scalar
+                } else if (wall || collect || plain) {   // a face with a ghost layer, beside a non-reflecting side (or the collected states): the same four cells, scalar
                     recon4(w0, w1, w2, w3, wl, wr);
                 } else {
                     for (int k = 0; k < 4; ++k) mst[4 * nm + k] = s[k];
@@ -517,6 +519,12 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
             if (collect) {   // the states of the leaves of the level asked for, and the ghost side of a boundary face
                 if (face.left < 0 || m.level[static_cast<size_t>(face.left)] == collect_level_) PL_[static_cast<size_t>(f)] = UL;
                 if (face.right < 0 || m.level[static_cast<size_t>(face.right)] == collect_level_) PR_[static_cast<size_t>(f)] = UR;
+                continue;
+            }
+            if (plain) {
+                double speed = 0.0;
+                F_[f] = riemann_.plain_flux(UL, UR, face.axis, speed);
+                if (speed > local) local = speed;
                 continue;
             }
             bUL[nb] = UL;
@@ -589,6 +597,7 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
     for (const int g : Es) in4_[static_cast<size_t>(g)] = 0;
     const FourthEos eos4{eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
     const double sb = riemann_.shock_blend();
+    const int plain_side = plain_sides(bc_, riemann_);
     const int nE = static_cast<int>(Es.size()), nP = static_cast<int>(Ps.size()), nlist = static_cast<int>(faces.size());
     // good: reconstructed in conserved variables, positive states, the shock sensor quiet
 #pragma omp parallel for schedule(static) if (nE >= kOmpMinWork)
@@ -633,6 +642,7 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
         riemann_.face_flux_batch(left, right, axis, n, flux, speed);
         for (int i = 0; i < n; ++i) {
             const size_t g = static_cast<size_t>(Ps[first + i]);
+            if (plain_side && plain_face(m, m.faces[g], plain_side)) flux[i] = riemann_.plain_flux(left[i], right[i], axis[i], speed[i]);
             Fp4_[g] = flux[i];
             sm4_[g] = speed[i];
         }
@@ -662,7 +672,8 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
                 F_[f] = fourth_corrected_flux(Fp4_[f], nt, nf);
             } else {   // a point value without the full correction: back to the flux of the averaged states
                 double sm = 0.0;
-                F_[f] = riemann_.face_flux(S4L_[f], S4R_[f], m.faces[f].axis, sm);
+                F_[f] = plain_side && plain_face(m, m.faces[f], plain_side) ? riemann_.plain_flux(S4L_[f], S4R_[f], m.faces[f].axis, sm)
+                                                                            : riemann_.face_flux(S4L_[f], S4R_[f], m.faces[f].axis, sm);
             }
         }
 #pragma omp critical(fv_cellflux_fourth_max)
@@ -1436,7 +1447,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
     prepare(m, U, -1);
     if (phys_.ns && phys_.ns->dynamic_model()) update_dynamic_model(m, U);
     double u_target[6];
-    mass_flow_targets(m, u_target);
+    side_averages(m, u_target);
     if (cut_ready_ && fallback_on) cut_fallback_flags();
     double s = fluxes(m, all_faces_, u_target);
     if (phys_.ns) {
@@ -1498,7 +1509,7 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
     if (phys_.ns && phys_.ns->dynamic_model()) update_dynamic_model(m, U);
     if (cut_ready_ && l == m.max_level) cut_gather_inputs();
     double u_target[6];
-    mass_flow_targets(m, u_target);
+    side_averages(m, u_target);
     if (cut_ready_ && fallback_on && l == m.max_level) cut_fallback_flags();   // (before the faces: a flagged link group's faces are first order)
     const std::vector<int>& mine = lface_[static_cast<size_t>(l)];
     static const bool check = switch_on("FENICE_CHECK_HALO");

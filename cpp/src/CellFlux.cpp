@@ -298,10 +298,10 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
     }
 
     for (int s = 0; s < 6; ++s) {
-        mf_face_[s].clear();
-        mf_weight_[s].clear();
+        avg_face_[s].clear();
+        avg_weight_[s].clear();
         if (s >= ns_) continue;
-        if (bc_.type(static_cast<Face>(s)) != BCType::MassflowInlet) continue;
+        if (!averaged_side(s)) continue;
         // in the order of Mesh::boundary_cell: the second transverse position (3-D) major, the first minor
         std::vector<std::pair<std::pair<long long, long long>, int>> order;
         int fine = 0;
@@ -314,9 +314,9 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         }
         std::sort(order.begin(), order.end());
         for (const auto& o : order) {
-            mf_face_[s].push_back(o.second);
+            avg_face_[s].push_back(o.second);
             // the finer faces a face covers: 2 per level in 2-D, 4 in 3-D
-            mf_weight_[s].push_back(static_cast<double>(1 << ((m.dim - 1) * (fine - m.faces[o.second].level))));
+            avg_weight_[s].push_back(static_cast<double>(1 << ((m.dim - 1) * (fine - m.faces[o.second].level))));
         }
     }
     built_mesh_ = &m;
@@ -375,7 +375,7 @@ bool CellFluxEngine::same_tables(const CellFluxEngine& o, const CellMesh* edge_m
              std::memcmp(&a.dt2, &b.dt2, sizeof(double)) == 0;
     }
     ok = ok && dim_ == o.dim_;
-    for (int s = 0; ok && s < 6; ++s) ok = mf_face_[s] == o.mf_face_[s] && mf_weight_[s] == o.mf_weight_[s];
+    for (int s = 0; ok && s < 6; ++s) ok = avg_face_[s] == o.avg_face_[s] && avg_weight_[s] == o.avg_weight_[s];
     ok = ok && owned_mask_ == o.owned_mask_ && held_mask_ == o.held_mask_ && all_faces_ == o.all_faces_ && ghost_ready_ == o.ghost_ready_ &&
          (!ghost_ready_ || (same_fine_leaves(o) && ghost_reads_leaf_ == o.ghost_reads_leaf_ && ghost_leaf_mask_ == o.ghost_leaf_mask_));
     return ok;
@@ -752,9 +752,9 @@ void CellFluxEngine::set_partition(const CellMesh& m, const Partition& p) {
     if (cut_wall_ || cut_wall3_) cut_filter_faces(m);   // the cut-cell wall: the band faces this rank computes
 }
 
-void CellFluxEngine::mass_flow_faces(std::vector<char>& mask) const {
+void CellFluxEngine::average_faces(std::vector<char>& mask) const {
     for (int s = 0; s < 6; ++s)
-        for (const int f : mf_face_[s]) mask[static_cast<size_t>(f)] = 1;
+        for (const int f : avg_face_[s]) mask[static_cast<size_t>(f)] = 1;
 }
 
 namespace {
@@ -867,9 +867,9 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
         }
     }
     for (int s = 0; s < 6; ++s)
-        for (int& f : mf_face_[s]) {
+        for (int& f : avg_face_[s]) {
             f = face_map[static_cast<size_t>(f)];
-            if (f < 0) throw std::logic_error("CellFluxEngine::localize: a mass-flow face is not kept");
+            if (f < 0) throw std::logic_error("CellFluxEngine::localize: a face of a side's average is not kept");
         }
     // the ghost table: finest-level cells -> kept leaves (the table of the cells stays whole, like the IBM mask of each level)
     std::unordered_map<int, int> nfine;
@@ -1054,7 +1054,7 @@ void CellFluxEngine::memory_bytes(double& per_leaf, double& uniform) const {
                container_bytes(ghost_leaf_mask_) + container_bytes(held_mask_) + container_bytes(src_);
     for (const LevelTiles& t : tiles_)
         per_leaf += container_bytes(t.tiles) + container_bytes(t.ghosts) + container_bytes(t.in) + container_bytes(t.rest) + container_bytes(t.faces) + container_bytes(t.need) + container_bytes(t.cells);
-    for (int s = 0; s < 6; ++s) per_leaf += container_bytes(mf_face_[s]) + container_bytes(mf_weight_[s]);
+    for (int s = 0; s < 6; ++s) per_leaf += container_bytes(avg_face_[s]) + container_bytes(avg_weight_[s]);
     uniform = container_bytes(level_mask_) + (ghost_ib_ ? ghost_ib_->memory_bytes() : 0.0) + (ibm_geo_ ? ibm_geo_->memory_bytes() : 0.0);
 }
 
@@ -1086,9 +1086,9 @@ void CellFluxEngine::source_dependencies(const CellMesh& m, int c, std::vector<i
     }
 }
 
-void CellFluxEngine::mass_flow_dependencies(const CellMesh& m, std::vector<char>& mask) const {
+void CellFluxEngine::average_dependencies(const CellMesh& m, std::vector<char>& mask) const {
     for (int s = 0; s < 6; ++s)
-        for (const int f : mf_face_[s]) mask[static_cast<size_t>(m.faces[static_cast<size_t>(f)].left >= 0 ? m.faces[static_cast<size_t>(f)].left : m.faces[static_cast<size_t>(f)].right)] = 1;
+        for (const int f : avg_face_[s]) mask[static_cast<size_t>(m.faces[static_cast<size_t>(f)].left >= 0 ? m.faces[static_cast<size_t>(f)].left : m.faces[static_cast<size_t>(f)].right)] = 1;
 }
 
 void CellFluxEngine::update_source(const CellMesh& m, int cb, int ce) {
@@ -1454,7 +1454,7 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const
 #pragma omp parallel for schedule(static) if (v1 - v0 >= kOmpMinWork)
     for (int v = v0; v < v1; ++v) Vc_[static_cast<size_t>(v)] = eval(*us_, vroot_[static_cast<size_t>(v)]);
     double u_target[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // mass-flow inlets: the ghost of a coarse leaf on such a side
-    if (i1 > i0 && muscl_ && bc_.params().boundary_order == 2) mass_flow_targets(m, u_target);
+    if (i1 > i0 && muscl_ && bc_.params().boundary_order == 2) side_averages(m, u_target);
     eval_interp(m, u_target, i0, i1);
     if (phys_.sst) sst_virtuals(m, v0, v1, i0, i1);
     if (muscl_) {
@@ -1648,17 +1648,27 @@ void CellFluxEngine::refresh_some(int N, const std::vector<int>& idx) {
     }
 }
 
-void CellFluxEngine::mass_flow_targets(const CellMesh& m, double* u_target) const {
+void CellFluxEngine::side_averages(const CellMesh& m, double* u_target) {
     const BCParams& bp = bc_.params();
     const Field& U = *us_;
     for (int s = 0; s < 6; ++s) {
         u_target[s] = 0.0;
-        if (mf_face_[s].empty()) continue;
+        if (avg_face_[s].empty()) continue;
+        const Face side = static_cast<Face>(s);
+        const auto beside = [&](size_t k) -> const State& {
+            const CellFace& f = m.faces[avg_face_[s][k]];
+            return U[f.left >= 0 ? f.left : f.right];
+        };
+        if (bc_.type(side) == BCType::NonReflecting) {
+            outlet_mean_[s] = {};
+            for (size_t k = 0; k < avg_face_[s].size(); ++k) outlet_mean_[s].add(bc_, side, beside(k), avg_weight_[s][k]);
+            outlet_mean_[s].finish();
+            continue;
+        }
         double sum = 0.0, count = 0.0;
-        for (size_t k = 0; k < mf_face_[s].size(); ++k) {
-            const CellFace& f = m.faces[mf_face_[s][k]];
-            sum += eos_.cons_to_prim(U[f.left >= 0 ? f.left : f.right])[0] * mf_weight_[s][k];
-            count += mf_weight_[s][k];
+        for (size_t k = 0; k < avg_face_[s].size(); ++k) {
+            sum += eos_.cons_to_prim(beside(k))[0] * avg_weight_[s][k];
+            count += avg_weight_[s][k];
         }
         const double rho_avg = std::max(sum / count, 1e-5);
         u_target[s] = (bp.rho_in * bp.u_in) / rho_avg;

@@ -534,6 +534,7 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         {
             rule = {muscl && muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
             rule.sides = CellFluxEngine::swept_sides(boundaries, muscl.get());
+            rule.apart = CellFluxEngine::plain_sides(boundaries, riemann);
         }
         const BlockRule first = p.use_ibm && size == 1 ? BlockRule{} : rule;
         if (mesh.is3d())   // an octree
