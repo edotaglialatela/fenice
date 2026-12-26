@@ -1324,6 +1324,7 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
                 m[q] = (p0 + p1) * 0.125;
             }
             nU[static_cast<size_t>(k)] = m;
+            if (has_t) nT[static_cast<size_t>(k)] = mean_turbulence_3d([&](int q) -> const State& { return T[static_cast<size_t>(g[q])]; });
         }
     }
     level.swap(nlevel);

@@ -669,8 +669,9 @@ void CellAdaptor::decide(int max_level, int level, int i, int j, int k, double x
         coarsen = 0;
     }
     if (wall_cells_ > 0) {   // in the layer beside a wall of the domain (indices of the finest level)
-        const int r = 1 << (max_level - level), at[2] = {i * r, j * r}, n[2] = {mesh_.nx_at(max_level), mesh_.ny_at(max_level)};
-        for (int s = 0; s < 4; ++s)
+        const int r = 1 << (max_level - level), at[3] = {i * r, j * r, k * r},
+                  n[3] = {mesh_.nx_at(max_level), mesh_.ny_at(max_level), mesh_.dim == 3 ? mesh_.nz_at(max_level) : 1};
+        for (int s = 0; s < 2 * mesh_.dim; ++s)
             if (wall_sides_[static_cast<size_t>(s)] && (s % 2 ? n[s / 2] - at[s / 2] - r : at[s / 2]) < wall_cells_) {
                 refine = level < max_level;
                 coarsen = 0;

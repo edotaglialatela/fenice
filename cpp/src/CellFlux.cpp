@@ -955,7 +955,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     for (int c = 0; c < new_n; ++c) {
         if (!owned_mask_[static_cast<size_t>(c)]) continue;
         reads.clear();
-        source_dependencies(c, reads);
+        source_dependencies(m, c, reads);
         for (const int r : reads)
             if (r < 0 || r >= new_n) throw std::logic_error("CellFluxEngine::localize: the source of a leaf reads a leaf that is not kept");
     }
@@ -1072,9 +1072,18 @@ void CellFluxEngine::face_dependencies(const CellMesh& m, int f, std::vector<int
     });
 }
 
-void CellFluxEngine::source_dependencies(int c, std::vector<int>& out) const {
+void CellFluxEngine::source_dependencies(const CellMesh& m, int c, std::vector<int>& out) const {
     if (!sst_on()) return;
     for (int s = 0; s < ns_; ++s) mark_code(nbr_[static_cast<size_t>(ns_) * c + s], [&](int r) { out.push_back(r); });
+    const size_t q = static_cast<size_t>(c);
+    if (dim_ != 3 || m.level[q] == 0 || (m.ci[q] & 1) || (m.cj[q] & 1) || (m.ck[q] & 1)) return;
+    // the first leaf of a group: a rank that joins it needs them all (in 2-D the faces read them)
+    for (int child = 1; child < 8; ++child) {
+        int o[3];
+        child_offset(child, o);
+        const int r = m.find(m.level[q], m.ci[q] + o[0], m.cj[q] + o[1], m.ck[q] + o[2]);
+        if (r >= 0) out.push_back(r);
+    }
 }
 
 void CellFluxEngine::mass_flow_dependencies(const CellMesh& m, std::vector<char>& mask) const {

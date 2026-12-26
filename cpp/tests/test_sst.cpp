@@ -230,7 +230,7 @@ TEST(sst_steady_state_does_not_depend_on_the_time_step) {
               {"use_viscous", "true"}, {"mu", "1e-4"}, {"reconstruction", "muscl"}});
     for (State& U : s.m.U) U = s.rig.sim.fluid.prim_to_cons({1.1, 0.3, 0.2, 2.0, 0.0});
     s.fill([](double, double) { return 0.02; }, [](double, double) { return 500.0; });
-    s.model.source = [](double, double, double* out) {
+    s.model.source = [](double, double, double, double* out) {
         out[0] = 0.09 * 1.1 * 0.02 * 500.0;
         out[1] = 0.0828 * 1.1 * 500.0 * 500.0;   // (no wall: the outer constants)
     };
@@ -327,8 +327,8 @@ std::array<double, 6> manufactured_error(int n, bool patch, double& f_low, doubl
     std::vector<std::array<double, 6>> S(static_cast<size_t>(16) * n * n);
 #pragma omp parallel for schedule(static)
     for (int c = 0; c < s.m.num_leaves(); ++c) S[cell(s.m.xc(c), s.m.yc(c))] = Exact::source(s.m.xc(c), s.m.yc(c));
-    s.model.distance = [](double, double) { return Exact::d; };
-    s.model.source = [&](double x, double y, double* out) {
+    s.model.distance = [](double, double, double) { return Exact::d; };
+    s.model.source = [&](double x, double y, double, double* out) {
         out[0] = S[cell(x, y)][4];
         out[1] = S[cell(x, y)][5];
     };
@@ -970,7 +970,10 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(!refused({}));
     CHECK(refused({{"use_viscous", "false"}}));
     CHECK(refused({{"mu", "0"}}));
-    CHECK(refused({{"nz", "8"}}));
+    CHECK(!refused({{"nz", "8"}}));
+    CHECK(refused({{"nz", "8"}, {"use_ibm", "true"}}));
+    CHECK(refused({{"nz", "5"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "wall"}}));
+    CHECK(refused({{"nz", "8"}, {"bc_zmin", "wall"}, {"bc_zmax", "moving_wall"}}));
     CHECK(!refused({{"use_amr", "true"}}));
     CHECK(refused({{"use_amr", "true"}, {"flux_quadrature", "fourth"}, {"reconstruction", "weno5"}}));
     CHECK(!refused({{"use_ibm", "true"}}));

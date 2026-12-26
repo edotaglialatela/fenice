@@ -98,7 +98,7 @@ public:
 
     // Keep every leaf within `cells` finest cells of the given sides of the domain (left, right, bottom, top) at the finest level. Call before
     // remesh / init_adapt.
-    void set_wall_sides(const std::array<bool, 4>& sides, int cells) {
+    void set_wall_sides(const std::array<bool, 6>& sides, int cells) {
         wall_sides_ = sides;
         wall_cells_ = cells;
     }
@@ -164,7 +164,7 @@ private:
     int margin_ = 2;
     std::array<double, 6> box_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     bool has_box_ = false;
-    std::array<bool, 4> wall_sides_ = {false, false, false, false};
+    std::array<bool, 6> wall_sides_ = {};
     int wall_cells_ = 0;
     // the body's outermost cells + margin on the uniform mesh of the finest level (2-D): the box [band_i0_, band_i0_ + band_w_) x [band_j0_, band_j0_ + band_h_) of it (the
     // whole level for a body that is not moving; a moving body is made from its bounding box, with no array over the level)

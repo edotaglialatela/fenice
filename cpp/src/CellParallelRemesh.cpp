@@ -197,7 +197,7 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
     // 5) the new leaves this rank makes, with their state: the children of its refined leaves (as CellMesh::fill says), the parents of the groups
     // it anchors (mean of the 2^D, as CellMesh::adapt makes it), the leaves that stay
     NewLeaves nl(M);
-    const bool sst = engine_.sst_on();   // k and omega (2-D) go with the state: a leaf's own ones, or those of its owned parent or children
+    const bool sst = engine_.sst_on();   // k and omega go with the state: a leaf's own ones, or those of its owned parent or children
     const auto push = [&](int l, int i, int j, int z, const State& u, const State& T) {
         nl.add(dim, l, i, j, z, u);
         if (sst) nl.T.push_back(T);
@@ -241,13 +241,18 @@ bool CellParallel::remesh(CellAdaptor& ad, bool rebuild, bool flow) {
                 }
             }
             State mT{};
-            if (sst) {   // (the siblings are neighbours of the anchor and of its neighbours: in the halo)
-                const auto at = [&](int di, int dj) -> const State& {
-                    const int c = mesh_.find(l, i + di, j + dj);
+            if (sst) {   // (the siblings are in the halo: CellFluxEngine::source_dependencies)
+                const auto at = [&](int di, int dj, int dk = 0) -> const State& {
+                    const int c = mesh_.find(l, i + di, j + dj, z + dk);
                     if (c < 0) throw std::logic_error("CellParallel::remesh: k and omega of a joined leaf are not at hand");
                     return mesh_.T[static_cast<size_t>(c)];
                 };
-                mT = mean_turbulence(T, at(1, 0), at(0, 1), at(1, 1));
+                if (nch == 4) mT = mean_turbulence(T, at(1, 0), at(0, 1), at(1, 1));
+                else mT = mean_turbulence_3d([&](int q) -> const State& {
+                    int o[3];
+                    child_offset(q, o);
+                    return at(o[0], o[1], o[2]);
+                });
             }
             push(l - 1, i >> 1, j >> 1, z >> 1, m, mT);
             break;
@@ -386,7 +391,7 @@ std::chrono::steady_clock::time_point CellParallel::rebuild_share(NewLeaves& nl,
     for (int l = 0; l <= mesh_.max_level; ++l) exchange_final(l);
     if (engine_.sst_on()) {
         mesh_.T.assign(static_cast<size_t>(mesh_.num_leaves()), State{});
-        for (size_t k = 0; k < nl.lv.size(); ++k) mesh_.T[static_cast<size_t>(mesh_.find(nl.lv[k], nl.ii[k], nl.jj[k]))] = nl.T[k];
+        for (size_t k = 0; k < nl.lv.size(); ++k) mesh_.T[static_cast<size_t>(mesh_.find(nl.lv[k], nl.ii[k], nl.jj[k], nl.kk.empty() ? 0 : nl.kk[k]))] = nl.T[k];
         for (int l = 0; l <= mesh_.max_level; ++l) exchange_final(l, mesh_.T);
     }
     return built;

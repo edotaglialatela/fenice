@@ -87,6 +87,8 @@ void viscous_cell_quantities_run(const EOS& eos, const State* U, const int* nbr,
                                  const double* dy_of_level, int c0, int n, const ViscousCellArrays& out);
 // Viscous time-step speed of a leaf (max |u_d| + c + 2 L D sum 1/h^2, D = max(4/3 nu, kappa / (rho c_v)), L = min(dx, dy)).
 double viscous_cell_speed(const EOS& eos, double mu, double k_cond, const State& U, double dx, double dy);
+// The same in 3-D (the time-step length and the sum of 1/h^2 of the leaf's own sizes).
+double viscous_cell_speed_3d(const EOS& eos, double mu, double k_cond, const State& U, double dx, double dy, double dz);
 // Maximum of viscous_cell_speed over the leaves cb .. ce-1 (0 for none; NaN speeds are ignored, like std::max(s_max, s)).
 double viscous_speed_range(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dx_of_level,
                            const double* dy_of_level, int cb, int ce);
@@ -337,7 +339,7 @@ public:
     // overlapping transverse stencils add each face's reads once. All faces of a stencil have the same level.
     void face_dependencies(const CellMesh& mesh, int face, std::vector<int>& out, std::vector<char>* visited = nullptr) const;
     // Append the leaves the sources of the SST model read for leaf c (none without the model): those round it.
-    void source_dependencies(int c, std::vector<int>& out) const;
+    void source_dependencies(const CellMesh& m, int c, std::vector<int>& out) const;
     // The leaves along the sides with a mass-flow inlet (their average is summed in position order on every rank).
     void mass_flow_dependencies(const CellMesh& mesh, std::vector<char>& mask) const;
     // Mark in `mask` (one entry per face) the boundary faces of the mass-flow inlets.
@@ -771,6 +773,7 @@ private:
     void sst_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double sst_wall_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double sst_speed(const CellMesh& m, int cb, int ce) const;
+    double sst_leaf_speed(const CellMesh& m, int c, double mu, double k_cond) const;
     void sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow);
     double sst_value(const CellMesh& m, int code, int q) const;
     double sst_behind(const CellMesh& m, int code, int q, double own) const;

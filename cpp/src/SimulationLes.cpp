@@ -114,7 +114,7 @@ SnapshotScalars Simulation::sst_scalars_leaves() const {
     const auto record = wall_fields(wall, static_cast<size_t>(m.num_leaves()), q);
     for (const auto& [leaf, sample] : eng.sst_wall_samples(m, m.U)) record(leaf, sample);
     const bool walls = p.use_ibm || parse_bc(p.bc_xmin) == BCType::NoSlip || parse_bc(p.bc_xmax) == BCType::NoSlip || parse_bc(p.bc_ymin) == BCType::NoSlip ||
-                       parse_bc(p.bc_ymax) == BCType::NoSlip;
+                       parse_bc(p.bc_ymax) == BCType::NoSlip || (m.dim == 3 && (parse_bc(p.bc_zmin) == BCType::NoSlip || parse_bc(p.bc_zmax) == BCType::NoSlip));
     if (walls)
         for (const char* key : {"WallShear", "FrictionVelocity", "MatchingYPlus", "SkinFrictionCoefficient"}) out[key] = wall.at(key);
     std::vector<double>&k = out["TurbulentKineticEnergy"], &omega = out["SpecificDissipationRate"], &ratio = out["EddyViscosityRatio"];

@@ -32,6 +32,14 @@ inline State child_turbulence(const State& T, double rho, double rho_child) { re
 inline State mean_turbulence(const State& a, const State& b, const State& c, const State& d) {
     return {((a[0] + b[0]) + (c[0] + d[0])) * 0.25, ((a[1] + b[1]) + (c[1] + d[1])) * 0.25, 0.0, 0.0, 0.0};
 }
+// The same of the eight children of a 3-D leaf, at(0) .. at(7) in child order: each z-plane as in 2-D, then the two planes (as the state).
+template <class At>
+inline State mean_turbulence_3d(const At& at) {
+    State m{};
+    for (size_t q = 0; q < 2; ++q)
+        m[q] = (((at(0)[q] + at(1)[q]) + (at(2)[q] + at(3)[q])) + ((at(4)[q] + at(5)[q]) + (at(6)[q] + at(7)[q]))) * 0.125;
+    return m;
+}
 
 // One face between two leaves, or between a leaf and a domain edge.  `left` / `right` are the leaves on the
 // lower / higher side along `axis` (-1 on the missing side of a boundary face, kOutside in a partial mesh for a leaf that is not

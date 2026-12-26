@@ -559,7 +559,7 @@ void Simulation::solve_amr() {
                 add_sst_fields(out, [&](const Field& mine, Field& rows) {
                     Field all;
                     if (cell_par) cell_par->collect_field(mine, all, true);
-                    if (root) by_rows({nullptr, local_run ? &g_ci : &cm.ci, local_run ? &g_cj : &cm.cj, nullptr, nullptr}, cell_par ? all : mine, rows);
+                    if (root) by_rows({nullptr, local_run ? &g_ci : &cm.ci, local_run ? &g_cj : &cm.cj, nullptr, !octree ? nullptr : local_run ? &g_ck : &cm.ck}, cell_par ? all : mine, rows);
                 });
             if (p.use_les && eng.cut_wall3()) {
                 std::vector<std::string> names;

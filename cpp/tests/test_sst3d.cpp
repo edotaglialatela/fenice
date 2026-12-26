@@ -1,0 +1,666 @@
+// The k-omega SST model in 3-D (CellSst.cpp): against the 2-D code, with the axes exchanged, at walls on every side, order of accuracy, level jumps, ranks.
+// Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
+#include "test_amr_common.hpp"
+#include "fake_hub.hpp"
+
+#include "fv/CellParallel.hpp"
+
+#include <mutex>
+#include <thread>
+
+namespace {
+
+constexpr double kTurn = 6.283185307179586;
+
+// A case in axes of its own (0: along, 1: across, 2: the span), laid on the axes of a mesh in any order and direction. n[2] = 1: a 2-D mesh.
+struct Laid {
+    int n[3];
+    double L[3];
+    const char* bc[6];   // low and high side of each of its axes
+    std::vector<std::pair<std::string, std::string>> more = {};
+    int levels = 0;
+};
+struct Lay {
+    int axis[3] = {0, 1, 2};   // the mesh's axis of each axis of the case
+    bool flip[3] = {false, false, false};
+};
+
+struct Rig3 {
+    Laid c;
+    Lay lay;
+    Simulation sim;
+    SstModel model;
+    CellPhysics ph;
+    std::unique_ptr<CellMesh> mesh;
+    std::unique_ptr<CellFluxEngine> eng;
+    CellMesh& m;
+    CellFluxEngine& e;
+
+    Rig3(const Laid& laid, const Lay& how = {}) : c(laid), lay(how), m(*make()), e(*eng) {}
+
+    CellMesh* make() {
+        Params p = baseline_defaults();
+        p.merge(get_test_case("Sod Shock Tube").defaults);
+        const auto set = [&](const std::string& key, const std::string& value) { p.set(key, value); };
+        const auto text = [](double v) {
+            char b[40];
+            std::snprintf(b, sizeof b, "%.17g", v);
+            return std::string(b);
+        };
+        set("test_case", "Sod Shock Tube");
+        set("output_root", tmp_dir().string());
+        set("use_mpi", "false");
+        set("use_viscous", "true");
+        set("mu", "0.001");
+        set("reconstruction", "muscl");
+        const char* const N[3] = {"nx", "ny", "nz"};
+        const char* const L[3] = {"Lx", "Ly", "Lz"};
+        const char* const B[6] = {"bc_xmin", "bc_xmax", "bc_ymin", "bc_ymax", "bc_zmin", "bc_zmax"};
+        for (int a = 0; a < (c.n[2] > 1 ? 3 : 2); ++a) {
+            const int r = lay.axis[a];
+            set(N[r], std::to_string(c.n[a]));
+            set(L[r], text(c.L[a]));
+            set(B[2 * r + (lay.flip[a] ? 1 : 0)], c.bc[2 * a]);
+            set(B[2 * r + (lay.flip[a] ? 0 : 1)], c.bc[2 * a + 1]);
+        }
+        for (const auto& [key, value] : c.more) set(key, value);
+        sim.setup(SimParams::from(p), false);
+        const Mesh& u = sim.mesh;
+        const auto periodic = [&](Face f) { return sim.boundaries.type(f) == BCType::Periodic; };
+        if (u.is3d())
+            mesh = std::make_unique<CellMesh>(CellMesh::make_3d(u.Lx, u.Ly, u.Lz, u.nx, u.ny, u.nz, c.levels, periodic(Face::Left), periodic(Face::Bottom), periodic(Face::Front)));
+        else mesh = std::make_unique<CellMesh>(u.Lx, u.Ly, u.nx, u.ny, c.levels, periodic(Face::Left), periodic(Face::Bottom));
+        model.mu = sim.p.mu;
+        model.set_free_stream(0.73, 1.2, 0.05, 10.0);
+        ph.ns = sim.ns.get();
+        ph.sst = &model;
+        eng = std::make_unique<CellFluxEngine>(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+        eng->set_physics(ph);
+        eng->build(*mesh);
+        mesh->U.resize(static_cast<size_t>(mesh->num_leaves()));
+        return mesh.get();
+    }
+    void again() {   // after a change of the physics
+        e.set_physics(ph);
+        e.build(m);
+    }
+    // The centre of a leaf in the axes of the case.
+    std::array<double, 3> at(int q) const {
+        const double x[3] = {m.xc(q), m.yc(q), m.dim == 3 ? m.zc(q) : 0.0};
+        std::array<double, 3> out{};
+        for (int a = 0; a < m.dim; ++a) {
+            const size_t s = static_cast<size_t>(a);
+            out[s] = lay.flip[a] ? c.L[a] - x[lay.axis[a]] : x[lay.axis[a]];
+        }
+        return out;
+    }
+    std::array<int, 4> key(int q) const {
+        const int l = m.level[q], i[3] = {m.ci[q], m.cj[q], m.dim == 3 ? m.ck[q] : 0};
+        std::array<int, 4> out = {l, 0, 0, 0};
+        for (int a = 0; a < m.dim; ++a) out[static_cast<size_t>(a) + 1] = lay.flip[a] ? (c.n[a] << l) - 1 - i[lay.axis[a]] : i[lay.axis[a]];
+        return out;
+    }
+    // Splits the leaves `want` names (by level and centre), as often as there are levels.
+    template <class F>
+    void refine(const F& want) {
+        for (int pass = 0; pass < c.levels; ++pass) {
+            std::vector<char> fine(static_cast<size_t>(m.num_leaves()));
+            for (int q = 0; q < m.num_leaves(); ++q) fine[q] = m.level[q] < c.levels && want(m.level[q], at(q));
+            if (m.adapt(fine)) e.build(m);
+        }
+        m.U.resize(static_cast<size_t>(m.num_leaves()));
+    }
+    // The state from {rho, the velocity along the axes of the case, p, k, omega} at a point, then the model's own values beside the walls.
+    template <class F>
+    void fill(const F& f, bool limit = true) {
+        m.T.assign(static_cast<size_t>(m.num_leaves()), State{});
+        for (int q = 0; q < m.num_leaves(); ++q) {
+            const std::array<double, 7> v = f(at(q));
+            State W{v[0], 0.0, 0.0, v[4], 0.0};
+            for (int a = 0; a < m.dim; ++a) W[static_cast<size_t>(kMom[lay.axis[a]])] = lay.flip[a] ? -v[static_cast<size_t>(a) + 1] : v[static_cast<size_t>(a) + 1];
+            m.U[q] = sim.fluid.prim_to_cons(W);
+            m.T[q] = {v[0] * v[5], v[0] * v[6], 0.0, 0.0, 0.0};
+        }
+        for (int l = 0; limit && l <= m.max_level; ++l) e.sst_limit(m, m.U, l);
+    }
+    // Per leaf: the residuals of rho, the momentum along the axes of the case, the energy, rho k, rho omega; rho omega itself and the eddy viscosity.
+    using Row = std::array<double, 9>;
+    double speed = 0.0;
+    std::map<std::array<int, 4>, Row> pass() {
+        Field R;
+        speed = e.residual(m, m.U, R);
+        std::map<std::array<int, 4>, Row> out;
+        for (int q = 0; q < m.num_leaves(); ++q) {
+            Row r{};
+            r[0] = R[q][0];
+            for (int a = 0; a < m.dim; ++a) r[static_cast<size_t>(a) + 1] = (lay.flip[a] ? -1.0 : 1.0) * R[q][static_cast<size_t>(kMom[lay.axis[a]])];
+            r[4] = R[q][3];
+            r[5] = e.sst_residual()[q][0];
+            r[6] = e.sst_residual()[q][1];
+            r[7] = m.T[q][1];
+            r[8] = e.sst_point(q).mu_t;
+            out[key(q)] = r;
+        }
+        return out;
+    }
+};
+using Rows = std::map<std::array<int, 4>, Rig3::Row>;
+
+// The largest difference over the quantities, each relative to its largest value in `want` (the momenta: to the largest of the three). The span index
+// of `got` is dropped if `want` is of a 2-D mesh. `skip` leaves a cell's flow out.
+double difference(const Rows& got, const Rows& want, bool plane, const std::function<bool(const std::array<int, 4>&)>& skip = nullptr) {
+    double size[9] = {};
+    for (const auto& [key, r] : want)
+        for (size_t q = 0; q < 9; ++q) size[q] = std::max(size[q], std::abs(r[q]));
+    size[1] = size[2] = size[3] = std::max({size[1], size[2], size[3]});
+    double worst = 0.0;
+    for (const auto& [key, r] : got) {
+        std::array<int, 4> k = key;
+        if (plane) k[3] = 0;
+        const auto it = want.find(k);
+        if (it == want.end()) return 1e300;
+        for (size_t q = 0; q < 9; ++q) {
+            if (q < 5 && skip && skip(k)) continue;
+            const double d = std::abs(r[q] - it->second[q]) / size[q];
+            worst = std::max(worst, std::isfinite(d) ? d : 1e300);
+        }
+    }
+    return worst;
+}
+
+const Lay kLays[6] = {{{0, 1, 2}}, {{1, 0, 2}}, {{0, 2, 1}}, {{2, 0, 1}}, {{1, 2, 0}}, {{2, 1, 0}}};
+
+double near_one(double x) { return 1.0 + 0.1 * std::sin(x); }
+
+}   // namespace
+
+TEST(sst3d_an_extruded_flow_is_the_2d_flow) {
+    // the wall on each axis in turn, the span on each: uniform, and with a finer region round the wall and in the middle
+    const auto flow = [](const std::array<double, 3>& x) -> std::array<double, 7> {
+        const double a = 3.0 * x[0], b = 4.0 * x[1];
+        return {near_one(a + b), 0.7 + 0.2 * std::sin(b) * std::cos(a), 0.15 * std::sin(a + 0.4) * std::cos(b), 0.0, 1.5 + 0.1 * std::cos(a - b), 0.05 * (1.2 + std::sin(a) * std::cos(b)),
+                9.0 * (1.3 + std::cos(a) * std::sin(b))};
+    };
+    for (const int levels : {0, 1})
+        for (const char* rec : {"muscl", "weno5", "none"})
+            for (const bool inlet : {false, true}) {
+                Laid c{{12, 10, 1}, {1.2, 1.1, 0.6}, {inlet ? "vel_inlet" : "transmissive", "transmissive", "no_slip", "wall", "periodic", "periodic"}, {{"reconstruction", rec}}, levels};
+                const auto finer = [&](int, const std::array<double, 3>& x) { return x[1] < 0.4 || (x[0] > 0.6 && x[1] < 0.7); };
+                if (inlet) c.more.insert(c.more.end(), {{"u_in", "0.7"}, {"v_in", "0.2"}});
+                Rig3 plane(c);
+                plane.refine(finer);
+                plane.fill(flow);
+                const Rows want = plane.pass();
+                double worst = 0.0;
+                c.n[2] = 6;
+                for (const Lay& lay : kLays) {
+                    if (inlet && lay.axis[2] != 2) continue;   // (the inlet's velocity has no component along z)
+                    if (inlet && lay.axis[0] == 1)
+                        for (auto& [key, value] : c.more)
+                            if (key == "u_in" || key == "v_in") value = key == "u_in" ? "0.2" : "0.7";
+                    Rig3 r(c, lay);
+                    r.refine(finer);
+                    r.fill(flow);
+                    // (where the inlet meets a wall the ghost corners follow the x sides first: not the same turned over)
+                    const auto skip = [&](const std::array<int, 4>& k) { return inlet && k[1] == 0 && (k[2] == 0 || k[2] == (10 << k[0]) - 1); };
+                    worst = std::max(worst, difference(r.pass(), want, true, skip));
+                }
+                CHECK(worst < 1e-12);
+                if (worst >= 1e-12) std::printf("    %d levels, %s, inlet %d: %.1e\n", levels, rec, inlet, worst);
+            }
+}
+
+TEST(sst3d_the_shear_follows_the_flow_along_the_wall) {
+    // a layer between two walls that depends on the distance alone, its flow turned in the plane of the walls: the same but for the direction of
+    // the momentum; the walls on each axis, and the force on the layer that of the wall law
+    const Laid c{{6, 14, 7}, {0.5, 1.0, 0.8}, {"periodic", "periodic", "no_slip", "no_slip", "periodic", "periodic"}, {{"mu", "0.0001"}}};
+    const auto layer = [](double turn) {
+        return [turn](const std::array<double, 3>& x) -> std::array<double, 7> {
+            const double y = std::min(x[1], 1.0 - x[1]), u = std::pow(2.0 * y, 0.2) * (1.0 + 0.1 * x[1]);
+            return {near_one(x[1]), u * std::cos(turn), 0.0, u * std::sin(turn), 9.0 + x[1], 0.004 * (1.2 - y), 2.0 / y};
+        };
+    };
+    Rows want;
+    double tau[2] = {};
+    for (const Lay& lay : kLays)
+        for (const double turn : {0.0, 0.7, 0.25 * kTurn, 2.5}) {
+            Rig3 r(c, lay);
+            r.fill(layer(turn));
+            Rows got = r.pass();
+            double force = 0.0;   // on a column, along the flow
+            const double co = std::cos(turn), si = std::sin(turn);
+            for (auto& [key, v] : got) {
+                const double a = v[1], s = v[3];
+                v[1] = a * co + s * si;
+                v[3] = s * co - a * si;
+                if (key[1] == 0 && key[3] == 0) force += v[1] / 14.0;
+            }
+            double law[2] = {};
+            for (const auto& [leaf, sample] : r.e.sst_wall_samples(r.m, r.m.U)) law[r.key(leaf)[2] > 0] = sample.tau;
+            if (want.empty()) {
+                want = got;
+                for (const int s : {0, 1}) {
+                    const double y = 2.5 / 14.0, x = s ? 1.0 - y : y, u = std::pow(2.0 * y, 0.2) * (1.0 + 0.1 * x);
+                    tau[s] = CutWall3::equilibrium_shear(u, y, near_one(x), (9.0 + x) / near_one(x), 1e-4, 1.4 / 0.4, r.sim.p.pr);
+                }
+            }
+            CHECK(difference(got, want, false) < 1e-12);
+            for (const int s : {0, 1}) CHECK_NEAR(law[s], tau[s], 1e-12 * tau[s]);
+            CHECK_NEAR(force, -(tau[0] + tau[1]), 1e-11 * tau[0]);
+        }
+}
+
+TEST(sst3d_no_axis_is_special) {
+    // a flow that varies in every direction, two walls that meet at an edge, a finer region along them and a finer block: every order of the axes
+    // and both directions
+    const auto flow = [](const std::array<double, 3>& x) -> std::array<double, 7> {
+        const double a = 2.0 * x[0], b = 3.0 * x[1], s = kTurn * x[2];
+        return {near_one(a + b + std::sin(s)), 0.5 + 0.2 * std::sin(b + std::cos(s)), 0.3 + 0.1 * std::cos(a) * std::sin(s), 0.4 + 0.2 * std::sin(a - b) + 0.1 * std::cos(s),
+                1.5 + 0.1 * std::cos(a - b + std::sin(s)), 0.05 * (1.2 + std::sin(a) * std::cos(b + std::sin(s))), 9.0 * (1.3 + std::cos(a + std::cos(s)) * std::sin(b))};
+    };
+    for (const char* rec : {"muscl", "weno5"}) {
+        const Laid c{{9, 8, 6}, {1.1, 0.9, 1.0}, {"no_slip", "transmissive", "no_slip", "wall", "periodic", "periodic"}, {{"reconstruction", rec}}, 1};
+        const auto finer = [](int, const std::array<double, 3>& x) { return x[0] < 0.35 || x[1] < 0.32 || (x[2] < 0.5 && x[0] < 0.8 && x[1] < 0.7); };
+        Rows want;
+        double worst = 0.0;
+        for (Lay lay : kLays)
+            for (const int flips : {0, 7, 2}) {
+                for (int a = 0; a < 3; ++a) lay.flip[a] = flips >> a & 1;
+                Rig3 r(c, lay);
+                r.refine(finer);
+                r.fill(flow);
+                const Rows got = r.pass();
+                if (want.empty()) want = got;
+                CHECK(r.m.level_begin[1] > 0 && r.m.num_leaves() > r.m.level_begin[1]);
+                worst = std::max(worst, difference(got, want, false));
+            }
+        std::printf("    %s: %.1e\n", rec, worst);
+        CHECK(worst < 1e-12);
+    }
+}
+
+TEST(sst3d_time_step_speed) {
+    // the bound written out: the largest velocity, the sound speed and twice the diffusive speed with the eddy viscosity, of the leaves and, with the
+    // viscosity its shear stands for, of those beside a wall; w the largest velocity
+    for (const bool walls : {false, true}) {
+        const char* side = walls ? "no_slip" : "periodic";
+        Rig3 r({{8, 9, 7}, {0.8, 1.3, 0.5}, {"periodic", "periodic", "periodic", "periodic", side, side}, {{"mu", "0.0002"}}});
+        r.fill([&](const std::array<double, 3>& x) -> std::array<double, 7> {
+            return {near_one(3 * x[1]), 0.2, 0.1, walls ? 0.0 : 1.4 + 0.2 * std::sin(kTurn * x[0] / 0.8), 1.5, walls ? 1e-9 : 0.05 * (1.2 + std::sin(kTurn * x[1] / 1.3)), 6.0};
+        });
+        r.pass();
+        const double dx = 0.1, dy = 1.3 / 9, dz = 0.5 / 7, len = 2.0 / (1 / dx + 1 / dy + 1 / dz), sum = 1 / (dx * dx) + 1 / (dy * dy) + 1 / (dz * dz), cp = 3.5, mu = 2e-4;
+        const auto bound = [&](int c, double viscosity, double conductivity) {
+            const State W = r.sim.fluid.cons_to_prim(r.m.U[c]);
+            return std::max({std::abs(W[1]), std::abs(W[2]), std::abs(W[4])}) + std::sqrt(1.4 * W[3] / W[0]) +
+                   2.0 * len * sum * (std::max(4.0 / 3.0 * viscosity, conductivity * 0.4) / W[0] + 1e-12);   // (1e-12: viscous_nu_eff)
+        };
+        double want = 0.0, wall = 0.0;
+        for (int c = 0; c < r.m.num_leaves(); ++c) want = std::max(want, bound(c, mu + r.e.sst_point(c).mu_t, cp * (mu / r.sim.p.pr + r.e.sst_point(c).mu_t / 0.9)));
+        for (const auto& [leaf, s] : r.e.sst_wall_samples(r.m, r.m.U)) wall = std::max(wall, bound(leaf, s.tau / std::hypot(0.2, 0.1) * 2.5 * dz, cp * mu / r.sim.p.pr));
+        CHECK(walls ? wall > want : wall == 0.0);
+        CHECK_NEAR(r.speed, std::max(want, wall), 1e-12 * r.speed);
+    }
+}
+
+namespace {
+
+// A smooth 3-D flow with k and omega, exact with the sources of its equations (as in 2-D: the wall distance prescribed, the model written out in its
+// published form).
+struct Exact3 {
+    static constexpr double mu = 1e-4, pr = 0.72, gam = 1.4, d = 0.45, e = 4e-3;
+    using V = std::array<double, 7>;   // rho, u, v, w, p, k, omega
+    static V q(double x, double y, double z) {
+        const double X = kTurn * x, Y = kTurn * y, Z = kTurn * z;
+        return {1.0 + 0.1 * std::sin(X + 0.3) * std::cos(Y + Z), 1.0 + 0.2 * std::sin(Y + 0.4) + 0.1 * std::cos(Z), 0.5 + 0.2 * std::cos(X + 0.2) + 0.1 * std::sin(Z + 0.3),
+                0.7 + 0.2 * std::sin(X + 0.1) + 0.1 * std::cos(Y), 2.0 + 0.2 * std::cos(X + Z) * std::sin(Y + 0.5), 0.1 * (1.0 + 0.2 * std::sin(X + Z) * std::sin(Y + 0.1)),
+                10.0 * (1.0 + 0.2 * std::cos(X + 0.7) * std::cos(Y - Z))};
+    }
+    template <class F>
+    static double diff(const F& f) {
+        return (45.0 * (f(e) - f(-e)) - 9.0 * (f(2 * e) - f(-2 * e)) + (f(3 * e) - f(-3 * e))) / (60.0 * e);
+    }
+    struct Local {
+        V q;
+        double g[3][8];   // gradients of q and (7) of p / rho
+        double mut, gk, gw, sk, sw, f1;
+    };
+    static Local local(const std::array<double, 3>& x) {
+        Local l;
+        l.q = q(x[0], x[1], x[2]);
+        for (int a = 0; a < 3; ++a) {
+            V at[7];
+            for (int s = -3; s <= 3; ++s) at[s + 3] = q(x[0] + (a == 0) * s * e, x[1] + (a == 1) * s * e, x[2] + (a == 2) * s * e);
+            for (size_t i = 0; i < 8; ++i) {
+                const auto f = [&](double s) {
+                    const V& v = at[static_cast<int>(std::lround(s / e)) + 3];
+                    return i < 7 ? v[i] : v[4] / v[0];
+                };
+                l.g[a][i] = diff(f);
+            }
+        }
+        const double rho = l.q[0], k = l.q[5], w = l.q[6], nu = mu / rho;
+        const double ox = l.g[1][3] - l.g[2][2], oy = l.g[2][1] - l.g[0][3], oz = l.g[0][2] - l.g[1][1], om = std::sqrt(ox * ox + oy * oy + oz * oz);
+        const double kw = l.g[0][5] * l.g[0][6] + l.g[1][5] * l.g[1][6] + l.g[2][5] * l.g[2][6];
+        const double cd = std::max(2 * rho * 0.856 / w * kw, 1e-20), a1 = std::sqrt(k) / (0.09 * w * d), a2 = 500 * nu / (d * d * w);
+        const double f = std::tanh(std::pow(std::min(std::max(a1, a2), 4 * rho * 0.856 * k / (cd * d * d)), 4)), f2 = std::tanh(std::pow(std::max(2 * a1, a2), 2));
+        l.f1 = f;
+        l.mut = rho * 0.31 * k / std::max(0.31 * w, om * f2);
+        l.gk = mu + (f * 0.85 + (1 - f)) * l.mut;
+        l.gw = mu + (f * 0.5 + (1 - f) * 0.856) * l.mut;
+        const double g1 = 0.075 / 0.09 - 0.5 * 0.41 * 0.41 / 0.3, g2 = 0.0828 / 0.09 - 0.856 * 0.41 * 0.41 / 0.3;
+        l.sk = std::min(l.mut * om * om, 20 * 0.09 * rho * k * w) - 0.09 * rho * k * w;
+        l.sw = (f * g1 + (1 - f) * g2) * rho * om * om - (f * 0.075 + (1 - f) * 0.0828) * rho * w * w + 2 * (1 - f) * rho * 0.856 / w * kw;
+        return l;
+    }
+    // The fluxes of rho, the three momenta, rho E, rho k and rho omega along the axis.
+    static V flux(int axis, const std::array<double, 3>& x) {
+        const Local l = local(x);
+        const double rho = l.q[0], p = l.q[4], un = l.q[static_cast<size_t>(axis) + 1], m = mu + l.mut, div = l.g[0][1] + l.g[1][2] + l.g[2][3], cp = gam / (gam - 1);
+        V F{};
+        F[0] = rho * un;
+        double ke = 0.0, work = 0.0;
+        for (int a = 0; a < 3; ++a) {
+            const size_t s = static_cast<size_t>(a) + 1;
+            const double t = m * (l.g[axis][s] + l.g[a][axis + 1] - (a == axis ? 2.0 / 3 * div : 0.0));
+            F[s] = rho * un * l.q[s] + (a == axis ? p : 0.0) - t;
+            ke += 0.5 * rho * l.q[s] * l.q[s];
+            work += t * l.q[s];
+        }
+        F[4] = (cp * p + ke) * un - work - cp * (mu / pr + l.mut / 0.9) * l.g[axis][7];
+        F[5] = rho * l.q[5] * un - l.gk * l.g[axis][5];
+        F[6] = rho * l.q[6] * un - l.gw * l.g[axis][6];
+        return F;
+    }
+    static V source(const std::array<double, 3>& x) {
+        V s{};
+        for (int a = 0; a < 3; ++a) {
+            V at[7];
+            for (int n = -3; n <= 3; ++n) {
+                std::array<double, 3> y = x;
+                y[static_cast<size_t>(a)] += n * e;
+                if (n != 0) at[n + 3] = flux(a, y);
+            }
+            for (size_t i = 0; i < 7; ++i) s[i] += (45.0 * (at[4][i] - at[2][i]) - 9.0 * (at[5][i] - at[1][i]) + (at[6][i] - at[0][i])) / (60.0 * e);
+        }
+        const Local l = local(x);
+        s[5] -= l.sk;
+        s[6] -= l.sw;
+        return s;
+    }
+};
+
+// Mean and root mean square of the relative errors of rho, k and omega after a run on n^3 cells, with a finer block in the middle if `patch`.
+std::array<double, 6> error3(int n, bool patch, double t_end, double& f_low, double& f_high) {
+    Rig3 r({{n, n, n}, {1, 1, 1}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}, {{"mu", "1e-4"}, {"pr", "0.72"}}, patch ? 1 : 0});
+    r.refine([](int, const std::array<double, 3>& x) { return std::abs(x[0] - 0.45) < 0.25 && std::abs(x[1] - 0.55) < 0.2 && std::abs(x[2] - 0.5) < 0.2; });
+    const int N = r.m.num_leaves();
+    std::map<std::array<double, 3>, int> where;
+    std::vector<Exact3::V> S(static_cast<size_t>(N));
+    for (int c = 0; c < N; ++c) where[r.at(c)] = c;
+#pragma omp parallel for schedule(static)
+    for (int c = 0; c < N; ++c) S[static_cast<size_t>(c)] = Exact3::source(r.at(c));
+    r.model.distance = [](double, double, double) { return Exact3::d; };
+    r.model.source = [&](double x, double y, double z, double* out) {
+        const Exact3::V& s = S[static_cast<size_t>(where.at({x, y, z}))];
+        out[0] = s[5];
+        out[1] = s[6];
+    };
+    RhsSourceTerms flow;
+    flow.add({[&](const CellMesh&, const Field&, State* R, int b, int e, double, const Field*) {
+        for (int c = b; c < e; ++c) {
+            const Exact3::V& s = S[static_cast<size_t>(c)];
+            const double add[5] = {s[0], s[1], s[2], s[4], s[3]};
+            for (int q = 0; q < 5; ++q) R[c - b][static_cast<size_t>(q)] += add[q];
+        }
+    }});
+    r.ph.rhs_sources = &flow;
+    r.again();
+    r.fill([](const std::array<double, 3>& x) { return Exact3::q(x[0], x[1], x[2]); }, false);
+    std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.5);
+    CellAdvance adv(r.m, r.e, *ts);
+    double S_max = r.e.wave_speed(r.m, r.m.U);
+    for (double t = 0.0; t < t_end * (1 - 1e-12);) {
+        const double dt = std::min(0.5 * (2.0 / 3.0) / n / S_max, t_end - t);
+        S_max = adv.step(dt, t);
+        t += dt;
+    }
+    std::array<double, 6> err{};
+    for (int c = 0; c < N; ++c) {
+        const auto x = r.at(c);
+        const Exact3::V q = Exact3::q(x[0], x[1], x[2]);
+        const double off[3] = {r.m.U[c][0] / q[0] - 1.0, r.m.T[c][0] / r.m.U[c][0] / q[5] - 1.0, r.m.T[c][1] / r.m.U[c][0] / q[6] - 1.0};
+        for (size_t v = 0; v < 3; ++v) {
+            err[v] += std::abs(off[v]) * r.m.volume(c);
+            err[v + 3] += off[v] * off[v] * r.m.volume(c);
+        }
+        f_low = std::min(f_low, r.e.sst_point(c).f1);
+        f_high = std::max(f_high, r.e.sst_point(c).f1);
+    }
+    for (size_t v = 3; v < 6; ++v) err[v] = std::sqrt(err[v]);
+    return err;
+}
+
+}   // namespace
+
+TEST(sst3d_manufactured_solution_second_order) {
+    const char* const longer = std::getenv("SST3D_CELLS");   // (the study: 64 cells on the finest mesh)
+    const int finest = longer ? std::atoi(longer) : 40;
+    for (const bool patch : {false, true}) {
+        double f_low = 1.0, f_high = 0.0;
+        const auto coarse = error3(finest / 2, patch, 0.1, f_low, f_high), fine = error3(finest, patch, 0.1, f_low, f_high);
+        std::printf("    %s, F1 between %.3f and %.3f\n", patch ? "finer block" : "uniform", f_low, f_high);
+        CHECK(f_low > 0.01 && f_high > 0.5 && f_high < 0.99);
+        const char* names[6] = {"L1 rho", "L1 k", "L1 omega", "L2 rho", "L2 k", "L2 omega"};
+        for (size_t v = 0; v < 6; ++v) {
+            const double order = std::log2(coarse[v] / fine[v]);
+            std::printf("    %-8s error %.3e %.3e  order %.2f\n", names[v], coarse[v], fine[v], order);
+            CHECK(order >= 1.8);
+        }
+    }
+}
+
+namespace {
+
+// A vortex ring's worth of flow through a refined region that moves, remeshed every step, three levels of an octree: the leaves with the flow, k and
+// omega after `steps` steps. ranks = 0: serial.
+struct Moving3 {
+    bool uniform_k = true, sources = false, walls = false;   // walls: no-slip sides below (z) and in front (y)
+    bool block = false;   // instead of the moving region: every leaf refined once, and all of them joined after the first step
+    int* alone = nullptr;   // counts the first leaves of a group whose rank owns none of the others
+    const char* rec = "muscl";
+    int steps = 8;
+};
+using Leaves3 = std::map<std::array<int, 4>, std::array<State, 2>>;
+
+Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long long* joined = nullptr) {
+    Leaves3 out;
+    std::mutex lock;
+    const int R = std::max(ranks, 1);
+    std::vector<std::string> error(static_cast<size_t>(R));
+    FakeHub hub(R);
+    const char *low = sp.walls ? "no_slip" : "periodic", *high = sp.walls ? "wall" : "periodic";
+    const double dt = 0.006;
+    std::vector<std::unique_ptr<Rig3>> rigs;   // (set up one after the other: a Simulation has global state)
+    for (int r = 0; r < R; ++r) rigs.push_back(std::make_unique<Rig3>(Laid{{8, 8, 8}, {1, 1, 1}, {"periodic", "periodic", low, high, low, high}, {{"reconstruction", sp.rec}}, 2}));
+    const auto body = [&](int rank) {
+        try {
+            Rig3& s = *rigs[static_cast<size_t>(rank)];
+            s.model.no_sources = !sp.sources;
+            CellMesh& m = s.m;
+            const auto fill = [&](CellMesh& mm) {
+                mm.U.assign(static_cast<size_t>(mm.num_leaves()), State{});
+                mm.T = mm.U;
+                for (int c = 0; c < mm.num_leaves(); ++c) {
+                    const double x = mm.xc(c) - 0.4, y = mm.yc(c) - 0.5, z = mm.zc(c) - 0.45, g = std::exp(-40.0 * (x * x + y * y + z * z)), rho = 1.0 + 0.3 * g;
+                    mm.U[c] = s.sim.fluid.prim_to_cons({rho, 1.0 - 6.0 * y * g + 3.0 * z * g, 0.4 + 6.0 * x * g, 2.0 - 0.3 * g, 0.3 - 3.0 * x * g});
+                    mm.T[c][0] = rho * (sp.uniform_k ? 0.03 : 0.03 + 0.01 * std::sin(kTurn * x) * std::cos(kTurn * (y + z)));
+                    mm.T[c][1] = rho * (sp.uniform_k ? 7.0 : 7.0 + 2.0 * std::cos(kTurn * (x - z)));
+                }
+            };
+            int step = 0;
+            const auto want = [&](const CellMesh& mm, int c, char& refine, char& join) {
+                const double x = mm.xc(c) - 0.35 - 0.012 * step, y = mm.yc(c) - 0.5, z = mm.zc(c) - 0.45, r = std::sqrt(x * x + y * y + z * z);
+                const int l = mm.level[c];
+                if (sp.block) {
+                    refine = step == 0 && l == 0;
+                    join = step > 0;
+                    return;
+                }
+                refine = l < 2 && r < (l == 0 ? 0.32 : 0.2);
+                join = l > 0 && r > (l == 1 ? 0.34 : 0.22);
+                if (sp.walls && std::min(mm.cj[c], mm.ck[c]) << (2 - l) < kSstWallCells) {
+                    refine = l < 2;
+                    join = 0;
+                }
+            };
+            CellIndicator ind;
+            CellAdaptor ad(m, s.e, s.sim.fluid, ind);
+            m.fill = ad.child_fill();
+            const auto adapt = [&] {
+                std::vector<char> rf(static_cast<size_t>(m.num_leaves())), cf(rf.size());
+                for (int c = 0; c < m.num_leaves(); ++c) want(m, c, rf[c], cf[c]);
+                const int before = m.num_leaves();
+                if (m.adapt(rf, cf)) s.e.build(m);
+                if (joined && m.num_leaves() < before) *joined += (before - m.num_leaves()) / 7;
+            };
+            for (int pass = 0; pass < 3; ++pass) {
+                fill(m);
+                adapt();
+            }
+            fill(m);
+            std::unique_ptr<CellParallel> par;
+            if (ranks > 0) {
+                par = std::make_unique<CellParallel>(m, s.e, hub.comm(rank));
+                par->poison = true;
+                par->partition();
+                par->localize();
+                fill(m);
+                if (sp.alone)
+                    for (int c = s.e.owned_begin(1); c < s.e.owned_end(1); ++c) {
+                        if ((m.ci[c] | m.cj[c] | m.ck[c]) & 1) continue;
+                        int siblings = 0;
+                        for (int o = s.e.owned_begin(1); o < s.e.owned_end(1); ++o) siblings += m.ci[o] >> 1 == m.ci[c] >> 1 && m.cj[o] >> 1 == m.cj[c] >> 1 && m.ck[o] >> 1 == m.ck[c] >> 1;
+                        const std::lock_guard<std::mutex> hold(lock);
+                        *sp.alone += siblings == 1;
+                    }
+                par->flag_hook = [&](const CellMesh& W, const std::vector<int>& which, std::vector<char>& r, std::vector<char>& c) {
+                    r.assign(which.size(), 0);
+                    c.assign(which.size(), 0);
+                    for (size_t k = 0; k < which.size(); ++k) want(W, which[k], r[k], c[k]);
+                };
+            }
+            std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::SSPRK2, 0.4);
+            CellAdvance adv(m, s.e, *ts);
+            adv.par = par.get();
+            adv.follow_mesh();
+            for (step = 1; step <= sp.steps; ++step) {
+                adv.step(dt, (step - 1) * dt);
+                if (par) par->remesh(ad);
+                else adapt();
+                adv.follow_mesh();
+            }
+            const std::lock_guard<std::mutex> hold(lock);
+            for (int l = 0; l <= m.max_level; ++l)
+                for (int c = s.e.owned_begin(l); c < s.e.owned_end(l); ++c) {
+                    out[{l, m.ci[c], m.cj[c], m.ck[c]}] = {m.U[c], m.T[c]};
+                    if (totals)
+                        for (int q = 0; q < 3; ++q) totals[q] += (q < 2 ? m.T[c][static_cast<size_t>(q)] : m.U[c][0]) * m.volume(c);
+                }
+        } catch (const std::exception& e) {
+            error[static_cast<size_t>(rank)] = e.what();
+        }
+    };
+    std::vector<std::thread> threads;
+    for (int r = 1; r < ranks; ++r) threads.emplace_back(body, r);
+    body(0);
+    for (std::thread& t : threads) t.join();
+    for (const std::string& e : error) {
+        if (!e.empty()) std::printf("    %s\n", e.c_str());
+        CHECK(e.empty());
+    }
+    return out;
+}
+
+}   // namespace
+
+TEST(sst3d_uniform_k_and_the_totals_through_jumps_and_remeshes) {
+    for (const char* rec : {"none", "muscl", "weno5"}) {
+        Moving3 sp;
+        sp.rec = rec;
+        sp.steps = 20;
+        double worst = 0.0, least = 1e300, most = 0.0, before[3] = {}, after[3] = {};
+        long long joined = 0;
+        int count[3] = {};
+        for (const auto& [key, v] : run_moving3(sp, 0, nullptr, &joined)) {
+            worst = std::max({worst, std::abs(v[1][0] / v[0][0] / 0.03 - 1.0), std::abs(v[1][1] / v[0][0] / 7.0 - 1.0)});
+            least = std::min(least, v[0][0]);
+            most = std::max(most, v[0][0]);
+            ++count[key[0]];
+        }
+        sp.uniform_k = false;
+        run_moving3(sp, 0, after);
+        sp.steps = 0;
+        run_moving3(sp, 0, before);
+        double drift = 0.0;
+        for (int q = 0; q < 3; ++q) drift = std::max(drift, std::abs(after[q] / before[q] - 1.0));
+        std::printf("    %s: k and omega uniform to %.1e, drift of the totals %.1e, density %.3f to %.3f, leaves %d %d %d, %lld groups joined at least\n", rec, worst, drift, least, most,
+                    count[0], count[1], count[2], joined);
+        CHECK(worst < 1e-12 && drift < 1e-12 && most > 1.03 * least && count[0] > 0 && count[1] > 0 && count[2] > 0);
+    }
+}
+
+TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
+    for (const bool walls : {false, true})
+        for (const char* rec : {"muscl", "weno5"}) {
+            Moving3 sp;
+            sp.uniform_k = false;
+            sp.sources = true;
+            sp.walls = walls;
+            sp.rec = rec;
+            const Leaves3 serial = run_moving3(sp, 0);
+            for (const int ranks : {1, 2, 3, 5}) {
+                const Leaves3 got = run_moving3(sp, ranks);
+                bool same = got.size() == serial.size();
+                for (const auto& [key, v] : got) {
+                    const auto it = serial.find(key);
+                    same = same && it != serial.end() && bits_equal({v[0], v[1]}, {it->second[0], it->second[1]});
+                }
+                CHECK(same);
+                if (!same) std::printf("    %s, walls %d: %d ranks differ\n", rec, walls, ranks);
+            }
+        }
+}
+
+TEST(sst3d_leaves_that_join_across_ranks) {
+    // a rank that makes the parent and owns only the first of the eight leaves reads k and omega of the others from its halo: they are declared for that
+    // leaf (the faces of the groups before it read them too, but another rank may own those)
+    Rig3 r({{4, 4, 4}, {1, 1, 1}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}, {}, 1});
+    r.refine([](int, const std::array<double, 3>&) { return true; });
+    CHECK(r.m.num_leaves() == 512);
+    for (int c = 0; c < r.m.num_leaves(); ++c) {
+        if ((r.m.ci[c] | r.m.cj[c] | r.m.ck[c]) & 1) continue;
+        std::vector<int> reads;
+        r.e.source_dependencies(r.m, c, reads);
+        for (int o = 1; o < 8; ++o) CHECK(std::count(reads.begin(), reads.end(), r.m.find(1, r.m.ci[c] + (o & 1), r.m.cj[c] + (o >> 1 & 1), r.m.ck[c] + (o >> 2))) > 0);
+    }
+    Moving3 sp;
+    sp.uniform_k = false;
+    sp.block = true;
+    sp.steps = 1;
+    const Leaves3 serial = run_moving3(sp, 0);
+    CHECK(serial.size() == 512);
+    int alone = 0;
+    sp.alone = &alone;
+    for (int ranks = 2; ranks <= 7; ++ranks) {
+        const Leaves3 got = run_moving3(sp, ranks);
+        bool same = got.size() == serial.size();
+        for (const auto& [key, v] : got) {
+            const auto it = serial.find(key);
+            same = same && it != serial.end() && bits_equal({v[0], v[1]}, {it->second[0], it->second[1]});
+        }
+        CHECK(same);
+    }
+    std::printf("    %d groups with their first leaf alone on its rank\n", alone);
+    CHECK(alone > 0);
+}

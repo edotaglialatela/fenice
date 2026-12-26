@@ -498,10 +498,10 @@ int Simulation::load_checkpoint() {
         cell_engine->build(*cells);
         cell_speed_ = a.count("S") ? a.at("S").scalar() : 0.0;
         if (const Field T = p.sst() ? read_turbulence(a) : Field{}; !T.empty()) {   // (the leaves were sorted)
-            const std::vector<int> lv = ints("leaf_level"), li = ints("leaf_i"), lj = ints("leaf_j");
+            const std::vector<int> lv = ints("leaf_level"), li = ints("leaf_i"), lj = ints("leaf_j"), lk = cells->dim == 3 ? ints("leaf_k") : std::vector<int>(lv.size(), 0);
             if (T.size() != lv.size()) throw std::runtime_error("The checkpoint's k and omega are not those of its leaves");
             cells->T.assign(T.size(), State{});
-            for (size_t r = 0; r < T.size(); ++r) cells->T[static_cast<size_t>(cells->find(lv[r], li[r], lj[r]))] = T[r];
+            for (size_t r = 0; r < T.size(); ++r) cells->T[static_cast<size_t>(cells->find(lv[r], li[r], lj[r], lk[r]))] = T[r];
             turbulence_read_ = true;
         }
     } else {
@@ -565,6 +565,9 @@ Field Simulation::load_hot_start(const std::string& path) {
     hot_src_.clear();
     hot_turbulence_.clear();
     hot_interp_turbulence_.reset();
+    hot_interp3_turbulence_.reset();
+    if (p.sst()) turbulence = read_turbulence(a);
+    if (turbulence.size() != Uc.size()) turbulence.clear();
     std::unique_ptr<LeafIndex2D> leaves;   // of a 2-D adaptive source
     hot_src_nx_ = hot_src_ny_ = 0;
     hot_src_nz_ = 1;
@@ -583,6 +586,7 @@ Field Simulation::load_hot_start(const std::string& path) {
         };
         int nxf = 0, nyf = 0, nzf = 1;
         if (src_3d) {
+            if (!turbulence.empty()) turbulence = leaves_to_uniform_3d(turbulence, ints("leaf_level"), ints("leaf_i"), ints("leaf_j"), ints("leaf_k"), nx_c, ny_c, nz_c, nxf, nyf, nzf);
             Uc = leaves_to_uniform_3d(Uc, ints("leaf_level"), ints("leaf_i"), ints("leaf_j"), ints("leaf_k"), nx_c, ny_c, nz_c, nxf, nyf, nzf);
             std::printf("[Hot Start] Adaptive checkpoint: %d x %d x %d base mesh, finest level as %d x %d x %d cells\n", nx_c, ny_c, nz_c,
                         nxf, nyf, nzf);
@@ -606,27 +610,33 @@ Field Simulation::load_hot_start(const std::string& path) {
     }
     const size_t expected = leaves ? a.at("leaf_level").as_doubles().size() : static_cast<size_t>(nx_c) * ny_c * nz_c;
     if (Uc.size() != expected) throw std::runtime_error("Hot-start state has " + std::to_string(Uc.size()) + " cells, expected " + std::to_string(expected));
-    if (p.sst()) {   // (a 2-D run)
-        turbulence = read_turbulence(a);
-        if (turbulence.size() != Uc.size()) turbulence.clear();
+    const auto to_mesh = [&](const Field& F) {   // onto the cells of this run's mesh
+        if (nz_c > 1) return map_solution_3d(F, nx_c, ny_c, nz_c, mesh.nx, mesh.ny, mesh.nz, mesh.Lx, mesh.Ly, mesh.Lz);
+        Field F2 = map_solution(F, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly, leaves.get());
+        if (!mesh.is3d()) return F2;
+        Field F3(static_cast<size_t>(mesh.num_cells()));   // 2-D source on a 3-D mesh: extrude along z
+        for (int k = 0; k < mesh.nz; ++k) std::copy(F2.begin(), F2.end(), F3.begin() + static_cast<std::ptrdiff_t>(k) * F2.size());
+        return F3;
+    };
+    if (p.sst()) {
         const bool own = hot_src_nx_ > 0;   // (an adaptive target samples an adaptive source at its own resolution, as the flow)
-        if (!turbulence.empty() && !own) turbulence = map_solution(turbulence, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly, leaves.get());
+        if (!turbulence.empty() && !own) turbulence = to_mesh(turbulence);
         if (!turbulence.empty() && !flat()) {   // sampled at the leaf centres
             const int nx = own ? nx_c : mesh.nx, ny = own ? ny_c : mesh.ny;
             const double hx = mesh.Lx / nx, hy = mesh.Ly / ny;
             hot_turbulence_ = std::move(turbulence);
             turbulence.clear();
-            hot_interp_turbulence_ = std::make_unique<GridInterp2D>(linspace(hx / 2.0, mesh.Lx - hx / 2.0, nx), linspace(hy / 2.0, mesh.Ly - hy / 2.0, ny), hot_turbulence_, own ? leaves.get() : nullptr);
+            const std::vector<double> xs = linspace(hx / 2.0, mesh.Lx - hx / 2.0, nx), ys = linspace(hy / 2.0, mesh.Ly - hy / 2.0, ny);
+            if (mesh.is3d()) {
+                const int nz = own ? nz_c : mesh.nz;
+                const double hz = mesh.Lz / nz;
+                hot_interp3_turbulence_ = std::make_unique<GridInterp3D>(xs, ys, linspace(hz / 2.0, mesh.Lz - hz / 2.0, nz), hot_turbulence_);
+            } else hot_interp_turbulence_ = std::make_unique<GridInterp2D>(xs, ys, hot_turbulence_, own ? leaves.get() : nullptr);
         }
     }
-    if (nz_c > 1) return map_solution_3d(Uc, nx_c, ny_c, nz_c, mesh.nx, mesh.ny, mesh.nz, mesh.Lx, mesh.Ly, mesh.Lz);
-    Field U2 = map_solution(Uc, nx_c, ny_c, mesh.nx, mesh.ny, mesh.Lx, mesh.Ly, leaves.get());
+    Field on_mesh = to_mesh(Uc);
     hot_leaves_ = std::move(leaves);   // (what the interpolators above and those of the leaves point to)
-    if (!mesh.is3d()) return U2;
-    Field U3(static_cast<size_t>(mesh.num_cells()));   // 2-D source on a 3-D mesh: extrude along z
-    for (int k = 0; k < mesh.nz; ++k)
-        std::copy(U2.begin(), U2.end(), U3.begin() + static_cast<std::ptrdiff_t>(k) * U2.size());
-    return U3;
+    return on_mesh;
 }
 
 void Simulation::write_run_record(int ranks, int first_step) const {

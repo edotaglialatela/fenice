@@ -656,7 +656,7 @@ SimParams SimParams::from(const Params& input) {
         };
         refuse(!s.use_viscous || !(s.mu > 0.0), "requires use_viscous = true and a positive mu");
         refuse(!p.str("mesh_file").empty(), "does not run on a mesh file");
-        refuse(s.nz > 1, "requires a 2-D mesh (nz = 1)");
+        refuse(s.nz > 1 && s.use_ibm, "runs past a body in 2-D only (nz = 1)");
         refuse(s.use_les, "and use_les exclude each other");
         refuse(s.fourth_flux(), "requires flux_quadrature = midpoint");
         refuse(s.positivity_fallback, "cannot use positivity_fallback");
@@ -666,7 +666,7 @@ SimParams SimParams::from(const Params& input) {
         for (const auto& [lo, hi] : sides) refuse(parse_bc(*lo) == BCType::MovingWall || parse_bc(*hi) == BCType::MovingWall, "does not run with a moving_wall side");
         const int least = 2 * (NavierStokes::kChannelSampleCell + 1);   // (the wall model samples the third cell from each no-slip side)
         const auto no_slip = [](const std::string& a, const std::string& b) { return parse_bc(a) == BCType::NoSlip || parse_bc(b) == BCType::NoSlip; };
-        refuse((s.nx < least && no_slip(s.bc_xmin, s.bc_xmax)) || (s.ny < least && no_slip(s.bc_ymin, s.bc_ymax)),
+        refuse((s.nx < least && no_slip(s.bc_xmin, s.bc_xmax)) || (s.ny < least && no_slip(s.bc_ymin, s.bc_ymax)) || (s.nz > 1 && s.nz < least && no_slip(s.bc_zmin, s.bc_zmax)),
                "requires at least 6 cells across a no_slip side");
     }
     if (s.use_viscous && (!(s.mu >= 0.0) || !(s.pr > 0.0)))

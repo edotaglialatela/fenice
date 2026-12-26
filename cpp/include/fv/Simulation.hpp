@@ -233,6 +233,7 @@ private:
     // The flow of the leaves, without the model's k and omega (fill_cells).
     void fill_flow(CellMesh& m) const;
     std::unique_ptr<GridInterp2D> hot_interp_turbulence_;   // rho k and rho omega of a hot-start file, for an adaptive run
+    std::unique_ptr<GridInterp3D> hot_interp3_turbulence_;  // the same on an octree
     bool turbulence_read_ = false;                          // the checkpoint of an adaptive run gave them to its leaves
     // The SST model's snapshot fields, from the state and turbulence row by row on rank 0 (collective).
     void add_sst_fields(SnapshotScalars& out, const std::function<void(const Field&, Field&)>& to_rows) const;

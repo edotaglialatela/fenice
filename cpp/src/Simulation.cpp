@@ -601,9 +601,10 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         if (p.sst() && p.use_amr && size > 1 && replicated_storage()) throw std::runtime_error("turbulence_model = sst on an adaptive mesh does not run with FENICE_REPLICATED_REMESH");
         if (p.sst() && p.use_amr) {   // the wall model samples the third cell from a no-slip side: a layer as thick as a body's band
             const auto no_slip = [](const std::string& bc) { return parse_bc(bc) == BCType::NoSlip; };
-            const std::array<bool, 4> sides = {no_slip(p.bc_xmin), no_slip(p.bc_xmax), no_slip(p.bc_ymin), no_slip(p.bc_ymax)};
+            const bool z = mesh.is3d();
+            const std::array<bool, 6> sides = {no_slip(p.bc_xmin), no_slip(p.bc_xmax), no_slip(p.bc_ymin), no_slip(p.bc_ymax), z && no_slip(p.bc_zmin), z && no_slip(p.bc_zmax)};
             cell_adaptor->set_wall_sides(sides, kSstWallCells);
-            if (verbose && (sides[0] || sides[1] || sides[2] || sides[3]))
+            if (verbose && std::find(sides.begin(), sides.end(), true) != sides.end())
                 std::printf("[AMR] Wall model: finest-level layer of %d cells beside the no-slip sides\n", kSstWallCells);
         }
         if (p.use_ibm && mesh.is3d()) {
@@ -832,7 +833,7 @@ void Simulation::fill_turbulence() {
             std::printf("[WARNING] The start file has no k and omega (a run without the turbulence model): they start from the free stream\n");
     };
     if (!flat()) {   // the leaves have them: fill_cells, or the checkpoint
-        if ((start_step > 0 && !turbulence_read_) || (start_step == 0 && p.use_hot_start && !hot_interp_turbulence_)) warn();
+        if ((start_step > 0 && !turbulence_read_) || (start_step == 0 && p.use_hot_start && !hot_interp_turbulence_ && !hot_interp3_turbulence_)) warn();
         if (start_step > 0 && !turbulence_read_) free_stream_turbulence(m);
         settle();
         return;
@@ -842,7 +843,7 @@ void Simulation::fill_turbulence() {
     if (!given && (start_step > 0 || p.use_hot_start)) warn();
     free_stream_turbulence(m);
     if (given)
-        for (size_t c = 0; c < n; ++c) m.T[c] = turbulence[static_cast<size_t>(mesh.cell(m.ci[c], m.cj[c]))];
+        for (size_t c = 0; c < n; ++c) m.T[c] = turbulence[static_cast<size_t>(mesh.cell(m.ci[c], m.cj[c], m.dim == 3 ? m.ck[c] : 0))];
     Field().swap(turbulence);
     settle();
 }
@@ -858,6 +859,8 @@ void Simulation::fill_cells(CellMesh& m) const {
     free_stream_turbulence(m);
     if (hot_interp_turbulence_)
         for (int c = 0; c < m.num_leaves(); ++c) m.T[static_cast<size_t>(c)] = (*hot_interp_turbulence_)(m.xc(c), m.yc(c));
+    if (hot_interp3_turbulence_)
+        for (int c = 0; c < m.num_leaves(); ++c) m.T[static_cast<size_t>(c)] = (*hot_interp3_turbulence_)(m.xc(c), m.yc(c), m.zc(c));
 }
 
 void Simulation::fill_flow(CellMesh& m) const {

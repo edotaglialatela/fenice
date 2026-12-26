@@ -86,8 +86,8 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     // linearly from the first leaf and the one behind it, instead of through zero at the wall
     const auto slide = [&](State& g, Face side, int first, int behind, int layer) {
         if (!phys_.sst || bc_.type(side) != BCType::NoSlip) return;
-        for (const int q : {1, 2})
-            if (q != static_cast<int>(side) / 2 + 1) g[q] = W_[first][q] - (layer + 1) * (W_[behind][q] - W_[first][q]);
+        for (int a = 0; a < dim_; ++a)
+            if (const int q = kMom[a]; a != static_cast<int>(side) / 2) g[q] = W_[first][q] - (layer + 1) * (W_[behind][q] - W_[first][q]);
     };
     // the two face states from four consecutive primitive cells along the normal (the formulas of the interior faces)
     const auto recon4 = [&](const State& a, const State& b, const State& c, const State& d, State& wl, State& wr) {
@@ -717,6 +717,12 @@ double viscous_cell_speed(const EOS& eos, double mu, double k_cond, const State&
     return viscous_speed_bound(std::max(std::abs(W[1]), std::abs(W[2])), eos.sound_speed(W[3], rho), L, inv_h2, nu_eff);
 }
 
+double viscous_cell_speed_3d(const EOS& eos, double mu, double k_cond, const State& U, double dx, double dy, double dz) {
+    const State w = eos.cons_to_prim(U);
+    return viscous_speed_bound(std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])}), eos.sound_speed(w[3], w[0]), step_length_3d(dx, dy, dz), inv_h2_3d(dx, dy, dz),
+                               viscous_nu_eff(mu, k_cond, eos.gamma, w[0]));
+}
+
 double viscous_speed_range(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dx_of_level,
                            const double* dy_of_level, int cb, int ce) {
     double s_max = 0.0;
@@ -1075,8 +1081,10 @@ void CellFluxEngine::update_dynamic_model(const CellMesh& m, const Field& U) {
 double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<int>& faces) {
     const int nlist = static_cast<int>(faces.size());
     const NavierStokes& ns = *phys_.ns;
-    const double mu = ns.mu();
-    const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
+    const double mu_mol = ns.mu();
+    const double k_mol = eos_.transport_law().thermal_conductivity(mu_mol, ns.prandtl());
+    const SstLeaf* const sst = phys_.sst ? sst_leaf_.data() : nullptr;
+    const double k_turb = sst ? eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl) : 0.0;
     const Field& U = *us_;
     const bool bo2 = bc_.params().boundary_order == 2;
     if (Fv_.size() != m.faces.size()) resize_work(Fv_, m.faces.size());
@@ -1094,14 +1102,10 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
     const double heat = les ? ns.turbulent_heat_factor() : 0.0;
     const bool dynamic = ns.dynamic_model();
     const double cp = dynamic ? eos_.transport_law().thermal_conductivity(1.0, 1.0) : 0.0;
-    const double gamma = eos_.gamma;
     // the time-step bound of a leaf with the eddy viscosity of one of its faces (NavierStokes::viscous_residual_3d, with the leaf's own sizes)
     const auto leaf_speed = [&](int c, double viscosity, double conductivity) {
         const int l = m.level[c];
-        const double dx = m.dx(l), dy = m.dy(l), dz = m.dz(l);
-        const State w = eos_.cons_to_prim(U[c]);
-        return viscous_speed_bound(std::max({std::abs(w[1]), std::abs(w[2]), std::abs(w[4])}), eos_.sound_speed(w[3], w[0]),
-                                   step_length_3d(dx, dy, dz), inv_h2_3d(dx, dy, dz), viscous_nu_eff(viscosity, conductivity, gamma, w[0]));
+        return viscous_cell_speed_3d(eos_, viscosity, conductivity, U[c], m.dx(l), m.dy(l), m.dz(l));
     };
     double s_max = 0.0;
 #pragma omp parallel if (nlist >= kOmpMinWork)
@@ -1154,6 +1158,10 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
                         for (int a = 0; a < 3; ++a) fval[si][a] = 0.5 * (Wg[kMom[a]] + Wi[kMom[a]]);
                     }
                 }
+                for (int si = 0; sst && si < 6; ++si) {   // beside a no-slip side the flow slides along it: the one-sided difference (as in 2-D)
+                    if (si / 2 == d || nbr_[static_cast<size_t>(6) * c + si] != -1 || bc_.type(static_cast<Face>(si)) != BCType::NoSlip) continue;
+                    for (int a = 0; a < 3; ++a) fval[si][a] = 0.5 * (vL[a] + vR[a]) - (fval[si ^ 1][a] - 0.5 * (vL[a] + vR[a]));
+                }
                 const auto cross = [&](const int (&pr)[2]) {
                     const int a = pr[0], b = pr[1];
                     Gc[a][b] = (fval[2 * b + 1][a] - fval[2 * b][a]) / (2.0 * hsz(b, lv));
@@ -1201,6 +1209,12 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
             vf[a] = 0.5 * (vL[a] + vR[a]);
         }
         const double dT = (TR - TL) / h;
+        double mu = mu_mol, k_cond = k_mol;
+        if (sst) {   // the mean eddy viscosity of the two leaves (at a side of the domain that of the leaf)
+            const double mu_t = 0.5 * (sst[face.left >= 0 ? face.left : face.right].p.mu_t + sst[face.right >= 0 ? face.right : face.left].p.mu_t);
+            mu += mu_t;
+            k_cond += mu_t * k_turb;
+        }
         double tau[3];
         for (int a = 0; a < 3; ++a) {
             if (a == d) {

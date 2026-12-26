@@ -28,8 +28,8 @@ struct SstModel {
 
     // Hooks of the tests: the wall distance at a point instead of that to the no-slip sides, and sources added to the residuals
     // of rho k and rho omega (out[0], out[1]).
-    std::function<double(double x, double y)> distance;
-    std::function<void(double x, double y, double* out)> source;
+    std::function<double(double x, double y, double z)> distance;   // (z: 0 in 2-D)
+    std::function<void(double x, double y, double z, double* out)> source;
     bool no_sources = false;   // no production, destruction, cross diffusion and value of omega beside a body: only carried and diffused
 
     // k and omega of a free stream from its speed, density, turbulence intensity (a fraction) and eddy viscosity ratio.
