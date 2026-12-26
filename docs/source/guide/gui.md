@@ -115,7 +115,7 @@ the `.msh` of the same name beside it.
   ([`viscous_gradient`]({{root}}modules/Unstructured.html#laminar-navier-stokes)); without a mesh the list is greyed. With
   **Shock-face dissipation** ticked the threshold is the case's, else the solver's: 0.1 for MUSCL on a file mesh, 0.2 otherwise.
   The **Slope limiter** offers Auto (MC on a file mesh), Van Leer, MC and Minmod; Koren and Superbee are greyed.
-* **Greyed settings.** While the mesh is linked, what a file mesh cannot use is greyed and shows what will run: LES, body forces, hot
+* **Greyed settings.** While the mesh is linked, what a file mesh cannot use is greyed and shows what will run: the turbulence model, LES, body forces, hot
   start, WENO5-Z, the fourth-order flux, the positivity fallback and the monitor interval;
   AMR and the immersed body are off. Unlinking gives the previous values back. A case with a built-in initial profile or sampling outputs
   cannot run on a file mesh: **Run** says so.
@@ -126,6 +126,9 @@ The Postprocessing viewer draws the cells of the mesh; a volume mesh is shown on
 
 Input: geometry; outputs: run, results. The setup dialog described below, without the geometry: case, thermodynamics,
 physics, numerical scheme, output, MPI and hot start (the adaptive mesh is the geometry's). It does not run without a linked geometry.
+
+With viscous fluxes on, **Turbulence model (mean flow)** offers the [k-omega SST model]({{root}}modules/Physics.html#k-omega-sst-model); its
+two stream values appear with it. The mean-flow model and LES exclude each other: the one that is on greys the other.
 
 The inlet, moving-wall and outlet values that the sides need are on the page **Inlet and outlet values**, shown when a side needs one.
 The run goes to `results/<case>` unless **Results folder** (under Numerics and output) names another parent folder. Two solvers cannot

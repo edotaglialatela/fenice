@@ -5,7 +5,7 @@ section: Start here
 order: 15
 ---
 
-Six complete cases to run, look at and change. Each is one short, commented text file in `cases/`, runs on an adaptive mesh in one process, and needs no option on the command line.
+Seven complete cases to run, look at and change. Each is one short, commented text file in `cases/`, runs on an adaptive mesh in one process, and needs no option on the command line.
 In the workbench they are in the list of cases under the same names.
 
 | Example | What it shows |
@@ -16,6 +16,7 @@ In the workbench they are in the list of cases under the same names.
 | [A shock that carries a cylinder away](#a-shock-that-carries-a-cylinder-away) | a free body in 2-D |
 | [Your own shape in a wind tunnel](#your-own-shape-in-a-wind-tunnel) | an STL file, SI units, a drag with an error bar |
 | [A plate that tumbles](#a-plate-that-tumbles) | a free body in 3-D, from its shape and its density |
+| [An airfoil in turbulent flow](#an-airfoil-in-turbulent-flow) | a turbulence model for the mean flow at a high Reynolds number |
 
 The results of each go to a folder in `results/`: open its `.pvd` file in ParaView. The `_monitor.csv` file beside it has the loads and the motion of the body against time.
 To make one of them your own, copy it and edit the copy:
@@ -124,3 +125,19 @@ build\release\fenice.exe --case "Example Tumbling Body"
 One number makes a body from an STL file free: its density, `ibm_density`. Its mass, centre of mass and inertia follow from the shape, and the run prints them. The plate starts askew, so the flow turns it about all three axes while it carries it downstream.
 
 **Change it.** `--set ibm_density=3` for a lighter plate. `ibm_omega_x`, `ibm_omega_y` and `ibm_omega` give it a spin to start with, `ibm_vx`, `ibm_vy` and `ibm_vz` a speed. The equations are on the [Moving bodies]({{root}}ibm/moving-bodies.html) page.
+
+## An airfoil in turbulent flow
+
+```powershell
+build\release\fenice.exe --case "Example Turbulent Airfoil"
+```
+
+<figure>
+<img src="{{root}}img/examples_turbulent_airfoil.webp">
+<figcaption>Left: the stream speeds up over the nose and leaves a slow layer on the upper side. Right: the eddy viscosity, hundreds of times the viscosity of the gas in that layer and in the wake.</figcaption>
+</figure>
+
+At a Reynolds number of 3 million the layer along the airfoil is turbulent, with eddies far smaller than any affordable cell. `turbulence_model = "sst"` computes the mean flow and replaces the eddies by an eddy viscosity; a wall law gives the friction, so the mesh need not resolve the layer next to the wall ([k-omega SST model]({{root}}modules/Physics.html#k-omega-sst-model)).
+The output has the eddy viscosity, $k$, $\omega$ and, in the cells at the wall, the friction coefficient.
+
+**Change it.** `--set ibm_aoa=4` for a smaller angle. `--set amr_max_level=5` for cells half the size, which the friction and the separation depend on. `turbulence_intensity` and `turbulence_viscosity_ratio` describe the turbulence of the incoming stream.

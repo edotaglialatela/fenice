@@ -1,6 +1,6 @@
 """Pictures of the page *Examples* (docs/img/examples_*.webp), from the runs of the cases/example_* as shipped.
 
-    build/release/fenice.exe --case "Example Bow Shock"      # and the other five, into results/
+    build/release/fenice.exe --case "Example Bow Shock"      # and the other six, into results/
     python docs/examples_pictures.py                         # all pictures whose run is there
     python docs/examples_pictures.py --only flutter
 
@@ -86,6 +86,20 @@ def foil(ax, x, y, nose_up):
     h = 0.6 * (0.2969 * np.sqrt(t) - 0.1260 * t - 0.3516 * t ** 2 + 0.2843 * t ** 3 - 0.1036 * t ** 4)
     px, py, c, s = np.r_[t, t[::-1]] - 0.25, np.r_[h, -h[::-1]], np.cos(nose_up), np.sin(nose_up)
     ax.fill(x + px * c + py * s, y - px * s + py * c, facecolor=BODY, edgecolor=INK, linewidth=0.8, zorder=3)
+
+
+def turbulent_airfoil():
+    fig = Figure(figsize=(9.6, 2.9))
+    (left, right), view = fig.subplots(1, 2), (2.5, 4.9, 2.4, 3.5)
+    _, f = snapshot("turbulent_airfoil")
+    speed, _ = raster(f, np.hypot(f["Velocity"][:, 0], f["Velocity"][:, 1]), view)
+    eddy, _ = raster(f, f["EddyViscosityRatio"], view)
+    for ax, values, colours, top, title in ((left, speed, "viridis", 1.6, "speed / speed of the stream"), (right, eddy, "magma_r", 1500, "eddy viscosity / viscosity")):
+        im = ax.imshow(values, origin="lower", extent=view, cmap=colours, vmin=0, vmax=top, interpolation="bilinear")
+        foil(ax, 3.0, 3.0, np.radians(10))
+        bare(ax, title)
+        fig.colorbar(im, ax=ax, orientation="horizontal", fraction=0.06, pad=0.04, aspect=40)
+    return fig
 
 
 def body_at(d, t, *names):
@@ -208,7 +222,7 @@ def tumbling_body():
 
 
 PICTURES = {"bow_shock": bow_shock, "pitching_airfoil": pitching_airfoil, "flutter": flutter, "shock_free_cylinder": shock_free_cylinder,
-            "stl_wind_tunnel": stl_wind_tunnel, "tumbling_body": tumbling_body}
+            "stl_wind_tunnel": stl_wind_tunnel, "tumbling_body": tumbling_body, "turbulent_airfoil": turbulent_airfoil}
 
 
 def main():

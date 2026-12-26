@@ -62,5 +62,5 @@ def remarks(f, length, cell):
         out.append(f"The boundary layer is not resolved: a laminar one is about {layer * 1e3:.3g} mm thick at the end of the body, and the "
                    f"finest cells are {cell * 1e3:.3g} mm. Friction and separation cannot be trusted.")
     if f["reynolds"] > 5e5:
-        out.append("At this Reynolds number the boundary layer is turbulent in reality, and a 2-D run has no turbulence model.")
+        out.append("At this Reynolds number the boundary layer is turbulent in reality: without turbulence_model = sst the run computes a laminar one.")
     return out

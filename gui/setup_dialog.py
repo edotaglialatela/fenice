@@ -565,6 +565,22 @@ class SetupDialog(QDialog):
                                        "linear fallback, and takes more memory and time per cell")
         self._gradient_choice = 0   # kept while the list is greyed (no file mesh)
         f2b.addRow(self.label_gradient, self.combo_gradient)
+        self.label_turbulence = QLabel("Turbulence model (mean flow):")
+        self.combo_turbulence = NamedCombo()
+        self.combo_turbulence.addItems(["none", "sst"])
+        self.combo_turbulence.setToolTip("sst: the k-omega SST model, for the steady or unsteady mean flow, with a wall law at no-slip sides and at a body. "
+                                         "It excludes LES. In 3-D a body must be fixed")
+        self.label_intensity = QLabel("Turbulence intensity of the stream:")
+        self.input_intensity = QLineEdit("0.00052")
+        self.input_intensity.setToolTip("Fluctuations over the speed of the incoming stream (0.001 is 0.1 %)")
+        self.label_viscosity_ratio = QLabel("Eddy viscosity ratio of the stream:")
+        self.input_viscosity_ratio = QLineEdit("0.009")
+        self.input_viscosity_ratio.setToolTip("Eddy viscosity over the molecular one in the incoming stream")
+        self.combo_turbulence.currentTextChanged.connect(self._update_turbulence_inputs)
+        self.check_les.toggled.connect(self._update_turbulence_inputs)
+        f2b.addRow(self.label_turbulence, self.combo_turbulence)
+        f2b.addRow(self.label_intensity, self.input_intensity)
+        f2b.addRow(self.label_viscosity_ratio, self.input_viscosity_ratio)
         f2b.addRow(self.check_les, self.combo_les)
         self.label_wall_model = QLabel("IBM wall shear")
         f2b.addRow(self.label_wall_model, self.combo_wall_model)
@@ -966,6 +982,17 @@ class SetupDialog(QDialog):
         self.label_gradient.setVisible(checked); self.combo_gradient.setVisible(checked)
 
         self._update_viscosity_inputs()
+        self._update_turbulence_inputs()
+
+    def _update_turbulence_inputs(self, *_):
+        """The mean-flow model and LES exclude each other: the one that is on greys the other. The stream's values are shown with the model only."""
+        viscous, on, les = self.check_viscous.isChecked(), self.combo_turbulence.currentText() == "sst", self.check_les.isChecked()
+        self.label_turbulence.setVisible(viscous); self.combo_turbulence.setVisible(viscous)
+        for w in (self.label_intensity, self.input_intensity, self.label_viscosity_ratio, self.input_viscosity_ratio):
+            w.setVisible(viscous and on)
+        if self.file_mesh is None:
+            self.combo_turbulence.setEnabled(on or not les)
+            self.check_les.setEnabled(not on)
 
     def _update_viscosity_inputs(self, *_):
         """The Reynolds number is asked with a body (its length); above 0 it sets the viscosity, whose field is then greyed."""
@@ -1252,6 +1279,9 @@ class SetupDialog(QDialog):
             'ibm_cy': lambda v: self.input_cy.setText(str(v)),
             'ibm_wall_model': lambda v: set_combo(self.combo_wall_model, v),
             'les_model': lambda v: set_combo(self.combo_les, v),
+            'turbulence_model': lambda v: set_combo(self.combo_turbulence, v),
+            'turbulence_intensity': lambda v: self.input_intensity.setText(str(v)),
+            'turbulence_viscosity_ratio': lambda v: self.input_viscosity_ratio.setText(str(v)),
             'muscl_limiter': lambda v: set_combo(self.combo_limiter, self._limiter_label(v)),
             'boundary_order': lambda v: self.combo_bo.setCurrentIndex(0 if int(v) == 2 else 1),
             'shock_blend': lambda v: self.check_blend.setChecked(float(v) > 0),
@@ -1323,6 +1353,7 @@ class SetupDialog(QDialog):
             "amr_refine_every": self.input_amr_refine_every, "amr_init_levels": self.input_amr_init_levels,
             "amr_diffusion": self.input_amr_diffusion, "hot_start_file": self.input_hot_start_file,
             "hot_start_src_nx": self.input_src_nx, "hot_start_src_ny": self.input_src_ny,
+            "turbulence_intensity": self.input_intensity, "turbulence_viscosity_ratio": self.input_viscosity_ratio,
         }
         text_fields.update({key: self._body_rows[key][1] for key, *_ in BODY_KEYS})
         for key, widget in text_fields.items():
@@ -1340,7 +1371,7 @@ class SetupDialog(QDialog):
         combo_fields = {"eos_type": self.eos_combo, "bc_xmin": self.bc_xmin, "bc_xmax": self.bc_xmax, "bc_ymin": self.bc_ymin,
                         "bc_ymax": self.bc_ymax, "bc_zmin": self.bc_zmin, "bc_zmax": self.bc_zmax,
                         "riemann_solver": self.combo_riemann, "time_scheme": self.combo_time, "muscl_limiter": self.combo_limiter, "les_model": self.combo_les,
-                        "ibm_wall_model": self.combo_wall_model, "viscous_gradient": self.combo_gradient,
+                        "turbulence_model": self.combo_turbulence, "ibm_wall_model": self.combo_wall_model, "viscous_gradient": self.combo_gradient,
                         "ibm_shape": self.combo_shape}
         for key, combo in combo_fields.items():
             if key in values:
@@ -1473,6 +1504,7 @@ class SetupDialog(QDialog):
         for box in (self.check_amr, self.check_ibm, self.check_les, self.check_bodyforce, self.check_hot_start,
                     self.check_positivity):
             put(box.isChecked, box.setChecked, False)
+        put(self.combo_turbulence.currentText, self.combo_turbulence.setCurrentText, "none")
         put(self.combo_quadrature.currentText, self.combo_quadrature.setCurrentText, "midpoint")
         # A file mesh runs the symmetric limiters only (one coefficient per cell and variable)
         for name in ("Koren", "Superbee"):
@@ -1487,7 +1519,7 @@ class SetupDialog(QDialog):
         item = self.combo_recon.model().item(self.combo_recon.findText(texts["weno5"]))
         item.setEnabled(False)
         self._mesh_saved.insert(0, lambda: item.setEnabled(True))   # before the choice that needs it comes back
-        for widget in (self.check_les, self.group_bodyforce, self.check_positivity, self.combo_quadrature):
+        for widget in (self.check_les, self.combo_turbulence, self.group_bodyforce, self.check_positivity, self.combo_quadrature):
             note(widget)
         hot = self.tabs.indexOf(self.hotstart_tab)
         self.tabs.setTabEnabled(hot, False)
@@ -1619,6 +1651,9 @@ class SetupDialog(QDialog):
                 'ibm_cy': float(self.input_cy.text()),
                 'muscl_limiter': self.combo_limiter.currentText(),
                 'les_model': self.combo_les.currentText(),
+                'turbulence_model': self.combo_turbulence.currentText() if self.check_viscous.isChecked() else 'none',
+                'turbulence_intensity': float(self.input_intensity.text()),
+                'turbulence_viscosity_ratio': float(self.input_viscosity_ratio.text()),
                 'ibm_wall_model': (self.combo_wall_model.currentText() if self.check_viscous.isChecked()
                                    and self.check_les.isChecked() and self.check_ibm.isChecked() else 'resolved'),
                 'reconstruction': self._recon_value(),

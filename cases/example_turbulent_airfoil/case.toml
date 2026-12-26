@@ -1,0 +1,64 @@
+# Example: an airfoil at a Reynolds number of 3 million, where the layer along its surface is turbulent. The k-omega SST model computes the
+# mean flow and a wall law gives the friction, so the mesh need not resolve the thin layer next to the wall.
+# Lengths in chords, speeds in units of the stream, so times are in chords travelled.
+[case]
+name = "Example Turbulent Airfoil"
+description = "Example: a NACA 0012 at 10 degrees, Re = 3 million (k-omega SST turbulence model, adaptive mesh)"
+order = 126
+requires_viscous = true
+
+[mesh]
+Lx = 12.0
+Ly = 6.0
+nx = 180
+ny = 90
+
+[physics]
+use_viscous = true
+reynolds = 3e6                # sets the viscosity from u_in, rho_in and the chord
+turbulence_model = "sst"      # the mean of a turbulent flow; "none" would compute a laminar one
+turbulence_intensity = 0.001  # the turbulence of the incoming stream: fluctuations over speed ...
+turbulence_viscosity_ratio = 0.1   # ... and eddy viscosity over viscosity
+use_bodyforce = false
+
+[boundaries]
+bc_xmin = "vel_inlet"
+bc_xmax = "nonreflecting"     # lets sound leave the box
+nrbc_beta = 1.0               # holds the outlet's pressure while the starting vortex leaves
+bc_ymin = "wall"
+bc_ymax = "wall"
+u_in = 1.0
+rho_in = 1.0
+p_out = 17.857142857142858    # gives Mach 0.2: p = rho u^2 / (1.4 Ma^2)
+
+[numerics]
+riemann_solver = "HLLC (Low-Mach Thornber)"
+reconstruction = "muscl"
+muscl_limiter = "Van Leer"
+time_scheme = "SSP Runge-Kutta 2"
+cfl = 0.5
+
+[run]
+t_end = 12.0
+save_interval = 100
+monitor_interval = 5
+
+[parallel]
+use_mpi = false
+
+[amr]
+use_amr = true
+amr_max_level = 4             # 240 cells along the chord
+amr_refine_every = 5
+amr_indicator = "density+velocity"
+
+[ibm]
+use_ibm = true
+ibm_shape = "NACA 0012"       # any four digits; or "Airfoil" with ibm_file = "your_section.dat"
+ibm_cx = 3.0
+ibm_cy = 3.0
+ibm_chord = 1.0
+ibm_aoa = 10.0
+
+[initial]
+state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # the flow of the inlet
