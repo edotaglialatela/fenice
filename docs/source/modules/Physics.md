@@ -104,12 +104,16 @@ $$\omega^2=\Bigl(\frac{6\nu}{0.075\,y^2}\Bigr)^2+\Bigl(\frac{u_\tau}{0.3\cdot0.4
 and $k$ is free, with no flux through the wall. In a channel at a friction Reynolds number of 3000 the skin friction is within 3 % of the
 resolved solution of the same model for a sample at $y^+=30$, 100 and 300.
 
-**Bodies.** A fixed [immersed body]({{root}}ibm/wall.html) in 2-D is treated the same way. Each cut cell reads the wall law in the fluid cell
+**Bodies.** An [immersed body]({{root}}ibm/wall.html) in 2-D is treated the same way. Each cut cell reads the wall law in the fluid cell
 about $2.5$ cells out along its normal and puts that shear on its piece of wall, without heat flux, and the flow slides along the wall.
 The leaves closer than two cells take $\omega$ from the formula above with the friction velocity of the nearest cut cell. $k$ and $\omega$ do not
 cross the wall, and the small cells are redistributed with their mass, so the totals of $\rho k$ and $\rho\omega$ are conserved. A wall along the
 grid lines has the same friction as a `no_slip` side. A wall at an angle to the grid needs a finer mesh: on a flat plate at a Reynolds number of 5 million per unit length,
 0.97 behind the nose, the friction is 3 % above the reference along the grid and 6 % and 12 % (the two sides) below it at 15 degrees with 25 cells across the layer, and 1 % above, 1 % and 6 % below with 50.
+
+**Moving bodies.** The wall law reads the velocity relative to the wall. When the wall moves, $\rho k$ and $\rho\omega$ go with the mass: the gas its motion
+carries out of a covered cell or into an uncovered one takes the $k$ and $\omega$ of the cell it comes from, so a uniform $k$ stays uniform and the totals are
+conserved. The distances to the body follow it after every step of the finest level there, and once per time step on the coarser leaves.
 
 **Adaptive meshes.** $k$ and $\omega$ pass the level jumps like the flow: their fluxes at a coarse-fine face are replaced by the finer level's sums, a new
 leaf takes the $k$ and $\omega$ of its parent, and joined leaves their mass-weighted mean, so the totals of $\rho k$ and $\rho\omega$ are conserved and a

@@ -131,6 +131,7 @@ void CellFluxEngine::cut_record(bool on) {
     if (on) {
         cut_powers_.clear();
         cut_convs_.clear();
+        sst_convs_.clear();
     }
     cut_rec_ = on;
 }
@@ -275,7 +276,7 @@ bool CellFluxEngine::cut_cells_fine(const CellMesh& m, std::vector<int> cells) {
     return have == static_cast<double>(cells.size());
 }
 
-void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights) {
+void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights, Field* turbulence) {
     ProfileScope profile(Section::CutMove);
     if (!cut_moving() || (!cut_wall_ && !cut_wall3_)) throw std::logic_error("CellFluxEngine::cut_move: no moving cut-cell wall");
     if (cut_wall3_) {   // the octree (CellCut3.cpp)
@@ -306,8 +307,28 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
         for (int q = 0; q < kNVar; ++q) a[q] *= dt;
         given.push_back({global(*old_geo, old_win, old_geo->cut[k]), a});
     }
+    std::vector<std::pair<int, State>> given_T;   // the same of rho k and rho omega (slots 0 and 1), from the rank that holds the cell
+    if (sst_on()) {
+        if (!turbulence || turbulence->size() != U.size() || sst_convs_.size() != weights.size())
+            throw std::logic_error("CellFluxEngine::cut_move: no k and omega to carry with the wall");
+        std::vector<double> sum(2 * given.size(), 0.0);
+        for (size_t k = 0; k < given.size(); ++k)
+            for (size_t s = 0; s < weights.size(); ++s)
+                for (size_t q = 0; q < 2; ++q) sum[2 * k + q] += dt * weights[s] * sst_convs_[s][k][q];
+        if (cut_allgather) {
+            std::vector<double> mine, all;
+            for (size_t k = 0; k < given.size(); ++k)
+                if (cut_owns(old_geo->cut[k])) mine.insert(mine.end(), {static_cast<double>(k), sum[2 * k], sum[2 * k + 1]});
+            cut_allgather(mine, all);
+            if (all.size() != 3 * given.size()) throw std::logic_error("cut-cell wall: the ranks do not hold every cut cell once");
+            for (size_t r = 0; r < all.size(); r += 3)
+                for (size_t q = 0; q < 2; ++q) sum[2 * static_cast<size_t>(all[r]) + q] = all[r + 1 + q];
+        }
+        for (size_t k = 0; k < given.size(); ++k) given_T.push_back({given[k].first, State{sum[2 * k], sum[2 * k + 1], 0.0, 0.0, 0.0}});
+    }
     cut_powers_.clear();
     cut_convs_.clear();
+    sst_convs_.clear();
     // the leaf of a finest cell (-1: not held here; on one rank every cell the wall reads must be a finest leaf)
     const char* not_fine = "The cut-cell wall of the moving body reads a cell that is not at the finest level (the body band did not follow it)";
     const auto leaf_of = [&](int fc) {
@@ -324,13 +345,17 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
                           std::abs(pn.angle - po.angle) * old_body->rotation_reach() / std::min(hx, hy);
     marked_travel_ += travel;
     if (travel == 0.0) {   // the geometry stays (a circle turns about its centre, a body at rest): the wall's velocity, the amounts back
-        for (const auto& e : given) {   // (every rank adds the same amounts to the copies it holds)
-            const int l = leaf_of(e.first);
-            if (l < 0) continue;
-            const int c = old_win.cell(e.first % NX - old_geo->i0, e.first / NX - old_geo->j0);
-            const double vol = old_geo->alpha[static_cast<size_t>(c)] * area;
-            for (int q = 0; q < kNVar; ++q) U[static_cast<size_t>(l)][q] += e.second[q] / vol;
-        }
+        const auto back = [&](const std::vector<std::pair<int, State>>& amounts, Field& to) {
+            for (const auto& e : amounts) {   // (every rank adds the same amounts to the copies it holds)
+                const int l = leaf_of(e.first);
+                if (l < 0) continue;
+                const int c = old_win.cell(e.first % NX - old_geo->i0, e.first / NX - old_geo->j0);
+                const double vol = old_geo->alpha[static_cast<size_t>(c)] * area;
+                for (int q = 0; q < kNVar; ++q) to[static_cast<size_t>(l)][q] += e.second[q] / vol;
+            }
+        };
+        back(given, U);
+        if (sst_on()) back(given_T, *turbulence);
         cut_body_->set_velocity(pn.u, pn.v);
         cut_body_->set_angular_velocity(pn.omega);
         if (ghost_ib_) {
@@ -435,7 +460,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
             reads.push_back(c);
             leaves.push_back(leaf_of(global(*g, win, c)));
         }
-    Field Uw(static_cast<size_t>(n), State{});
+    Field Uw(static_cast<size_t>(n), State{}), Tw(sst_on() ? static_cast<size_t>(n) : 0, State{});
     if (cut_allgather) {   // several ranks: the states of the read set from their owners (every rank moves the wall the same way)
         std::vector<double> mine, all;
         for (size_t k = 0; k < reads.size(); ++k) {
@@ -443,23 +468,28 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
             if (l < 0 || (!owned_mask_.empty() && !owned_mask_[static_cast<size_t>(l)])) continue;
             mine.push_back(static_cast<double>(reads[k]));
             mine.insert(mine.end(), U[static_cast<size_t>(l)].begin(), U[static_cast<size_t>(l)].end());
+            if (sst_on()) mine.insert(mine.end(), {(*turbulence)[static_cast<size_t>(l)][0], (*turbulence)[static_cast<size_t>(l)][1]});
         }
         cut_allgather(mine, all);
         std::vector<char> filled(static_cast<size_t>(n), 0);
-        for (size_t k = 0; k + 6 <= all.size(); k += 6) {
+        const size_t width = sst_on() ? 8 : 6;
+        for (size_t k = 0; k + width <= all.size(); k += width) {
             const size_t c = static_cast<size_t>(all[k]);
             for (int q = 0; q < kNVar; ++q) Uw[c][static_cast<size_t>(q)] = all[k + 1 + static_cast<size_t>(q)];
+            if (sst_on()) Tw[c] = State{all[k + 6], all[k + 7], 0.0, 0.0, 0.0};
             filled[c] = 1;
         }
         for (const int c : reads)
             if (!filled[static_cast<size_t>(c)]) throw std::runtime_error(not_fine);
     } else {
         for (size_t k = 0; k < reads.size(); ++k) Uw[static_cast<size_t>(reads[k])] = U[static_cast<size_t>(leaves[k])];
+        for (size_t k = 0; sst_on() && k < reads.size(); ++k) Tw[static_cast<size_t>(reads[k])] = (*turbulence)[static_cast<size_t>(leaves[k])];
     }
     // the substep's swept volume: phi = -dt (bbar - beta_old) A (u_w . n) per face, exchanged with the state of the cell that gives it
-    std::vector<std::pair<int, State>> extra;
+    std::vector<std::pair<int, State>> extra, extra_T;
     std::vector<CutOrphanVolume> orphans;
     for (const auto& e : given) extra.push_back({wcell(e.first), e.second});
+    for (const auto& e : given_T) extra_T.push_back({wcell(e.first), e.second});
     const auto exchange = [&](int ca, int cb, int f, bool xface, double x, double y) {
         const double db = bbar[static_cast<size_t>(f)] - a.beta[static_cast<size_t>(f)];
         if (db == 0.0) return;
@@ -470,13 +500,17 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
         const int gain = phi > 0.0 ? ca : cb, give = phi > 0.0 ? cb : ca;
         const int src = a.alpha[static_cast<size_t>(give)] > 0.0 ? give : a.alpha[static_cast<size_t>(gain)] > 0.0 ? gain : -1;
         if (src < 0) { orphans.push_back({gain, give, std::abs(phi)}); return; }   // (two cells without fluid: their donors' state, in the remap)
-        State t, mt;
-        for (int q = 0; q < kNVar; ++q) {
-            t[q] = Uw[static_cast<size_t>(src)][q] * std::abs(phi);
-            mt[q] = -t[q];
-        }
-        extra.push_back({gain, t});
-        extra.push_back({give, mt});
+        const auto carry = [&](const Field& W, std::vector<std::pair<int, State>>& to) {
+            State t, mt;
+            for (int q = 0; q < kNVar; ++q) {
+                t[q] = W[static_cast<size_t>(src)][q] * std::abs(phi);
+                mt[q] = -t[q];
+            }
+            to.push_back({gain, t});
+            to.push_back({give, mt});
+        };
+        carry(Uw, extra);
+        if (sst_on()) carry(Tw, extra_T);
     };
     for (int j = 0; j < ny; ++j)   // the window's inner faces (the window's sides are open faces of whole cells)
         for (int i = 1; i < nx; ++i) {
@@ -491,15 +525,25 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
             exchange(win.cell(i, j - 1), win.cell(i, j), f, false, m.x0 + (i0 + i + mid) * hx, m.y0 + (j0 + j) * hy);
         }
     cut_remap(win, a, *g, Uw, &extra, &orphans);
+    if (sst_on()) cut_remap(win, a, *g, Tw, &extra_T, &orphans);   // (the geometries alone decide which cells give and take)
     cut_geo_ = g;
     cut_wall_ = wall;
     cut_implicit();   // (the wall of the new pose: its small cells' diagonals; the zone's states are given back)
     // the remapped states: a sliver's control volume one state, the small cells redistributed; back to the leaves
     cut_wall_->link_states(Uw);
-    cut_wall_->redistribute(Uw);
+    if (sst_on()) cut_wall_->link_states(Tw);
+    cut_wall_->redistribute(Uw, {}, sst_on() ? &Tw : nullptr);
     for (size_t k = 0; k < reads.size(); ++k)   // (every copy this rank holds: owned and halo leaves get the same bits)
-        if (leaves[k] >= 0) U[static_cast<size_t>(leaves[k])] = Uw[static_cast<size_t>(reads[k])];
+        if (leaves[k] >= 0) {
+            U[static_cast<size_t>(leaves[k])] = Uw[static_cast<size_t>(reads[k])];
+            if (sst_on()) (*turbulence)[static_cast<size_t>(leaves[k])] = Tw[static_cast<size_t>(reads[k])];
+        }
+    const bool known = sst_on() && sst_version_ == m.version && sst_leaf_.size() == static_cast<size_t>(nleaf_);
     cut_after_move(m);
+    if (known) {   // (the coarser leaves keep the distances of the start of the coarse step: sst_follow_body)
+        sst_version_ = m.version;
+        sst_moved_ = true;
+    }
 }
 
 void CellFluxEngine::cut_after_move(const CellMesh& m) {

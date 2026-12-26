@@ -206,6 +206,8 @@ public:
     void sst_begin(const CellMesh& mesh, int l);
     // ... after a stage of the flow, T = a T_start + b (T + dt R), R the residual of its last pass with the destruction point-implicit, ...
     void sst_update(CellMesh& mesh, int l, double a, double b, double dt);
+    // A body has moved during the coarse step that ends: the distances to it of the coarser leaves at the next use (cut_move renews the finest level's).
+    void sst_follow_body() { sst_coarse_ = true; }
     // Its two parts, for a stage with the cut-cell wall: T + dt (residual) of level l, and a T_start + b T.
     void sst_euler(CellMesh& mesh, int l, double dt);
     void sst_combine(CellMesh& mesh, int l, double a, double b);
@@ -281,8 +283,9 @@ public:
     // has moved the factory's body), the states of the leaves remapped conservatively (the substep's transpiration given back, its swept volume
     // exchanged across the faces whose aperture changed, the slivers linked, the small cells redistributed), then the solid leaves, the ghost
     // table and the wall's leaves of the new pose. Throws if the body travelled more than half a finest cell, or if the cells the new wall reads
-    // are not all finest leaves (the band did not follow the body).
-    void cut_move(const CellMesh& mesh, Field& U, double dt, const std::vector<double>& weights);
+    // are not all finest leaves (the band did not follow the body). `turbulence`: rho k and rho omega of the leaves (the SST model), carried with the
+    // mass: a uniform k or omega stays uniform; CellAdvance limits them and sets omega beside the wall's new place.
+    void cut_move(const CellMesh& mesh, Field& U, double dt, const std::vector<double>& weights, Field* turbulence = nullptr);
     // The work of the moving wall's pressure and shear on the fluid since the start (the stage powers weighted over every substep).
     double cut_work() const { return cut_work_; }
     // The remesh trigger of a moving cut-cell wall: true if every finest cell the wall and its ghost table read, dilated by one finest cell (the
@@ -747,6 +750,12 @@ private:
     std::vector<SstBody> sst_body_;
     std::vector<SstCut> sst_cut_;
     std::vector<std::array<int, 2>> sst_bface_;   // the faces of the wall's band this engine holds, each once: the face and the wall's index of it
+    // a moving wall: per cut cell what its transpiration carries of rho k and rho omega per unit time (zero at the cells of other ranks), in the last
+    // pass and in the stages of a finest substep
+    std::vector<std::array<double, 2>> sst_conv_;
+    std::vector<std::vector<std::array<double, 2>>> sst_convs_;
+    // the wall moved, the leaves are the same: the finest level's distances and lists, and the coarser leaves' distances, are to be made again
+    bool sst_moved_ = false, sst_coarse_ = false;
     Field sst_zone_;
     SstCut sst_cut_law(int kc, const State& sampled) const;   // the wall law of a cut cell from the state of its sample
     void sst_cut_samples(const Field& U);

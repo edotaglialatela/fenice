@@ -1071,6 +1071,7 @@ ImmersedBoundary::ImmersedBoundary(const Mesh& mesh, const Polygon2D& section, d
       mask_(static_cast<size_t>(mesh.num_cells()), 0) {
     shape_ = Shape::Polygon;
     poly_ = section;
+    group_sides();
     double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;   // bounding box: skip the far cells
     for (const auto& p : section.pts) {
         x0 = std::min(x0, p[0]);
@@ -1204,6 +1205,76 @@ void ImmersedBoundary::apply_solid_reset(Field& U, const EOS& eos) const {
 // Ghost-cell (sharp-interface) wall
 // ---------------------------------------------------------------------------
 
+void ImmersedBoundary::group_sides() {
+    const auto& pts = poly_.pts;
+    const size_t n = pts.size();
+    poly_boxes_.assign((n + kPolyGroup - 1) / kPolyGroup, {1e300, -1e300, 1e300, -1e300});
+    for (size_t k = 0; k < n; ++k)
+        for (const auto& q : {pts[k], pts[(k + 1) % n]}) {
+            std::array<double, 4>& b = poly_boxes_[k / kPolyGroup];
+            b = {std::min(b[0], q[0]), std::max(b[1], q[0]), std::min(b[2], q[1]), std::max(b[3], q[1])};
+        }
+}
+
+size_t ImmersedBoundary::closest_side(double x, double y, double& wx, double& wy, double& d2) const {
+    const auto& pts = poly_.pts;
+    const size_t n = pts.size();
+    double best = 1e300, limit = 1e300;   // of the distance squared
+    size_t side = 0;
+    const auto gap = [&](double x0, double x1, double y0, double y1) {
+        const double gx = std::max(std::max(x0 - x, x - x1), 0.0), gy = std::max(std::max(y0 - y, y - y1), 0.0);
+        return gx * gx + gy * gy;
+    };
+    const auto point = [&](size_t k, double& px, double& py) {
+        const auto &a = pts[k], &b = pts[(k + 1) % n];
+        const double ex = b[0] - a[0], ey = b[1] - a[1], l2 = ex * ex + ey * ey;
+        double t = l2 > 0.0 ? ((x - a[0]) * ex + (y - a[1]) * ey) / l2 : 0.0;
+        t = std::min(1.0, std::max(0.0, t));
+        px = a[0] + t * ex;
+        py = a[1] + t * ey;
+        return (x - px) * (x - px) + (y - py) * (y - py);
+    };
+    // the closest side of the nearest group bounds the distance; then every side that can be as close, in order: the first of equal ones wins
+    size_t g0 = 0;
+    double g_least = 1e300, size = std::abs(x) + std::abs(y);
+    for (size_t g = 0; g < poly_boxes_.size(); ++g) {
+        const std::array<double, 4>& b = poly_boxes_[g];
+        const double e = gap(b[0], b[1], b[2], b[3]);
+        if (e < g_least) {
+            g_least = e;
+            g0 = g;
+        }
+        size = std::max(size, std::max(std::max(std::abs(b[0]), std::abs(b[1])), std::max(std::abs(b[2]), std::abs(b[3]))));
+    }
+    double px, py;
+    for (size_t k = g0 * kPolyGroup; k < std::min(n, (g0 + 1) * kPolyGroup); ++k) limit = std::min(limit, point(k, px, py));
+    const double far = std::sqrt(limit) + 64.0 * std::numeric_limits<double>::epsilon() * size;
+    limit = far * far * (1.0 + 1e-9);   // (margins above the rounding of the distances)
+    for (size_t g = 0; g < poly_boxes_.size(); ++g) {
+        const std::array<double, 4>& c = poly_boxes_[g];
+        if (gap(c[0], c[1], c[2], c[3]) > limit) continue;
+        for (size_t k = g * kPolyGroup; k < std::min(n, (g + 1) * kPolyGroup); ++k) {
+            const auto &a = pts[k], &b = pts[(k + 1) % n];
+            if (gap(std::min(a[0], b[0]), std::max(a[0], b[0]), std::min(a[1], b[1]), std::max(a[1], b[1])) > std::min(limit, best * (1.0 + 1e-9))) continue;   // cannot win
+            const double e = point(k, px, py);
+            if (e < best) {
+                best = e;
+                wx = px;
+                wy = py;
+                side = k;
+            }
+        }
+    }
+    d2 = best;
+    return side;
+}
+
+void ImmersedBoundary::closest_wall_point(double x, double y, double& wx, double& wy) const {
+    double nx, ny;
+    if (shape_ == Shape::Polygon) closest_side(x, y, wx, wy, nx);
+    else closest_wall_point(x, y, wx, wy, nx, ny);
+}
+
 void ImmersedBoundary::closest_wall_point(double x, double y, double& wx, double& wy, double& nx, double& ny) const {
     if (shape_ == Shape::Circle) {
         const double dx = x - cx_, dy = y - cy_, d = std::sqrt(dx * dx + dy * dy);
@@ -1216,24 +1287,8 @@ void ImmersedBoundary::closest_wall_point(double x, double y, double& wx, double
     if (shape_ != Shape::Polygon) throw std::logic_error("ImmersedBoundary: no 2-D geometry for the ghost table");
     const auto& pts = poly_.pts;
     const size_t n = pts.size();
-    double best = 1e300;
-    size_t seg = 0;
-    for (size_t k = 0; k < n; ++k) {
-        const auto &a = pts[k], &b = pts[(k + 1) % n];
-        const double gx = std::max(std::max(std::min(a[0], b[0]) - x, x - std::max(a[0], b[0])), 0.0);
-        const double gy = std::max(std::max(std::min(a[1], b[1]) - y, y - std::max(a[1], b[1])), 0.0);
-        if (gx * gx + gy * gy > best * (1.0 + 1e-9)) continue;   // cannot win (a margin far above the rounding of d2)
-        const double ex = b[0] - a[0], ey = b[1] - a[1], l2 = ex * ex + ey * ey;
-        double t = l2 > 0.0 ? ((x - a[0]) * ex + (y - a[1]) * ey) / l2 : 0.0;
-        t = std::min(1.0, std::max(0.0, t));
-        const double px = a[0] + t * ex, py = a[1] + t * ey, d2 = (x - px) * (x - px) + (y - py) * (y - py);
-        if (d2 < best) {
-            best = d2;
-            wx = px;
-            wy = py;
-            seg = k;
-        }
-    }
+    double best;
+    const size_t seg = closest_side(x, y, wx, wy, best);
     const double d = std::sqrt(best);
     const bool inside = poly_.contains(x, y);
     if (d > 1e-12) {   // outward: from the point to the wall if it is inside, from the wall to the point if outside
@@ -1477,6 +1532,7 @@ void ImmersedBoundary::place_geometry(const Mesh& m, const BodyPose& pose, bool 
             y0 = std::min(y0, y);
             y1 = std::max(y1, y);
         }
+        group_sides();
         px0_ = x0;
         px1_ = x1;
         py0_ = y0;

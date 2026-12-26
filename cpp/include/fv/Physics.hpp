@@ -266,6 +266,8 @@ public:
     int ghost_reach() const;
     // Closest point of the body surface to (x, y) and the outward unit normal there (2-D; geometry constructors only).
     void closest_wall_point(double x, double y, double& wx, double& wy, double& nx, double& ny) const;
+    // The same point without the normal (no inside test: cheaper for a polygon).
+    void closest_wall_point(double x, double y, double& wx, double& wy) const;
     // Curvature of the wall at the wall point (wx, wy) with outward normal (nx, ny), signed (convex > 0): 1 / r for a circle; for a
     // polygon the turning of the normal over the arc between the wall points w away along the tangent (zero on a straight edge).
     double wall_curvature(double wx, double wy, double nx, double ny, double w) const;
@@ -352,6 +354,11 @@ private:
     enum class Shape { None, Circle, Ball, Polygon, Surface } shape_ = Shape::None;
     double cx_ = 0.0, cy_ = 0.0, cz_ = 0.0, r_ = 0.0;
     Polygon2D poly_;
+    // the boxes (x0, x1, y0, y1) of kPolyGroup consecutive sides of poly_ each: the search of the closest side skips the groups that are too far
+    static constexpr size_t kPolyGroup = 16;
+    std::vector<std::array<double, 4>> poly_boxes_;
+    void group_sides();
+    size_t closest_side(double x, double y, double& wx, double& wy, double& d2) const;   // the first of the closest sides, its point and distance squared
     std::shared_ptr<const Surface> surface_;   // (shared by the copies: it never changes)
     double px0_ = 0.0, px1_ = 0.0, py0_ = 0.0, py1_ = 0.0;   // bounding box of the polygon (the far cells skip the inside test)
     // ghost values: interpolation of the primitive state at a point from up to four fluid cells

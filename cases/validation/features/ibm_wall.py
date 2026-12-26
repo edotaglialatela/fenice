@@ -47,6 +47,8 @@ CHECK_CASES = {   # name: (case, overrides)
                                                       "ibm_vx=2.0", "ibm_vy=0.3"]),
     "moving_slip_cylinder": ("IBM Flow over Cylinder", ["use_viscous=false", "nx=200", "ny=100", "max_steps=30", "ibm_vx=2.0", "ibm_vy=-0.5"]),
     # a rotation that stops (ibm_omega_until) inside the run: the angle is held and the wall velocity of the rotation goes to zero
+    # the k-omega SST model past a moving body: rho k and rho omega move with the wall
+    "moving_airfoil_sst": ("IBM Airfoil", ["turbulence_model=sst", "reynolds=0", "mu=1e-5", "nx=192", "ny=96", "max_steps=20", "ibm_vx=1.0", "ibm_omega=-2.0"]),
     "moving_airfoil_hold": ("IBM Airfoil", ["nx=192", "ny=96", "max_steps=20", "ibm_vx=1.0", "ibm_omega=-2.0", "ibm_omega_from=0.01", "ibm_omega_until=0.05"]),
     # a body driven by the flow (uniform mesh): the wall's loads of the first stage of each step, summed in the serial order on every rank,
     # advance the same body on every rank (the ranks meet along y, and along x in the last case); the body moves one to four cells
@@ -242,6 +244,9 @@ CHECK_CASES = {   # name: (case, overrides)
     # (np 2, 4 and 6 cut the body band: a leaf the airfoil has just left, whose fill reads leaves on the other side of the cut, must be held by the share)
     "amr_dynamic_pitch_airfoil": ("IBM Airfoil", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=96", "ny=48", "max_steps=40", "ibm_inertia=0.01",
                                                   "ibm_omega=3", "ibm_stiff_theta=2", "ibm_damp_theta=0.01"]),
+    "amr_dynamic_plunge_airfoil_sst": ("IBM Airfoil", ["turbulence_model=sst", "reynolds=0", "mu=1e-5", "use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=96", "ny=48", "max_steps=16",
+                                                      "ibm_inertia=0.5", "ibm_omega=1", "ibm_stiff_theta=2", "ibm_damp_theta=0.01", "ibm_mass=2", "ibm_stiff_y=5", "ibm_stiff_x=50",
+                                                      "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
     "amr_dynamic_plunge_airfoil": ("IBM Airfoil", ["use_amr=true", "amr_max_level=2", "amr_refine_every=4", "nx=96", "ny=48", "max_steps=40", "ibm_inertia=0.5",
                                                   "ibm_omega=1", "ibm_stiff_theta=2", "ibm_damp_theta=0.01", "ibm_mass=2", "ibm_stiff_y=5", "ibm_stiff_x=50",
                                                   "ibm_vy=0.5", "ibm_cm_x=0.15", "ibm_cm_y=0.02"]),
@@ -396,8 +401,14 @@ def amr3d_motion_check():
     return worst < 0.05
 
 
-RESUME_CASES = ("cut3_free_surface", "cut3_amr_free_surface", "cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut3_moving_surface", "cut3_dynamic_surface", "cut3_amr_moving_surface")
+RESUME_CASES = ("cut3_free_surface", "cut3_amr_free_surface", "cut3_moving_airfoil", "cut3_amr_dynamic_cylinder", "cut_moving_cylinder", "cut_moving_airfoil", "moving_airfoil_hold", "amr_moving_airfoil_hold", "cut_dynamic_cylinder", "amr_moving_cylinder", "amr_moving_slow_cylinder", "amr_moving_airfoil", "amr_dynamic_cylinder", "dynamic_spin_cylinder", "cut_dynamic_pitch_airfoil", "cut_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil", "amr_dynamic_plunge_airfoil_sst", "amr_dynamic_spin_cylinder", "amr_dynamic_pitch_airfoil", "dynamic_sphere3d", "dynamic_spin_sphere3d", "amr3d_dynamic_sphere", "amr3d_dynamic_spin_sphere", "amr3d_moving_sphere", "spin_sphere3d", "amr3d_spin_sphere", "cut_amr_cylinder", "cut_amr_pole", "cut3_amr_sphere", "cut3_amr_extruded", "cut_amr_moving_cylinder", "cut_amr_dynamic_cylinder", "cut_amr_moving_cylinder_weno5", "cut_amr_dynamic_cylinder_weno5", "cut3_moving_sphere", "cut3_dynamic_sphere", "cut3_moving_surface", "cut3_dynamic_surface", "cut3_amr_moving_surface")
 RESUME_PAIRS = ((None, None), (None, 3), (3, None), (2, 4))   # ranks of the first half and of the resumed half (None: serial)
+
+
+def same_state(a, b):
+    """Two final states bit for bit: the flow, and k and omega where a turbulence model ran."""
+    return np.array_equal(a["U"], b["U"]) and ("turbulence" in a) == ("turbulence" in b) and ("turbulence" not in b or np.array_equal(a["turbulence"], b["turbulence"]))
+
 
 # --per-push (CI on every push; the whole --check runs weekly): every row against ONE rank count, the counts 2, 3, 4 in turn down the table
 # (a row named in PER_PUSH_RANKS takes the count its comment asks for); one row per family is also stopped halfway and resumed, from a
@@ -436,6 +447,7 @@ PER_PUSH_RESUME_CASES = (
     "amr_moving_airfoil_hold",          # quadtree, a rotation that stops
     "amr_dynamic_spin_cylinder",        # quadtree, driven translation and rotation
     "amr_dynamic_plunge_airfoil",       # quadtree, driven pitch and plunge
+    "amr_dynamic_plunge_airfoil_sst",   # the same with the k-omega SST model
     "cut_amr_dynamic_cylinder_weno5",   # quadtree, driven, WENO5-Z
     "spin_sphere3d",                    # 3-D uniform, prescribed spin about three axes that stops
     "cut3_dynamic_sphere",              # 3-D uniform, driven translation and spin
@@ -471,7 +483,7 @@ def resume_pair(case, sets, half, a, b, out, ref):
     fenice.run(case, *sets, f"max_steps={half}", f"save_interval={half}", "monitor_interval=10", out_root=d, mpi=a)
     fenice.run(case, *sets, f"max_steps={half}", "save_interval=1000000000", "monitor_interval=10", "resume=true", out_root=d, mpi=b,
                dump=out / f"{a}_{b}.npz")
-    return np.array_equal(fenice.read_dump(out / f"{a}_{b}.npz")["U"], ref["U"])
+    return same_state(fenice.read_dump(out / f"{a}_{b}.npz"), ref)
 
 
 def resume_check():
@@ -569,7 +581,7 @@ def check(ranks, only=None, per_push=False, part=None):
         counts = [PER_PUSH_RANKS.get(name, 2 + row % 3)] if per_push else range(2, ranks + 1)
         for n in counts:
             fenice.run(case, *sets, out_root=out / f"np{n}", mpi=n, dump=out / f"np{n}.npz")
-            same = np.array_equal(fenice.read_dump(out / f"np{n}.npz")["U"], ref["U"])
+            same = same_state(fenice.read_dump(out / f"np{n}.npz"), ref)
             close = np.allclose(loads(out / f"np{n}"), ref_loads, rtol=1e-10, atol=1e-12)
             ok = ok and same and close
             line += f" | np{n} {'==' if same else 'DIFFERS'}{'' if close else ' (loads differ)'}"

@@ -415,8 +415,8 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
         par->exchange_final(l);
         halo_is_new_ = cfl != nullptr && !engine_.has_body();
     }
-    if (sst) sst_ready(mesh_.U, true);
     if (move) finest_moved(t + dt, dt);   // the wall follows the body (before the forcing: the ghost fill of the new pose)
+    if (sst) sst_ready(mesh_.U, true);
     if (!cfl) {   // for the passes of the other levels
         ProfileScope ps(Section::AmrForce);
         engine_.force_level(mesh_, mesh_.U, l);

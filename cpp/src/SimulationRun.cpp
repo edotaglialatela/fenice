@@ -755,7 +755,7 @@ void Simulation::solve_amr() {
                 ++cut_sub;
             }
             amr_body_->geo = body_pose(t_end);
-            eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights());
+            eng.cut_move(cm, cm.U, dt_sub, scheme->stage_weights(), p.sst() ? &cm.T : nullptr);
         };
     const auto follow_blocks = [&] { return local_run ? cell_par->follow_body() : cell_adaptor->follow_body(); };   // (collective)
     const auto place_body = [&] {   // the band round the body's pose (the wall moves after every finest substep: finest_moved)
@@ -813,6 +813,7 @@ void Simulation::solve_amr() {
             double travel = dt * std::max(std::max(std::abs(w[0]), std::abs(w[1])), octree ? std::abs(w[2]) : 0.0);
             if (cut_moving) travel += dt * ibm->spin_speed(amr_body_->geo);   // (its band allows one finest cell of either; a sphere's spin moves no geometry)
             if (travel > h_fine) throw std::runtime_error("the moving body travelled more than one finest cell in a step (lower the CFL number)");
+            if (p.sst()) eng.sst_follow_body();   // (the distances depend on the pose at the end of a step alone: a resume finds the same)
         }
         if (p.use_ibm) {
             if (!eng.ghost_ready() || (eng.cut_wall() && !eng.cut_ready()))

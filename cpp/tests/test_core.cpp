@@ -2809,3 +2809,56 @@ TEST(state_scan_counts_non_finite_and_non_positive_cells) {
     scan_states(water, W.data(), 0, 2, true, nullptr, w);
     CHECK(w.inadmissible == 1);
 }
+
+TEST(ibm_closest_wall_point_skips_far_sides_and_finds_the_same_point) {
+    // The search over groups of sides against the plain one (every side in order, the first of the closest wins), bit for bit: far and near
+    // points, points on the wall, at its corners and on the lines where two sides are as close, before and after a move.
+    Mesh m;
+    m.nx = m.ny = 2;
+    m.Lx = m.Ly = 4.0;
+    m.dx = m.dy = 2.0;
+    for (const int kind : {0, 1, 2}) {
+        Polygon2D section = kind == 0 ? place_airfoil(naca4("0012"), 1.0, 10.0, 1.7, 2.1) : Polygon2D{};
+        if (kind == 1) section.pts = {{1.0, 1.0}, {3.0, 1.0}, {3.0, 2.0}, {1.0, 2.0}};
+        for (int q = 0; kind == 2 && q < 48; ++q) section.pts.push_back({2.0 + std::cos(q * 0.1308996938995747), 2.0 + std::sin(q * 0.1308996938995747)});
+        ImmersedBoundary ib(m, section, 1.0, 1.0);
+        ib.enable_motion(1.7, 2.1);
+        for (const double angle : {0.0, 0.4}) {
+            ImmersedBoundary::BodyPose pose;
+            pose.x = angle;
+            pose.angle = angle;
+            ib.set_pose(m, pose);
+            const auto pts = ib.boundary_polygon().pts;
+            const size_t n = pts.size();
+            std::vector<std::array<double, 2>> at;
+            for (int j = 0; j < 60; ++j)
+                for (int i = 0; i < 60; ++i) at.push_back({i / 15.0, j / 15.0});
+            for (size_t k = 0; k < n; ++k)
+                for (const double t : {0.0, 0.5, 0.3}) {
+                    const auto &a = pts[k], &b = pts[(k + 1) % n];
+                    const double x = a[0] + t * (b[0] - a[0]), y = a[1] + t * (b[1] - a[1]);
+                    at.push_back({x, y});
+                    for (const double off : {1e-15, 1e-9, 1e-3}) at.push_back({x + off * (b[1] - a[1]), y - off * (b[0] - a[0])});
+                }
+            int differ = 0;
+            for (const auto& p : at) {
+                double best = 1e300, wx = 0.0, wy = 0.0, gx, gy, hx, hy, nx, ny;
+                for (size_t k = 0; k < n; ++k) {
+                    const auto &a = pts[k], &b = pts[(k + 1) % n];
+                    const double ex = b[0] - a[0], ey = b[1] - a[1], l2 = ex * ex + ey * ey;
+                    const double t = std::min(1.0, std::max(0.0, l2 > 0.0 ? ((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / l2 : 0.0));
+                    const double qx = a[0] + t * ex, qy = a[1] + t * ey, d2 = (p[0] - qx) * (p[0] - qx) + (p[1] - qy) * (p[1] - qy);
+                    if (d2 < best) {
+                        best = d2;
+                        wx = qx;
+                        wy = qy;
+                    }
+                }
+                ib.closest_wall_point(p[0], p[1], gx, gy);
+                ib.closest_wall_point(p[0], p[1], hx, hy, nx, ny);
+                if (gx != wx || gy != wy || hx != wx || hy != wy) ++differ;
+            }
+            CHECK(differ == 0);
+        }
+    }
+}

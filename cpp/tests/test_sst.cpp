@@ -49,6 +49,7 @@ struct SstRig {
         if (rig.sim.p.use_ibm) {
             rig.sim.fill_body_physics(rig.ph);
             rig.ph.ibm_slip = rig.ph.cut_options.slide = true;
+            rig.ph.ibm_velocity = rig.sim.cell_physics.ibm_velocity;   // (a moving body)
         }
         e.set_physics(rig.ph);
         e.build(m);
@@ -409,6 +410,8 @@ struct SstMoving {
     int steps = 12;
     int body = 0;   // 1: a cylinder, 2: a plate at 15 degrees
     bool hole = true;
+    double vx = 0.0, vy = 0.0, omega = 0.0;   // the body's motion
+    bool moving() const { return vx != 0.0 || vy != 0.0 || omega != 0.0; }
 };
 
 // A closed polygon of a plate of length 1 and thickness 0.12 with a wedge at each end.
@@ -434,7 +437,8 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
     std::vector<std::string> error(static_cast<size_t>(std::max(ranks, 1)));
     FakeHub hub(std::max(ranks, 1));
     const char* side = sp.walls ? "no_slip" : "periodic";
-    const std::string file = plate_file();
+    const std::string file = plate_file(), vx = std::to_string(sp.vx), vy = std::to_string(sp.vy), omega = std::to_string(sp.omega);
+    const double dt = sp.body ? 0.002 : 0.004;   // (within the limits of the finest level, whose eddy viscosity is about 5 times the molecular one)
     // (set up one after the other: a Simulation has global state)
     std::vector<std::unique_ptr<SstRig>> rigs;
     for (int r = 0; r < std::max(ranks, 1); ++r)
@@ -442,7 +446,8 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
                                                     {"nx", "16"}, {"ny", "16"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", side},
                                                     {"bc_ymax", sp.walls ? "wall" : "periodic"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", sp.rec},
                                                     {"use_ibm", sp.body ? "true" : "false"}, {"ibm_shape", sp.body == 2 ? "Airfoil" : "Cylinder"}, {"ibm_file", sp.body == 2 ? file.c_str() : ""},
-                                                    {"ibm_radius", "0.09"}, {"ibm_chord", "0.24"}, {"ibm_aoa", "15"}, {"ibm_cx", sp.body == 2 ? "0.5" : "0.613"}, {"ibm_cy", "0.507"}},
+                                                    {"ibm_radius", "0.09"}, {"ibm_chord", "0.24"}, {"ibm_aoa", "15"}, {"ibm_cx", sp.body == 2 ? "0.5" : "0.613"}, {"ibm_cy", "0.507"},
+                                                    {"ibm_vx", vx.c_str()}, {"ibm_vy", vy.c_str()}, {"ibm_omega", omega.c_str()}},
                                                 2));
     const auto body = [&](int rank) {
         try {
@@ -475,7 +480,7 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
                     join = 0;
                 }
                 if (sp.body) {   // the wall's band at the finest level
-                    const double e = std::hypot(mm.xc(c) - 0.613, mm.yc(c) - 0.507) - (sp.body == 2 ? 0.13 : 0.09);
+                    const double e = std::hypot(mm.xc(c) - 0.613 - sp.vx * dt * step, mm.yc(c) - 0.507 - sp.vy * dt * step) - (sp.body == 2 ? 0.13 : 0.09);
                     if (l < 2 && e < 0.18) refine = 1;
                     if (e < 0.22) join = 0;
                 }
@@ -510,10 +515,16 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
             CellAdvance adv(m, s.e, *ts);
             adv.par = par.get();
             adv.follow_mesh();
-            const double dt = sp.body ? 0.002 : 0.004;   // (within the limits of the finest level, whose eddy viscosity is about 5 times the molecular one)
+            if (sp.moving())
+                adv.finest_moved = [&](double t_end, double dt_sub) {
+                    s.rig.sim.amr_body_->geo = s.rig.sim.prescribed_pose(t_end);
+                    s.e.cut_move(m, m.U, dt_sub, ts->stage_weights(), &m.T);
+                };
             for (step = 1; step <= sp.steps; ++step) {
                 adv.step(dt, (step - 1) * dt);
                 s.e.solid_reset(m, m.U);   // (once per step, as a run does)
+                if (par && sp.moving()) par->exchange_solid();
+                s.e.sst_follow_body();
                 if (par) par->remesh(ad);
                 else adapt();
                 adv.follow_mesh();
@@ -593,6 +604,90 @@ TEST(sst_uniform_k_stays_uniform_past_a_body) {
             std::printf("    body %d, %s: k and omega uniform to %.1e\n", body, rec, worst);
             CHECK(worst < 1e-11);
         }
+}
+
+TEST(sst_uniform_k_stays_uniform_past_a_moving_body) {
+    // The model only carried and diffused: a uniform k and omega stay uniform whatever the density does, past a body that crosses about ten finest
+    // cells and turns, with cells covered, uncovered, linked, redistributed and remeshed; and their totals change only as roundoff.
+    for (const int body : {1, 2})
+        for (const char* rec : {"none", "muscl", "weno5"}) {
+            SstMoving sp;
+            sp.rec = rec;
+            sp.steps = 60;
+            sp.body = body;
+            sp.vx = -1.2;
+            sp.vy = 0.5;
+            sp.omega = 2.0;
+            double worst = 0.0;
+            for (const int ranks : {0, 3})
+                for (const auto& [key, v] : run_sst_moving(sp, ranks)) {
+                    if (!(v.fluid > 0.0)) continue;
+                    worst = std::max({worst, std::abs(v.T[0] / v.U[0] / 0.03 - 1.0), std::abs(v.T[1] / v.U[0] / 7.0 - 1.0)});
+                }
+            sp.uniform_k = false;
+            double before[3] = {}, after[3] = {};   // of rho k, rho omega and the mass
+            sp.steps = 20;
+            run_sst_moving(sp, 0, before);
+            sp.steps = 60;
+            run_sst_moving(sp, 0, after);
+            double drift = 0.0;
+            for (int q = 0; q < 3; ++q) drift = std::max(drift, std::abs(after[q] / before[q] - 1.0));
+            std::printf("    body %d, %s: k and omega uniform to %.1e, drift of the totals %.1e\n", body, rec, worst, drift);
+            CHECK(worst < 1e-12 && drift < 1e-12);
+        }
+}
+
+TEST(sst_wall_model_reads_the_motion_relative_to_the_body) {
+    // The same gas past a body at rest and, seen from a moving frame, past one that has just moved to that place: the same friction, omega beside the
+    // wall and eddy viscosity.
+    const std::string file = plate_file();
+    const double vx = 0.7, vy = -0.4, dt = 0.4 / 48.0;
+    const auto text = [](double x) {
+        char b[40];
+        std::snprintf(b, sizeof b, "%.17g", x);
+        return std::string(b);
+    };
+    const auto rig = [&](double cx, double cy, double u, double v) {
+        const std::string sx = text(cx), sy = text(cy), su = text(u), sv = text(v);
+        return std::make_unique<SstRig>(std::initializer_list<std::pair<const char*, const char*>>{
+            {"nx", "48"}, {"ny", "48"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-4"}, {"reconstruction", "muscl"}, {"use_ibm", "true"},
+            {"ibm_shape", "Airfoil"}, {"ibm_file", file.c_str()}, {"ibm_chord", "0.5"}, {"ibm_aoa", "15"}, {"ibm_cx", sx.c_str()}, {"ibm_cy", sy.c_str()}, {"ibm_vx", su.c_str()}, {"ibm_vy", sv.c_str()}});
+    };
+    const auto rest = rig(0.45 + vx * dt, 0.507 + vy * dt, 0.0, 0.0), moved = rig(0.45, 0.507, vx, vy);
+    const auto fill = [&](SstRig& s, double u, double v) {
+        for (int c = 0; c < s.m.num_leaves(); ++c)
+            s.m.U[c] = s.rig.sim.fluid.prim_to_cons({1.0, 0.5 + 0.1 * std::sin(kPi2 * s.m.yc(c)) + u, 0.1 * std::sin(kPi2 * s.m.xc(c)) + v, 18.0, 0.0});
+        s.fill([](double x, double y) { return 0.03 + 0.01 * std::sin(kPi2 * x) * std::cos(kPi2 * y); }, [](double x, double) { return 7.0 + 2.0 * std::cos(kPi2 * x); });
+    };
+    Field R;
+    fill(*moved, vx, vy);
+    moved->e.sst_limit(moved->m, moved->m.U, 0);
+    moved->e.cut_record(true);
+    moved->e.residual(moved->m, moved->m.U, R);
+    moved->e.cut_record(false);
+    moved->rig.sim.amr_body_->geo = moved->rig.sim.prescribed_pose(dt);
+    moved->e.cut_move(moved->m, moved->m.U, dt, {1.0}, &moved->m.T);
+    fill(*moved, vx, vy);
+    fill(*rest, 0.0, 0.0);
+    std::map<int, double> tau[2];
+    int b = 0;
+    for (SstRig* s : {rest.get(), moved.get()}) {
+        s->e.sst_limit(s->m, s->m.U, 0);
+        s->e.residual(s->m, s->m.U, R);
+        for (const auto& [leaf, sample] : s->e.sst_wall_samples(s->m, s->m.U)) tau[b][leaf] = sample.tau;
+        ++b;
+    }
+    CHECK(tau[0].size() == tau[1].size() && tau[0].size() > 40);
+    double worst[3] = {}, mu_t = 0.0;
+    for (const auto& [leaf, t] : tau[0]) worst[0] = std::max(worst[0], std::abs(tau[1][leaf] / t - 1.0));
+    for (int c = 0; c < rest->m.num_leaves(); ++c) mu_t = std::max(mu_t, rest->e.sst_point(c).mu_t);
+    for (int c = 0; c < rest->m.num_leaves(); ++c) {
+        if (!(rest->fluid(c) > 0.0)) continue;
+        worst[1] = std::max(worst[1], std::abs(moved->m.T[c][1] / rest->m.T[c][1] - 1.0));
+        worst[2] = std::max(worst[2], std::abs(moved->e.sst_point(c).mu_t - rest->e.sst_point(c).mu_t) / mu_t);
+    }
+    std::printf("    differences: friction %.1e, omega %.1e, eddy viscosity %.1e\n", worst[0], worst[1], worst[2]);
+    for (const double w : worst) CHECK(w < 1e-9);
 }
 
 TEST(sst_wall_of_a_body_along_the_grid_is_a_no_slip_side) {
@@ -769,10 +864,15 @@ TEST(sst_nothing_outside_a_body_reads_k_inside_it) {
 }
 
 TEST(sst_on_moving_levels_is_the_same_on_any_number_of_ranks) {
-    for (const int walls : {0, 1, 2, 3})   // 1: a no-slip side, 2 and 3: a body
+    for (const int walls : {0, 1, 2, 3, 4, 5})   // 1: a no-slip side, 2 and 3: a body, 4 and 5: a moving one
         for (const char* rec : {"muscl", "weno5"}) {
             SstMoving sp;
-            sp.body = std::max(walls - 1, 0);
+            sp.body = walls < 2 ? 0 : (walls - 2) % 2 + 1;
+            if (walls >= 4) {
+                sp.vx = -1.2;
+                sp.vy = 0.5;
+                sp.omega = 2.0;
+            }
             sp.uniform_k = false;
             sp.sources = true;
             sp.walls = walls == 1;
@@ -781,7 +881,7 @@ TEST(sst_on_moving_levels_is_the_same_on_any_number_of_ranks) {
             for (const int ranks : {1, 2, 3, 5}) {
                 const bool same = run_sst_moving(sp, ranks) == serial;
                 CHECK(same);
-                if (!same) std::printf("    %s, %s: %d ranks differ\n", rec, walls == 0 ? "periodic" : walls == 1 ? "walls" : "body", ranks);
+                if (!same) std::printf("    %s, %s: %d ranks differ\n", rec, walls == 0 ? "periodic" : walls == 1 ? "walls" : walls < 4 ? "body" : "moving body", ranks);
             }
         }
 }
@@ -807,7 +907,7 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(!refused({{"use_amr", "true"}}));
     CHECK(refused({{"use_amr", "true"}, {"flux_quadrature", "fourth"}, {"reconstruction", "weno5"}}));
     CHECK(!refused({{"use_ibm", "true"}}));
-    CHECK(refused({{"use_ibm", "true"}, {"ibm_vx", "0.1"}}));
+    CHECK(!refused({{"use_ibm", "true"}, {"ibm_vx", "0.1"}}));
     CHECK(refused({{"u_in", "0"}}));
     CHECK(refused({{"bc_ymax", "moving_wall"}}));
     CHECK(refused({{"bc_ymax", "Moving Wall"}}));
