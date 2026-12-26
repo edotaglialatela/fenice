@@ -63,7 +63,12 @@ struct Rig3 {
             set(B[2 * r + (lay.flip[a] ? 1 : 0)], c.bc[2 * a]);
             set(B[2 * r + (lay.flip[a] ? 0 : 1)], c.bc[2 * a + 1]);
         }
-        for (const auto& [key, value] : c.more) set(key, value);
+        for (const auto& [key, value] : c.more) {
+            set(key, value);
+            if (key != "use_ibm") continue;
+            set("turbulence_model", "sst");
+            set("u_in", "1.2");
+        }
         sim.setup(SimParams::from(p), false);
         const Mesh& u = sim.mesh;
         const auto periodic = [&](Face f) { return sim.boundaries.type(f) == BCType::Periodic; };
@@ -74,6 +79,10 @@ struct Rig3 {
         model.set_free_stream(0.73, 1.2, 0.05, 10.0);
         ph.ns = sim.ns.get();
         ph.sst = &model;
+        if (sim.p.use_ibm) {
+            sim.fill_body_physics(ph);
+            CHECK(ph.ibm_slip && ph.cut_options3.slide);   // (what a run sets with the model)
+        }
         eng = std::make_unique<CellFluxEngine>(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
         eng->set_physics(ph);
         eng->build(*mesh);
@@ -470,8 +479,11 @@ struct Moving3 {
     int* alone = nullptr;   // counts the first leaves of a group whose rank owns none of the others
     const char* rec = "muscl";
     int steps = 8;
+    int body = 0;   // 1: a sphere, 2: a plate at 15 degrees extruded along z, 3: a box from a file
 };
-using Leaves3 = std::map<std::array<int, 4>, std::array<State, 2>>;
+using Leaves3 = std::map<std::array<int, 4>, std::array<State, 3>>;   // (the third: the part of the leaf that is fluid and what the output shows of the wall)
+
+std::string moving3_file(int body);
 
 Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long long* joined = nullptr) {
     Leaves3 out;
@@ -480,9 +492,15 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
     std::vector<std::string> error(static_cast<size_t>(R));
     FakeHub hub(R);
     const char *low = sp.walls ? "no_slip" : "periodic", *high = sp.walls ? "wall" : "periodic";
-    const double dt = 0.006;
+    const double dt = sp.body ? 0.003 : 0.006;
+    std::vector<std::pair<std::string, std::string>> more = {{"reconstruction", sp.rec}};
+    if (sp.body)
+        for (const auto& kv : std::vector<std::pair<std::string, std::string>>{{"use_ibm", "true"}, {"ibm_shape", sp.body == 1 ? "Sphere" : sp.body == 2 ? "Airfoil" : "Surface"},
+                                                                               {"ibm_file", moving3_file(sp.body)}, {"ibm_radius", "0.11"}, {"ibm_chord", "0.24"}, {"ibm_aoa", sp.body == 2 ? "15" : "0"},
+                                                                               {"ibm_scale", "1"}, {"ibm_cx", sp.body == 2 ? "0.44" : "0.507"}, {"ibm_cy", "0.493"}, {"ibm_cz", "0.511"}})
+            more.push_back(kv);
     std::vector<std::unique_ptr<Rig3>> rigs;   // (set up one after the other: a Simulation has global state)
-    for (int r = 0; r < R; ++r) rigs.push_back(std::make_unique<Rig3>(Laid{{8, 8, 8}, {1, 1, 1}, {"periodic", "periodic", low, high, low, high}, {{"reconstruction", sp.rec}}, 2}));
+    for (int r = 0; r < R; ++r) rigs.push_back(std::make_unique<Rig3>(Laid{{8, 8, 8}, {1, 1, 1}, {"periodic", "periodic", low, high, low, high}, more, 2}));
     const auto body = [&](int rank) {
         try {
             Rig3& s = *rigs[static_cast<size_t>(rank)];
@@ -512,6 +530,11 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
                 if (sp.walls && std::min(mm.cj[c], mm.ck[c]) << (2 - l) < kSstWallCells) {
                     refine = l < 2;
                     join = 0;
+                }
+                if (sp.body) {   // the wall's band at the finest level
+                    const double bx = mm.xc(c) - 0.507, by = mm.yc(c) - 0.493, bz = sp.body == 2 ? 0.0 : mm.zc(c) - 0.511, e = std::sqrt(bx * bx + by * by + bz * bz) - 0.13;
+                    if (l < 2 && e < 0.27) refine = 1;
+                    if (e < 0.31) join = 0;
                 }
             };
             CellIndicator ind;
@@ -556,16 +579,21 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
             adv.follow_mesh();
             for (step = 1; step <= sp.steps; ++step) {
                 adv.step(dt, (step - 1) * dt);
+                if (sp.body) s.e.solid_reset(m, m.U);   // (once per step, as a run does)
                 if (par) par->remesh(ad);
                 else adapt();
                 adv.follow_mesh();
             }
+            std::map<int, State> wall;   // (every rank asks: the samples are exchanged)
+            for (const auto& [leaf, w] : s.e.sst_wall_samples(m, m.U)) wall[leaf] = {0.0, w.tau, w.rho, w.h, w.tx};
             const std::lock_guard<std::mutex> hold(lock);
             for (int l = 0; l <= m.max_level; ++l)
                 for (int c = s.e.owned_begin(l); c < s.e.owned_end(l); ++c) {
-                    out[{l, m.ci[c], m.cj[c], m.ck[c]}] = {m.U[c], m.T[c]};
+                    const double fluid = sp.body ? s.e.fluid_fraction(m, c) : 1.0;
+                    out[{l, m.ci[c], m.cj[c], m.ck[c]}] = {m.U[c], m.T[c], wall.count(c) ? wall[c] : State{}};
+                    out[{l, m.ci[c], m.cj[c], m.ck[c]}][2][0] = fluid;
                     if (totals)
-                        for (int q = 0; q < 3; ++q) totals[q] += (q < 2 ? m.T[c][static_cast<size_t>(q)] : m.U[c][0]) * m.volume(c);
+                        for (int q = 0; q < (sp.body ? 4 : 3); ++q) totals[q] += (q < 2 ? m.T[c][static_cast<size_t>(q)] : m.U[c][q == 2 ? 0 : 3]) * m.volume(c) * fluid;
                 }
         } catch (const std::exception& e) {
             error[static_cast<size_t>(rank)] = e.what();
@@ -611,12 +639,15 @@ TEST(sst3d_uniform_k_and_the_totals_through_jumps_and_remeshes) {
 }
 
 TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
-    for (const bool walls : {false, true})
+    for (const int kind : {0, 1, 2, 3, 4})   // 1: no-slip sides, 2 to 4: a sphere, an extruded plate, a box
         for (const char* rec : {"muscl", "weno5"}) {
+            const bool walls = kind == 1;
             Moving3 sp;
             sp.uniform_k = false;
             sp.sources = true;
             sp.walls = walls;
+            sp.body = std::max(kind - 1, 0);
+            sp.steps = sp.body ? 4 : 8;
             sp.rec = rec;
             const Leaves3 serial = run_moving3(sp, 0);
             for (const int ranks : {1, 2, 3, 5}) {
@@ -624,10 +655,10 @@ TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
                 bool same = got.size() == serial.size();
                 for (const auto& [key, v] : got) {
                     const auto it = serial.find(key);
-                    same = same && it != serial.end() && bits_equal({v[0], v[1]}, {it->second[0], it->second[1]});
+                    same = same && it != serial.end() && bits_equal({v[0], v[1], v[2]}, {it->second[0], it->second[1], it->second[2]});
                 }
                 CHECK(same);
-                if (!same) std::printf("    %s, walls %d: %d ranks differ\n", rec, walls, ranks);
+                if (!same) std::printf("    %s, kind %d: %d ranks differ\n", rec, kind, ranks);
             }
         }
 }
@@ -663,4 +694,330 @@ TEST(sst3d_leaves_that_join_across_ranks) {
     }
     std::printf("    %d groups with their first leaf alone on its rank\n", alone);
     CHECK(alone > 0);
+}
+
+namespace {
+
+// A box [lo, hi] given in the axes of a case, as an STL file in those of the mesh.
+std::string box_file(const char* name, const double* lo, const double* hi, const Lay& lay) {
+    const int face[12][3] = {{0, 2, 1}, {1, 2, 3}, {4, 5, 6}, {5, 7, 6}, {0, 1, 4}, {1, 5, 4}, {2, 6, 3}, {3, 6, 7}, {0, 4, 2}, {2, 4, 6}, {1, 3, 5}, {3, 7, 5}};   // outward; corner = bits x, y, z
+    const std::filesystem::path f = tmp_dir() / name;
+    std::ofstream out(f);
+    out.precision(17);
+    out << "solid box\n";
+    for (const auto& t : face) {
+        out << "facet normal 0 0 0\nouter loop\n";
+        for (const int v : t) {
+            double x[3];
+            for (int d = 0; d < 3; ++d) {
+                int a = 0;
+                while (lay.axis[a] != d) ++a;
+                x[d] = v >> d & 1 ? hi[a] : lo[a];
+            }
+            out << "vertex " << x[0] << " " << x[1] << " " << x[2] << "\n";
+        }
+        out << "endloop\nendfacet\n";
+    }
+    out << "endsolid box\n";
+    return f.string();
+}
+
+// The section of a flat body of length 1 and the given thickness with short wedges as ends.
+std::string flat_file(const char* name, double thickness) {
+    const std::filesystem::path f = tmp_dir() / name;
+    std::ofstream out(f);
+    out.precision(17);
+    const double t = 0.5 * thickness;
+    out << "1 0\n0.98 " << t << "\n0.02 " << t << "\n0 0\n0.02 " << -t << "\n0.98 " << -t << "\n1 0\n";
+    return f.string();
+}
+
+// The centre of a leaf's fluid beside the wall (a sliver: its master's), the leaf's own centre elsewhere.
+std::array<double, 3> fluid_centre(const Rig3& r, int c) {
+    const CutWall3& w = *r.e.cut_wall3();
+    const Mesh& wm = w.mesh();
+    const int i = r.m.ci[c] - w.geometry().i0, j = r.m.cj[c] - w.geometry().j0, k = r.m.ck[c] - w.geometry().k0;
+    if (i >= 0 && i < wm.nx && j >= 0 && j < wm.ny && k >= 0 && k < wm.nz) {
+        const int cell = wm.cell(i, j, k);
+        const std::vector<int>& zone = w.zone();
+        if (std::binary_search(zone.begin(), zone.end(), cell)) return w.position(cell);
+    }
+    return {r.m.xc(c), r.m.yc(c), r.m.zc(c)};
+}
+
+// A plate at 15 degrees, extruded along a periodic z, 80 x 80 x 6 cells, with the frame of its upper side.
+struct Inclined {
+    static constexpr double h = 0.0125, half = 0.05, cx = 0.3, cy = 0.45;
+    const double angle = 15.0 * kTurn / 360.0, tx = std::cos(angle), ty = -std::sin(angle);
+    Rig3 r;
+    explicit Inclined(const std::string& file, const char* span = "periodic")
+        : r({{80, 80, 6}, {1, 1, 0.075}, {"transmissive", "transmissive", "wall", "wall", span, span},
+             {{"mu", "4.2e-6"}, {"use_ibm", "true"}, {"ibm_shape", "Airfoil"}, {"ibm_file", file}, {"ibm_chord", "0.8"}, {"ibm_aoa", "15"}, {"ibm_cx", "0.3"}, {"ibm_cy", "0.45"}}}) {}
+    // the distance from the upper side and the place along it
+    std::array<double, 2> place(int c) const {
+        const std::array<double, 3> x = fluid_centre(r, c);
+        return {-(x[0] - cx) * ty + (x[1] - cy) * tx - half, (x[0] - cx) * tx + (x[1] - cy) * ty};
+    }
+    // a flow along the wall, `turn` from its slope towards z
+    void flow(const std::function<double(double)>& speed, double turn) {
+        r.m.T.assign(static_cast<size_t>(r.m.num_leaves()), State{});
+        for (int c = 0; c < r.m.num_leaves(); ++c) {
+            const double u = speed(place(c)[0]);
+            r.m.U[c] = r.sim.fluid.prim_to_cons({1.0, u * std::cos(turn) * tx, u * std::cos(turn) * ty, 18.0, u * std::sin(turn)});
+            r.m.T[c] = {0.004, 50.0, 0.0, 0.0, 0.0};
+        }
+    }
+    bool beside(int c) const {
+        const auto [d, along] = place(c);
+        return r.e.fluid_fraction(r.m, c) > 0.0 && std::abs(d) < 1.5 * h && along > 0.0 && along < 0.4;
+    }
+};
+
+std::string moving3_file(int body) {
+    const double lo[3] = {-0.1, -0.05, -0.08}, hi[3] = {0.1, 0.05, 0.08};
+    return body == 2 ? flat_file("sst3d_flat24.dat", 0.35) : body == 3 ? box_file("sst3d_moving.stl", lo, hi, {}) : std::string();
+}
+
+}   // namespace
+
+TEST(sst3d_wall_of_a_body_along_the_grid_is_a_no_slip_side) {
+    // the layer above a no-slip side and above a box (an STL file) or a section extruded along z that ends on the same grid plane, the wall normal along
+    // each axis, the flow turned in the plane of the wall: the same friction, omega and residuals in the middle of the body
+    const double turn = 0.6;
+    const Lay lays[4] = {{{0, 1, 2}}, {{1, 0, 2}}, {{0, 2, 1}}, {{0, 1, 2}}};   // normals y, x, z; the last: the extruded section
+    for (int way = 0; way < 4; ++way) {
+        const Lay& lay = lays[way];
+        const bool section = way == 3;
+        const double lo[3] = {0.1, 0.1, 0.1}, hi[3] = {0.9, 0.2, 0.5};
+        std::vector<std::pair<std::string, std::string>> body = {{"mu", "1e-5"}, {"use_ibm", "true"}};
+        if (section)
+            for (const auto& kv : std::vector<std::pair<std::string, std::string>>{{"ibm_shape", "Airfoil"}, {"ibm_file", flat_file("sst3d_flat.dat", 0.1 / 0.8)}, {"ibm_chord", "0.8"}, {"ibm_cx", "0.3"}, {"ibm_cy", "0.15"}})
+                body.push_back(kv);
+        else
+            for (const auto& kv : std::vector<std::pair<std::string, std::string>>{{"ibm_shape", "Surface"}, {"ibm_file", box_file("sst3d_box.stl", lo, hi, lay)}, {"ibm_scale", "1"}, {"ibm_cx", "0"}, {"ibm_cy", "0"}, {"ibm_cz", "0"}, {"ibm_aoa", "0"}})
+                body.push_back(kv);
+        const char* span = section ? "periodic" : "wall";
+        Rig3 side({{40, 24, 24}, {1.0, 0.6, 0.6}, {"wall", "wall", "no_slip", "wall", span, span}, {{"mu", "1e-5"}}}, lay);
+        Rig3 wall({{40, 32, 24}, {1.0, 0.8, 0.6}, {"wall", "wall", "wall", "wall", span, span}, body}, lay);
+        std::map<std::array<int, 3>, double> tau[2];
+        Rows got[2];
+        for (int b = 0; b < 2; ++b) {
+            Rig3& r = b ? wall : side;
+            r.fill([&](const std::array<double, 3>& x) {
+                const double d = std::abs(x[1] - 0.2 * b), u = std::pow(d, 0.15);
+                return std::array<double, 7>{1.0, u * std::cos(turn), 0.0, u * std::sin(turn), 18.0, 0.004 * (1.0 - d), 2.0 / d};
+            });
+            for (const auto& [key, row] : r.pass())
+                if (key[2] - 8 * b >= 0 && key[2] - 8 * b < 20 && key[1] >= 14 && key[1] < 26 && key[3] >= 10 && key[3] < 14) got[b][{0, key[1], key[2] - 8 * b, key[3]}] = row;
+            for (const auto& [leaf, s] : r.e.sst_wall_samples(r.m, r.m.U)) {
+                const auto k = r.key(leaf);
+                if (k[2] == 8 * b && k[1] >= 14 && k[1] < 26 && k[3] >= 10 && k[3] < 14) tau[b][{k[1], k[3], 0}] = s.tau;
+            }
+        }
+        double friction = 0.0, energy = 0.0, size = 0.0;
+        for (const auto& [k, t] : tau[0]) friction = std::max(friction, std::abs(tau[1][k] / t - 1.0));
+        for (auto& [k, row] : got[0]) size = std::max(size, std::abs(row[4]));
+        for (auto& [k, row] : got[0]) {   // (the energy apart: the work of the shear at a face of the wall's band takes the fits' velocity there)
+            energy = std::max(energy, std::abs(row[4] - got[1][k][4]) / size);
+            got[1][k][4] = row[4];
+            for (const size_t q : {size_t{0}}) {
+                CHECK(std::abs(row[q]) < 1e-10 && std::abs(got[1][k][q]) < 1e-10);   // (no mass moves)
+                row[q] = got[1][k][q] = 1.0;
+            }
+        }
+        const double worst = difference(got[1], got[0], false);
+        std::printf("    normal along %c%s: friction %.1e, residuals, omega and eddy viscosity %.1e, energy %.1e\n", "yxzy"[way], section ? " (section)" : "", friction, worst, energy);
+        CHECK(tau[0].size() == 48 && tau[1].size() == 48 && got[0].size() == got[1].size());
+        CHECK(friction < 1e-10 && worst < 1e-10 && energy < 0.02);
+    }
+}
+
+TEST(sst3d_wall_law_along_an_inclined_wall_with_a_flow_across) {
+    const double tau0 = 1.6e-3, turn = 0.6;
+    Inclined s(flat_file("sst3d_flat15.dat", 0.125));
+    const auto law = [&](double d) {   // the speed at the distance d whose shear is tau0
+        double lo = 0.0, hi = 5.0;
+        for (int it = 0; it < 60; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            (CutWall3::channel_sample({1.0, mid, 0.0, 18.0, 0.0}, d, 4.2e-6, 3.5, s.r.sim.p.pr).tau < tau0 ? lo : hi) = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
+    s.flow([&](double d) { return law(std::max(d, 1e-4)); }, turn);
+    s.r.e.sst_limit(s.r.m, s.r.m.U, 0);
+    s.r.pass();
+    double sum = 0.0, sq = 0.0, across = 0.0;
+    int n = 0;
+    for (const auto& [leaf, sample] : s.r.e.sst_wall_samples(s.r.m, s.r.m.U)) {
+        if (!s.beside(leaf)) continue;
+        const double off = sample.tau / tau0 - 1.0;
+        sum += off;
+        sq += off * off;
+        across = std::max(across, std::abs(sample.tx / sample.tau / (std::cos(turn) * s.tx) - 1.0));
+        ++n;
+    }
+    std::printf("    %d cut cells: shear off by %.1e in the mean, %.1e rms, its direction by %.1e\n", n, sum / n, std::sqrt(sq / n), across);
+    CHECK(n > 100 && std::sqrt(sq / n) < 0.01 && across < 1e-12);
+}
+
+TEST(sst3d_redistribution_keeps_a_straight_shear_along_a_wall) {
+    Inclined s(flat_file("sst3d_flat15.dat", 0.125));
+    s.flow([](double d) { return 0.5 + 4.0 * d; }, 0.6);
+    s.r.pass();
+    Field U = s.r.m.U, T = s.r.m.T;
+    s.r.e.cut_post_stage(s.r.m, U, 0, &T);
+    double worst = 0.0;
+    int cells = 0;
+    for (int c = 0; c < s.r.m.num_leaves(); ++c) {
+        if (!s.beside(c)) continue;
+        for (const int q : {1, 2, 4}) worst = std::max(worst, std::abs(U[c][q] - s.r.m.U[c][q]));
+        worst = std::max({worst, std::abs(T[c][0] - s.r.m.T[c][0]), std::abs(T[c][1] / s.r.m.T[c][1] - 1.0)});
+        ++cells;
+    }
+    std::printf("    %d cells beside the wall: momentum, k and omega changed by %.1e at most\n", cells, worst);
+    CHECK(cells > 300 && worst < 1e-12);
+}
+
+TEST(sst3d_uniform_k_the_totals_and_the_energy_past_a_body) {
+    for (const int body : {1, 2, 3})
+        for (const char* rec : {"none", "muscl", "weno5"}) {
+            Moving3 sp;
+            sp.rec = rec;
+            sp.body = body;
+            double worst = 0.0, drift[2] = {};
+            for (const int ranks : {0, 3})
+                for (const auto& [key, v] : run_moving3(sp, ranks))
+                    if (v[2][0] > 0.0) worst = std::max({worst, std::abs(v[1][0] / v[0][0] / 0.03 - 1.0), std::abs(v[1][1] / v[0][0] / 7.0 - 1.0)});
+            for (const bool sources : {false, true}) {   // (with the sources the totals of k and omega change; the wall at rest does no work on the gas)
+                sp.uniform_k = !sources;
+                sp.sources = sources;
+                double before[4] = {}, after[4] = {};
+                sp.steps = 8;   // (the slivers start with a state of their own, which goes in the first steps)
+                run_moving3(sp, 0, before);
+                sp.steps = 16;
+                run_moving3(sp, 0, after);
+                for (int q = sources ? 2 : 0; q < 4; ++q) drift[sources] = std::max(drift[sources], std::abs(after[q] / before[q] - 1.0));
+            }
+            std::printf("    %s, %s: k and omega uniform to %.1e, drift of the totals of k, omega, mass and energy %.1e, of mass and energy with the sources %.1e\n",
+                        body == 1 ? "sphere" : body == 2 ? "extruded plate" : "box from a file", rec, worst, drift[0], drift[1]);
+            CHECK(worst < 1e-12 && drift[0] < 1e-12 && drift[1] < 1e-12);
+        }
+}
+
+TEST(sst3d_flow_that_varies_along_an_extruded_wall) {
+    // every quantity varies along z: moved by some layers through the periodic seam, the residuals move with it
+    Inclined s(flat_file("sst3d_flat15.dat", 0.125));
+    std::vector<Rows> got;
+    for (const int by : {0, 1, 4}) {
+        Rig3& r = s.r;
+        r.m.T.assign(static_cast<size_t>(r.m.num_leaves()), State{});
+        for (int c = 0; c < r.m.num_leaves(); ++c) {
+            const double d = s.place(c)[0], a = kTurn * ((r.m.ck[c] + 6 - by) % 6) / 6.0, u = 0.5 + 4.0 * d;
+            r.m.U[c] = r.sim.fluid.prim_to_cons({1.0 + 0.1 * std::sin(a), u * s.tx, u * s.ty, 18.0 + std::cos(a), 0.3 + 0.2 * std::cos(a)});
+            r.m.T[c] = {0.004 * (1.0 + 0.5 * std::sin(a + 1.0)), 50.0 * (1.0 + 0.4 * std::cos(a)), 0.0, 0.0, 0.0};
+        }
+        r.e.sst_limit(r.m, r.m.U, 0);
+        Rows moved;
+        for (const auto& [key, row] : r.pass())
+            if (const int c = r.m.find(0, key[1], key[2], key[3]); r.e.fluid_fraction(r.m, c) > 0.0) moved[{0, key[1], key[2], (key[3] + 6 - by) % 6}] = row;
+        got.push_back(moved);
+    }
+    const double one = difference(got[1], got[0], false), four = difference(got[2], got[0], false);
+    std::printf("    moved by one layer %.1e, by four %.1e\n", one, four);
+    CHECK(got[0].size() > 30000 && one < 1e-12 && four < 1e-12);
+}
+
+TEST(sst3d_uniform_k_with_an_open_side_along_an_extruded_wall) {
+    // the wall's band reaches the sides z: gas that enters or leaves there carries k and omega with it, the residual of rho k is k times that of rho
+    Inclined s(flat_file("sst3d_flat15.dat", 0.125), "transmissive");
+    s.r.model.no_sources = true;
+    for (int c = 0; c < s.r.m.num_leaves(); ++c) {
+        const double z = s.r.m.zc(c) / 0.075, rho = 1.0 + 0.1 * z;
+        s.r.m.U[c] = s.r.sim.fluid.prim_to_cons({rho, 0.8 * s.tx, 0.8 * s.ty, 18.0, 0.5 + 0.3 * z});
+    }
+    s.r.m.T.assign(s.r.m.U.size(), State{});
+    for (size_t c = 0; c < s.r.m.U.size(); ++c) s.r.m.T[c] = {0.03 * s.r.m.U[c][0], 7.0 * s.r.m.U[c][0], 0.0, 0.0, 0.0};
+    double worst = 0.0, ends = 0.0;
+    for (const auto& [key, row] : s.r.pass()) {
+        const int c = s.r.m.find(0, key[1], key[2], key[3]);
+        if (!(s.r.e.fluid_fraction(s.r.m, c) > 0.0)) continue;
+        if ((key[3] == 0 || key[3] == 5) && s.beside(c)) ends = std::max(ends, std::abs(row[0]));
+        worst = std::max({worst, std::abs(row[5] - 0.03 * row[0]) / 0.03, std::abs(row[6] - 7.0 * row[0]) / 7.0});
+    }
+    std::printf("    k and omega off by %.1e of the density residual beside the wall at the sides, %.1e\n", worst / ends, ends);
+    CHECK(ends > 1.0 && worst < 1e-12 * ends);
+}
+
+TEST(sst3d_heat_past_a_body_at_rest_follows_the_eddy_viscosity) {
+    // a gas at rest with one pressure and one eddy viscosity: only heat moves, in proportion to the conductivity c_p (mu / Pr + mu_t / 0.9)
+    for (const char* shape : {"Sphere", "Airfoil"}) {
+        const bool sphere = shape[0] == 'S';
+        std::vector<std::pair<std::string, std::string>> body = {{"use_ibm", "true"}, {"ibm_shape", shape}, {"ibm_radius", "0.2"}, {"ibm_cx", sphere ? "0.507" : "0.4"}, {"ibm_cy", "0.491"}, {"ibm_cz", "0.513"}};
+        if (!sphere) body.insert(body.end(), {{"ibm_file", flat_file("sst3d_heat.dat", 0.3)}, {"ibm_chord", "0.4"}, {"ibm_aoa", "15"}});
+        Rig3 r({{24, 24, 24}, {1, 1, 1}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}, body});
+        Rows got[2];
+        for (int with = 0; with < 2; ++with) {
+            r.fill([&](const std::array<double, 3>& x) {
+                const double rho = 1.0 + 0.2 * std::sin(kTurn * x[0]) * std::cos(kTurn * (x[1] - x[2]));
+                return std::array<double, 7>{rho, 0.0, 0.0, 0.0, 18.0, 0.0, 1.0};
+            }, false);
+            for (int c = 0; c < r.m.num_leaves(); ++c) r.m.T[c] = {0.02 * with, 5.0 * r.m.U[c][0], 0.0, 0.0, 0.0};   // mu_t = rho k / omega = 0.004
+            got[with] = r.pass();
+        }
+        const double mu_t = 0.004, ratio = (0.001 / r.sim.p.pr + mu_t / 0.9) / (0.001 / r.sim.p.pr);
+        double size = 0.0, worst = 0.0, cut = 0.0;
+        for (const auto& [key, row] : got[0]) size = std::max(size, std::abs(row[4]) * ratio);
+        for (const auto& [key, row] : got[1]) {
+            const double fluid = r.e.fluid_fraction(r.m, r.m.find(0, key[1], key[2], key[3])), off = std::abs(row[4] - ratio * got[0].at(key)[4]) / size;
+            if (fluid > 0.0) worst = std::max(worst, off);
+            if (fluid > 0.0 && fluid < 1.0) cut = std::max(cut, std::abs(row[4]) / size);
+        }
+        std::printf("    %s: heat in the cut cells %.2f of the largest, off the ratio %.4f by %.1e\n", shape, cut, ratio, worst);
+        CHECK(cut > 0.1 && worst < 1e-10);
+    }
+}
+TEST(sst3d_time_step_speed_of_the_cut_cells) {
+    // the bound of a cut cell written out: the one of a whole cell with the eddy viscosity over the part f of it that is gas, and the shear on its wall.
+    // A box that leaves 0.7 of the cells beside its sides
+    const double h = 1.0 / 24, f = 0.7, u[3] = {0.7, -0.4, 0.5}, mu = 2e-4, mu_t = 0.004, lo[3] = {(8 + f) * h, (8 + f) * h, (9 + f) * h}, hi[3] = {(16 - f) * h, (15 - f) * h, (16 - f) * h};
+    Rig3 r({{24, 24, 24}, {1, 1, 1}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
+            {{"mu", "0.0002"}, {"use_ibm", "true"}, {"ibm_shape", "Surface"}, {"ibm_file", box_file("sst3d_speed.stl", lo, hi, {})}, {"ibm_scale", "1"}, {"ibm_cx", "0"}, {"ibm_cy", "0"}, {"ibm_cz", "0"}}});
+    r.fill([&](const std::array<double, 3>&) { return std::array<double, 7>{1.0, u[0], u[1], u[2], 1.5, 0.02, 5.0}; }, false);
+    r.pass();
+    const double len = 2.0 * h / 3.0, cp = 3.5, whole = 0.7 + std::sqrt(1.4 * 1.5) + 2.0 * len * 3.0 / (h * h) * (std::max(4.0 / 3.0 * (mu + mu_t), 0.4 * cp * (mu / r.sim.p.pr + mu_t / 0.9)) + 1e-12);
+    double want = 0.0, drag = 0.0;
+    int sides = 0;
+    for (const auto& [leaf, s] : r.e.sst_wall_samples(r.m, r.m.U)) {
+        if (std::abs(r.e.fluid_fraction(r.m, leaf) - f) > 1e-9) continue;   // (an edge or a corner)
+        const double x[3] = {r.m.xc(leaf), r.m.yc(leaf), r.m.zc(leaf)};
+        double along = 0.0;   // the speed along the side: without the component across it
+        for (size_t a = 0; a < 3; ++a) along += x[a] > lo[a] && x[a] < hi[a] ? u[a] * u[a] : 0.0;
+        const double shear = 2.0 * len * s.tau / std::sqrt(along) / (f * h);
+        want = std::max(want, whole / f + shear);
+        drag = std::max(drag, shear);
+        ++sides;
+    }
+    std::printf("    %d cells beside the sides: speed %.6f, written out %.6f, of it the shear %.4f\n", sides, r.speed, want, drag);
+    CHECK(sides > 100 && drag > 1e-4 * want);
+    CHECK_NEAR(r.speed, want, 1e-10 * want);
+}
+TEST(sst3d_nothing_outside_a_body_reads_k_inside_it) {
+    for (const char* rec : {"none", "muscl", "weno5"}) {
+        Rig3 r({{24, 24, 24}, {1, 1, 1}, {"periodic", "periodic", "wall", "wall", "periodic", "periodic"},
+                {{"reconstruction", rec}, {"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.2"}, {"ibm_cx", "0.507"}, {"ibm_cy", "0.491"}, {"ibm_cz", "0.513"}}});
+        r.fill([](const std::array<double, 3>& x) -> std::array<double, 7> {
+            return {1.0 + 0.1 * std::sin(kTurn * x[0]), 0.5, 0.1 * std::sin(kTurn * x[1]), 0.2, 18.0, 0.03 + 0.01 * std::sin(kTurn * x[0]) * std::cos(kTurn * (x[1] + x[2])), 7.0 + 2.0 * std::cos(kTurn * x[0])};
+        });
+        const Rows before = r.pass();
+        int inside = 0, differ = 0;
+        for (int c = 0; c < r.m.num_leaves(); ++c)
+            if (!(r.e.fluid_fraction(r.m, c) > 0.0)) {
+                r.m.T[c][0] *= 1.0 + 40.0 * r.m.xc(c);
+                r.m.T[c][1] *= 0.1;
+                ++inside;
+            }
+        for (const auto& [key, row] : r.pass()) differ += r.e.fluid_fraction(r.m, r.m.find(0, key[1], key[2], key[3])) > 0.0 && row != before.at(key);
+        std::printf("    %s: %d cells inside, %d outside differ\n", rec, inside, differ);
+        CHECK(inside > 200 && differ == 0);
+    }
 }

@@ -718,7 +718,7 @@ private:
     void map_cut_cells3(const CellMesh& m, const CellMesh* whole, int known);
     void cut3_gather_zone(const Field& src, int b, int e, Field* into = nullptr);   // (into: by zone slot)
     void cut3_pass(const CellMesh& m, const double* u_target, double& s);
-    void cut3_post_stage(Field& Ul, int b);
+    void cut3_post_stage(Field& Ul, int b, Field* scalars);
     void cut3_link_states(Field& U);
     CutWall3::Options cut3_wall_options(const CellMesh& m) const;   // the options, with a moving body's pose
     Mesh cut3_move_window(const CellMesh& m, const double* lo, const double* hi, std::array<int, 6>& win) const;   // the window of the body's box, with the slack
@@ -747,11 +747,11 @@ private:
         double d;
     };
     struct SstCut {
-        double tau = 0.0, rho = 0.0, h = 0.0, u = 0.0, v = 0.0;   // rho: at the wall; u, v: the tangential velocity of the sample
+        double tau = 0.0, rho = 0.0, h = 0.0, u = 0.0, v = 0.0, w = 0.0;   // rho: at the wall; u, v, w: the tangential velocity of the sample
     };
     std::vector<SstBody> sst_body_;
     std::vector<SstCut> sst_cut_;
-    std::vector<std::array<int, 2>> sst_bface_;   // the faces of the wall's band this engine holds, each once: the face and the wall's index of it
+    std::vector<std::array<int, 2>> sst_bface_;   // the faces of the wall's band this engine holds, each once: the face and the wall's index of it (3-D: 6 cell + side)
     // a moving wall: per cut cell what its transpiration carries of rho k and rho omega per unit time (zero at the cells of other ranks), in the last
     // pass and in the stages of a finest substep
     std::vector<std::array<double, 2>> sst_conv_;
@@ -759,6 +759,12 @@ private:
     // the wall moved, the leaves are the same: the finest level's distances and lists, and the coarser leaves' distances, are to be made again
     bool sst_moved_ = false, sst_coarse_ = false;
     Field sst_zone_;
+    void cut_fit() { cut_wall3_ ? cut_wall3_->fit() : cut_wall_->fit(); }
+    // the wall's cut cells and the samples of its wall law, 2-D or 3-D
+    const std::vector<int>& cut_cells() const { return cut_wall3_ ? cut_wall3_->geometry().cut : cut_geo_->cut; }
+    const std::vector<std::pair<int, double>>& cut_samples() const { return cut_wall3_ ? cut_wall3_->samples() : cut_wall_->samples(); }
+    std::array<double, 3> sst_position(const CellMesh& m, int c) const;       // the centre of a leaf's fluid (a sliver: its master's)
+    std::array<double, 3> sst_wall_point(const std::array<double, 3>& at) const;   // the point of the body nearest to it
     SstCut sst_cut_law(int kc, const State& sampled) const;   // the wall law of a cut cell from the state of its sample
     void sst_cut_samples(const Field& U);
     void sst_cut_fluxes(const CellMesh& m);

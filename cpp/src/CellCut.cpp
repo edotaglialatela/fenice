@@ -277,6 +277,7 @@ bool CellFluxEngine::cut_cells_fine(const CellMesh& m, std::vector<int> cells) {
 }
 
 void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std::vector<double>& weights, Field* turbulence) {
+    if (cut_wall3_ && sst_on()) throw std::logic_error("the SST model past a moving body runs in 2-D");
     ProfileScope profile(Section::CutMove);
     if (!cut_moving() || (!cut_wall_ && !cut_wall3_)) throw std::logic_error("CellFluxEngine::cut_move: no moving cut-cell wall");
     if (cut_wall3_) {   // the octree (CellCut3.cpp)
@@ -1099,7 +1100,7 @@ void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b, Field* 
     (void)m;
     if (!cut_ready_) return;
     if (cut_wall3_) {
-        cut3_post_stage(Ul, b);
+        cut3_post_stage(Ul, b, scalars);
         return;
     }
     CutWall2& w = *cut_wall_;

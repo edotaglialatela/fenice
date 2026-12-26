@@ -1445,7 +1445,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
         cell_quantities(m, all);
         if (phys_.sst && cut_ready_) {
             cut_gather_inputs();
-            cut_wall_->fit();
+            cut_fit();
         }
         if (phys_.sst) sst_cells(m, all, cut_ready_);
         const double s_les = viscous_fluxes(m, all_faces_);
@@ -1516,7 +1516,7 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
         ProfileScope ps_cells(Section::AmrViscousCells);
         cell_quantities(m, T ? T->cells : vcells_[static_cast<size_t>(l)]);
         const bool sst_wall_cells = phys_.sst && cut_ready_ && l == m.max_level;
-        if (sst_wall_cells) cut_wall_->fit();   // (its gradients in the cells beside the wall)
+        if (sst_wall_cells) cut_fit();   // (its gradients in the cells beside the wall)
         if (phys_.sst) sst_cells(m, vcells_[static_cast<size_t>(l)], sst_wall_cells);
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);

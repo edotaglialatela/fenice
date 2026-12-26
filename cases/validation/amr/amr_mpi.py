@@ -88,6 +88,9 @@ CHECK_CASES = {   # name: (case, overrides)
     # the k-omega SST model on four levels, beside a no-slip side and an airfoil (the first mesh is refined on the ranks as well)
     "sst_airfoil": ("IBM Airfoil", ["nx=64", "ny=32", "amr_max_level=3", "amr_refine_every=4", "max_steps=12", "use_viscous=true", "turbulence_model=sst",
                                     "mu=1e-5", "bc_ymin=no_slip"]),
+    # and on an octree, round a sphere
+    "sst_sphere3d": ("IBM Flow over Cylinder", SPHERE_GHOST + ["amr_max_level=2", "amr_refine_every=3", "max_steps=20", "use_viscous=true", "turbulence_model=sst",
+                                                               "reynolds=0", "mu=1e-5", "bc_ymin=no_slip", "turbulence_intensity=0.1", "turbulence_viscosity_ratio=100"]),
 }
 
 

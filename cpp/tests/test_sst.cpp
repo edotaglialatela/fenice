@@ -971,7 +971,10 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(refused({{"use_viscous", "false"}}));
     CHECK(refused({{"mu", "0"}}));
     CHECK(!refused({{"nz", "8"}}));
-    CHECK(refused({{"nz", "8"}, {"use_ibm", "true"}}));
+    CHECK(!refused({{"nz", "8"}, {"use_ibm", "true"}}));
+    CHECK(refused({{"nz", "8"}, {"use_ibm", "true"}, {"ibm_vx", "0.1"}}));
+    CHECK(refused({{"nz", "8"}, {"use_ibm", "true"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "wall"}}));   // (an extruded section that ends on the side)
+    CHECK(!refused({{"nz", "8"}, {"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "wall"}}));
     CHECK(refused({{"nz", "5"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "wall"}}));
     CHECK(refused({{"nz", "8"}, {"bc_zmin", "wall"}, {"bc_zmax", "moving_wall"}}));
     CHECK(!refused({{"use_amr", "true"}}));

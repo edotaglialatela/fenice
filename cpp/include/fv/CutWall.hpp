@@ -365,6 +365,7 @@ public:
     struct Options {
         bool equilibrium = false;    // replace tangential traction with modeled shear
         bool viscous = false;        // no-slip adiabatic wall (use_viscous), else slip
+        bool slide = false;          // viscous, with a wall model: as CutWall2::Options::slide, the shear is set_shear's
         double shock_blend = 0.2;    // the wall pressure's shock sensor
         double cx = 0.0, cy = 0.0;   // the point the body's moment is taken about
         bool sphere = false;         // a sphere (its exact curvature, 1 / radius); else a section extruded along z (curvature in the layer)
@@ -426,8 +427,8 @@ public:
     void fit();
     // fit(), the limited gradients and the states of each band cell's sides of its wetted faces (window faces); a face on a z side of the
     // domain takes the fit's value too, with periodic z also its twin across the seam, otherwise the side's ghost on the outer side.
-    // positivity_fallback: `first_order` per zone slot (as CutWall2::reconstruct, which takes it per cell)
-    void reconstruct(const FaceState& set_face_state, const Ghost& ghost, const std::vector<char>* first_order = nullptr);
+    // positivity_fallback: `first_order` per zone slot (as CutWall2::reconstruct, which takes it per cell); fits_made: fit() was called on these states
+    void reconstruct(const FaceState& set_face_state, const Ghost& ghost, const std::vector<char>* first_order = nullptr, bool fits_made = false);
     void fluxes(bool reconstructed, const Held& held, const FaceFlux& face_flux, const CellWrite& set_R, double& S);
     void keep_residuals(const Held& held, const CellRead& R_of);
     // The point-implicit treatment of the small cells (as CutWall2::implicit_setup, ImplicitCell is the same type): per small cell with an own fit,
@@ -446,11 +447,27 @@ public:
     double viscous(const NavierStokes& ns, const CellRead& sweep, const Held& held, const CellWrite& set_R,
                    std::vector<WallSample>* snapshot = nullptr);
     void link_residuals(const Held& held, const CellRead& residual_of, const CellWrite& set_R) const;
+    // Options::slide, before viscous(): the wall shear of a cut cell (index in geometry().cut; force per unit wall area against the tangential velocity
+    // `u` of the gas) and the eddy viscosity of a window cell, whose heat conductivity is heat_factor times it.
+    struct Shear {
+        double tau = 0.0;
+        std::array<double, 3> u{};
+    };
+    void set_shear(std::function<Shear(int kc)> shear, std::function<double(int cell)> eddy, double heat_factor);
+    // Options::slide: per cut cell the fluid cell its wall law reads and that cell's distance from the wall along the normal (as CutWall2::samples).
+    const std::vector<std::pair<int, double>>& samples() const { return samples_; }
+    // The gradient of the band fit (primitive variables, per axis) of a band cell after fit(), without limiter.
+    std::array<State, 3> band_gradient(int cell) const;
+    // True for a band cell whose fit this rank makes.
+    bool fitted(int cell) const;
+    // The centroid of a cell's fluid (a sliver: its master's).
+    std::array<double, 3> position(int cell) const;
     // On states(): the small cells redistributed and a sliver's state its master's (post_stage), or every link group one state (the
     // volume average: a fresh start).
     // `keep` (a rank's share): only the cells it holds (window cells) are wanted; then only the neighbourhoods they need are computed (theirs,
     // and those whose averages their gradients read), each as without `keep`: the same bits for the kept cells, the others left as they were.
-    void post_stage(const Held& keep = nullptr);
+    // `scalars`: quantities per unit volume carried with the mass (two slots, by zone slot), as CutWall2::post_stage.
+    void post_stage(const Held& keep = nullptr, Field* scalars = nullptr);
     // A rank's share (set_share): per zone slot, whether its state is read by what this rank computes with the share: the fits of the
     // active band cells and their wetted faces, the cut cells `held` holds, post_stage(`held`), and link_states() of the link groups
     // with a held cell. Every other slot's state may be anything (a rank fetches only these). Empty without a share.
@@ -482,6 +499,11 @@ private:
     const RiemannSolver& riemann_;
     Options opt_;
     std::unique_ptr<Cut3> c_;
+    bool no_slip() const { return opt_.viscous && !opt_.slide; }   // the fits hold the gas at the wall
+    std::vector<std::pair<int, double>> samples_;
+    std::function<Shear(int kc)> shear_;
+    std::function<double(int cell)> eddy_;
+    double eddy_heat_ = 0.0;
     std::array<double, 3> loads_{};
     std::array<double, 6> loads6_{};
     double power_ = 0.0;

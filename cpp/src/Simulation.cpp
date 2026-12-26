@@ -932,6 +932,7 @@ void Simulation::fill_body_physics(CellPhysics& ph) const {
         CutWall3::Options& o3 = ph.cut_options3;
         const auto is_wall = [](BCType t) { return t == BCType::Wall || t == BCType::NoSlip || t == BCType::MovingWall; };
         o3.viscous = p.use_viscous;
+        o3.slide = p.sst();
         o3.equilibrium = p.ibm_wall_model == "equilibrium";
         o3.shock_blend = p.shock_blend;
         o3.cx = p.ibm_cx;

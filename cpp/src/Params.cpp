@@ -656,7 +656,9 @@ SimParams SimParams::from(const Params& input) {
         };
         refuse(!s.use_viscous || !(s.mu > 0.0), "requires use_viscous = true and a positive mu");
         refuse(!p.str("mesh_file").empty(), "does not run on a mesh file");
-        refuse(s.nz > 1 && s.use_ibm, "runs past a body in 2-D only (nz = 1)");
+        refuse(s.nz > 1 && s.use_ibm && s.ibm_moving(), "runs past a moving body in 2-D only (nz = 1)");
+        refuse(s.nz > 1 && s.use_ibm && shape != "sphere" && !surface && (parse_bc(s.bc_zmin) == BCType::NoSlip || parse_bc(s.bc_zmax) == BCType::NoSlip),
+               "does not run with a body extruded along z that ends on a no_slip side");
         refuse(s.use_les, "and use_les exclude each other");
         refuse(s.fourth_flux(), "requires flux_quadrature = midpoint");
         refuse(s.positivity_fallback, "cannot use positivity_fallback");
