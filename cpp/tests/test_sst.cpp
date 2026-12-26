@@ -411,6 +411,7 @@ struct SstMoving {
     int body = 0;   // 1: a cylinder, 2: a plate at 15 degrees
     bool hole = true;
     double vx = 0.0, vy = 0.0, omega = 0.0;   // the body's motion
+    bool flat = false;                        // one level, as fine as the finest of the three
     bool moving() const { return vx != 0.0 || vy != 0.0 || omega != 0.0; }
 };
 
@@ -431,24 +432,26 @@ std::string block_file(const char* name, double thickness) {
     return f.string();
 }
 
+// area_total: the totals of rho k, rho omega, the mass and the energy without the work of a moving wall, in the fluid (one process).
 SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nullptr) {
     SstLeaves out;
     std::mutex lock;
     std::vector<std::string> error(static_cast<size_t>(std::max(ranks, 1)));
     FakeHub hub(std::max(ranks, 1));
     const char* side = sp.walls ? "no_slip" : "periodic";
+    const char* cells = sp.flat ? "64" : "16";
     const std::string file = plate_file(), vx = std::to_string(sp.vx), vy = std::to_string(sp.vy), omega = std::to_string(sp.omega);
     const double dt = sp.body ? 0.002 : 0.004;   // (within the limits of the finest level, whose eddy viscosity is about 5 times the molecular one)
     // (set up one after the other: a Simulation has global state)
     std::vector<std::unique_ptr<SstRig>> rigs;
     for (int r = 0; r < std::max(ranks, 1); ++r)
         rigs.push_back(std::make_unique<SstRig>(std::initializer_list<std::pair<const char*, const char*>>{
-                                                    {"nx", "16"}, {"ny", "16"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", side},
+                                                    {"nx", cells}, {"ny", cells}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", side},
                                                     {"bc_ymax", sp.walls ? "wall" : "periodic"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", sp.rec},
                                                     {"use_ibm", sp.body ? "true" : "false"}, {"ibm_shape", sp.body == 2 ? "Airfoil" : "Cylinder"}, {"ibm_file", sp.body == 2 ? file.c_str() : ""},
                                                     {"ibm_radius", "0.09"}, {"ibm_chord", "0.24"}, {"ibm_aoa", "15"}, {"ibm_cx", sp.body == 2 ? "0.5" : "0.613"}, {"ibm_cy", "0.507"},
                                                     {"ibm_vx", vx.c_str()}, {"ibm_vy", vy.c_str()}, {"ibm_omega", omega.c_str()}},
-                                                2));
+                                                sp.flat ? 0 : 2));
     const auto body = [&](int rank) {
         try {
             SstRig& s = *rigs[static_cast<size_t>(rank)];
@@ -467,6 +470,8 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
             int step = 0;
             // the leaves in a disk that moves, two levels; outside it they are joined
             const auto want = [&](const CellMesh& mm, int c, char& refine, char& join) {
+                refine = join = 0;
+                if (sp.flat) return;
                 const double x = mm.xc(c) - 0.35 - 0.005 * step, y = mm.yc(c) - 0.5, r = std::sqrt(x * x + y * y);
                 const int l = mm.level[c];
                 refine = l < 2 && r < (l == 0 ? 0.28 : 0.17);
@@ -530,11 +535,12 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
                 adv.follow_mesh();
             }
             const std::lock_guard<std::mutex> hold(lock);
-            for (int l = 0; l <= 2; ++l)
+            if (area_total) area_total[3] = -s.e.cut_work();
+            for (int l = 0; l <= m.max_level; ++l)
                 for (int c = s.e.owned_begin(l); c < s.e.owned_end(l); ++c) {
                     out[{l, m.ci[c], m.cj[c]}] = {m.U[c], m.T[c], s.fluid(c)};
                     if (area_total)
-                        for (int q = 0; q < 3; ++q) area_total[q] += (q < 2 ? m.T[c][q] : m.U[c][0]) * m.area(c) * s.fluid(c);
+                        for (int q = 0; q < 4; ++q) area_total[q] += (q < 2 ? m.T[c][q] : m.U[c][q == 2 ? 0 : 3]) * m.area(c) * s.fluid(c);
                 }
         } catch (const std::exception& e) {
             error[static_cast<size_t>(rank)] = e.what();
@@ -577,7 +583,7 @@ TEST(sst_k_and_omega_are_conserved_through_jumps_and_remeshes) {
         SstMoving sp;
         sp.uniform_k = false;
         sp.body = body;
-        double before[3] = {}, after[3] = {};   // of rho k, rho omega and the mass
+        double before[4] = {}, after[4] = {};   // of rho k, rho omega and the mass
         sp.steps = body ? 20 : 0;   // (at a body's wall the first steps give the slivers of the initial state their masters' states: the mass changes too)
         run_sst_moving(sp, 0, before);
         sp.steps = 60;
@@ -608,16 +614,19 @@ TEST(sst_uniform_k_stays_uniform_past_a_body) {
 
 TEST(sst_uniform_k_stays_uniform_past_a_moving_body) {
     // The model only carried and diffused: a uniform k and omega stay uniform whatever the density does, past a body that crosses about ten finest
-    // cells and turns, with cells covered, uncovered, linked, redistributed and remeshed; and their totals change only as roundoff.
+    // cells and turns, with cells covered, uncovered, linked, redistributed and remeshed; and their totals change only as roundoff. Then a slow body, and
+    // one level only.
     for (const int body : {1, 2})
-        for (const char* rec : {"none", "muscl", "weno5"}) {
+        for (const char* rec : {"none", "muscl", "weno5", "slow", "flat"}) {
             SstMoving sp;
-            sp.rec = rec;
+            const bool slow = rec == std::string("slow");
+            sp.flat = rec == std::string("flat");
+            sp.rec = slow || sp.flat ? "muscl" : rec;
             sp.steps = 60;
             sp.body = body;
-            sp.vx = -1.2;
-            sp.vy = 0.5;
-            sp.omega = 2.0;
+            sp.vx = slow ? -0.1 : -1.2;
+            sp.vy = slow ? 0.04 : 0.5;
+            sp.omega = slow ? 0.1 : 2.0;
             double worst = 0.0;
             for (const int ranks : {0, 3})
                 for (const auto& [key, v] : run_sst_moving(sp, ranks)) {
@@ -625,7 +634,7 @@ TEST(sst_uniform_k_stays_uniform_past_a_moving_body) {
                     worst = std::max({worst, std::abs(v.T[0] / v.U[0] / 0.03 - 1.0), std::abs(v.T[1] / v.U[0] / 7.0 - 1.0)});
                 }
             sp.uniform_k = false;
-            double before[3] = {}, after[3] = {};   // of rho k, rho omega and the mass
+            double before[4] = {}, after[4] = {};   // of rho k, rho omega and the mass
             sp.steps = 20;
             run_sst_moving(sp, 0, before);
             sp.steps = 60;
@@ -634,6 +643,64 @@ TEST(sst_uniform_k_stays_uniform_past_a_moving_body) {
             for (int q = 0; q < 3; ++q) drift = std::max(drift, std::abs(after[q] / before[q] - 1.0));
             std::printf("    body %d, %s: k and omega uniform to %.1e, drift of the totals %.1e\n", body, rec, worst, drift);
             CHECK(worst < 1e-12 && drift < 1e-12);
+        }
+}
+
+TEST(sst_k_goes_back_to_the_cells_when_the_wall_stays) {
+    // A wall that had a velocity in the stages and ends the substep where it began (a rotation that stops there): the gas it carried goes back to its
+    // cells, with its k and omega.
+    const std::string file = plate_file();
+    SstRig s({{"nx", "48"}, {"ny", "48"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-4"}, {"reconstruction", "muscl"}, {"use_ibm", "true"},
+              {"ibm_shape", "Airfoil"}, {"ibm_file", file.c_str()}, {"ibm_chord", "0.5"}, {"ibm_aoa", "15"}, {"ibm_cx", "0.45"}, {"ibm_cy", "0.507"}, {"ibm_vx", "0.7"}, {"ibm_vy", "-0.4"}});
+    s.model.no_sources = true;
+    for (int c = 0; c < s.m.num_leaves(); ++c)
+        s.m.U[c] = s.rig.sim.fluid.prim_to_cons({1.0 + 0.1 * std::sin(kPi2 * s.m.xc(c)), 0.5, 0.1 * std::sin(kPi2 * s.m.xc(c)), 18.0, 0.0});
+    s.fill([](double, double) { return 0.03; }, [](double, double) { return 7.0; });
+    Field R;
+    s.e.cut_record(true);
+    s.e.residual(s.m, s.m.U, R);
+    s.e.cut_record(false);
+    const Field T = s.e.sst_residual();
+    const double dt = 1e-5;
+    const auto off = [&] {
+        double worst = 0.0;
+        for (int c = 0; c < s.m.num_leaves(); ++c)
+            if (s.fluid(c) > 0.0) worst = std::max({worst, std::abs(s.m.T[c][0] / s.m.U[c][0] / 0.03 - 1.0), std::abs(s.m.T[c][1] / s.m.U[c][0] / 7.0 - 1.0)});
+        return worst;
+    };
+    double moved = 0.0;
+    for (int c = 0; c < s.m.num_leaves(); ++c) {
+        if (!(s.fluid(c) > 0.0)) continue;
+        for (int q = 0; q < 5; ++q) s.m.U[c][q] += dt * R[c][q];
+        for (int q = 0; q < 2; ++q) s.m.T[c][q] += dt * T[c][q];
+    }
+    const Field U = s.m.U;
+    const double before = off();
+    s.e.cut_move(s.m, s.m.U, dt, {1.0}, &s.m.T);   // (the pose is the one of the start)
+    for (int c = 0; c < s.m.num_leaves(); ++c) moved = std::max(moved, std::abs(s.m.U[c][0] - U[c][0]));
+    std::printf("    density given back %.1e at most, k and omega uniform to %.1e before and %.1e after\n", moved, before, off());
+    CHECK(moved > 1e-6 && before < 1e-12 && off() < 1e-12);
+}
+
+TEST(sst_moving_wall_changes_the_energy_by_its_work) {
+    // In a periodic box the pressure and the wall law's shear on a moving body are all that change the energy of the gas: by the work of the wall.
+    for (const int body : {1, 2})
+        for (const double speed : {1.0, 0.08}) {
+            SstMoving sp;
+            sp.body = body;
+            sp.uniform_k = false;
+            sp.sources = true;
+            sp.vx = -1.2 * speed;
+            sp.vy = 0.5 * speed;
+            sp.omega = 2.0 * speed;
+            double before[4] = {}, after[4] = {};
+            sp.steps = 20;
+            run_sst_moving(sp, 0, before);
+            sp.steps = 60;
+            run_sst_moving(sp, 0, after);
+            const double left = after[3] - before[3];
+            std::printf("    body %d, speed %.2f: energy without the work changed by %.1e of %.3f\n", body, speed, left, after[3]);
+            CHECK(std::abs(left) < 1e-12 * std::abs(after[3]));
         }
 }
 
