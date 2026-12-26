@@ -329,8 +329,8 @@ class SetupDialog(QDialog):
     # ---- marks: what cannot be read, and what is not the case's
     def _number_fields(self):
         """(field, whole number, may be empty) of every number the run needs as the form stands."""
-        for name in ("Lx", "Ly", "Lz", "gx", "gy", "gz", "gamma", "mu", "pr", "reynolds", "rho_in", "p_out", "cfl", "t_end", "radius", "cx", "cy", "cz",
-                     "amr_criterion", "amr_refine_thr", "amr_derefine_thr"):
+        for name in ("Lx", "Ly", "Lz", "gx", "gy", "gz", "gamma", "mu", "pr", "reynolds", "intensity", "viscosity_ratio", "rho_in", "p_out", "cfl", "t_end", "radius",
+                     "cx", "cy", "cz", "amr_criterion", "amr_refine_thr", "amr_derefine_thr"):
             yield getattr(self, f"input_{name}"), False, False
         for name in ("nx", "ny", "nz", "save_interval", "amr_max_level", "amr_refine_every", "amr_init_levels", "amr_diffusion"):
             yield getattr(self, f"input_{name}"), True, False

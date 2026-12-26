@@ -546,6 +546,19 @@ ok(not page4.combo_turbulence.isEnabled() and page4.peek_params().get("turbulenc
 w._remove_link(next(l for l in w.graph.links if l.src == m4.node_id))
 pump(0.2)
 ok(page4.combo_turbulence.isEnabled() and page4.combo_turbulence.currentText() == "sst" and not page4.check_les.isEnabled(), "unlinking gives it back")
+with tempfile.TemporaryDirectory() as folder:
+    write_state(Path(folder) / "sst.fenice.json", w._capture_state())
+    other = Workbench()
+    other._apply_state(read_state(Path(folder) / "sst.fenice.json", other.specs))
+    pump(0.3)
+    keys = ("turbulence_model", "turbulence_intensity", "turbulence_viscosity_ratio")
+    pages = [e for e in other.editors.values() if hasattr(e, "peek_params")]
+    ok([v for v in (tuple((e.peek_params() or {}).get(k) for k in keys) for e in pages) if v[0] == "sst"] == [("sst", 0.02, 5.0)], "a saved workbench keeps the turbulence model")
+    other.close()
+page4.input_intensity.setText("low")
+ok([text for field, text in page4.invalid_fields() if field is page4.input_intensity] == ["Turbulence intensity of the stream: 'low' is not a number"],
+   "a wrong turbulence intensity is named")
+page4.input_intensity.setText("0.02")
 page4.combo_turbulence.setCurrentText("none")
 page4.check_les.setChecked(True)
 ok(not page4.combo_turbulence.isEnabled(), "LES greys the turbulence model")

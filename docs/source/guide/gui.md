@@ -279,7 +279,7 @@ selection separately from display options; 3-D slice controls appear only for 3-
 Play and **Follow latest** together. It reads the `.vtr` snapshots of a uniform mesh and
 the `.vtu` / `.pvtu` snapshots of an adaptive one (also from an MPI run) through `fenice.io`, with no physics of its own.
 
-* **Field tab.** Density, pressure, temperature, Mach number, the speed and the velocity components, and for an adaptive mesh the
+* **Field tab.** Density, pressure, temperature, Mach number, the speed and the velocity components, with the turbulence model $k$, $\omega$, the eddy viscosity and the friction at the walls, and for an adaptive mesh the
   refinement level and, for a run on MPI ranks, `MPI_Rank` (the rank that owns each leaf; a uniform-mesh MPI run writes one file and has
   none); the colour map, the colour range (typed, locked to that of the snapshot on show, or automatic), pan and zoom (matplotlib's toolbar), and the value under the
   pointer (with the leaf level). A 3-D snapshot on a uniform mesh is shown as a slice normal to z, y or x, picked with a slider; a 3-D adaptive snapshot (the sphere) is shown on its mid-plane z = Lz / 2. An adaptive mesh is
