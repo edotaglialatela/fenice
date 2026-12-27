@@ -2,13 +2,13 @@
 
     python cases/validation/benchmarks/taylor_green_3d.py            # 32^3 and 64^3 (the 64^3 run takes minutes)
     python cases/validation/benchmarks/taylor_green_3d.py --skip-64  # 32^3 only
-    python cases/validation/benchmarks/taylor_green_3d.py --grids 32 64 96 128 --vorticity-n 128 --fine --docs
+    python cases/validation/benchmarks/taylor_green_3d.py --grids 32 64 96 128 192 --vorticity-n 192 --card --fine --docs
 
 Runs the "Taylor-Green Vortex 3D" case to t = 20 into results/validation/taylor_green_3d/n<N>/
 (existing runs are reused; --force re-runs them):
 
 1. every grid of --grids (default 32^3, the case default, and 64^3) with the volume-average
-   monitor (``monitor_interval``); 32^3 and the --vorticity-n grid also write snapshots;
+   monitor (``monitor_interval``); 32^3, 96^3 and the --vorticity-n grid also write snapshots;
 2. kinetic energy E_k(t) and its dissipation rate eps = -dE_k/dt (from the monitor), plus the
    resolved physical dissipation 2 nu zeta (enstrophy, from the snapshots), against the
    DNS peak eps ~ 0.0127 at t ~ 9 (van Rees et al. 2011; Wang et al. 2013);
@@ -67,8 +67,9 @@ def velocity_gradient(vel):
 
 # one blue per resolution, light to dark (the resolution is ordered), with a line style each as a second cue
 SHADES = {32: ("#93c1f2", (0, (1.2, 1.2))), 64: ("#4f97e4", (0, (4, 1.5))), 96: ("#1f66c2", (0, (6, 1.5, 1, 1.5))),
-          128: ("#0b3a75", "-"), 192: ("#b34919", "-")}
-FINE = 192   # the run of taylor_green_3d_fields.py: WENO5-Z, the other grids MUSCL
+          128: ("#0b3a75", (0, (9, 1.5))), 192: ("#04142b", "-"), "fine": ("#b34919", "-")}
+FINE_N = 192            # the run of taylor_green_3d_fields.py, key "fine": WENO5-Z, the other runs MUSCL
+FINE_RUN = f"q{FINE_N}"   # its folder
 
 
 def validation_figure(plt, energy, dissipation, resolved):
@@ -93,11 +94,12 @@ def validation_figure(plt, energy, dissipation, resolved):
         a.set_xlim(0, 20)
         a.set_xlabel("$t$")
     a2.set_ylim(0, None)
-    hs = [Line2D([], [], color=SHADES[n][0], ls=SHADES[n][1], lw=1.4, label=f"${n}^3$" + (", WENO5-Z" if n == FINE else "")) for n in SHADES if n in energy]
+    hs = [Line2D([], [], color=SHADES[n][0], ls=SHADES[n][1], lw=1.4, 
+                 label=f"${FINE_N}^3$, WENO5-Z" if n == "fine" else f"${n}^3$") for n in SHADES if n in energy]
     hs += [Line2D([], [], color="0.3", lw=1.4, label=r"total, $-\mathrm{d}E_k/\mathrm{d}t$"),
            Line2D([], [], color="0.3", ls="none", marker="o", ms=3.2, mfc="white", mew=1.0, label=r"resolved, $2\nu\zeta$"),
            Line2D([], [], color="#191919", ls="none", marker="*", ms=9, mec="white", mew=0.6, label="DNS peak")]
-    fig.legend(handles=hs, loc="outside lower center", ncol=4 if len(hs) > 7 else len(hs), frameon=False, columnspacing=1.1, handlelength=2.2)
+    fig.legend(handles=hs, loc="outside lower center", ncol=5 if len(hs) > 7 else len(hs), frameon=False, columnspacing=1.1, handlelength=2.2)
     return fig
 
 
@@ -156,18 +158,20 @@ def main():
     ap.add_argument("--skip-64", action="store_true", help="same as --grids 32")
     ap.add_argument("--vorticity-n", type=int, default=32, metavar="N",
                     help="grid of the vorticity figure (default 32); its run keeps snapshots and joins the curves")
+    ap.add_argument("--card", action="store_true", help="run the grids from 96^3 on on the graphics card")
     ap.add_argument("--fine", action="store_true", help="add the 192^3 WENO5-Z run of taylor_green_3d_fields.py (run that first)")
     args = ap.parse_args()
     plt = study.use_style()
     nv = args.vorticity_n
     grids = sorted(set([32] if args.skip_64 else args.grids) | {32, nv})
 
-    # Every grid to t = 20 with the monitor; 32^3 and the vorticity grid also keep snapshots
+    # Every grid to t = 20 with the monitor; 32^3, 96^3 and the vorticity grid also keep snapshots
     runs, case_dirs = {}, {}
     for n in grids:
-        save = 100 if n == 32 else (50 if n == nv else 1000000000)
+        save = 100 if n == 32 else 1000000000
+        more = (["write_interval_time=0.4"] if n in (nv, 96) and n != 32 else [])   # 96^3: read by spectra_application.py + (["device=gpu"] if args.card and n >= 96 else [])
         d = study.run_cached(STUDY, f"n{n}", CASE, f"nx={n}", f"ny={n}", f"nz={n}",
-                             f"monitor_interval={5 if n == 32 else 10}", f"save_interval={save}",
+                             f"monitor_interval={5 if n == 32 else 10}", f"save_interval={save}", *more,
                              mpi=args.mpi, force=args.force, done="*/*_monitor.csv")
         case_dirs[n] = study.case_output(d)
         runs[n] = read_monitor(case_dirs[n])
@@ -176,12 +180,12 @@ def main():
         print(f"      {n}^3: E_k(20)/E_k(0) = {ke[-1] / ke[0]:.3f}, peak eps = {eps[k]:.4f} at t = {t[k]:.2f}")
 
     if args.fine:
-        case_dirs[FINE] = study.case_output(study.study_dir(STUDY) / f"q{FINE}")
-        runs[FINE] = read_monitor(case_dirs[FINE])
+        case_dirs["fine"] = study.case_output(study.study_dir(STUDY) / FINE_RUN)
+        runs["fine"] = read_monitor(case_dirs["fine"])
 
     # Resolved (physical) dissipation 2 nu zeta from the snapshots (32^3, the vorticity grid and the fine run)
     resolved, shots = {}, {}
-    for n in sorted({32, nv} | ({FINE} if args.fine else set())):
+    for n in sorted({32, nv}) + (["fine"] if args.fine else []):
         t_s, eps_phys = [], []
         for ts, path in snapshots(case_dirs[n]):
             rho, vel = read_vtr(path)

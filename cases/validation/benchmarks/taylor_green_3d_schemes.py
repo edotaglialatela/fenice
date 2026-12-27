@@ -1,15 +1,17 @@
 """3-D Taylor-Green vortex (Re = 1600): MUSCL against WENO5-Z, spectra to the Nyquist wavenumber.
 
     python cases/validation/benchmarks/taylor_green_3d_schemes.py            # 32^3 and 64^3, two schemes
+    python cases/validation/benchmarks/taylor_green_3d_schemes.py --fine     # and 192^3 (the runs of the two scripts below)
     python cases/validation/benchmarks/taylor_green_3d_schemes.py --docs     # also docs/img/
 
 Runs the "Taylor-Green Vortex 3D" case to t = 20 into results/validation/taylor_green_3d/<scheme>_n<N>/ (cached):
+with --fine also the 192^3 runs of taylor_green_3d.py (MUSCL) and taylor_green_3d_fields.py (WENO5-Z);
 `muscl` (the case default: Van Leer, SSP-RK2) and `weno5` (SSP-RK3, which the WENO schemes need), with the monitor and
 snapshots. Figure:
 
-* taylor_green_3d_schemes.png: dissipation rate -dE_k/dt of the two schemes at 32^3 and 64^3 against the DNS peak
-  (van Rees et al. 2011), the shell spectrum E(k) of the velocity at the peak of the dissipation (log-log, up to the Nyquist
-  shell n/2), and the decay of E(k) of the WENO5-Z run at five times.
+* taylor_green_3d_schemes.png: dissipation rate -dE_k/dt of the two schemes on every grid against the DNS peak
+  (van Rees et al. 2011), the shell spectrum E(k) of the velocity at the peak of the dissipation (finest grid, log-log, up to
+  the Nyquist shell n/2), and the decay of E(k) of the WENO5-Z run at five times.
 
 The peak values, the time of the peak and the share of the dissipation added by the scheme go to the output
 (share = (-dK/dt - 2 nu Z)/(-dK/dt) with the spectral enstrophy Z of the snapshot nearest to the peak).
@@ -23,7 +25,7 @@ import fenice
 from fenice import spectra, study
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from taylor_green_3d import CASE, DNS_PEAK, L, NU, read_vtr  # noqa: E402
+from taylor_green_3d import CASE, DNS_PEAK, FINE_N, FINE_RUN, L, NU, read_vtr  # noqa: E402
 
 STUDY = "taylor_green_3d"
 SCHEMES = {   # label: (sets, colour)
@@ -34,6 +36,8 @@ DECAY_TIMES = (4.0, 8.0, 12.0, 16.0, 20.0)
 
 
 def run(scheme, n):
+    if n == FINE_N:
+        return study.case_output(study.study_dir(STUDY) / {"muscl": f"n{n}", "weno5": FINE_RUN}[scheme])
     sets = SCHEMES[scheme][1]
     # a snapshot about every 0.4 time units: 32^3 about 100 steps, 64^3 about 200 (RK2) / 150 (RK3)
     save = 100 if n == 32 else 200
@@ -53,9 +57,10 @@ def spectrum_at(series, t):
 def main():
     ap = study.parser(__doc__.splitlines()[0])
     ap.add_argument("--grids", type=int, nargs="+", default=[32, 64], metavar="N")
+    ap.add_argument("--fine", action="store_true", help=f"add {FINE_N}^3, from the runs of taylor_green_3d.py and taylor_green_3d_fields.py")
     args = ap.parse_args()
     plt = study.use_style()
-    grids = sorted(args.grids)
+    grids = sorted(set(args.grids) | ({FINE_N} if args.fine else set()))
     nbig = grids[-1]
 
     runs = {}
@@ -84,11 +89,11 @@ def main():
 
     from matplotlib.lines import Line2D
     fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.75))
-    ls = {32: "--", 64: "-"} if len(grids) == 2 else {n: "-" for n in grids}
+    ls = dict(zip(reversed(grids), ("-", "--", ":")))   # the finest grid solid
     for sc, (label, _, c) in SCHEMES.items():
         for n in grids:
             r = runs[sc, n]
-            axs[0].plot(r["t"], r["eps"], ls[n], color=c)
+            axs[0].plot(r["t"], r["eps"], ls[n], color=c, lw=1.4 if n == nbig else 1.0)
     axs[0].plot(*DNS_PEAK, "*", color="#2c3e50", ms=10, mec="white", zorder=5)
     axs[0].set_xlim(0, 20)
     axs[0].set_ylim(0, 0.0145)
@@ -100,16 +105,18 @@ def main():
         ax.axvline(nbig // 2, color="0.4", ls=":", lw=1)
         ax.set_ylim(ymin / 3, 0.5)
         ax.set_xlim(1.7, 1.15 * nbig // 2)
-        ax.set_xticks([2, 5, 10, 20], ["2", "5", "10", "20"])
+        ticks = [k for k in (2, 5, 10, 20, 50) if k <= nbig // 2]
+        ax.set_xticks(ticks, [str(k) for k in ticks])
         ax.minorticks_off()
         ax.set_xlabel("shell $k$")
         ax.set_title(title)
 
+    mark = "o-" if nbig <= 64 else "-"
     ymin = np.inf
     for sc, (label, _, c) in SCHEMES.items():
         k, E = peak[sc, nbig]["spec"]
         m = (k >= 2) & (k <= nbig // 2) & (E > 0)
-        axs[1].loglog(k[m], E[m], "o-", ms=2.5, color=c)
+        axs[1].loglog(k[m], E[m], mark, ms=2.5, color=c)
         ymin = min(ymin, E[m & (k >= 2)].min())
     spectra_axes(axs[1], ymin, "(b) $E(k)$ at the peak")
 
@@ -120,7 +127,7 @@ def main():
         ts, s = spectrum_at(series, td)
         k, E = s["k"], s["E"]
         m = (k >= 2) & (k <= nbig // 2) & (E > 0)
-        times += axs[2].loglog(k[m], E[m], "o-", ms=2.5, color=plt.cm.viridis(i / (len(DECAY_TIMES) - 1) * 0.9), label=f"{ts:.0f}")
+        times += axs[2].loglog(k[m], E[m], mark, ms=2.5, color=plt.cm.viridis(i / (len(DECAY_TIMES) - 1) * 0.9), label=f"{ts:.0f}")
         ymin = min(ymin, E[m & (k >= 2)].min())
     spectra_axes(axs[2], ymin, "(c) $E(k)$ in time, WENO5-Z")
     axs[2].legend(handles=times, title="$t$", loc="lower left", fontsize=7.5, title_fontsize=7.5, handlelength=1.4, labelspacing=0.2, borderpad=0.3)

@@ -44,7 +44,8 @@ def figure(plt, entries):
             ax.annotate("not assessable", (rel, y), xytext=(6, 0), textcoords="offset points", fontsize=8, color="#c0392b",
                         va="center")
     ax.axvline(0, color="#191919", lw=0.7)
-    ax.set_xlim(-5, 5)   # symmetric and wide: the not-assessable point and the bars do not set a scale that makes the errors look large
+    end = max(5.0, 1.1 * max(abs(rel) + (u or 0.0) for _, _, rel, u in entries))
+    ax.set_xlim(-end, end)   # symmetric and wide: the not-assessable point and the bars do not set a scale that makes the errors look large
     ax.set_yticks(ys, [f"{name}, {where}" for name, where, _, _ in entries], fontsize=8.5)
     ax.set_ylim(-0.6, len(entries) - 0.4)
     ax.set_xlabel(r"comparison error $E/|D|$ [%], interval $\pm U_{val}$")

@@ -21,9 +21,8 @@ import fenice
 from fenice import study
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from taylor_green_3d import CASE, L, STUDY, pick_snapshot, read_monitor, read_vtr, velocity_gradient, vorticity, vorticity_figure  # noqa: E402
+from taylor_green_3d import CASE, FINE_N as N, FINE_RUN, L, STUDY, pick_snapshot, read_monitor, read_vtr, velocity_gradient, vorticity, vorticity_figure  # noqa: E402
 
-N = 192
 Q_LEVEL, WZ_RANGE = 3.0, 8.0
 T_START = 3.4         # Q first exceeds Q_LEVEL
 WIDTH_IN, WIDTH_PX = 4.6, 1100
@@ -86,7 +85,7 @@ def animation(shots, docs):
 
 def main():
     args = study.parser(__doc__.splitlines()[0]).parse_args()
-    d = study.run_cached(STUDY, "q192", CASE, f"nx={N}", f"ny={N}", f"nz={N}", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3",
+    d = study.run_cached(STUDY, FINE_RUN, CASE, f"nx={N}", f"ny={N}", f"nz={N}", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3",
                          "save_interval=1000000", "write_interval_time=0.2", "monitor_interval=20", "device=gpu", force=args.force, done="*/*_monitor.csv")
     case = study.case_output(d)
     t, ke, eps = read_monitor(case)

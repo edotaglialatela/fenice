@@ -1,14 +1,15 @@
 """D5: the spectral tools on solver output: 3-D Taylor-Green at the peak of the dissipation, serial against MPI, an AMR wake.
 
     python cases/validation/benchmarks/spectra_application.py           # results/validation/spectra_application/
-    python cases/validation/benchmarks/spectra_application.py --docs    # also docs/img/spectra_application.png
+    python cases/validation/benchmarks/spectra_application.py --grids 32 96 192 --fine --docs    # also docs/img/spectra_application.svg
 
 Uses runs that exist (it starts none of the big ones, and says what is missing):
-  * results/validation/taylor_green_3d/n32 and n96 (benchmarks/taylor_green_3d.py: monitor and snapshots to t = 20, Re = 1600);
-  * results/validation/cylinder_low_blockage/l4 (benchmarks/cylinder_low_blockage.py: AMR snapshots, Re = 100);
+  * results/validation/taylor_green_3d/n32 and n96, or the grids of --grids (benchmarks/taylor_green_3d.py: monitor and snapshots to t = 20,
+    Re = 1600); with --fine also q192 (benchmarks/taylor_green_3d_fields.py: WENO5-Z on 192^3);
+  * results/validation/cylinder_low_blockage/l4 (benchmarks/cylinder_low_blockage.py: AMR snapshots, Re = 100); --no-wake leaves this part out;
 and makes one small run of its own: the 16^3 Taylor-Green vortex for 40 steps, serially and on 4 MPI ranks.
 
-1. Taylor-Green at the time of peak dissipation (the snapshot nearest to the maximum of -dK/dt of the monitor), 32^3 and 96^3:
+1. Taylor-Green at the time of peak dissipation (the snapshot nearest to the maximum of -dK/dt of the monitor), every grid:
    shell spectrum E(k) of the velocity, the solenoidal / dilatational split, the Taylor micro-scale and the integral scale,
    and the dissipation the scheme adds, eps_num = -dK/dt (monitor) - 2 nu Z (enstrophy of the snapshot's spectrum).
 2. Serial and 4-rank snapshots of the same run give the same spectrum, bit for bit.
@@ -20,17 +21,23 @@ Bands, fixed before the first run:
      the snapshots are float32);
   b. the dilatational part of the velocity energy is below 2 % (Mach 0.1: of the order Ma^2);
   c. the spectral enstrophy is at least the central-difference one of the snapshot (the difference stencil under-represents the
-     high wavenumbers) and at most 1.5 times it, on 96^3;
-  d. the numerical dissipation is non-negative at the peak on both grids and its share of the total falls from 32^3 to 96^3;
+     high wavenumbers) and at most 1.5 times it, on the finest grid of the default scheme;
+  d. the numerical dissipation is non-negative at the peak on every grid and its share of the total falls with every finer grid;
   e. the Taylor micro-scale at the peak lies in [0.1, 0.5] and the integral scale in [0.5, 2.0] (sanity bounds: the box is 2 pi);
   f. serial and MPI spectra are identical (array_equal), and so are the velocity fields;
   g. the wavelength 2 pi / k_peak of the wake line lies in [0.8, 1.5] (the shedding frequency St U / D = 0.83 of the Re = 100 runs
      times a convection speed of 0.9 to 1.1 U gives 1.1 to 1.3), with the number of cells resampled and the coarsened fraction printed.
 """
+import sys
+from pathlib import Path
+
 import numpy as np
 
 import fenice
 from fenice import spectra, study
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from taylor_green_3d import FINE_N, FINE_RUN, SHADES  # noqa: E402
 
 STUDY = "spectra_application"
 NU = 1.0 / 1600.0
@@ -40,7 +47,6 @@ WAKE_Y, WAKE_X = 6.0, (4.0, 11.0)
 
 
 def need(path, hint):
-    from pathlib import Path
     p = Path(path)
     if not p.exists():
         raise SystemExit(f"missing {p}: run  {hint}")
@@ -67,8 +73,9 @@ def fd_enstrophy(vel):
     return 0.5 * np.mean(sum(o * o for o in om))
 
 
-def tg_at_peak(n, plt_data):
-    out = need(study.study_dir("taylor_green_3d") / f"n{n}", "python cases/validation/run_all.py taylor_green_3d --all")
+def tg_at_peak(key, plt_data):
+    n = FINE_N if key == "fine" else key
+    out = need(study.study_dir("taylor_green_3d") / (FINE_RUN if key == "fine" else f"n{n}"), "python cases/validation/run_all.py taylor_green_3d --all")
     case = study.case_output(out)
     mon = fenice.read_monitor(case)
     t, K = mon["t"], mon["kinetic_energy"]
@@ -77,7 +84,7 @@ def tg_at_peak(n, plt_data):
     series = fenice.read_pvd(case)
     ts = np.array([s[0] for s in series])
     ip = int(np.argmin(np.abs(ts - tp)))
-    step = max(1, len(series) // 24)
+    step = max(1, len(series) // 48)
     idx = sorted(set(range(0, len(series), step)) | {ip})
     Zs, tz = [], []
     for i in idx:
@@ -102,7 +109,7 @@ def tg_at_peak(n, plt_data):
              num_fraction=float(np.interp(ts[ip], tz, num) / np.interp(ts[ip], tz, epsz)),
              spectrum=(s_plain["k"], s_plain["E"]))
     r["Re_lambda"] = float(np.sqrt(2.0 * np.sum(s_plain["E"]) / 3.0) * r["taylor"] / NU)
-    plt_data[n] = (tz, epsz, 2 * NU * Zs, num)
+    plt_data[key] = (tz, epsz, 2 * NU * Zs, num)
     return r
 
 
@@ -132,70 +139,94 @@ def wake_line():
 
 
 def main():
-    args = study.parser(__doc__.splitlines()[0]).parse_args()
+    ap = study.parser(__doc__.splitlines()[0])
+    ap.add_argument("--grids", type=int, nargs="+", default=[32, 96], metavar="N", help="grids of taylor_green_3d.py (default: 32 96)")
+    ap.add_argument("--fine", action="store_true", help="add the WENO5-Z run of taylor_green_3d_fields.py")
+    ap.add_argument("--no-wake", action="store_true", help="leave the cylinder wake out")
+    args = ap.parse_args()
+    grids = sorted(args.grids)
+    name = lambda key: f"{FINE_N}^3 WENO5-Z" if key == "fine" else f"{key}^3"
     plt = study.use_style()
     curves, tg = {}, {}
-    for n in (32, 96):
+    for n in grids + (["fine"] if args.fine else []):
         tg[n] = tg_at_peak(n, curves)
         r = tg[n]
-        print(f"{n}^3: peak eps = {r['eps_peak']:.4f} at t = {r['t_peak']:.2f} (snapshot t = {r['t_snap']:.2f}); "
+        print(f"{name(n)}: peak eps = {r['eps_peak']:.4f} at t = {r['t_peak']:.2f} (snapshot t = {r['t_snap']:.2f}); "
               f"Z = {r['Z']:.3f} (central differences {r['Z_fd']:.3f}); dilatational share {100 * r['dil_fraction']:.2f} %; "
               f"Taylor micro-scale {r['taylor']:.3f}, integral scale {r['integral']:.3f}, Re_lambda {r['Re_lambda']:.0f}; "
               f"numerical share of the dissipation {100 * r['num_fraction']:.0f} %; rho-weighted energy vs monitor {r['rho_energy_error']:.1e}")
     same_spec, same_fields = serial_vs_mpi()
     print(f"serial vs 4 ranks (16^3, 40 steps): spectra identical {same_spec}, fields identical {same_fields}")
-    wk = wake_line()
-    print(f"wake line y = {WAKE_Y}, {WAKE_X[0]} <= x <= {WAKE_X[1]}: {wk['cells']} cells resampled at h = {wk['h']:g} "
-          f"({100 * wk['coarsened']:.0f} % coarser leaves, staircase), peak k = {wk['k_peak']:.2f} (dk = {wk['dk']:.2f}), "
-          f"wavelength {wk['wavelength']:.3f}, leakage above 4 k_peak {wk['leakage']:.1e}")
+    wk = None if args.no_wake else wake_line()
+    if wk is None:
+        print("wake line: left out (--no-wake)")
+    else:
+        print(f"wake line y = {WAKE_Y}, {WAKE_X[0]} <= x <= {WAKE_X[1]}: {wk['cells']} cells resampled at h = {wk['h']:g} "
+              f"({100 * wk['coarsened']:.0f} % coarser leaves, staircase), peak k = {wk['k_peak']:.2f} (dk = {wk['dk']:.2f}), "
+              f"wavelength {wk['wavelength']:.3f}, leakage above 4 k_peak {wk['leakage']:.1e}")
 
     out = {"tg": {str(n): {k: v for k, v in r.items() if k != "spectrum"} for n, r in tg.items()},
            "serial_mpi_spectra_identical": same_spec, "serial_mpi_fields_identical": same_fields,
-           "wake": {k: v for k, v in wk.items() if k not in ("spectrum", "line")}}
-    r96, r32 = tg[96], tg[32]
+           "wake": None if wk is None else {k: v for k, v in wk.items() if k not in ("spectrum", "line")}}
+    finest, shares = tg[grids[-1]], [tg[n]["num_fraction"] for n in grids]
     out["pass_energy"] = bool(all(r["rho_energy_error"] < 1e-4 for r in tg.values()))
     out["pass_dilatational"] = bool(all(r["dil_fraction"] < 0.02 for r in tg.values()))
-    out["pass_enstrophy"] = bool(1.0 <= r96["Z"] / r96["Z_fd"] <= 1.5)
-    out["pass_numerical_dissipation"] = bool(r96["num_fraction"] >= 0 and r32["num_fraction"] >= 0
-                                             and r96["num_fraction"] < r32["num_fraction"])
+    out["pass_enstrophy"] = bool(1.0 <= finest["Z"] / finest["Z_fd"] <= 1.5)
+    out["pass_numerical_dissipation"] = bool(all(r["num_fraction"] >= 0 for r in tg.values())
+                                             and all(b < a for a, b in zip(shares, shares[1:])))
     out["pass_scales"] = bool(all(0.1 <= r["taylor"] <= 0.5 and 0.5 <= r["integral"] <= 2.0 for r in tg.values()))
     out["pass_serial_mpi"] = bool(same_spec and same_fields)
-    out["pass_wake"] = bool(0.8 <= wk["wavelength"] <= 1.5)
+    if wk is not None:
+        out["pass_wake"] = bool(0.8 <= wk["wavelength"] <= 1.5)
     ok = all(out[k] for k in out if k.startswith("pass_"))
     out["passed"] = ok
     fenice.write_summary(STUDY, out)
 
-    fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.2))
-    ymin = np.inf
-    for n, c in ((32, "#2980b9"), (96, "#27ae60")):
-        k, E = tg[n]["spectrum"]
-        m = (k >= 1) & (k <= n // 2) & (E > 0)   # up to the Nyquist shell n/2; empty shells (E = 0) cannot be drawn on a log axis
-        axs[0].loglog(k[m], E[m], "o-", ms=3, color=c, label=f"{n}$^3$, $t$ = {tg[n]['t_snap']:.1f}")
-        axs[0].axvline(n // 2, color=c, ls=":", lw=1)
-        ymin = min(ymin, E[m & (k >= 2)].min())
-    kk = np.array([3.0, 20.0])
-    axs[0].loglog(kk, 0.35 * kk ** (-5 / 3), "k--", lw=1, label="$k^{-5/3}$ (guide)")
-    axs[0].set_ylim(ymin / 3, 0.3)   # the k = 1 shell of the vortex is empty to round-off and would stretch the axis to 1e-17
-    axs[0].text(0.97, 0.97, "dotted: Nyquist $k = n/2$", transform=axs[0].transAxes, ha="right", va="top", fontsize=8)
+    from matplotlib.lines import Line2D
+    fig, axs = plt.subplots(1, 3, figsize=(study.FULL, 2.75))
+    ymin, kmax = np.inf, 0
+    for key, r in tg.items():
+        c, half = SHADES[key][0], r["n"] // 2
+        k, E = r["spectrum"]
+        m = (k >= 2) & (k <= half) & (E > 0)   # up to the Nyquist shell; the k = 1 shell of the vortex is empty to round-off
+        axs[0].loglog(k[m], E[m], "-", color=c, lw=1.2)
+        axs[0].axvline(half, color=c, ls=":", lw=0.9)
+        ymin, kmax = min(ymin, E[m].min()), max(kmax, half)
+        tz, epsz, visc, num = curves[key]
+        axs[1].plot(tz, epsz, "-", color=c, lw=1.2)
+        axs[1].plot(tz, visc, "--", color=c, lw=1.2)
+        axs[2].plot(tz, 100 * num / epsz, "-", color=c, lw=1.2)
+    kk = np.array([3.0, 30.0])
+    axs[0].loglog(kk, 0.35 * kk ** (-5 / 3), color="#191919", ls="-.", lw=0.9)
+    axs[0].set_ylim(ymin / 3, 0.3)
+    axs[0].set_xlim(1.7, 1.15 * kmax)
+    ticks = [k for k in (2, 5, 10, 20, 50) if k <= kmax]
+    axs[0].set_xticks(ticks, [str(k) for k in ticks])
+    axs[0].minorticks_off()
     axs[0].set_xlabel("shell $k$")
-    axs[0].set_ylabel("$E(k)$")
-    axs[0].legend()
-    axs[0].set_title("Taylor-Green at the peak of the dissipation")
-    for n, c in ((32, "#2980b9"), (96, "#27ae60")):
-        tz, epsz, visc, num = curves[n]
-        axs[1].plot(tz, epsz, "-", color=c, label=f"{n}$^3$ total $-dK/dt$")
-        axs[1].plot(tz, visc, "--", color=c, label=f"{n}$^3$ viscous $2\\nu Z$")
-    axs[1].set_xlabel("$t$")
-    axs[1].set_ylabel("$\\varepsilon$")
-    axs[1].legend()
-    axs[1].set_title("what the scheme adds = the gap")
-    k, E = wk["spectrum"]
-    axs[2].loglog(k[1:], E[1:], color="#c0392b")
-    axs[2].axvline(wk["k_peak"], color="0.3", ls=":")
-    axs[2].set_xlabel("$k$")
-    axs[2].set_ylabel("$E_v(k)$")
-    axs[2].set_title(f"wake line, wavelength {wk['wavelength']:.2f}")
+    axs[0].set_title("(a) $E(k)$ at the peak", loc="left")
+    axs[1].set_ylim(0, None)
+    axs[1].set_title(r"(b) dissipation rate $\varepsilon$", loc="left")
+    axs[2].set_ylim(-8, 90)
+    axs[2].set_title(r"(c) added by the scheme [\%]" if plt.rcParams["text.usetex"] else "(c) added by the scheme [%]", loc="left")
+    for ax in axs[1:]:
+        ax.set_xlim(0, 20)
+        ax.set_xlabel("$t$")
+    hs = [Line2D([], [], color=SHADES[key][0], lw=1.4, label=f"${FINE_N}^3$, WENO5-Z" if key == "fine" else f"${key}^3$") for key in tg]
+    hs += [Line2D([], [], color="0.3", lw=1.2, label=r"total, $-\mathrm{d}E_k/\mathrm{d}t$"), Line2D([], [], color="0.3", ls="--", lw=1.2, label=r"viscous, $2\nu Z$"),
+           Line2D([], [], color="#191919", ls="-.", lw=0.9, label="slope $-5/3$"), Line2D([], [], color="0.3", ls=":", lw=0.9, label="Nyquist shell")]
+    fig.legend(handles=hs, loc="outside lower center", ncol=4, frameon=False, columnspacing=1.2)
     study.save(fig, STUDY, "spectra_application.png", docs=args.docs)
+
+    if wk is not None:
+        fig, ax = plt.subplots(figsize=(0.5 * study.FULL, 2.4))
+        k, E = wk["spectrum"]
+        ax.loglog(k[1:], E[1:], color="#b34919", lw=1.0)
+        ax.axvline(wk["k_peak"], color="0.3", ls=":")
+        ax.set_xlabel("$k$")
+        ax.set_ylabel("$E_v(k)$")
+        ax.set_title(f"cylinder wake line, wavelength {wk['wavelength']:.2f}", loc="left")
+        study.save(fig, STUDY, "spectra_application_wake.png")
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
     return 0 if ok else 1
 

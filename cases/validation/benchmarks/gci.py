@@ -13,8 +13,8 @@ same ratio in every direction), not just a comparison with another result:
 * IBM airfoil (NACA 0012, 10 degrees, Re = 1000): Cd and Cl averaged over 2 <= t <= 6 on 192 x 96,
   384 x 192, 768 x 384 and 1536 x 768 (two triplets), plus the AMR run of airfoil_amr.py as an indicative extra point (an effective
   grid size from its cell count: changing thresholds is not a systematic refinement);
-* 3-D Taylor-Green vortex, Re = 1600: E_k(20)/E_k(0) and the peak dissipation on 32^3, 64^3, 96^3 (a
-  variable ratio, solved iteratively), against the spectral DNS peak.
+* 3-D Taylor-Green vortex, Re = 1600: E_k(20)/E_k(0) and the peak dissipation on 32^3, 64^3, 96^3 and, where the
+  runs of taylor_green_3d.py exist, 128^3 and 192^3 (a variable ratio, solved iteratively), against the spectral DNS peak.
 
 For every functional it prints the observed order p, the factor of safety Fs (1.25 with three grids whose
 order is close to the formal one, 3 otherwise), the fine-grid GCI, the Richardson-extrapolated value and
@@ -144,14 +144,19 @@ def airfoil_rows(args):
 
 
 def tg3d_rows(args):
-    grids = [32, 64, 96]
-    ke, peak = [], []
-    for n in grids:
+    grids, ke, peak = [], [], []
+    for n in (32, 64, 96, 128, 192):
         d = study.study_dir("taylor_green_3d") / f"n{n}"
+        if n > 96 and not d.exists():
+            continue
         m = fenice.read_monitor(study.case_output(d))
         t, e = m["t"], m["kinetic_energy"]
+        if t[-1] < 19.99:
+            raise SystemExit(f"{d}: the run stops at t = {t[-1]:.2f}, not at 20")
+        grids.append(n)
         ke.append(float(e[-1] / e[0]))
         peak.append(float(np.max(-np.gradient(e, t))))
+    print(f"3-D Taylor-Green: grids {grids}")
     h = [L_TG / n for n in grids]
     return [Row("3-D Taylor-Green, Re = 1600", r"$E_k(20)/E_k(0)$", h, ke, 2),
             Row("3-D Taylor-Green, Re = 1600", r"peak $\varepsilon$", h, peak, 2, DNS_PEAK, "DNS 512$^3$")]
@@ -213,7 +218,7 @@ def figure(plt, groups):
         ax.set_xticks([r.h[0], r.h[-1]], [f"{r.h[0]:.2g}", f"{r.h[-1]:.2g}"], fontsize=7)
         ax.minorticks_off()
         ax.tick_params(axis="y", labelsize=7)
-        short = r.study.split(",")[0].replace("IBM airfoil", "airfoil")
+        short = r.study.split(",")[0].replace("IBM airfoil", "airfoil").replace("3-D Taylor", "Taylor")
         g = getattr(r, "gci_quoted", None) or (100 * abs(t.gci_fine) if t.gci_fine is not None else None)
         ax.set_title(f"{r.name}\n{short}" + (f", GCI {g:.2g} %" if g is not None else ""), loc="left", fontsize=8.5)
         ax.set_xlabel("$h$", labelpad=1)
