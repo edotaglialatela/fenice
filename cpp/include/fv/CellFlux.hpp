@@ -670,8 +670,17 @@ private:
     double ibm_rho_ref_ = 1.0, ibm_p_ref_ = 1.0;   // deep-solid reset state
     // ghost values of the solid cells: the table on the finest level, its cells -> leaves, ready when all of them are finest-level leaves
     std::shared_ptr<ImmersedBoundary> ghost_ib_;
-    std::unordered_map<int, int> fine_leaf_;
-    // the table's cells as leaves (ImmersedBoundary::ghost_slots), made again after a change of the table or of fine_leaf_ (ghost_slots_of_: 0 then)
+    // the cells the table names, once each and sorted, and its slots (ImmersedBoundary::ghost_slots) as places in that list: made once per table
+    struct GhostCells {
+        unsigned long long table = 0;   // ImmersedBoundary::ghost_table()
+        std::vector<int> cells, slots;
+        int place(int cell) const;      // -1: not among them
+    };
+    GhostCells ghost_cells_;
+    std::vector<int> fine_leaf_;        // per cell of ghost_cells_: its leaf (-1: none here); empty while the wall is not ready
+    void find_ghost_cells();
+    bool take_ghost_leaves(const CellMesh& m, bool all);
+    // the table's cells as leaves, made again after a change of the table or of fine_leaf_ (ghost_slots_of_: 0 then)
     mutable std::vector<int> ghost_slots_;
     mutable unsigned long long ghost_slots_of_ = 0;
     std::vector<std::pair<int, int>> ghost_reads_leaf_;
@@ -690,8 +699,8 @@ private:
     bool ghost_clear_ = false;
     bool incremental_ = false;    // the build under way follows an adapt of the mesh of the last one
     void map_ghost_cells(const CellMesh& m, const CellMesh* whole);
-    void map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole);
-    bool same_fine_leaves(const CellFluxEngine& o) const;   // the sparse table of the finest level from the solid finest leaves
+    void map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole);   // the sparse table of the finest level from the solid finest leaves
+    bool same_fine_leaves(const CellFluxEngine& o) const;
     void fill_ghost_leaves(const Field& U, Field& out, const std::vector<char>* only) const;
     std::vector<std::vector<char>> level_mask_;   // cache: mask of the uniform mesh of each level (2-D)
     // The cut-cell wall: its body (kept alive), geometry and operations on a window of the finest level; per window cell of the zone its

@@ -344,10 +344,11 @@ bool CellFluxEngine::same_special(const CellFluxEngine& o, const CellMesh* edge_
 // table is made from its own solid leaves, so it lacks the cells that only the ghost cells of other ranks read: its entries must be
 // among the other's, with the same leaf (the entries it has are the ones its fill and its solid reset look up).
 bool CellFluxEngine::same_fine_leaves(const CellFluxEngine& o) const {
-    if (dim_ != 3) return fine_leaf_ == o.fine_leaf_;
-    for (const auto& e : fine_leaf_) {
-        const auto it = o.fine_leaf_.find(e.first);
-        if (it == o.fine_leaf_.end() || it->second != e.second) return false;
+    if (dim_ != 3) return ghost_cells_.cells == o.ghost_cells_.cells && fine_leaf_ == o.fine_leaf_;
+    for (size_t k = 0; k < fine_leaf_.size(); ++k) {
+        if (fine_leaf_[k] < 0) continue;
+        const int q = o.ghost_cells_.place(ghost_cells_.cells[k]);
+        if (q < 0 || o.fine_leaf_[static_cast<size_t>(q)] != fine_leaf_[k]) return false;
     }
     return true;
 }
@@ -935,10 +936,8 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
             if (f < 0) throw std::logic_error("CellFluxEngine::localize: a face of a side's average is not kept");
         }
     // the ghost table: finest-level cells -> kept leaves (the table of the cells stays whole, like the IBM mask of each level)
-    std::unordered_map<int, int> nfine;
-    for (const auto& e : fine_leaf_)
-        if (leaf_map[static_cast<size_t>(e.second)] >= 0) nfine[e.first] = leaf_map[static_cast<size_t>(e.second)];
-    fine_leaf_.swap(nfine);
+    for (int& leaf : fine_leaf_)
+        if (leaf >= 0) leaf = leaf_map[static_cast<size_t>(leaf)];
     ghost_slots_of_ = 0;
     std::vector<std::pair<int, int>> nreads;
     for (const auto& pr : ghost_reads_leaf_)
@@ -1115,7 +1114,7 @@ void CellFluxEngine::memory_bytes(double& per_leaf, double& uniform) const {
                container_bytes(regv_) + container_bytes(need_) + container_bytes(vcells_) + container_bytes(su_) +
                container_bytes(sv_) + container_bytes(sT_) + container_bytes(dudx_) + container_bytes(dudy_) + container_bytes(dvdx_) +
                container_bytes(dvdy_) + container_bytes(sw_) + container_bytes(dudz_) + container_bytes(dvdz_) + container_bytes(dwdx_) +
-               container_bytes(dwdy_) + container_bytes(dwdz_) + container_bytes(solid_) + container_bytes(fine_leaf_) + container_bytes(ghost_reads_leaf_) +
+               container_bytes(dwdy_) + container_bytes(dwdz_) + container_bytes(solid_) + container_bytes(fine_leaf_) + container_bytes(ghost_cells_.cells) + container_bytes(ghost_cells_.slots) + container_bytes(ghost_reads_leaf_) +
                container_bytes(ghost_leaf_mask_) + container_bytes(held_mask_) + container_bytes(src_);
     for (const LevelTiles& t : tiles_)
         per_leaf += container_bytes(t.tiles) + container_bytes(t.ghosts) + container_bytes(t.in) + container_bytes(t.rest) + container_bytes(t.faces) + container_bytes(t.need) + container_bytes(t.cells) +
@@ -1334,26 +1333,61 @@ void CellFluxEngine::map_ghost_cells(const CellMesh& m, const CellMesh* whole) {
     // whether the wall is active is a fact of the whole mesh (given, or looked up in `whole`); a rank keeps the cells whose leaf it has
     const bool known = ghost_whole_ready_ >= 0;
     if (known && ghost_whole_ready_ == 0) return;   // not (yet) all finest-level leaves: the wall is not ready
-    const CellMesh& all = whole ? *whole : m;
-    for (const int fc : ghost_ib_->referenced_cells()) {
-        if (!known && find_fine(all, fc) < 0) return;   // not (yet) a finest-level leaf: the wall is not ready
-        const int leaf = find_fine(m, fc);
-        if (leaf >= 0) fine_leaf_[fc] = leaf;
+    find_ghost_cells();
+    if (!known && whole)
+        for (const int fc : ghost_cells_.cells)
+            if (find_fine(*whole, fc) < 0) return;   // not (yet) a finest-level leaf: the wall is not ready
+    ghost_ready_ = take_ghost_leaves(m, !known && !whole);
+}
+
+int CellFluxEngine::GhostCells::place(int cell) const {
+    const auto it = std::lower_bound(cells.begin(), cells.end(), cell);
+    return it == cells.end() || *it != cell ? -1 : static_cast<int>(it - cells.begin());
+}
+
+void CellFluxEngine::find_ghost_cells() {
+    if (ghost_cells_.table == ghost_ib_->ghost_table()) return;
+    ghost_cells_.table = ghost_ib_->ghost_table();
+    ghost_cells_.cells = ghost_ib_->referenced_cells();
+    ghost_cells_.slots = ghost_ib_->ghost_slots([](int c) { return c; });
+    std::vector<int>& slots = ghost_cells_.slots;
+    const int n = static_cast<int>(slots.size());
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int k = 0; k < n; ++k)
+        if (slots[static_cast<size_t>(k)] >= 0) slots[static_cast<size_t>(k)] = ghost_cells_.place(slots[static_cast<size_t>(k)]);
+}
+
+// The leaves of the table's cells, and what follows from them (the ghost leaves, their reads). A cell that is no finest leaf of this mesh: false with `all`,
+// else (a rank's share) a ghost leaf that reads it is marked incomplete.
+bool CellFluxEngine::take_ghost_leaves(const CellMesh& m, bool all) {
+    const int M = m.max_level, NX = m.nx_at(M), NY = m.ny_at(M), n = static_cast<int>(ghost_cells_.cells.size());
+    fine_leaf_.resize(static_cast<size_t>(n));
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
+    for (int k = 0; k < n; ++k) {
+        const int fc = ghost_cells_.cells[static_cast<size_t>(k)];
+        fine_leaf_[static_cast<size_t>(k)] = m.dim == 3 ? m.find(M, fc % NX, (fc / NX) % NY, fc / (NX * NY)) : m.find(M, fc % NX, fc / NX);
     }
-    for (const int g : ghost_ib_->ghost_cell_list()) {
-        const auto it = fine_leaf_.find(g);
-        if (it != fine_leaf_.end()) ghost_leaf_mask_[static_cast<size_t>(it->second)] = 1;
+    if (all && std::any_of(fine_leaf_.begin(), fine_leaf_.end(), [](int leaf) { return leaf < 0; })) {
+        fine_leaf_.clear();
+        return false;
     }
-    for (const auto& pr : ghost_ib_->ghost_reads()) {
-        const auto a = fine_leaf_.find(pr.first), b = fine_leaf_.find(pr.second);
-        if (a != fine_leaf_.end() && b != fine_leaf_.end()) {
-            ghost_reads_leaf_.push_back({a->second, b->second});
-        } else if (a != fine_leaf_.end()) {
-            ghost_incomplete_.resize(static_cast<size_t>(nleaf_), 0);
-            ghost_incomplete_[static_cast<size_t>(a->second)] = 1;
+    const std::vector<int>& slots = ghost_cells_.slots;
+    for (size_t g = 0; g < slots.size(); g += 9) {
+        const int leaf = fine_leaf_[static_cast<size_t>(slots[g])];
+        if (leaf < 0) continue;
+        ghost_leaf_mask_[static_cast<size_t>(leaf)] = 1;
+        for (size_t q = g + 1; q < g + 9; ++q) {
+            if (slots[q] < 0) continue;
+            const int read = fine_leaf_[static_cast<size_t>(slots[q])];
+            if (read >= 0) {
+                ghost_reads_leaf_.push_back({leaf, read});
+            } else {
+                ghost_incomplete_.resize(static_cast<size_t>(nleaf_), 0);
+                ghost_incomplete_[static_cast<size_t>(leaf)] = 1;
+            }
         }
     }
-    ghost_ready_ = true;
+    return true;
 }
 
 bool near_body_surface(const ImmersedBoundary& body, const CellMesh& m, int level, int i, int j, int k, double reach) {
@@ -1425,30 +1459,9 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
         ghost_ib_ = ib;
     }
     ghost_source_ = std::move(src);
-    // 3) every cell the wall reads is a finest leaf
-    for (const int fc : ghost_ib_->referenced_cells()) {
-        const int leaf = m.find(M, fc % NX, (fc / NX) % NY, fc / (NX * NY));
-        if (leaf < 0) {
-            if (part) continue;   // a rank's share does not hold every leaf
-            fine_leaf_.clear();
-            return;
-        }
-        fine_leaf_[fc] = leaf;
-    }
-    for (const int g : ghost_ib_->ghost_cell_list()) {
-        const auto it = fine_leaf_.find(g);
-        if (it != fine_leaf_.end()) ghost_leaf_mask_[static_cast<size_t>(it->second)] = 1;
-    }
-    for (const auto& pr : ghost_ib_->ghost_reads()) {
-        const auto a = fine_leaf_.find(pr.first), b = fine_leaf_.find(pr.second);
-        if (a != fine_leaf_.end() && b != fine_leaf_.end()) {
-            ghost_reads_leaf_.push_back({a->second, b->second});
-        } else if (a != fine_leaf_.end()) {
-            ghost_incomplete_.resize(static_cast<size_t>(nleaf_), 0);
-            ghost_incomplete_[static_cast<size_t>(a->second)] = 1;
-        }
-    }
-    ghost_ready_ = true;
+    // 3) every cell the wall reads is a finest leaf (a rank's share does not hold every leaf)
+    find_ghost_cells();
+    ghost_ready_ = take_ghost_leaves(m, !part);
 }
 
 void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::vector<char>* only) const {
@@ -1458,13 +1471,12 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
     static const State nan_state = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
                                     std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
                                     std::numeric_limits<double>::quiet_NaN()};
-    const auto leaf_of = [&](int fc) {
-        const auto it = fine_leaf_.find(fc);
-        return it == fine_leaf_.end() ? -1 : it->second;
-    };
+    if (ghost_cells_.table != ghost_ib_->ghost_table() || fine_leaf_.size() != ghost_cells_.cells.size()) throw std::logic_error("CellFluxEngine: the leaves of the ghost table are not known");
     if (!(cut_moving() && static_cast<bool>(cut_allgather))) {
         if (ghost_slots_of_ != ghost_ib_->ghost_table()) {
-            ghost_slots_ = ghost_ib_->ghost_slots(leaf_of);
+            ghost_slots_ = ghost_cells_.slots;
+            for (int& c : ghost_slots_)
+                if (c >= 0) c = fine_leaf_[static_cast<size_t>(c)];
             ghost_slots_of_ = ghost_ib_->ghost_table();
         }
         ghost_ib_->fill_ghost_cells(ghost_slots_, U, nan_state, only, out, eos_);
@@ -1474,8 +1486,12 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
     // reads come from their owners (every rank calls this together) and each rank fills the ghost leaves it holds.
     std::unordered_map<int, State> got;
     std::vector<double> mine, all;
-    for (const int fc : ghost_ib_->referenced_cells()) {
-        const int leaf = leaf_of(fc);
+    const auto leaf_of = [&](int fc) {
+        const int k = ghost_cells_.place(fc);
+        return k < 0 ? -1 : fine_leaf_[static_cast<size_t>(k)];
+    };
+    for (size_t k = 0; k < fine_leaf_.size(); ++k) {
+        const int leaf = fine_leaf_[k], fc = ghost_cells_.cells[k];
         if (leaf < 0 || (!owned_mask_.empty() && !owned_mask_[static_cast<size_t>(leaf)])) continue;
         const State& u = U[static_cast<size_t>(leaf)];
         mine.push_back(static_cast<double>(fc));
