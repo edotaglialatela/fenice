@@ -258,7 +258,9 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
   indicator. After one that does, the face list, neighbour codes, stencils and virtual cells are updated, not rebuilt: a leaf
   is recomputed if it is new or a square of its size across one of its sides holds a new leaf, everything else is copied with
   the indices renumbered (virtual cells are numbered by key, so the numbering depends on the mesh only). The result is the
-  same as a full rebuild, table for table (`FENICE_FULL_REBUILD=1` forces the full one).
+  same as a full rebuild, table for table (`FENICE_FULL_REBUILD=1` forces the full one). What depends on a body at rest and the
+  leaf alone is kept for the leaves that stay: whether the leaf lies in the body's band and its distance to the wall
+  (SST model). The table of the ghost cells is kept while the solid leaves of the finest level are the same.
 * **Choosing the remesh interval.** The indicator smoothing refines one ring of cells round a flagged cell at each level, so a
   feature sits about three finest cells inside the finest region after a remesh. With subcycling a feature of speed $v$ crosses
   $r = 2^M\,\mathrm{CFL}\,v/S$ finest cells per coarse step ($M$ = `amr_max_level`, $S$ the largest wave speed), at most

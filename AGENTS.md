@@ -109,6 +109,8 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
 - A mesh of level-0 leaves gives the bits of the sweeps over a uniform mesh; keep it that way when touching the physics.
 - **Incremental rebuild**: anything `CellMesh::rebuild` / `CellFluxEngine::build` computes per leaf or face must depend only on the leaf and its neighbouring squares
   (copied for clean leaves) or be recomputed in full. `cellflux_incremental_rebuild_equals_full_rebuild` guards it; `FENICE_FULL_REBUILD=1` forces the full path.
+  What is kept from one remesh to the next for a body at rest (ghost table, body band, wall distances) follows `prev_leaf`, is dropped for a moving body, a mesh it was not made for or a full rebuild,
+  and has a test against a new engine (`cellremesh3d_what_a_build_keeps_of_a_body_equals_a_fresh_one`, `..._the_band_kept_for_a_leaf_is_that_of_the_body`, `CellFluxEngine::same_wall_distances`).
 - **Distributed state** (`CellParallel`): a rank stores only its share; the halo is exactly what `CellFluxEngine::face_dependencies` reads. Anything new that reads a leaf
   in the residual must be added to `face_dependencies`, or MPI diverges from serial. No rank holds the whole-mesh topology.
 - Checkpoints of an adaptive run hold the leaf list, those of a uniform run the cells row by row; both resume bit for bit, also on another rank count. AMR runs write to `results/<case>_amr/`.
