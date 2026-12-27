@@ -1,12 +1,12 @@
 """Animate the planar nozzle startup with a reflected half-domain.
 
 Generate fine.msh in results/validation/unstructured/cd_nozzle_animation
-from cases/cd_nozzle/cd_nozzle.geo with -2 -clscale 0.75.
+from cases/cd_nozzle/cd_nozzle.geo with -2 -clscale 0.25 (33 013 triangles).
 """
 import numpy as np
 from PIL import Image
 
-from cd_nozzle import colormaps, cut, mach_norm, shock_location
+from cd_nozzle import colormaps, contours, cut, mach_norm, shock_location
 from fenice import read_vtu, study
 STUDY = "unstructured/cd_nozzle_animation"
 
@@ -16,7 +16,7 @@ def snapshots():
     runs = []
     for tag, settings in (("first", ()), ("second", ("reconstruction=muscl", "time_scheme=ssprk2"))):
         root = study.run_cached(STUDY, tag + "_fine", "cd_nozzle", f"mesh_file={mesh.resolve().as_posix()}", "t_end=40", "write_interval_time=0.1",
-                                *settings, threads=1)
+                                *settings, threads=3)
         files = sorted(root.glob("*/*.vtu"), key=lambda p: int(p.stem.split("_")[-1]))
         if len(files) != 401:
             raise ValueError(f"{tag}: expected 401 snapshots, got {len(files)}")
@@ -158,7 +158,7 @@ def tile(data, mach, name, size=(720, 450), stride=2):
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--docs", action="store_true", help="also write the startup animation and the gallery tile (WebP) into docs/img/")
+    parser.add_argument("--docs", action="store_true", help="also write the contours, the startup animation and the gallery tile into docs/img/")
     docs = parser.parse_args().docs
     first, second = snapshots()
     data = read_vtu(first[0])
@@ -170,6 +170,7 @@ def main():
     render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "startup.gif")
     render(data, [(m1, "Mach number, first order", r"$M$", 2.2), mach], "orders.gif")
     if docs:
+        contours(study.use_style(), read_vtu(second[-1]), STUDY, r"MUSCL + SSP-RK2 at $t=40$, 33\,013 triangles", "cd_nozzle_contours.png", docs=True)
         study.copy_to_docs(render(data, [mach, (p2, "Static pressure, MUSCL + SSP-RK2", r"$p$", 1.5)], "cd_nozzle_startup.webp"))
         study.copy_to_docs(tile(data, m2, "cd_nozzle_mach.webp"))
 

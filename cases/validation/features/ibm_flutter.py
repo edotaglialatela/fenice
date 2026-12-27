@@ -103,7 +103,7 @@ def main():
               f"{np.abs(y).max():<18.3f} {np.abs(th).max():.1f}")
     plt = study.use_style()
     coarse = [tag for tag in runs if not tag.endswith("_fine")]
-    fig, ax = plt.subplots(len(coarse), 2, figsize=(10, 1.9 * len(coarse)), sharex="col")
+    fig, ax = plt.subplots(len(coarse), 2, figsize=(study.FULL, 1.45 * len(coarse)), layout="constrained")
     for row, tag in enumerate(coarse):
         u, levels, t, y, th = runs[tag]
         ax[row, 0].plot(t, y, color="tab:blue", lw=1.0)
@@ -112,6 +112,8 @@ def main():
             _, _, tf, yf, thf = runs[tag + "_fine"]
             ax[row, 0].plot(tf, yf, color="k", lw=0.8, ls="--")
             ax[row, 1].plot(tf, thf, color="k", lw=0.8, ls="--")
+        for a in ax[row]:
+            a.set_xlim(0, t[-1])   # each run to its own end
         ax[row, 0].set_ylabel(f"$U^* = {u:g}$\n$y/c$")
         ax[row, 1].set_ylabel("pitch [deg]")
     ax[-1, 0].set_xlabel("$t\\,u_{\\rm in}/c$")

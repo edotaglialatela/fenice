@@ -117,6 +117,7 @@ def main():
         k, levels, t, th, cm = runs[tag]
         ax.plot(t, th, color=col, lw=0.9, ls="--")
     ax.axhline(0, color="k", lw=0.6)
+    ax.set_xlim(0, 30)   # every run reaches it
     ax.set_xlabel("$t\\,u_{\\rm in}/c$")
     ax.set_ylabel("pitch angle [deg]")
     ax.legend(loc="center right", ncol=1)

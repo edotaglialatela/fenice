@@ -152,7 +152,7 @@ def analyze(folder, axes, label, color, check):
     return data
 
 
-def contours(plt, data, tag, label, docs=False):
+def contours(plt, data, study_name, title, name="cd_nozzle.png", docs=False):
     fig, axes = plt.subplots(2, 1, figsize=(study.FULL, 3.4), layout="constrained", sharex=True)
     mach, pressure = colormaps()
     for ax, field in zip(axes, ("Mach", "Pressure")):
@@ -163,8 +163,8 @@ def contours(plt, data, tag, label, docs=False):
         fig.colorbar(im, ax=ax, label=field)
         ax.set_ylabel("y")
     axes[-1].set_xlabel("x")
-    fig.suptitle(label + r" at $t=240$")
-    study.save(fig, "unstructured/" + tag, "cd_nozzle_contours.png" if docs else "cd_nozzle.png", docs=docs)
+    fig.suptitle(title)
+    study.save(fig, study_name, name, docs=docs)
     plt.close(fig)
 
 
@@ -183,7 +183,7 @@ def main():
         print(label)
         folder = study.run_cached("unstructured", tag, "cd_nozzle", *overrides, threads=1, force=args.force)
         data = analyze(folder, axes[:, column], label, color, args.check)
-        contours(plt, data, tag, label, args.docs and bool(overrides))
+        contours(plt, data, "unstructured/" + tag, label + r" at $t=240$")
     for ax in axes[:, 1]:
         ax.set_ylabel("")
     axes[0, 0].legend(loc="upper left", fontsize=8)

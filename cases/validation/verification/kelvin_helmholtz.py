@@ -134,7 +134,7 @@ def main():
     k0 = series[GRIDS[1][0]][1][0]   # both start from the same seed
     ax.semilogy(t_lin, k0 * K_lin / K_lin[0], color="#f47230", ls="--", lw=1.2, label="linear theory, same seed")
     ax.set_xlabel("$t$")
-    ax.set_title(r"transverse kinetic energy $\sum \rho v^2$", loc="left")
+    ax.set_title(r"transverse kinetic energy $\Sigma\,\rho v^2$", loc="left")
     fig.legend(loc="outside lower center", ncol=1, frameon=False, columnspacing=0.8, handlelength=1.8)
     study.save(fig, STUDY, "kelvin_helmholtz.png", docs=args.docs)
     print("ALL BANDS PASSED" if ok else "SOME BANDS FAILED")
