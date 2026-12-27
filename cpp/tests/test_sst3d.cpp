@@ -1021,3 +1021,64 @@ TEST(sst3d_nothing_outside_a_body_reads_k_inside_it) {
         CHECK(inside > 200 && differ == 0);
     }
 }
+
+TEST(sst_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
+    // The flow, k and omega on a mesh whose regular blocks have no faces between their leaves (the sweeps take them) against a mesh with all
+    // faces on the face list: 2-D and 3-D, uniform and refined in the middle, periodic and with a wall, an inlet and an outlet.
+    int n = 0;
+    for (const int dim : {2, 3})
+        for (const char* rec : {"none", "muscl", "weno5"})
+            for (const bool sides : {false, true})
+                for (const int levels : {0, 1}) {
+                    Laid laid = dim == 2 ? Laid{{64, 48, 1}, {1.6, 1.2, 1.0}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}}
+                                         : Laid{{32, 24, 24}, {1.6, 1.2, 1.2}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"}};
+                    if (sides) {
+                        laid.bc[0] = "vel_inlet";
+                        laid.bc[1] = "outlet";
+                        laid.bc[levels ? 3 : 2] = "wall";
+                        laid.bc[levels ? 2 : 3] = levels ? "wall" : "no_slip";   // (the model wants the finest level beside a no-slip side)
+                    }
+                    laid.more = {{"reconstruction", rec}, {"boundary_order", std::string(rec) == "none" ? "1" : "2"}, {"u_in", "0.6"}};
+                    if (std::string(rec) == "weno5") laid.more.push_back({"time_scheme", "SSP Runge-Kutta 3"});
+                    laid.levels = levels;
+                    Rig3 r(laid);
+                    const CellMesh& a = r.m;
+                    r.refine([&](int, const std::array<double, 3>& x) { return std::abs(x[0] - 0.8) < 0.45 && std::abs(x[1] - 0.6) < 0.3 && (dim == 2 || std::abs(x[2] - 0.6) < 0.3); });
+                    r.fill([&](const std::array<double, 3>& x) {
+                        const double X = kTurn * x[0] / 1.6, Y = kTurn * x[1] / 1.2, Z = dim == 3 ? kTurn * x[2] / 1.2 : 0.3;
+                        return std::array<double, 7>{1.0 + 0.2 * std::sin(X) * std::cos(Y + Z), 0.5 + 0.4 * std::sin(2 * Y) * std::cos(Z), 0.3 * std::cos(X + Z), dim == 3 ? 0.2 * std::sin(X - Y) : 0.0,
+                                                     2.0 + 0.3 * std::cos(X) * std::sin(Y), 0.02 * (1.3 + std::sin(X + 2 * Y) * std::cos(Z)), 3.0 * (1.4 + std::cos(2 * X) * std::sin(Y - Z))};
+                    });
+                    Field R;
+                    const double S = r.e.residual(r.m, r.m.U, R);
+                    BlockRule rule{std::string(rec) == "weno5" ? 3 : 2, true, {}, CellFluxEngine::swept_sides(r.sim.boundaries, r.sim.muscl.get())};
+                    rule.apart = CellFluxEngine::apart_sides(r.sim.boundaries, r.sim.riemann, true);
+                    const Mesh& u = r.sim.mesh;
+                    const auto wraps = [&](Face f) { return r.sim.boundaries.type(f) == BCType::Periodic; };
+                    CellMesh b = dim == 2 ? CellMesh(u.Lx, u.Ly, u.nx, u.ny, levels, wraps(Face::Left), wraps(Face::Bottom), u.x0, u.y0, rule)
+                                          : CellMesh::make_3d(u.Lx, u.Ly, u.Lz, u.nx, u.ny, u.nz, levels, wraps(Face::Left), wraps(Face::Bottom), wraps(Face::Front), u.x0, u.y0, u.z0, rule);
+                    if (dim == 2) b.assign_leaves(a.level, a.ci, a.cj);
+                    else b.assign_leaves(a.level, a.ci, a.cj, a.ck);
+                    CHECK(b.level == a.level && b.ci == a.ci && b.cj == a.cj && b.faces.size() < a.faces.size());
+                    b.U = a.U;
+                    b.T = a.T;
+                    for (const int threads : {1, 3, 7}) {
+#ifdef _OPENMP
+                        omp_set_num_threads(threads);
+#endif
+                        CellFluxEngine e(r.sim.fluid, r.sim.riemann, r.sim.muscl.get(), r.sim.boundaries);
+                        e.set_physics(r.ph);
+                        e.build(b);
+                        Field Rb;
+                        const double Sb = e.residual(b, b.U, Rb);
+                        CHECK(S == Sb && std::isfinite(S) && bits_equal(R, Rb));
+                        const auto &kw = r.e.sst_residual(), &kwb = e.sst_residual();
+                        CHECK(kw.size() == kwb.size() && !kw.empty() && std::memcmp(kw.data(), kwb.data(), kw.size() * sizeof kw[0]) == 0);
+                        ++n;
+                    }
+#ifdef _OPENMP
+                    omp_set_num_threads(omp_get_num_procs());
+#endif
+                }
+    CHECK(n == 72);
+}
