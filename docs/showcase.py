@@ -20,7 +20,7 @@ The force histories of the cylinder page come from the validation studies
 
 * IBM Airfoil Pitch (NACA 0012, Re = 1000): three refinement levels, run to t = 14, resumed to t = 34 with a snapshot every 0.1, then to t = 45
   for the loads. `render` also draws the figures of the fast pitch-up (airfoil_pitch_fast.svg, airfoil_pitch_stall.webp).
-* Kelvin-Helmholtz: WENO5-Z on 480 x 544 cells to t = 260, past the end of the case, for the roll-up.
+* Kelvin-Helmholtz: WENO5-Z on 1152 x 1306 cells to t = 260, past the end of the case, for the roll-up; on the graphics card (a build with it).
 
 The README animations (supersonic schlieren, pitching airfoil vorticity and mesh) have axes and labels in the figure style of the
 documentation (fenice.study.use_style: LaTeX when latex and dvipng are installed), each drawn for the width it is shown at.
@@ -134,8 +134,8 @@ KELVIN = "Kelvin-Helmholtz"
 
 def run_kelvin():
     if last_time("kelvin", "kelvin-helmholtz") < 259:
-        run_case(KELVIN, os.path.join(OUT, "kelvin"), "nx=480", "ny=544", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "t_end=260",
-                 "save_interval=100000", "write_interval_time=1.3")
+        fenice.run(KELVIN, "nx=1152", "ny=1306", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "t_end=260", "save_interval=1000000",
+                   "write_interval_time=1.3", "device=gpu", out_root=os.path.join(OUT, "kelvin"))
 
 
 def run_pitch():
@@ -398,7 +398,7 @@ def render_kelvin(n_frames):
         def field(pw, ph):
             shade = np.clip(w[::-1] / 0.2, 0, 1)
             return np.asarray(Image.fromarray((cmap(shade)[..., :3] * 255).astype(np.uint8)).resize((pw, ph), Image.Resampling.LANCZOS))
-        images.append(framed(plt, 6.3, 1000, (0, 2 * 14.1319), (4, 12), rf"$t = {t:.0f}$", r"$x/\delta$", r"$y/\delta$", field, cmap, (0, 0.2), "vorticity"))
+        images.append(framed(plt, 6.3, 1600, (0, 2 * 14.1319), (4, 12), rf"$t = {t:.0f}$", r"$x/\delta$", r"$y/\delta$", field, cmap, (0, 0.2), "vorticity"))
     write_webp("kelvin_helmholtz_rollup.webp", images, 60, 1200, quality=92)
 
 
@@ -422,7 +422,7 @@ def fast_pitch_figures(plt, snaps, history, vorticity_field, cmap):
     study.save(fig, "airfoil_pitch", "airfoil_pitch_fast.png", docs=True)
     plt.close(fig)
 
-    marks = [(15.0, "at rest"), (16.2, "vortex at the nose"), (18.0, "vortex over the airfoil"), (20.0, "vortex shed: stalled")]
+    marks = [(14.5, "before the motion"), (16.0, "turning, flow attached"), (18.5, "vortex growing, lift high"), (20.0, "vortex at the trailing edge, lift lost")]
     fig = plt.figure(figsize=(study.FULL, 4.75), layout="none")
     top = fig.add_axes([0.09, 0.66, 0.89, 0.31])
     window = (t >= PITCH_T0) & (t <= 26)
@@ -446,30 +446,59 @@ def fast_pitch_figures(plt, snaps, history, vorticity_field, cmap):
     print("[WEBP]", os.path.relpath(path, ROOT))
 
 
+def velocity_on_pixels(leaves, xlim, ylim, w, h):
+    """The leaf velocities at the pixel centres (row 0 at the top) and the pixel coordinates. Level by level: the coarser levels interpolated by cubic splines, the leaves of the level put over them."""
+    from scipy.ndimage import map_coordinates
+    level = leaves["level"].astype(int)
+    h0 = float((leaves["x1"] - leaves["x0"]).max())
+    i0, i1 = max(0, int((xlim[0] - 0.3) / h0)), int((xlim[1] + 0.3) / h0)
+    j0, j1 = max(0, int((ylim[0] - 0.3) / h0)), int((ylim[1] + 0.3) / h0)
+    values = []
+    for n in range(level.max() + 1):
+        k = level == n
+        size = h0 / 2 ** n
+        i = np.rint(leaves["x0"][k] / size).astype(int) - i0 * 2 ** n
+        j = np.rint(leaves["y0"][k] / size).astype(int) - j0 * 2 ** n
+        grid = np.full((2, (j1 - j0) * 2 ** n, (i1 - i0) * 2 ** n), np.nan)
+        inside = (i >= 0) & (i < grid.shape[2]) & (j >= 0) & (j < grid.shape[1])
+        grid[:, j[inside], i[inside]] = leaves["Velocity"][k][inside, :2].T
+        values.append(grid)
+    for coarse, fine in zip(values[-2::-1], values[:0:-1]):   # a refined cell: the mean of its four children
+        mean = 0.25 * (fine[:, ::2, ::2] + fine[:, 1::2, ::2] + fine[:, ::2, 1::2] + fine[:, 1::2, 1::2])
+        coarse[:] = np.where(np.isnan(coarse), mean, coarse)
+    full = values[0]
+    for grid in values[1:]:
+        at = np.meshgrid(*((np.arange(m) - 0.5) / 2 for m in grid.shape[1:]), indexing="ij")
+        full = np.where(np.isnan(grid), [map_coordinates(q, at, order=3, mode="nearest") for q in full], grid)
+    size = h0 / 2 ** (len(values) - 1)
+    gx = xlim[0] + (np.arange(w) + 0.5) * (xlim[1] - xlim[0]) / w
+    gy = ylim[1] - (np.arange(h) + 0.5) * (ylim[1] - ylim[0]) / h
+    at = np.meshgrid((gy - j0 * h0) / size - 0.5, (gx - i0 * h0) / size - 0.5, indexing="ij")
+    return [map_coordinates(q, at, order=1) for q in full], gx, gy
+
+
 def render_pitch(n_frames):
+    """The parts of the pitching airfoil side by side, one process each."""
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(4) as pool:
+        list(pool.map(render_pitch_part, ("vorticity", "lift", "stills", "mesh"), [n_frames] * 4))
+
+
+def render_pitch_part(part, n_frames):
     from matplotlib.patches import Patch
-    from matplotlib.path import Path as Outline
-    from scipy.interpolate import CloughTocher2DInterpolator
     plt = study.use_style()
     snaps = pitch_snapshots()
     head = r"NACA 0012, Re = 1000: $t = %.1f$, $\alpha = %.1f^\circ$"
 
-    # vorticity: the leaf-centre velocities interpolated to the pixels (no blocks on the coarse leaves), then differentiated there
+    # vorticity: the leaf velocities interpolated to the pixels (no blocks on the coarse leaves), then differentiated there
     xlim, ylim = (1.5, 8.5), (2.0, 4.0)
     cmap = plt.get_cmap("RdBu_r")
     lim = []
 
     def vorticity_field(leaves, outline, xlim=xlim, ylim=ylim):
         def field(w, h):
-            cx, cy = 0.5 * (leaves["x0"] + leaves["x1"]), 0.5 * (leaves["y0"] + leaves["y1"])
-            near = (cx > xlim[0] - 0.3) & (cx < xlim[1] + 0.3) & (cy > ylim[0] - 0.3) & (cy < ylim[1] + 0.3)
-            pts = np.column_stack([cx[near], cy[near]])
-            fluid = ~Outline(outline).contains_points(pts)
-            uv = CloughTocher2DInterpolator(pts[fluid], leaves["Velocity"][near][fluid][:, :2])
-            gx = xlim[0] + (np.arange(w) + 0.5) * (xlim[1] - xlim[0]) / w
-            gy = ylim[1] - (np.arange(h) + 0.5) * (ylim[1] - ylim[0]) / h   # row 0 at the top
-            v = np.nan_to_num(uv(*np.meshgrid(gx, gy)))
-            om = np.gradient(v[..., 1], gx, axis=1) - np.gradient(v[..., 0], gy, axis=0)
+            (u, v), gx, gy = velocity_on_pixels(leaves, xlim, ylim, w, h)
+            om = np.gradient(v, gx, axis=1) - np.gradient(u, gy, axis=0)
             if not lim:
                 lim.append(float(np.ceil(0.5 * np.percentile(np.abs(om), 99.5))))
             image = Image.fromarray((cmap(np.clip(0.5 + 0.5 * om / lim[0], 0, 1))[..., :3] * 255).astype(np.uint8))
@@ -480,12 +509,13 @@ def render_pitch(n_frames):
     pick = nearest(snaps, PITCH_T0, PITCH_T0 + 13.0, n_frames or 100)
     mid = fenice.read_vtu(pick[len(pick) // 2][1])   # the colour range, from the middle of the window
     vorticity_field(mid, naca0012(pick[len(pick) // 2][0])[0])(600, 170)
-    images = []
-    for t, path in pick:
-        outline, alpha = naca0012(t)
-        images.append(framed(plt, 6.3, 1280, xlim, ylim, head % (t, alpha), "$x/c$", "$y/c$",
-                             vorticity_field(fenice.read_vtu(path), outline), cmap, (-lim[0], lim[0]), r"$\omega c / u_\mathrm{in}$"))
-    write_rgb_gif("airfoil_pitch_vorticity.gif", images, 65)
+    if part == "vorticity":
+        images = []
+        for t, path in pick:
+            outline, alpha = naca0012(t)
+            images.append(framed(plt, 6.3, 1280, xlim, ylim, head % (t, alpha), "$x/c$", "$y/c$",
+                                 vorticity_field(fenice.read_vtu(path), outline), cmap, (-lim[0], lim[0]), r"$\omega c / u_\mathrm{in}$"))
+        write_rgb_gif("airfoil_pitch_vorticity.gif", images, 65)
 
     # left: the flow round the airfoil; right: the lift coefficient so far
     monitor = glob.glob(os.path.join(OUT, "pitch", "*", "*_monitor.csv"))[0]
@@ -493,13 +523,18 @@ def render_pitch(n_frames):
     t_end = pick[-1][0]
     window = (history["t"] >= PITCH_T0) & (history["t"] <= t_end)
     time, lift = history["t"][window], history["Cl"][window]
-    images = []
-    for t, path in pick:
-        outline, alpha = naca0012(t)
-        images.append(flow_and_lift(plt, vorticity_field(fenice.read_vtu(path), outline, (2.5, 4.7), (2.35, 3.65)),
-                                    head % (t, alpha), t, time, lift, cmap, lim[0]))
-    write_webp("airfoil_pitch_lift.webp", images, 65)
-    fast_pitch_figures(plt, snaps, history, vorticity_field, cmap)
+    if part == "lift":
+        images = []
+        for t, path in pick:
+            outline, alpha = naca0012(t)
+            images.append(flow_and_lift(plt, vorticity_field(fenice.read_vtu(path), outline, (2.5, 4.7), (2.35, 3.65)),
+                                        head % (t, alpha), t, time, lift, cmap, lim[0]))
+        write_webp("airfoil_pitch_lift.webp", images, 65)
+    if part == "stills":
+        lim[0] = 20.0   # wide enough to see the inside of the vortices
+        fast_pitch_figures(plt, snaps, history, vorticity_field, cmap)
+    if part != "mesh":
+        return
 
     # the leaves round the airfoil: colour = level, lines = leaf edges, drawn on the pixel grid
     xlim, ylim = (2.7, 3.8), (2.75, 3.25)

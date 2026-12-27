@@ -92,11 +92,25 @@ flow behind the quasi-steady value.
 during the ramp, with the static polar.</figcaption>
 </figure>
 
-**Fast pitch-up to 15°** ($t = 15$ to 16.5, 10° per time unit). The lift overshoots the static value while a leading-edge vortex forms, then the flow turns into the shedding of the static 15° airfoil. $C_l$ peaks at 1.44 at
-$t = 16.25$, 1.25 time units after the start of the rotation, against the static mean of 0.71; $C_d$ peaks at 0.40 against 0.29.
+**Fast pitch-up to 15°** ($t = 15$ to 16.5, 10° per time unit). The airfoil goes through a **dynamic stall**. While it turns the flow stays attached and the lift rises past the static value. The flow then leaves the upper side and a vortex rolls up over the rear half; as long as it grows the lift stays high, 1.04 on average
+over $t = 17$ to 19 against the static mean of 0.71, with $C_d$ up to 0.40 against 0.29. From $t = 19$ a vortex of the opposite sign forms at the trailing edge and the lift collapses, down to 0.24 at $t = 20$. The flow then turns into the shedding of the static
+15° airfoil: over $t = 30$ to 45 the mean $C_l$ is 0.716 against 0.707 and the mean $C_d$ 0.292 against 0.293. This is an effect of the motion: at rest the mean lift still rises with the angle up to 15° ([static polar](#static-airfoil)).
 
 <figure>
-<img src="{{root}}img/airfoil_pitch_fast.png">
+<img src="{{root}}img/airfoil_pitch_stall.webp" alt="Lift against time with four marks, and the vorticity at the four times: attached flow at 0 degrees, attached flow while turning, a vortex growing over the rear half with high lift, a second vortex at the trailing edge at the lift minimum">
+<figcaption>Dynamic stall: $C_l$ (dotted: the static mean at 15°) and the vorticity at the four marked times.</figcaption>
+</figure>
+
+<figure>
+<img src="{{root}}img/airfoil_pitch_lift.webp" alt="Animation of the vorticity around the pitching airfoil with the lift coefficient drawn as it develops">
+<figcaption>The same motion with the lift as it develops.</figcaption>
+</figure>
+
+The narrow spike at $t = 16.25$ ($C_l = 1.44$, 0.1 time units wide) is not the vortex but an echo: the sudden start of the rotation sends a pressure pulse to the slip walls, three chords away, and the pulse is back at the airfoil after
+$6c$ at the speed of sound ($5\,u_{\rm in}$), 1.2 time units later. The jumps at $t = 15$ and 16.5 are the sudden start and stop themselves.
+
+<figure>
+<img src="{{root}}img/airfoil_pitch_fast.svg" alt="Angle, lift, drag and moment coefficients of the fast pitch-up from t = 14 to 45">
 <figcaption>Fast pitch-up from 0 to 15° ($t = 15$ to 16.5), then hold. Angle, $C_l$, $C_d$ and $C_m$; the dotted lines are the means of the static 15° run.</figcaption>
 </figure>
 
@@ -107,8 +121,8 @@ $t = 16.25$, 1.25 time units after the start of the rotation, against the static
 
 ## Adaptive mesh
 
-The airfoil is kept at the finest level and the indicator (`density+velocity`) follows the shear layers and the vortices, so the refined region turns with the airfoil and then trails the leading-edge vortex. At $t = 20$, with the vortex over the airfoil,
-the mesh has 331 164 leaves: 256 758 at level 0, 3 162 at level 1, 11 484 at level 2 and 59 760 at level 3. A uniform mesh at the finest resolution would have $720 \times 360 \times 64 = 16.6$ million cells, so the leaves are 2 % of it.
+The airfoil is kept at the finest level and the indicator (`density+velocity`) follows the shear layers and the vortices, so the refined region turns with the airfoil and then trails the leading-edge vortex. At $t = 20$, with the vortices over the airfoil and at its trailing edge,
+the mesh has 324 870 leaves: 256 777 at level 0, 3 423 at level 1, 11 878 at level 2 and 52 792 at level 3. A uniform mesh at the finest resolution would have $720 \times 360 \times 64 = 16.6$ million cells, so the leaves are 2 % of it.
 
 <figure>
 <img src="{{root}}img/airfoil_pitch_mesh.gif">
@@ -124,7 +138,7 @@ the mesh has 331 164 leaves: 256 758 at level 0, 3 162 at level 1, 11 484 at lev
 | the moving wall after the hold equals the static wall at the same angle | $C_l$ 0.19 %, $C_d$ 0.06 % (slow run, 6°) |
 | mesh: two levels against three, settled loads | $C_l$ 1.05 %, $C_d$ 0.79 % |
 
-The runs used here are workstation runs (24 cores); the case is a few-hours job at three levels and is not part of the automatic checks. The prescribed-rotation schedule itself is covered by a unit test and by the serial / MPI checks of
+The static runs and the slow pitch-up are workstation runs (24 cores), the fast pitch-up a desktop run; the case is not part of the automatic checks. The prescribed-rotation schedule itself is covered by a unit test and by the serial / MPI checks of
 `features/ibm_wall.py --check` ([Moving bodies]({{root}}ibm/moving-bodies.html#validation)).
 
 **Limits.** Slip walls at ±3 chords and Ma = 0.2 differ from the free-air incompressible set-up of most published results; the rotation starts and stops impulsively (constant rate); the angle at the start of the rotation is exactly 0.

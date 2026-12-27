@@ -56,14 +56,16 @@ The case ends while the wave is still small. Carried on, the layer rolls up: the
 
 <figure>
 <img src="{{root}}img/kelvin_helmholtz_rollup.webp" alt="Vorticity of the shear layer from t = 91 to 260: a wave grows on the layer and rolls up into a row of vortices">
-<figcaption>Vorticity from $t = 91$ to 260 on 480 x 544 cells with WENO5-Z and SSP-RK3, two wavelengths side by side.</figcaption>
+<figcaption>Vorticity from $t = 91$ to 260 on 1152 x 1306 cells with WENO5-Z and SSP-RK3, two wavelengths side by side.</figcaption>
 </figure>
 
 ```powershell
-build\release\fenice.exe --case "Kelvin-Helmholtz" --set nx=480 --set ny=544 `
+build\release\fenice.exe --case "Kelvin-Helmholtz" --set nx=1152 --set ny=1306 `
   --set reconstruction=weno5 --set "time_scheme=SSP Runge-Kutta 3" `
-  --set t_end=260 --set write_interval_time=1.3
+  --set t_end=260 --set write_interval_time=1.3 --set save_interval=1000000 --set device=gpu
 ```
+
+It takes nine and a half minutes on a GeForce RTX 4060 ([the graphics card]({{root}}guide/performance.html#graphics-card)); without `device=gpu` it runs on the processor, much longer.
 
 ## References
 
