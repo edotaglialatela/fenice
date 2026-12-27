@@ -1743,8 +1743,8 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     };
     const int dkmax = d3 ? 2 : 0;
     // one cell (i, j, k): a ghost cell if it is solid with a fluid cell within two cells; the dense path visits every cell, the
-    // sparse one the candidates (in cell order: the same table where they include every ghost cell)
-    const auto visit = [&](int i, int j, int k) {
+    // sparse one the candidates (in cell order: the same table where they include every ghost cell). What a cell gives does not depend on the others.
+    const auto visit = [&](int i, int j, int k, std::vector<Ghost>& ghosts, int& fallback) {
                 const int c = m.cell(i, j, k);
                 if (!is_solid(m, i, j, k)) return;
                 bool near = false;   // a fluid cell within two cells (MUSCL stencils, viscous gradients) reads this one
@@ -1795,21 +1795,35 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
                     }
                     g.ratio = 0.0;
                     g.span = 0.0;
-                    ++fallback_;
+                    ++fallback;
                 } else {
                     g.ratio = dg / di;
                     g.span = dg + di;
                     if (curvature_ && slip_) g.kappa = wall_curvature(wx, wy, g.nx, g.ny, 1.5 * h);
                 }
-                ghost_.push_back(g);
+                ghosts.push_back(g);
                 if (!sparse_) ghost_mask_[c] = 1;
     };
+    if (candidates && !sparse_) throw std::logic_error("ImmersedBoundary: a list of candidates belongs to the sparse table");
     if (candidates) {
-        for (const int c : *candidates) visit(c % nx, (c / nx) % ny, c / (nx * ny));
+        constexpr int kRun = 32;   // candidates a thread takes at a time (a surface's closest point costs microseconds)
+        const int n = static_cast<int>(candidates->size()), runs = (n + kRun - 1) / kRun;
+        std::vector<std::vector<Ghost>> made(static_cast<size_t>(runs));
+        std::vector<int> fallback(static_cast<size_t>(runs), 0);
+#pragma omp parallel for schedule(dynamic) if (n >= kOmpMinHeavyWork)
+        for (int r = 0; r < runs; ++r)
+            for (int q = r * kRun; q < std::min(n, (r + 1) * kRun); ++q) {
+                const int c = (*candidates)[static_cast<size_t>(q)];
+                visit(c % nx, (c / nx) % ny, c / (nx * ny), made[static_cast<size_t>(r)], fallback[static_cast<size_t>(r)]);
+            }
+        for (int r = 0; r < runs; ++r) {
+            ghost_.insert(ghost_.end(), made[static_cast<size_t>(r)].begin(), made[static_cast<size_t>(r)].end());
+            fallback_ += fallback[static_cast<size_t>(r)];
+        }
     } else {
         for (int k = 0; k < nz; ++k)
             for (int j = 0; j < ny; ++j)
-                for (int i = 0; i < nx; ++i) visit(i, j, k);
+                for (int i = 0; i < nx; ++i) visit(i, j, k, ghost_, fallback_);
     }
     ghost_on_ = true;
 }
