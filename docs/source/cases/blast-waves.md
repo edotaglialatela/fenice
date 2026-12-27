@@ -32,7 +32,7 @@ side), $\rho, p > 0$, the L1 density difference to the reference decreasing with
 maximum is reported but is not a band (see below).
 
 <figure>
-<img src="{{root}}img/blast_waves.svg">
+<img src="{{root}}img/blast_waves.svg" class="w-52">
 <figcaption>Density and pressure at t = 0.038 on 400, 800 and 1600 cells and the 3200-cell reference. Conservation errors
 are 2-6e-16; the L1 density differences to the reference are 0.117, 0.049 and 0.020 (observed rates 1.3 and 1.3; the 1600-cell value is one of the two the runs settle on, see below).</figcaption>
 </figure>

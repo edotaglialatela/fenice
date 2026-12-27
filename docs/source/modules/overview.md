@@ -63,6 +63,7 @@ The orchestration lives in [Simulation]({{root}}modules/Simulation.html).
 | the time integrator and the time step | `time_scheme`, `cfl` | [TimeScheme]({{root}}modules/TimeScheme.html) |
 | the boundary conditions | `bc_xmin`, `bc_xmax`, `bc_ymin`, `bc_ymax`, `bc_zmin`, `bc_zmax` | [Boundaries]({{root}}modules/Boundaries.html) |
 | viscosity, conductivity, body forces, an immersed body | `use_viscous`, `use_bodyforce`, `use_ibm` | [Physics]({{root}}modules/Physics.html) |
+| a turbulence model | `turbulence_model`, `use_les`, `les_model` | [Turbulence modelling]({{root}}turbulence/models.html) |
 | the equation of state | `eos_type`, `gamma` | [Core]({{root}}modules/Core.html) |
 | adaptive refinement | `use_amr` | [AMR]({{root}}modules/AMR.html) |
 | restart, hot start, snapshots | `resume`, `use_hot_start`, `save_interval` | [IO]({{root}}modules/IO.html), [SolutionMapping]({{root}}modules/SolutionMapping.html) |

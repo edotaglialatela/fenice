@@ -2,7 +2,7 @@
 
     python docs/showcase.py run        # simulations into results/showcase/ (about 1.5 h on 16 cores without the pitching airfoil)
     python docs/showcase.py render     # GIFs from those results into docs/img/
-    python docs/showcase.py run --only supersonic pitch      # one or more of: cylinder, supersonic, pitch
+    python docs/showcase.py run --only supersonic pitch      # one or more of: cylinder, supersonic, pitch, kelvin
 
 Needs Python >= 3.11 (tomllib), numpy, scipy, matplotlib and Pillow.
 
@@ -18,7 +18,9 @@ The force histories of the cylinder page come from the validation studies
 (cases/validation/benchmarks/ibm_loads.py, cases/validation/features/cylinder_mesh_transition.py).
 * IBM Supersonic Flow over Cylinder (Mach 2): 1600 x 2400 on the 8 x 12 box of the case (100 cells per diameter), t = 0 to 5.
 
-* IBM Airfoil Pitch (NACA 0012, Re = 1000): three refinement levels, run to t = 14, then resumed to t = 34 with a snapshot every 0.1.
+* IBM Airfoil Pitch (NACA 0012, Re = 1000): three refinement levels, run to t = 14, resumed to t = 34 with a snapshot every 0.1, then to t = 45
+  for the loads. `render` also draws the figures of the fast pitch-up (airfoil_pitch_fast.svg, airfoil_pitch_stall.webp).
+* Kelvin-Helmholtz: WENO5-Z on 480 x 544 cells to t = 260, past the end of the case, for the roll-up.
 
 The README animations (supersonic schlieren, pitching airfoil vorticity and mesh) have axes and labels in the figure style of the
 documentation (fenice.study.use_style: LaTeX when latex and dvipng are installed), each drawn for the width it is shown at.
@@ -127,6 +129,15 @@ def pitch_snapshots():
     return [s for s in snapshots(os.path.dirname(pvds[0])) if s[0] >= PITCH_T0 - 1e-9] if pvds else []
 
 
+KELVIN = "Kelvin-Helmholtz"
+
+
+def run_kelvin():
+    if last_time("kelvin", "kelvin-helmholtz") < 259:
+        run_case(KELVIN, os.path.join(OUT, "kelvin"), "nx=480", "ny=544", "reconstruction=weno5", "time_scheme=SSP Runge-Kutta 3", "t_end=260",
+                 "save_interval=100000", "write_interval_time=1.3")
+
+
 def run_pitch():
     out = os.path.join(OUT, "pitch")
     snaps = pitch_snapshots()
@@ -135,6 +146,7 @@ def run_pitch():
     sets = (f"nx={PITCH_NX}", f"ny={PITCH_NX // 2}", f"amr_max_level={PITCH_LEVELS}")
     run_case(PITCH[0], out, *sets, f"t_end={PITCH_T0}")
     run_case(PITCH[0], out, *sets, f"t_end={PITCH_T1}", "resume=true", f"write_interval_time={PITCH_DT}")
+    run_case(PITCH[0], out, *sets, "t_end=45", "resume=true", "write_interval_time=5")
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +374,78 @@ def flow_and_lift(plt, field, title, t, time, lift, cmap, vmax, width_px=1280):
     return image
 
 
+def write_webp(name, images, ms, hold_last_ms=None, quality=82):
+    path = os.path.join(IMG, name)
+    durations = [ms] * (len(images) - 1) + [hold_last_ms or ms]
+    images[0].save(path, save_all=True, append_images=images[1:], duration=durations, loop=0, quality=quality, method=4)
+    print(f"[WEBP] {os.path.relpath(path, ROOT)}  {images[0].width}x{images[0].height}, {len(images)} frames, {os.path.getsize(path) / 1e6:.1f} MB")
+
+
+def render_kelvin(n_frames):
+    """The vorticity over two wavelengths, from the last of the linear growth to the merged vortex."""
+    plt = study.use_style()
+    cmap = plt.get_cmap("magma")
+    snaps = [s for s in snapshots(os.path.join(OUT, "kelvin", "kelvin-helmholtz")) if s[0] >= 90]
+    if n_frames:
+        snaps = nearest(snaps, 90, 260, n_frames)
+    images = []
+    for t, path in snaps:
+        f = read_2d(path)
+        w = np.gradient(f["u"], f["h"], axis=0) - np.gradient(f["v"], f["h"], axis=1)
+        ny = w.shape[0]
+        w = np.hstack([w, w])[ny // 4:ny - ny // 4]
+
+        def field(pw, ph):
+            shade = np.clip(w[::-1] / 0.2, 0, 1)
+            return np.asarray(Image.fromarray((cmap(shade)[..., :3] * 255).astype(np.uint8)).resize((pw, ph), Image.Resampling.LANCZOS))
+        images.append(framed(plt, 6.3, 1000, (0, 2 * 14.1319), (4, 12), rf"$t = {t:.0f}$", r"$x/\delta$", r"$y/\delta$", field, cmap, (0, 0.2), "vorticity"))
+    write_webp("kelvin_helmholtz_rollup.webp", images, 60, 1200, quality=92)
+
+
+# means of the static run at 15 degrees (the table of the case page)
+STATIC_15 = {"Cl": 0.7073, "Cd": 0.2929, "Cm": -0.0425}
+
+
+def fast_pitch_figures(plt, snaps, history, vorticity_field, cmap):
+    """The loads of the fast pitch-up from just before the motion to the end, and the dynamic stall: the flow at four marked times of the lift."""
+    t = history["t"]
+    use = t >= PITCH_T0
+    angle = np.array([naca0012(x)[1] for x in t[use][::20]])
+    fig, axes = plt.subplots(4, 1, figsize=(study.FULL, 5.2), sharex=True, height_ratios=(0.6, 1, 1, 1))
+    axes[0].plot(t[use][::20], angle)
+    axes[0].set_ylabel(r"$\alpha$ [deg]")
+    for ax, key, label in zip(axes[1:], ("Cl", "Cd", "Cm"), ("$C_l$", "$C_d$", "$C_m$")):
+        ax.plot(t[use], history[key][use], lw=0.9)
+        ax.axhline(STATIC_15[key], color="k", ls=":", lw=1.0)
+        ax.set_ylabel(label)
+    axes[-1].set(xlabel=r"$t\,u_{\rm in}/c$", xlim=(PITCH_T0, t[-1]))
+    study.save(fig, "airfoil_pitch", "airfoil_pitch_fast.png", docs=True)
+    plt.close(fig)
+
+    marks = [(15.0, "at rest"), (16.2, "vortex at the nose"), (18.0, "vortex over the airfoil"), (20.0, "vortex shed: stalled")]
+    fig = plt.figure(figsize=(study.FULL, 4.75), layout="none")
+    top = fig.add_axes([0.09, 0.66, 0.89, 0.31])
+    window = (t >= PITCH_T0) & (t <= 26)
+    top.plot(t[window], history["Cl"][window], lw=1.0, color="#1b5361")
+    top.axhline(STATIC_15["Cl"], color="k", ls=":", lw=1.0)
+    top.set(xlim=(PITCH_T0, 26), ylabel="$C_l$", xlabel=r"$t\,u_{\rm in}/c$")
+    for k, (when, what) in enumerate(marks):
+        at, path = min(snaps, key=lambda s: abs(s[0] - when))
+        lift = float(np.interp(at, t, history["Cl"]))
+        top.plot([at], [lift], "o", color="#b64e40", ms=5, zorder=5)
+        top.annotate("abcd"[k], (at, lift), xytext=(5, 5), textcoords="offset points")
+        ax = fig.add_axes([0.02 + 0.49 * (k % 2), 0.29 - 0.285 * (k // 2), 0.47, 0.235])
+        outline, alpha = naca0012(at)
+        ax.imshow(vorticity_field(fenice.read_vtu(path), outline, (2.5, 5.1), (2.45, 3.55))(1100, 465), extent=(2.5, 5.1, 2.45, 3.55), aspect="auto", interpolation="bilinear")
+        ax.set(xticks=[], yticks=[])
+        ax.set_title(rf"({'abcd'[k]}) $t = {at:.1f}$, {what}", pad=3)
+    path = os.path.join(IMG, "airfoil_pitch_stall.webp")
+    fig.savefig(os.path.join(OUT, "stall.png"), dpi=260)
+    Image.open(os.path.join(OUT, "stall.png")).convert("RGB").save(path, quality=90)
+    plt.close(fig)
+    print("[WEBP]", os.path.relpath(path, ROOT))
+
+
 def render_pitch(n_frames):
     from matplotlib.patches import Patch
     from matplotlib.path import Path as Outline
@@ -414,7 +498,8 @@ def render_pitch(n_frames):
         outline, alpha = naca0012(t)
         images.append(flow_and_lift(plt, vorticity_field(fenice.read_vtu(path), outline, (2.5, 4.7), (2.35, 3.65)),
                                     head % (t, alpha), t, time, lift, cmap, lim[0]))
-    write_rgb_gif("airfoil_pitch_lift.gif", images, 65)
+    write_webp("airfoil_pitch_lift.webp", images, 65)
+    fast_pitch_figures(plt, snaps, history, vorticity_field, cmap)
 
     # the leaves round the airfoil: colour = level, lines = leaf edges, drawn on the pixel grid
     xlim, ylim = (2.7, 3.8), (2.75, 3.25)
@@ -489,13 +574,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("stage", choices=["run", "render"])
     ap.add_argument("--frames", type=int, default=0, help="frames per GIF (default: 48; pitching airfoil 100 and 80)")
-    ap.add_argument("--only", nargs="+", choices=["cylinder", "supersonic", "pitch"], default=["cylinder", "supersonic", "pitch"])
+    ap.add_argument("--only", nargs="+", choices=["cylinder", "supersonic", "pitch", "kelvin"], default=["cylinder", "supersonic", "pitch", "kelvin"])
     args = ap.parse_args()
     for what in args.only:
         if args.stage == "run":
-            {"cylinder": run_cylinder, "supersonic": run_supersonic, "pitch": run_pitch}[what]()
-        elif what == "pitch":
-            render_pitch(args.frames)
+            {"cylinder": run_cylinder, "supersonic": run_supersonic, "pitch": run_pitch, "kelvin": run_kelvin}[what]()
+        elif what in ("pitch", "kelvin"):
+            {"pitch": render_pitch, "kelvin": render_kelvin}[what](args.frames)
         else:
             {"cylinder": render_cylinder, "supersonic": render_supersonic}[what](args.frames or 48)
 

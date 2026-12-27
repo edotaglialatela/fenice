@@ -127,7 +127,7 @@ The Postprocessing viewer draws the cells of the mesh; a volume mesh is shown on
 Input: geometry; outputs: run, results. The setup dialog described below, without the geometry: case, thermodynamics,
 physics, numerical scheme, output, MPI and hot start (the adaptive mesh is the geometry's). It does not run without a linked geometry.
 
-With viscous fluxes on, **Turbulence model (mean flow)** offers the [k-omega SST model]({{root}}modules/Physics.html#k-omega-sst-model); its
+With viscous fluxes on, **Turbulence model (mean flow)** offers the [k-omega SST model]({{root}}turbulence/sst.html); its
 two stream values appear with it. The mean-flow model and LES exclude each other: the one that is on greys the other.
 
 The inlet, moving-wall and outlet values that the sides need are on the page **Inlet and outlet values**, shown when a side needs one.

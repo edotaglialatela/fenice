@@ -8,9 +8,9 @@ thumb: img/covers/compressible-hit.webp cover
 summary: How the Smagorinsky and dynamic mixed closures change kinetic energy, enstrophy, temperature variance and dilatation.
 ---
 
-The [Smagorinsky model]({{root}}modules/Physics.html#compressible-les) brings the peak
+The [Smagorinsky model]({{root}}turbulence/les.html) brings the peak
 enstrophy from **28.99 to 26.07**, close to the filtered DNS value of **26.56**.
-The [dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model) (DMM-1) reaches 26.98.
+The [dynamic mixed model]({{root}}turbulence/les.html#dynamic-mixed-model) (DMM-1), which is experimental, reaches 26.98.
 Both models also improve kinetic energy decay. All three runs underestimate the early peaks of temperature variance
 and mean square dilatation, and the models increase those errors, Smagorinsky more than DMM-1.
 
@@ -67,7 +67,7 @@ constant in the initial temperature scale, so the gas constant cancels.
 A $32^3$ grid is too coarse for large eddy simulation of this flow: it resolves too little of the energy spectrum for
 a subgrid model to be judged. The comparison is kept as a reference. Its initial field, the average of the same field
 over the larger cells, holds 94% of the kinetic energy and a normalized enstrophy of 11.3 instead of 15. Here the
-[dynamic mixed model]({{root}}modules/Physics.html#dynamic-mixed-model) gives smaller RMS differences than fixed
+[dynamic mixed model]({{root}}turbulence/les.html#dynamic-mixed-model) gives smaller RMS differences than fixed
 Smagorinsky in all four quantities, and the run with molecular transport alone gives the smallest. The runs use the
 same numerical schemes and reference as at $128^3$.
 

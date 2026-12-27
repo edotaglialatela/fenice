@@ -42,7 +42,7 @@ python gui\run.py</code></pre>
 <p>A cylinder, a sphere or any closed polygon on the Cartesian grid, with a conservative cut-cell wall; lift, drag and moment are monitored. See <a href="{{root}}ibm/wall.html">the wall</a>.</p></div></div>
 <div class="feature"><img src="{{root}}img/covers/compressible-hit.webp" alt="Vorticity in a slice of compressible turbulence">
 <div><h3>Physics</h3>
-<p>Ideal and stiffened gas, viscosity, body forces and your own <code>[source]</code> expressions; <a href="{{root}}modules/Physics.html#compressible-les">Smagorinsky and dynamic mixed LES</a> on uniform 3-D meshes (dynamic mixed: periodic boxes). See the <a href="{{root}}cases/compressible-hit.html">turbulence comparison</a>.</p></div></div>
+<p>Ideal and stiffened gas, viscosity, body forces and your own <code>[source]</code> expressions; <a href="{{root}}turbulence/les.html">LES with the Smagorinsky and WALE models</a> on 3-D meshes, the <a href="{{root}}turbulence/sst.html">k-omega SST model</a> for the mean flow. See the <a href="{{root}}cases/compressible-hit.html">turbulence comparison</a>.</p></div></div>
 <div class="feature"><img src="{{root}}img/gui_workbench.png" alt="The Fenice workbench">
 <div><h3>Tools</h3>
 <p>A desktop <a href="{{root}}guide/gui.html">workbench</a> with a viewer and analysis tools (spectra, modal decomposition, sensitivity), and a library of <a href="{{root}}guide/validation.html">validation studies</a>.</p></div></div>

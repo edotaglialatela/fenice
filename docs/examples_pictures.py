@@ -14,6 +14,7 @@ from pathlib import Path
 import matplotlib
 import matplotlib.patches
 import numpy as np
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from PIL import Image, ImageChops
@@ -153,6 +154,35 @@ def flutter():
     return fig
 
 
+def flutter_motion():
+    """The animation of the flutter section of the page *Pitching airfoil*: the wake, and pitch and plunge up to the same time."""
+    d = fenice.read_monitor(folder("flutter"))
+    frames = []
+    for t, path in fenice.read_pvd(folder("flutter")):
+        if t < 12:   # (the motion is too small to see before)
+            continue
+        fig = Figure(figsize=(9.6, 3.3))
+        FigureCanvasAgg(fig)
+        left, right = fig.add_axes([0.01, 0.03, 0.55, 0.88]), fig.add_axes([0.635, 0.17, 0.35, 0.74])
+        x, y, a = body_at(d, t, "body_x", "body_y", "body_angle")
+        vorticity(left, fenice.read_vtu(path), (2.0, 7.0, 1.6, 4.4))
+        foil(left, 3.0 + x, 3.0 + y, -a)
+        bare(left, f"vorticity, t = {t:.1f}")
+        left.set(xlim=(2.0, 7.0), ylim=(1.6, 4.4))
+        for values, colour, style, label in ((-np.degrees(d["body_angle"]), BODY, "-", "pitch [degrees, nose up]"), (100 * d["body_y"], "#1b5361", "--", "plunge [% of the chord]")):
+            right.plot(d["t"], values, color=colour, ls=style, alpha=0.2)
+            right.plot(d["t"][d["t"] <= t], values[d["t"] <= t], color=colour, ls=style, label=label)
+        right.set(xlim=(0, d["t"][-1]), ylim=(-65, 85), xlabel="time [chords travelled]")
+        right.legend(frameon=False, fontsize=9, loc="upper left")
+        right.grid(alpha=0.25)
+        fig.set_dpi(110)
+        fig.canvas.draw()
+        frames.append(Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[..., :3].copy()))
+    path = IMG / "airfoil_pitch_flutter_motion.webp"
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=[70] * (len(frames) - 1) + [1200], loop=0, quality=82, method=4)
+    print(f"docs/img/{path.name}: {len(frames)} frames, {path.stat().st_size / 1e6:.1f} MB")
+
+
 def shock_free_cylinder():
     name = "shock_on_a_free_cylinder"
     fig = Figure(figsize=(9.6, 3.0))
@@ -229,6 +259,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--only", default="", help="part of the name of a picture")
     args = ap.parse_args()
+    if args.only in "flutter_motion" and (folder("flutter")).exists():
+        flutter_motion()
     for name, draw in PICTURES.items():
         if args.only not in name:
             continue

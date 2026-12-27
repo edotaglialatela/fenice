@@ -101,7 +101,7 @@ in 8.7 s against 16.3 s, and its lift error is four times smaller than that of t
 (lift error 0.048 against 0.20). The cheap uniform 192×96 run takes 0.7 s, but its lift error
 is about 6× larger: "AMR is slower than the coarse mesh" compares two runs of different accuracy. The wall times
 are one run each on the workstation with the solver's default thread count; for the same finest mesh on 1 to 16 threads see the
-[AMR]({{root}}modules/AMR.html#against-the-uniform-solver-on-the-same-finest-mesh) page.
+[AMR]({{root}}modules/AMR.html#against-a-uniform-run-on-the-same-finest-mesh) page.
 
 Caveats. The window is an impulsive start, not a statistically steady flow, so these figures are not a converged
 work-precision study. With more cores the advantage shrinks slightly because AMR parallelises worse than the uniform
@@ -123,7 +123,7 @@ The coordinates are normalised to unit chord, so the file's scale does not matte
 `reynolds` sets the viscosity from the chord, so changing the chord or the airfoil keeps
 the Reynolds number. NACA 4-digit sections need no file: `ibm_shape = "NACA 2412"`.
 
-The airfoil case is a two-dimensional laminar calculation. The [LES closure]({{root}}modules/Physics.html#compressible-les)
+The airfoil case is a two-dimensional laminar calculation. The [LES closure]({{root}}turbulence/les.html)
 requires a three-dimensional mesh and the Smagorinsky model for immersed bodies. At high Reynolds numbers,
 this case cannot resolve or model turbulent boundary layers. The thin trailing edge is only a few
 cells thick, so it needs a fine grid: the default resolves the chord with 60

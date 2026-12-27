@@ -10,7 +10,7 @@ Pages are Markdown files in ``docs/source/`` with a small front-matter block::
     ---
     title: Riemann solvers, limiters, MUSCL
     nav: Schemes                 # short label in the page list
-    section: API reference       # Start here | User guide | Methods | Test cases | Verification | API reference
+    section: API reference       # Start here | User guide | Methods | Turbulence modelling | Immersed boundary | Test cases | Verification | API reference
     order: 30                    # position within the section
     header: Schemes.hpp          # optional: C++ header documented on this page
     ---
@@ -75,7 +75,7 @@ SOURCE = DOCS / "source"
 HEADERS = ROOT / "cpp" / "include" / "fv"
 TEMPLATES = DOCS / "_templates"
 SITE = DOCS / "site"   # the generated site (gitignored; published to GitHub Pages by CI)
-SECTIONS = ["Start here", "User guide", "Methods", "Immersed boundary", "Test cases", "Verification", "API reference"]
+SECTIONS = ["Start here", "User guide", "Methods", "Turbulence modelling", "Immersed boundary", "Test cases", "Verification", "API reference"]
 
 EXTRAS = {"code-friendly": None, "cuddled-lists": None, "fenced-code-blocks": {"cssclass": "pdoc-code codehilite"},
           "footnotes": None, "header-ids": {"mixed": True, "reset-count": True}, "markdown-in-html": None,
@@ -398,7 +398,7 @@ def api_html(header: str):
 REPO = "https://github.com/edotaglialatela/fenice"
 # Top-bar tabs: label, the page sections it covers, the page it opens.
 TABS = [("Guide", ("Start here", "User guide"), "guide/getting-started.html"),
-        ("Methods", ("Methods", "Immersed boundary"), "modules/overview.html"),
+        ("Methods", ("Methods", "Turbulence modelling", "Immersed boundary"), "modules/overview.html"),
         ("Gallery", ("Test cases",), "cases/index.html"),
         ("Verification", ("Verification",), "guide/testing.html"),
         ("API", ("API reference",), "api/index.html")]

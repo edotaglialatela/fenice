@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="165.060231pt" height="174.31976pt" viewBox="0 0 165.060231 174.31976" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="163.91952pt" height="174.31976pt" viewBox="0 0 163.91952 174.31976" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
@@ -21,8 +21,8 @@
  <g id="figure_1">
   <g id="patch_1">
    <path d="M 0 174.31976 
-L 165.060231 174.31976 
-L 165.060231 0 
+L 163.91952 174.31976 
+L 163.91952 0 
 L 0 0 
 z
 " style="fill: #ffffff"/>
@@ -940,7 +940,7 @@ L 161.75952 16.45014
 " style="fill: none; stroke: #000000; stroke-width: 0.7; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_10">
-    <!-- transverse kinetic energy $\sum \rho v^2$ -->
+    <!-- transverse kinetic energy $\Sigma\,\rho v^2$ -->
     <g transform="translate(28.613645 10.45014) scale(0.095 -0.095)">
      <defs>
       <path id="CMR17-74" d="M 966 2560 
@@ -1255,27 +1255,26 @@ C 998 -1280 1229 -922 1357 -604
 L 2496 2197 
 z
 " transform="scale(0.015625)"/>
-      <path id="CMEX10-50" d="M 2694 -3418 
-L 422 -6227 
-C 371 -6291 365 -6304 365 -6330 
-C 365 -6400 422 -6400 538 -6400 
-L 5843 -6400 
-L 6394 -4806 
-L 6234 -4806 
-C 6074 -5286 5645 -5677 5101 -5862 
-C 4998 -5894 4557 -6048 3616 -6048 
-L 896 -6048 
-L 3117 -3302 
-C 3162 -3245 3174 -3226 3174 -3200 
-C 3174 -3174 3168 -3168 3130 -3110 
-L 1050 -256 
-L 3584 -256 
-C 4314 -256 5786 -301 6234 -1498 
-L 6394 -1498 
-L 5843 0 
-L 538 0 
-C 365 0 358 -6 358 -205 
-L 2694 -3418 
+      <path id="CMR17-6" d="M 2067 2097 
+C 2112 2148 2112 2161 2112 2180 
+C 2112 2204 2086 2243 2080 2256 
+L 819 4186 
+L 2368 4186 
+C 3430 4186 3750 3956 3859 2944 
+L 3974 2944 
+L 3821 4352 
+L 435 4352 
+C 301 4352 294 4346 294 4212 
+L 1773 1944 
+L 346 121 
+C 301 64 301 58 301 45 
+C 301 0 339 0 435 0 
+L 3821 0 
+L 3974 1460 
+L 3859 1460 
+C 3757 428 3392 218 2355 218 
+L 589 218 
+L 2067 2097 
 z
 " transform="scale(0.015625)"/>
       <path id="CMMI12-1a" d="M 198 -1107 
@@ -1344,26 +1343,26 @@ z
      <use xlink:href="#CMR17-72" transform="translate(857.893723 0) scale(0.996264)"/>
      <use xlink:href="#CMR17-67" transform="translate(893.174491 0) scale(0.996264)"/>
      <use xlink:href="#CMR17-79" transform="translate(938.864968 0) scale(0.996264)"/>
-     <use xlink:href="#CMEX10-50" transform="translate(1017.23385 37.300279) scale(0.247871)"/>
-     <use xlink:href="#CMMI12-1a" transform="translate(1060.002454 0) scale(0.996264)"/>
-     <use xlink:href="#CMMI12-76" transform="translate(1110.316826 0) scale(0.996264)"/>
-     <use xlink:href="#CMR17-32" transform="translate(1161.052 36.153639) scale(0.697382)"/>
+     <use xlink:href="#CMR17-6" transform="translate(1017.23385 0) scale(0.996264)"/>
+     <use xlink:href="#CMMI12-1a" transform="translate(1100.348136 0) scale(0.996264)"/>
+     <use xlink:href="#CMMI12-76" transform="translate(1150.662509 0) scale(0.996264)"/>
+     <use xlink:href="#CMR17-32" transform="translate(1201.397682 36.153639) scale(0.697382)"/>
     </g>
    </g>
   </g>
   <g id="legend_1">
    <g id="line2d_43">
-    <path d="M 24.435167 139.204971 
-L 32.085167 139.204971 
-L 39.735167 139.204971 
+    <path d="M 23.864812 139.204971 
+L 31.514812 139.204971 
+L 39.164812 139.204971 
 " style="fill: none; stroke: #6aa8ee; stroke-width: 0.9; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#m4ad969c16b" x="32.085167" y="139.204971" style="fill: #6aa8ee; stroke: #6aa8ee"/>
+     <use xlink:href="#m4ad969c16b" x="31.514812" y="139.204971" style="fill: #6aa8ee; stroke: #6aa8ee"/>
     </g>
    </g>
    <g id="text_11">
     <!-- 96 cells -->
-    <g transform="translate(46.535167 142.179971) scale(0.085 -0.085)">
+    <g transform="translate(45.964812 142.179971) scale(0.085 -0.085)">
      <defs>
       <path id="CMR17-39" d="M 2253 1864 
 C 2253 464 1670 31 1190 31 
@@ -1413,17 +1412,17 @@ z
     </g>
    </g>
    <g id="line2d_44">
-    <path d="M 24.435167 151.051567 
-L 32.085167 151.051567 
-L 39.735167 151.051567 
+    <path d="M 23.864812 151.051567 
+L 31.514812 151.051567 
+L 39.164812 151.051567 
 " style="fill: none; stroke: #0b3a75; stroke-width: 0.9; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#ma31a64798e" x="32.085167" y="151.051567" style="fill: #0b3a75; stroke: #0b3a75"/>
+     <use xlink:href="#ma31a64798e" x="31.514812" y="151.051567" style="fill: #0b3a75; stroke: #0b3a75"/>
     </g>
    </g>
    <g id="text_12">
     <!-- 144 cells -->
-    <g transform="translate(46.535167 154.026567) scale(0.085 -0.085)">
+    <g transform="translate(45.964812 154.026567) scale(0.085 -0.085)">
      <use xlink:href="#CMR17-31" transform="scale(0.996264)"/>
      <use xlink:href="#CMR17-34" transform="translate(45.690477 0) scale(0.996264)"/>
      <use xlink:href="#CMR17-34" transform="translate(91.380954 0) scale(0.996264)"/>
@@ -1435,14 +1434,14 @@ L 39.735167 151.051567
     </g>
    </g>
    <g id="line2d_45">
-    <path d="M 24.435167 162.898164 
-L 32.085167 162.898164 
-L 39.735167 162.898164 
+    <path d="M 23.864812 162.898164 
+L 31.514812 162.898164 
+L 39.164812 162.898164 
 " style="fill: none; stroke-dasharray: 4.44,1.92; stroke-dashoffset: 0; stroke: #f47230; stroke-width: 1.2"/>
    </g>
    <g id="text_13">
     <!-- linear theory, same seed -->
-    <g transform="translate(46.535167 165.873164) scale(0.085 -0.085)">
+    <g transform="translate(45.964812 165.873164) scale(0.085 -0.085)">
      <defs>
       <path id="CMR17-68" d="M 2656 1933 
 C 2656 2259 2592 2790 1837 2790 

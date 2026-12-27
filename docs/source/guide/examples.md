@@ -137,7 +137,7 @@ build\release\fenice.exe --case "Example Turbulent Airfoil"
 <figcaption>Left: the stream speeds up over the nose and leaves a slow layer on the upper side. Right: the eddy viscosity, hundreds of times the viscosity of the gas in that layer and in the wake.</figcaption>
 </figure>
 
-At a Reynolds number of 3 million the layer along the airfoil is turbulent, with eddies far smaller than any affordable cell. `turbulence_model = "sst"` computes the mean flow and replaces the eddies by an eddy viscosity; a wall law gives the friction, so the mesh need not resolve the layer next to the wall ([k-omega SST model]({{root}}modules/Physics.html#k-omega-sst-model)).
+At a Reynolds number of 3 million the layer along the airfoil is turbulent, with eddies far smaller than any affordable cell. `turbulence_model = "sst"` computes the mean flow and replaces the eddies by an eddy viscosity; a wall law gives the friction, so the mesh need not resolve the layer next to the wall ([k-omega SST model]({{root}}turbulence/sst.html)).
 The output has the eddy viscosity, $k$, $\omega$ and, in the cells at the wall, the friction coefficient.
 
 **Change it.** `--set ibm_aoa=4` for a smaller angle. `--set amr_max_level=5` for cells half the size, which the friction and the separation depend on. `turbulence_intensity` and `turbulence_viscosity_ratio` describe the turbulence of the incoming stream.

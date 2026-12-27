@@ -178,7 +178,7 @@ is a fixed part of the step) but they start from far less work. On the same fine
 | 3-D octree sphere, Re 20, 2 levels, 1 thread | - | - | 0.37-0.43 (2.3-2.7x faster) |
 | 3-D octree sphere, 16 threads | - | - | 0.29-0.33 (3.0-3.5x faster) |
 
-The measurements, and the error each pair reaches, are on the [AMR]({{root}}modules/AMR.html#against-the-uniform-solver-on-the-same-finest-mesh) page; the table of speed-ups below is therefore read for the scaling of each case, not for the ranking of the cases.
+The measurements, and the error each pair reaches, are on the [AMR]({{root}}modules/AMR.html#against-a-uniform-run-on-the-same-finest-mesh) page; the table of speed-ups below is therefore read for the scaling of each case, not for the ranking of the cases.
 
 | Case | 1 rank | best MPI | best OpenMP | best ranks x threads |
 |---|---:|---:|---:|---:|
@@ -211,7 +211,7 @@ The weak scaling keeps $1024\times512$ cells per rank (viscous Taylor-Green vort
 threads give 0.78, 0.53 and 0.20.
 
 <figure>
-<img src="{{root}}img/workstation_weak_scaling.svg" alt="Weak scaling efficiency on MPI ranks and OpenMP threads">
+<img src="{{root}}img/workstation_weak_scaling.svg" class="w-52" alt="Weak scaling efficiency on MPI ranks and OpenMP threads">
 <figcaption>Weak scaling (fixed cells per rank): $T(1)/T(N)$ on MPI ranks and OpenMP threads.</figcaption>
 </figure>
 

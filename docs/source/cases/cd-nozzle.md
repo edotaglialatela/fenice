@@ -38,7 +38,7 @@ Quasi-1D theory is a model, not the exact solution of this flow. It takes the st
 ## Start-up
 
 From the uniform start the gas accelerates through the throat, the throat chokes, and a starting shock is swept into the diverging part until
-it settles near the quasi-1D position. The animation shows the second-order run (MUSCL, SSP-RK2) from $t = 0$ to 26 on a finer mesh,
+it settles near the quasi-1D position. The animation shows the second-order run (MUSCL, SSP-RK2) from $t = 0$ to 26 on a finer mesh (33 013 triangles, the size field of the supplied one times 0.25),
 reflected about the axis; the dashed mark is $x_s$.
 
 <img src="{{root}}img/cd_nozzle_startup.webp" alt="Mach number and pressure in the nozzle during start-up: a starting shock moves into the diverging part and stops near the quasi-1D position">
@@ -51,9 +51,10 @@ and MUSCL at $x = 2.51$; the section total pressure at the inlet is within 0.06 
 
 <img src="{{root}}img/cd_nozzle_quasi1d.svg" alt="Section-mean Mach number and pressure of the first-order and MUSCL runs against quasi-1D theory">
 
-The 2-D solution has what quasi-1D cannot: the Mach number varies across each section, and the shock is slightly curved.
+The 2-D solution has what quasi-1D cannot: the Mach number varies across each section, and the shock is slightly curved. The figure shows it on the finer
+mesh of the animation, at $t = 40$. Every triangle has its own colour: the streaks behind the shock are the small differences between the triangles the shock crosses, carried downstream.
 
-<img src="{{root}}img/cd_nozzle_contours.svg" alt="Mach number and pressure of the MUSCL run in the nozzle at t = 240">
+<img src="{{root}}img/cd_nozzle_contours.svg" alt="Mach number and pressure of the MUSCL run in the nozzle on 33 013 triangles at t = 40">
 
 ## Mesh study
 

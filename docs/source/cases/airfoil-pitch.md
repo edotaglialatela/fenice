@@ -171,7 +171,13 @@ build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=0.05 --set i
 
 <figure>
 <img src="{{root}}img/airfoil_pitch_flutter.svg">
-<figcaption>Plunge and pitch of the sprung section at four reduced velocities; base mesh $360\times180$ with one refinement level (colour) and, for $U^*=1.5$ and 2, two (dashed).</figcaption>
+<figcaption>Plunge and pitch of the sprung section at four reduced velocities, each to the end of its run; base mesh $360\times180$ with one refinement level (colour) and, for $U^*=1.5$ and 2, two (dashed).</figcaption>
+</figure>
+
+<figure>
+<img src="{{root}}img/airfoil_pitch_flutter_motion.webp" alt="The airfoil heaves and pitches with growing amplitude and sheds vortices from its nose">
+<figcaption>Flutter at $U^*=2$, $t = 12$ to 40: vorticity (red: counter-clockwise) and the motion so far. At large angles the flow leaves the nose and rolls up into a vortex over the airfoil. The run is the case
+<code>Example Flutter</code> ([Examples]({{root}}guide/examples.html#an-airfoil-that-flutters)).</figcaption>
 </figure>
 
 | $U^*$ | pitch peaks, factor per half period: one level (two) | $\omega/\omega_\theta$ | behaviour |

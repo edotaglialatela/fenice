@@ -279,10 +279,10 @@ face list. The immersed boundary forcing acts in every residual, the solid reset
 A leaf inside a body (it holds no fluid and is no cell of the wall's band) has no fluxes of its own: a pass leaves out the faces between two of them and the tiles that lie
 inside, their residual is zero, and they have no say in the time step (`CellFluxEngine::inside_body`, `cutcell_the_inside_of_a_body_does_not_count`). The lists of the faces and
 leaves that remain are kept per level and made again when the leaves change or the wall moves.
-In 3-D the [Smagorinsky and WALE closures]({{root}}modules/Physics.html#compressible-les) run on it too, each leaf with the filter width of its own
+In 3-D the [Smagorinsky and WALE closures]({{root}}turbulence/les.html) run on it too, each leaf with the filter width of its own
 size and a coarse-fine face with the finer one's, so its flux is replaced and conserved like the molecular one
 (`cases/validation/amr/les_octree.py`).
-The [k-omega SST model]({{root}}modules/Physics.html#k-omega-sst-model) runs on it in 2-D and 3-D, with a layer of finest leaves beside the `no_slip` sides and the body's band of finest leaves.
+The [k-omega SST model]({{root}}turbulence/sst.html) runs on it in 2-D and 3-D, with a layer of finest leaves beside the `no_slip` sides and the body's band of finest leaves.
 A closed viscous box conserves energy to roundoff, and the airfoil study below uses the full
 Navier-Stokes + IBM path.
 
@@ -325,7 +325,7 @@ Only the original faces contribute to the rank's flux balance and wave speed. A 
 
 Each snapshot is one `<case>_<step>.vtu` (an unstructured grid with one quad per leaf, or one hexahedron per leaf of a 3-D octree;
 cell fields Density, Pressure, Temperature_nondim, Mach, Velocity and `AMR_Level`, and in an LES round a body the
-[wall fields]({{root}}modules/Physics.html#wall-diagnostics)). Under MPI each rank writes the `.vtu` of
+[wall fields]({{root}}turbulence/les.html#wall-diagnostics)). Under MPI each rank writes the `.vtu` of
 its owned leaves and rank 0 a `<case>_<step>.pvtu` that lists them; the `.pvd` series points at the
 `.vtu` or `.pvtu`. `python/fenice` reads both with `fenice.read_vtu`.
 
