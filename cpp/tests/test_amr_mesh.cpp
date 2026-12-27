@@ -537,6 +537,39 @@ TEST(cellflux_fourth_jump_uses_cubic_half_cell_averages) {
     }
 }
 
+// A mesh refined everywhere has no leaves on its coarse levels: a step of the base level is 2^level steps of the mesh made of the fine cells.
+TEST(celladvance_a_mesh_refined_everywhere_moves_like_the_fine_mesh_bitwise) {
+    for (const char* scheme : kSchemeNames) {
+        Simulation sim;
+        sim.setup(cell_flux_params({{"reconstruction", "muscl"}, {"use_viscous", "true"}, {"mu", "0.01"}, {"time_scheme", scheme}, {"bc_ymin", "no_slip"}}), false);
+        for (int levels = 1; levels <= 3; ++levels) {
+            const int n = 1 << levels;
+            CellMesh deep(1.5, 1.0, 6, 4, 3), fine(1.5, 1.0, 6 * n, 4 * n, 0);
+            for (int k = 0; k < levels; ++k) deep.adapt(std::vector<char>(static_cast<size_t>(deep.num_leaves()), 1));
+            CHECK(deep.num_leaves() == fine.num_leaves() && deep.level_begin[levels] == 0);
+            const auto run = [&](CellMesh& m, int steps, double dt) {
+                init_cell_case(m, sim, "Sod Shock Tube");
+                CellFluxEngine eng(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+                eng.set_physics(physics_of(sim));
+                eng.build(m);
+                std::unique_ptr<TimeScheme> ts = make_time_scheme(parse_time_scheme(sim.p.time_scheme), sim.p.cfl);
+                CellAdvance adv(m, eng, *ts);
+                double S = 0.0;
+                for (int k = 0; k < steps; ++k) S = adv.step(dt, k * dt);
+                return S;
+            };
+            const double dt = 1.0 / 256;
+            const double S_deep = run(deep, 2, dt), S_fine = run(fine, 2 * n, dt / n);
+            CHECK(S_deep > 0.0 && S_fine > 0.0);
+            std::map<std::pair<int, int>, State> want;
+            for (int c = 0; c < fine.num_leaves(); ++c) want[{fine.ci[c], fine.cj[c]}] = fine.U[c];
+            int different = 0;
+            for (int c = 0; c < deep.num_leaves(); ++c) different += deep.U[c] != want[{deep.ci[c], deep.cj[c]}];
+            CHECK(different == 0);
+        }
+    }
+}
+
 TEST(celladvance_fourth_coarse_stages_read_the_matching_fine_states) {
     CellSetup su(true, Limiter::VanLeer, Reconstruction::Weno5);
     CellMesh m(1.0, 1.0, 16, 8, 1, true, true);

@@ -115,7 +115,9 @@ double CellAdvance::advance(int l, double dt, double t) {
     // leaves a rank keeps
     const auto present = [&](int k) { return par ? par->level_present(k) : mesh_.level_begin[k + 1] > mesh_.level_begin[k]; };
     Extrap* fine = nullptr;
-    if (l < max_l && present(l + 1)) {
+    bool finer = false;   // (a mesh refined everywhere has empty levels above its leaves)
+    for (int k = l + 1; k <= max_l; ++k) finer = finer || present(k);
+    if (finer) {
         size_levels();
         Extrap& X = ext_[static_cast<size_t>(l)];
         LeafHistory::Level& H = hist_.level[static_cast<size_t>(l)];
