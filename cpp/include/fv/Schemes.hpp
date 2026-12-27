@@ -44,7 +44,7 @@ public:
     // stored. Same values as compute_flux followed by the divergence. Returns the maximum wave speed.
     double first_order_residual_2d(const FaceField& UL, const FaceField& UR, const Field& U, const Mesh& m, Field& R) const;
     // The first-order scheme for a block of the adaptive mesh, as MusclReconstruction::block_residual: the cells two or more inside the sides of `m`.
-    double block_residual(const Field& U, const Mesh& m, Field& R, const char* keep = nullptr) const;
+    double block_residual(const Field& U, const Mesh& m, Field& R, const char* keep = nullptr, double* const* mass = nullptr) const;
 
     // Like face_flux_batch for faces whose left / right states are the MUSCL reconstruction from the primitive states
     // W[st[4k]] .. W[st[4k+3]] (two cells each side of face k) with limiter `lim`: wl = c1 + 0.5 phi(c1 - c0, c2 - c1),
@@ -282,7 +282,9 @@ public:
     // (WENO5-Z: three) inside its sides, on the calling thread. The cells beyond the inner ones are read straight across each side only: the edges
     // and corners of the block need no value. R has one entry per cell of the block at least; only the inner ones are written.
     // `keep`: per cell of the block, whether its residual is wanted (null: all): the speed of a face between two others does not count.
-    double block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep = nullptr) const;
+    // `mass`: null, or per axis where the mass fluxes of the block's faces go (per unit area; the inner cells nx, ny, nz: face i, j, k of the x faces at
+    // (k ny + j) (nx + 1) + i, of the y faces at (k (ny + 1) + j) nx + i, of the z faces at (k ny + j) nx + i).
+    double block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep = nullptr, double* const* mass = nullptr) const;
 
     // WENO3-Z / WENO5-Z of the CONSERVED cell averages (not the primitives) on the faces with a full stencil of a uniform mesh (2-D when nz = 1): the
     // face-averaged states of the fourth-order flux (flux_quadrature = fourth). The other faces keep what UL / UR hold. Halos as for the other

@@ -272,6 +272,8 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
     };
     // Speed that bounds the explicit time step (see viscous_residual): the cells of a row are visited with their quantities
     const double L = step_length_2d(dx, dy), inv_h2 = inv_h2_2d(dx, dy);
+    const double* const eddy = box ? box->eddy : nullptr;
+    const double k_turb = box ? box->eddy_heat : 0.0;
 #ifdef FV_SIMD
     const bool simd = detail::simd_available() && nx >= 6;
 #endif
@@ -282,6 +284,8 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
         const State* cur = &U[static_cast<size_t>(j) * nx];
         const State* north = j + 1 < ny ? cur + nx : &F.top[1];
         const State* south = j > 0 ? cur - nx : &F.bottom[1];
+        const double* const row_eddy = eddy ? eddy + static_cast<size_t>(j) * nx : nullptr;
+        const char* const row_counted = box && box->counted ? box->counted + static_cast<size_t>(j) * nx : nullptr;
         // twin of detail::viscous_row_cells_simd (change them together)
         double beyond = 0.0;   // (the cells beside a box count nowhere: they may be ghost states)
         const auto scalar_cells = [&](int ib, int ie) {
@@ -302,9 +306,10 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
                 r.dudy[i] = (gy1 - u * dry) / rho;
                 r.dvdx[i] = (gx2 - v * drx) / rho;
                 r.dvdy[i] = (gy2 - v * dry) / rho;
-                const double nu_eff = viscous_nu_eff(mu_, k_cond, gamma, rho);
+                const double mu_t = row_eddy ? row_eddy[i] : 0.0;
+                const double nu_eff = viscous_nu_eff(row_eddy ? mu_ + mu_t : mu_, row_eddy ? k_cond + mu_t * k_turb : k_cond, gamma, rho);
                 const double s = viscous_speed_bound(std::max(std::abs(w[1]), std::abs(w[2])), eos_.sound_speed(w[3], rho), L, inv_h2, nu_eff);
-                double& most = i >= ca && i < cb ? local : beyond;
+                double& most = i >= ca && i < cb && !(row_counted && !row_counted[i]) ? local : beyond;
                 most = std::max(most, s);
             }
         };
@@ -314,7 +319,7 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
             const int v0 = box ? ca : std::max(c0, 1), nv = ((std::min(box ? cb : c1, nx - 1) - v0) / 4) * 4;
             double* const out[7] = {r.u, r.v, r.T, r.dudx, r.dudy, r.dvdx, r.dvdy};
             scalar_cells(c0, v0);
-            local = std::max(local, detail::viscous_row_cells_simd(eos_, mu_, k_cond, L, inv_h2, dx, dy, cur, north, south, v0, nv, out));
+            local = std::max(local, detail::viscous_row_cells_simd(eos_, mu_, k_cond, L, inv_h2, dx, dy, cur, north, south, v0, nv, out, row_eddy, k_turb, row_counted));
             scalar_cells(v0 + nv, c1);
             return;
         }
@@ -324,6 +329,12 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
 
     const bool px = cg && cg->periodic_x, py = cg && cg->periodic_y;
 
+    // the viscosity and the conductivity of the face between two cells
+    const auto coefficients = [&](int left, int right) {
+        if (!eddy) return std::pair<double, double>{mu_, k_cond};
+        const double mu_t = 0.5 * (eddy[left] + eddy[right]);
+        return std::pair<double, double>{mu_ + mu_t, k_cond + mu_t * k_turb};
+    };
     // X-faces of row j (cells in `c`): F(j, i), i = 0..nx
     auto xflux = [&](int j, int i, const Row& c) -> State {
         const bool lo = (i == 0), hi = (i == nx);
@@ -346,9 +357,10 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
             du_dy = (face(j + 2, 1) - face(j, 1)) / (2.0 * dy);
             dv_dy = (face(j + 2, 2) - face(j, 2)) / (2.0 * dy);
         }
-        const double tau_xx = mu_ * (MU_DIAG * du_dx - MU_OFF * dv_dy);
-        const double tau_xy = mu_ * (du_dy + dv_dx);
-        const double q_x = -k_cond * dT_dx;
+        const auto [mu, k_face] = coefficients(j * nx + cL, j * nx + cR);
+        const double tau_xx = mu * (MU_DIAG * du_dx - MU_OFF * dv_dy);
+        const double tau_xy = mu * (du_dy + dv_dx);
+        const double q_x = -k_face * dT_dx;
         return {0.0, tau_xx * dy, tau_xy * dy, (u_f * tau_xx + v_f * tau_xy - q_x) * dy};
     };
     // Y-face j at column i; B / T are the rows viscous_residual reads below / above it (see the comment above the function)
@@ -370,9 +382,10 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
             du_dx = (face(i + 2, 1) - face(i, 1)) / (2.0 * dx);
             dv_dx = (face(i + 2, 2) - face(i, 2)) / (2.0 * dx);
         }
-        const double tau_yy = mu_ * (MU_DIAG * dv_dy - MU_OFF * du_dx);
-        const double tau_yx = mu_ * (du_dy + dv_dx);
-        const double q_y = -k_cond * dT_dy;
+        const auto [mu, k_face] = coefficients((lo ? j : j - 1) * nx + i, (hi ? j - 1 : j) * nx + i);
+        const double tau_yy = mu * (MU_DIAG * dv_dy - MU_OFF * du_dx);
+        const double tau_yx = mu * (du_dy + dv_dx);
+        const double q_y = -k_face * dT_dy;
         return {0.0, tau_yx * dx, tau_yy * dx, (u_f * tau_yx + v_f * tau_yy - q_y) * dx};
     };
 
@@ -413,7 +426,8 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
             if (simd && jface > 0 && jface < ny) {
                 const double* const bq[5] = {B.u, B.v, B.T, B.dudx, B.dvdx};
                 const double* const tq[5] = {T.u, T.v, T.T, T.dudx, T.dvdx};
-                detail::viscous_row_yfaces_simd(mu_, k_cond, dx, dy, bq, tq, ca, nvy, g[0], g[1], g[2]);
+                const double* const up = eddy ? eddy + static_cast<size_t>(jface) * nx : nullptr;
+                detail::viscous_row_yfaces_simd(mu_, k_cond, dx, dy, bq, tq, ca, nvy, g[0], g[1], g[2], up ? up - nx : nullptr, up, k_turb);
                 i0 = ca + nvy;
             }
 #endif
@@ -448,7 +462,7 @@ double NavierStokes::viscous_residual_rows(const Field& U, const PaddedFrame& F,
             int i0 = f0;
 #ifdef FV_SIMD
             if (simd) {
-                detail::viscous_row_xfaces_simd(mu_, k_cond, dx, dy, cur.u, cur.v, cur.T, cur.dudy, cur.dvdy, f0, nvx, fx[0], fx[1], fx[2]);
+                detail::viscous_row_xfaces_simd(mu_, k_cond, dx, dy, cur.u, cur.v, cur.T, cur.dudy, cur.dvdy, f0, nvx, fx[0], fx[1], fx[2], eddy ? eddy + static_cast<size_t>(j) * nx : nullptr, k_turb);
                 i0 = f0 + nvx;
             }
 #endif
@@ -573,8 +587,11 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
     };
     const bool periodic[3] = {cg && cg->periodic_x, cg && cg->periodic_y, cg && cg->periodic_z};
 #ifdef FV_SIMD
-    const bool simd3 = !les_ && detail::simd_available();   // the vector face kernel uses constant transport coefficients
+    const bool simd3 = !les_ && detail::simd_available();   // (the vector face kernel has no closure)
 #endif
+    const double* const eddy = box ? box->eddy : nullptr;
+    const double k_turb = box ? box->eddy_heat : 0.0;
+    if (eddy && les_) throw std::logic_error("NavierStokes: an eddy viscosity beside a closure of the viscous terms");
 
     // Speed that bounds the explicit time step, as in the 2-D version: D = max(4/3 nu, kappa / (rho c_v)), the
     // convective length is L = 2 / sum(1/h), and the viscous part of the speed is 2 L D sum 1/h^2.
@@ -643,7 +660,21 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                 row[14 * Q + i] = w[i][3];
             }
         else   // (not the cells beside a box: they may be ghost states)
-            for (int i = ca; i < cb; ++i) local = std::max(local, speed(w[i], mu_, k_cond));
+        {
+            const double* const row_eddy = eddy ? eddy + (cur - U.data()) : nullptr;
+            const char* const counted = box && box->counted ? box->counted + (cur - U.data()) : nullptr;
+            int i1 = ca;
+#ifdef FV_SIMD
+            if (const int four = (cb - ca) & ~3; simd_cells && four > 0) {
+                local = std::max(local, detail::viscous_speed3d_simd(eos_, mu_, k_cond, L, inv_h2, w + ca, four, row_eddy ? row_eddy + ca : nullptr, k_turb, counted ? counted + ca : nullptr));
+                i1 += four;
+            }
+#endif
+            for (int i = i1; i < cb; ++i) {
+                if (counted && !counted[i]) continue;
+                local = std::max(local, row_eddy ? speed(w[i], mu_ + row_eddy[i], k_cond + row_eddy[i] * k_turb) : speed(w[i], mu_, k_cond));
+            }
+        }
     };
 
     double s_max = 0.0;
@@ -764,6 +795,13 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     Gc[2][0] = cross(2, 0);
                     Gc[2][1] = cross(2, 1);
                 }
+                double mu_face = mu_, k_face = k_cond;
+                if (eddy) {   // (of a box: the two cells are cells of the mesh)
+                    const int right_cell = m.cell(i, j, k);
+                    const double mu_t = 0.5 * (eddy[right_cell - (d == 0 ? 1 : (d == 1 ? nx : nx * ny))] + eddy[right_cell]);
+                    mu_face += mu_t;
+                    k_face += mu_t * k_turb;
+                }
                 double dev[3], tau[3];   // shared column of 2 dev(S) and molecular traction
                 for (int a = 0; a < 3; ++a) {
                     if (a == d) {
@@ -774,9 +812,9 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     } else {
                         dev[a] = Gn[a] + Gc[d][a];   // du_a/dx_d + du_d/dx_a
                     }
-                    tau[a] = mu_ * dev[a];
+                    tau[a] = mu_face * dev[a];
                 }
-                const double q_d = -k_cond * dT;
+                const double q_d = -k_face * dT;
                 out[i] = {0.0, tau[0] * area, tau[1] * area,
                           (vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] - q_d) * area, tau[2] * area};
                 if (les_) {
@@ -850,7 +888,8 @@ double NavierStokes::viscous_residual_3d(const Field& U, const Mesh& m, const Pa
                     const double* vp[3] = {left, left + Q, left + 2 * Q};
                     const double* gp[4];
                     for (int q = 0; q < 4; ++q) gp[q] = left + grad_at(kGa[d][q], kGb[d][q]) * Q;
-                    detail::viscous_faces3d_simd(d, mu_, k_cond, h[d], area, vp, left + 3 * Q, gp, delta, vn, out + v0);
+                    const double* const right = eddy ? eddy + m.cell(v0, j, k) : nullptr;
+                    detail::viscous_faces3d_simd(d, mu_, k_cond, h[d], area, vp, left + 3 * Q, gp, delta, vn, out + v0, right ? right - (d == 0 ? 1 : (d == 1 ? nx : nx * ny)) : nullptr, right, k_turb);
                 }
             }
 #endif

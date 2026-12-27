@@ -64,6 +64,12 @@ void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W,
 struct SstConstants {
     double mu, beta_star, a1, limit, sigma_k[2], sigma_w[2], beta[2], gamma[2];
 };
+// What the SST model reads of the leaves c0 .. c0 + n - 1 (n a multiple of 4) whose neighbours nbr (2 dim per leaf) are leaves of their level: rho, k,
+// omega, the vorticity and grad k . grad omega at in[0], in[1], in[2], in[4], in[5]; k and omega of leaf c at kw[2 (c - first)]; h2: twice the widths.
+void sst_leaves_simd(int dim, const State* U, const int* nbr, const double* kw, int first, const double* h2, int c0, int n, double* const* in);
+// The fluxes of k or omega through n faces (any n >= 4) in a row: value and diffusivity g of the right cell of face i at value[i], g[i], the cells before
+// it `stride` apart; `mass`: the mass fluxes. The scalar twin is sst_line of CellSst.cpp.
+void sst_line_simd(Limiter lim, bool second, const double* value, const double* g, const double* mass, long stride, double h, double area, int n, double* F);
 void sst_arguments_simd(const SstConstants& s, const double* const* in, int n, double* arg1, double* arg2, double* cross);
 void sst_points_simd(const SstConstants& s, const double* const* in, const double* f1, const double* f2, const double* cross, int n, double* const* out);
 // Viscous cell kernels of the AMR engine for the leaves c0 .. c0+n-1 (n a multiple of 4), bit-identical to the scalar functions of
@@ -78,19 +84,23 @@ double viscous_speed_simd(const EOS& eos, double mu, double k_cond, const State*
 // du/dx, du/dy, dv/dx, dv/dy) at index i, and the largest wave-speed bound of the cells (0 if none is positive). `north` / `south`
 // point at the cells above / below column 0. Bit-identical to the scalar loop of the row sweep.
 double viscous_row_cells_simd(const EOS& eos, double mu, double k_cond, double L, double inv_h2, double dx, double dy, const State* cur,
-                              const State* north, const State* south, int i0, int n, double* const* out);
+                              const State* north, const State* south, int i0, int n, double* const* out, const double* mu_t = nullptr, double k_turb = 0.0, const char* counted = nullptr);
 // Interior viscous face fluxes of the same sweep, components 1..3 (the others are zero), bit-identical to its lambdas.  X faces
 // i0 .. i0+n-1 (n a multiple of 4, 1 <= i0, i0+n <= nx) of one row from the arrays of the row (u, v, T, du/dy, dv/dy), written at
 // index i; y faces i0 .. i0+n-1 between two rows, `B` / `T` = their (u, v, T, du/dx, dv/dx) arrays.
+// eddy, eddy_b / eddy_t, mu_t: an eddy viscosity per cell of the row(s) (null: none), k_turb the conductivity per unit of it (SweepBox).
 void viscous_row_xfaces_simd(double mu, double k_cond, double dx, double dy, const double* u, const double* v, const double* T,
-                             const double* dudy, const double* dvdy, int i0, int n, double* f1, double* f2, double* f3);
+                             const double* dudy, const double* dvdy, int i0, int n, double* f1, double* f2, double* f3, const double* eddy = nullptr, double k_turb = 0.0);
 void viscous_row_yfaces_simd(double mu, double k_cond, double dx, double dy, const double* const* B, const double* const* T, int i0,
-                             int n, double* g1, double* g2, double* g3);
+                             int n, double* g1, double* g2, double* g3, const double* eddy_b = nullptr, const double* eddy_t = nullptr, double k_turb = 0.0);
 // Interior viscous face fluxes of the uniform 3-D sweep (NavierStokes::viscous_residual_3d) for n faces (a multiple of 4) normal to axis d,
 // consecutive along x, bit-identical to its scalar face code. Every pointer addresses the LEFT cell of the first face (velocity
 // components, temperature, the four cross-derivative arrays in the order of NavierStokes::viscous_residual_3d); the right cell of a face is `delta` cells further.
 void viscous_faces3d_simd(int d, double mu, double k_cond, double h, double area, const double* const* vel, const double* T,
-                          const double* const* gc, long delta, int n, State* out);
+                          const double* const* gc, long delta, int n, State* out, const double* eddy_left = nullptr, const double* eddy_right = nullptr, double k_turb = 0.0);
+// The largest time-step speed of n cells (a multiple of 4) of the 3-D sweep from their primitive states: `speed` of NavierStokes::viscous_residual_3d.
+double viscous_speed3d_simd(const EOS& eos, double mu, double k_cond, double L, double inv_h2, const State* W, int n, const double* mu_t, double k_turb,
+                            const char* counted);
 // Cell quantities of the uniform 3-D viscous sweep for n cells (a multiple of 4) consecutive along x: velocity (3 arrays), temperature
 // (`out`, 4 arrays) and the nine G[a][b] = (d(rho u_a)/dx_b - u_a d(rho)/dx_b) / rho (`g`, index 3 a + b) from the central differences
 // of the conservative state. `W`: primitive state of the first cell; `xm`, `xp`, `ym`, `yp`, `zm`, `zp`: the conservative

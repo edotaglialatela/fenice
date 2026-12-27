@@ -308,6 +308,9 @@ public:
     // The correction leaves the velocity jumps between these leaves and the next ones undamped, and the transverse terms of the outlet then
     // feed waves of some cells along the side.
     static int plain_sides(const BoundaryManager& bc, const RiemannSolver& riemann);
+    // The sides the leaves of a tile keep clear of (BlockRule::apart): the plain ones and, with the SST model, every side that is not
+    // periodic (its wall law, the values of its inlets and the gradients beside it are the face list's).
+    static int apart_sides(const BoundaryManager& bc, const RiemannSolver& riemann, bool sst);
     // The marks of a run with a body (BlockRule::marks): the leaves whose faces the wall computes and, with WENO5-Z, the solid leaves; round a
     // moving wall kCutMoveSlack finest cells more. A mesh with regular blocks and a body needs them.
     void mark_wall(const CellMesh& mesh, std::vector<BlockMark>& marks);
@@ -434,6 +437,7 @@ private:
         // sweeps; the same without the -1, and their leaves
         std::vector<int> wall_faces_of, wall_faces, wall_cells;
         std::vector<int> faces, need, cells;   // the faces left to the face list, the W entries and the viscous cell quantities they read
+        std::vector<int> model;                // the SST model: the leaves of the level's viscous cells outside the tiles (sst_cells)
         int level = 0, begin = 0, leaves = 0;
         long long cost = 0;             // of all tiles
         bool found = false, wall_moved = false;
@@ -591,8 +595,8 @@ private:
     LevelTiles& level_tiles(const CellMesh& m, int l);
     void find_tiles(const CellMesh& m, int l, LevelTiles& T);
     int swept_sides() const { return fourth_flux && !tnb_.empty() ? 0 : swept_sides(bc_, muscl_); }
-    double tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, const double* u_target, Field* R) const;   // the tiles first .. last - 1
-    double tiles_of_thread(const CellMesh& m, const LevelTiles& T, const double* u_target, Field* R) const;   // in a parallel region: this thread's share of them
+    double tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, const double* u_target, Field* R);   // the tiles first .. last - 1
+    double tiles_of_thread(const CellMesh& m, const LevelTiles& T, const double* u_target, Field* R);   // in a parallel region: this thread's share of them
     void poison_fluxes(const CellMesh& m, int l);   // FENICE_CHECK_HALO: the fluxes of the level set to NaN before a pass with tiles
     double level_fluxes(const CellMesh& m, const Field& U, int l, bool tiles, Field* R);
     // per level: the faces this rank computes, the leaves whose forced state it keeps, the owned range; all faces
@@ -798,9 +802,10 @@ private:
     void sst_cells(const CellMesh& m, const std::vector<int>& cells, bool with_wall);
     void sst_fluxes(const CellMesh& m, const std::vector<int>& faces);
     double sst_wall_fluxes(const CellMesh& m, const std::vector<int>& faces);
-    double sst_speed(const CellMesh& m, int cb, int ce) const;
+    double sst_speed(const CellMesh& m, int cb, int ce, const char* in = nullptr) const;   // (in: per leaf from cb on, those left out)
     double sst_leaf_speed(const CellMesh& m, int c, double mu, double k_cond) const;
-    void sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow);
+    void sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow, const LevelTiles* T = nullptr);
+    void sst_tile_cells(const CellMesh& m, const LevelTiles& T);   // the model's values of the leaves in tiles
     double sst_value(const CellMesh& m, int code, int q) const;
     double sst_behind(const CellMesh& m, int code, int q, double own) const;
     void sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int i1);

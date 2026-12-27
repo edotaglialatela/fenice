@@ -546,7 +546,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     return smax_all;
 }
 
-double CellFluxEngine::tiles_of_thread(const CellMesh& m, const LevelTiles& tiles, const double* u_target, Field* R) const {
+double CellFluxEngine::tiles_of_thread(const CellMesh& m, const LevelTiles& tiles, const double* u_target, Field* R) {
     int threads = 1, id = 0;
 #ifdef _OPENMP
     threads = omp_get_num_threads();
@@ -1522,25 +1522,35 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
         cell_quantities(m, T->wall_cells);
         s_side = viscous_fluxes(m, T->wall_faces);
     }
+    if (T && phys_.sst) {   // before the tiles: they read the eddy viscosity
+        ProfileScope ps_cells(Section::AmrViscousCells);
+        const bool wall = cut_ready_ && l == m.max_level;
+        cell_quantities(m, T->cells);
+        if (wall) cut_fit();
+        ProfileScope ps_sst(Section::AmrSstCells);
+        sst_cells(m, T->model, wall);
+        sst_tile_cells(m, *T);
+        sst_R_.resize(static_cast<size_t>(nleaf_));
+    }
     ProfileScope ps_conv(Section::AmrConvective);
     double s = std::max(s_side, fluxes(m, T ? T->faces : mine, u_target, T, R));
     ps_conv.stop();
     if (phys_.ns) {
         ProfileScope ps_cells(Section::AmrViscousCells);
-        cell_quantities(m, T ? T->cells : vcells_[static_cast<size_t>(l)]);
         const bool sst_wall_cells = phys_.sst && cut_ready_ && l == m.max_level;
-        if (sst_wall_cells) cut_fit();   // (its gradients in the cells beside the wall)
-        if (phys_.sst) {
+        if (!(T && phys_.sst)) cell_quantities(m, T ? T->cells : vcells_[static_cast<size_t>(l)]);
+        if (!T && sst_wall_cells) cut_fit();   // (its gradients in the cells beside the wall)
+        if (!T && phys_.sst) {
             ProfileScope ps_sst(Section::AmrSstCells);
             sst_cells(m, vcells_[static_cast<size_t>(l)], sst_wall_cells);
         }
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
         const double s_les = viscous_fluxes(m, T ? T->faces : mine);
-        if (phys_.sst) {   // (no tiles)
+        if (phys_.sst) {
             ProfileScope ps_sst(Section::AmrSstFaces);
-            s = std::max({s, sst_wall_fluxes(m, mine), sst_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)])});
-            sst_fluxes(m, mine);
+            s = std::max({s, sst_wall_fluxes(m, T ? T->faces : mine), sst_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr)});
+            sst_fluxes(m, T ? T->faces : mine);
         } else s = std::max(s, phys_.ns->closure() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr));
     }
     if (cut_ready_ && l == m.max_level) cut_pass(m, u_target, s);   // the cut-cell wall: its band's faces and residuals
@@ -1552,7 +1562,7 @@ void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field&
     const LevelTiles* T = tiled ? &tiles_.at(static_cast<size_t>(l)) : nullptr;
     if (T && (Rl.size() != (residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size()) || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
-    if (phys_.sst) sst_gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl.data() + (residual_by_leaf ? lown_b_[static_cast<size_t>(l)] : 0));
+    if (phys_.sst) sst_gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl.data() + (residual_by_leaf ? lown_b_[static_cast<size_t>(l)] : 0), T);
     if (phys_.sst && cut_ready_ && l == m.max_level) sst_links();
     if (cut_ready_ && l == m.max_level) cut_links(Rl, residual_by_leaf ? 0 : lown_b_[static_cast<size_t>(l)], residual_by_leaf ? nleaf_ : lown_e_[static_cast<size_t>(l)]);
 }

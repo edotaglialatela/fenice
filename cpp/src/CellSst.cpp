@@ -1,5 +1,5 @@
 // The k-omega SST model on the leaves (Sst.hpp): eddy viscosity, fluxes and sources of rho k and rho omega, and the wall model of the
-// no-slip sides of the domain and of an immersed body. On the face list.
+// no-slip sides of the domain and of an immersed body. The leaves in tiles (CellTiles.cpp) get their fluxes there, the others here.
 //
 // At a no-slip side the wall law gives the shear from the leaf 2.5 cells out (NavierStokes::kChannelSampleCell). The flow slides along
 // the wall: the velocity gradient of the leaf beside it is the difference with its neighbour. omega is set in the leaves below the
@@ -71,6 +71,13 @@ struct SstBatch {
         }
         if (sst.no_sources)
             for (int j = 3; j < 7; ++j) std::fill(out[j], out[j] + n, 0.0);
+    }
+    void store(std::vector<std::array<double, 4>>& eddy, std::vector<std::array<double, 4>>& rate) const {
+        for (int q = 0; q < n; ++q) {
+            const size_t c = static_cast<size_t>(leaf[q]);
+            eddy[c] = {out[0][q], out[1][q], out[2][q], f1[q]};
+            rate[c] = {out[3][q], out[4][q], out[5][q], out[6][q]};
+        }
     }
 #ifdef FV_SIMD
     static detail::SstConstants sst_constants(const SstModel& s) {
@@ -463,11 +470,67 @@ void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells,
             B.put(static_cast<int>(c), rho, k, w, sst_d_[c], vorticity, grad);
         }
         B.evaluate(sst);
-        for (int q = 0; q < B.n; ++q) {
-            const size_t c = static_cast<size_t>(B.leaf[q]);
-            sst_eddy_[c] = {B.out[0][q], B.out[1][q], B.out[2][q], B.f1[q]};
-            sst_rate_[c] = {B.out[3][q], B.out[4][q], B.out[5][q], B.out[6][q]};
+        B.store(sst_eddy_, sst_rate_);
+    }
+}
+
+// The same for the leaves in tiles, whose neighbours are leaves of their level: the vorticity comes straight from the states.
+void CellFluxEngine::sst_tile_cells(const CellMesh& m, const LevelTiles& T) {
+    const SstModel& sst = *phys_.sst;
+    const Field& U = *us_;
+    const int b = T.begin, n = static_cast<int>(T.in.size()), batches = (n + SstBatch::kSize - 1) / SstBatch::kSize;
+    const double h2[3] = {2.0 * m.dx(T.level), 2.0 * m.dy(T.level), dim_ == 3 ? 2.0 * m.dz(T.level) : 1.0};
+    const auto one = [&](SstBatch& B, int c) {
+        const int* const nb = &nbr_[static_cast<size_t>(ns_) * c];
+        const State W = eos_.cons_to_prim(U[static_cast<size_t>(c)]);
+        double drho[3], grad = 0.0;
+        for (int x = 0; x < dim_; ++x) {
+            const std::array<double, 2>&lo = sst_kw_[static_cast<size_t>(nb[2 * x] - sst_b_)], &hi = sst_kw_[static_cast<size_t>(nb[2 * x + 1] - sst_b_)];
+            const double part = (hi[0] - lo[0]) / h2[x] * ((hi[1] - lo[1]) / h2[x]);
+            grad = x == 0 ? part : grad + part;
+            drho[x] = (U[static_cast<size_t>(nb[2 * x + 1])][0] - U[static_cast<size_t>(nb[2 * x])][0]) / h2[x];
         }
+        const auto slope = [&](int a, int x) {   // du_a / dx_x
+            const int q = kMom[a];
+            return ((U[static_cast<size_t>(nb[2 * x + 1])][static_cast<size_t>(q)] - U[static_cast<size_t>(nb[2 * x])][static_cast<size_t>(q)]) / h2[x] - W[static_cast<size_t>(q)] * drho[x]) / W[0];
+        };
+        double vorticity = slope(1, 0) - slope(0, 1);
+        if (dim_ == 3) {
+            const double x = slope(2, 1) - slope(1, 2), y = slope(0, 2) - slope(2, 0);
+            vorticity = std::sqrt(x * x + y * y + vorticity * vorticity);
+        } else vorticity = std::abs(vorticity);
+        const std::array<double, 2>& kw = sst_kw_[static_cast<size_t>(c - sst_b_)];
+        B.put(c, U[static_cast<size_t>(c)][0], kw[0], kw[1], sst_d_[static_cast<size_t>(c)], vorticity, grad);
+    };
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
+    for (int batch = 0; batch < batches; ++batch) {
+        SstBatch B;
+        const int end = b + std::min(n, (batch + 1) * SstBatch::kSize);
+        const auto taken = [&](int c) { return T.in[static_cast<size_t>(c - b)] && !sst_solid(c); };
+        for (int c = b + batch * SstBatch::kSize; c < end;) {
+            if (!taken(c)) {
+                if (T.in[static_cast<size_t>(c - b)]) sst_eddy_[static_cast<size_t>(c)] = sst_rate_[static_cast<size_t>(c)] = {};
+                ++c;
+                continue;
+            }
+            int e = c + 1;
+            while (e < end && taken(e)) ++e;
+#ifdef FV_SIMD
+            if (const int four = (e - c) & ~3; four > 0 && detail::simd_available()) {
+                double* const in[6] = {B.in[0] + B.n, B.in[1] + B.n, B.in[2] + B.n, B.in[3] + B.n, B.in[4] + B.n, B.in[5] + B.n};
+                detail::sst_leaves_simd(dim_, U.data(), nbr_.data(), sst_kw_.data()->data(), sst_b_, h2, c, four, in);
+                for (int q = 0; q < four; ++q) {
+                    B.leaf[B.n + q] = c + q;
+                    in[3][q] = sst_d_[static_cast<size_t>(c + q)];
+                }
+                B.n += four;
+                c += four;
+            }
+#endif
+            for (; c < e; ++c) one(B, c);
+        }
+        B.evaluate(sst);
+        B.store(sst_eddy_, sst_rate_);
     }
 }
 
@@ -511,7 +574,7 @@ double CellFluxEngine::sst_leaf_speed(const CellMesh& m, int c, double mu, doubl
 }
 
 // The time-step speed of the leaves cb .. ce - 1 with the eddy viscosity (viscous_speed without the model).
-double CellFluxEngine::sst_speed(const CellMesh& m, int cb, int ce) const {
+double CellFluxEngine::sst_speed(const CellMesh& m, int cb, int ce, const char* in) const {
     const double mu = phys_.sst->mu;
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, phys_.ns->prandtl()), k_turb = eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl);
     constexpr int kBlock = 256;
@@ -531,7 +594,7 @@ double CellFluxEngine::sst_speed(const CellMesh& m, int cb, int ce) const {
             double mu_t[kBlock];
             for (int c = cb + b * kBlock; c < c1;) {
                 int e = c;
-                for (; e < c1 && !sst_solid(e); ++e) {
+                for (; e < c1 && !sst_solid(e) && !(in && in[e - cb]); ++e) {
                     mu_t[e - c] = sst_eddy_[static_cast<size_t>(e)][0];
                     if (dim_ == 3) local = std::max(local, sst_leaf_speed(m, e, mu + mu_t[e - c], k_cond + mu_t[e - c] * k_turb));
                 }
@@ -661,10 +724,23 @@ void CellFluxEngine::sst_cut_fluxes(const CellMesh& m) {
 
 // The residual of rho k and rho omega without their sources (slots 0 and 1 of sst_R_) from the fluxes of the last pass, and that of the
 // density (slot 2) from the residual of the flow, `flow` = its entry of leaf cb. replace: the registers at the faces of finer leaves.
-void CellFluxEngine::sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow) {
+void CellFluxEngine::sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow, const LevelTiles* T) {
     sst_R_.resize(static_cast<size_t>(nleaf_));
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinCellWork)
-    for (int c = cb; c < ce; ++c) {
+    const auto source = [&](int c) {
+        double add[2] = {0.0, 0.0};
+        phys_.sst->source(m.xc(c), m.yc(c), height(m, c), add);
+        for (size_t q = 0; q < 2; ++q) sst_R_[static_cast<size_t>(c)][q] += add[q];
+    };
+    if (T && (phys_.sst->source || phys_.source || phys_.rhs_sources))   // the leaves in tiles: their sources, the flow's have changed the density's residual
+        for (int c = cb; c < ce; ++c) {
+            if (!T->in[static_cast<size_t>(c - cb)] || sst_solid(c)) continue;
+            sst_R_[static_cast<size_t>(c)][2] = flow[c - cb][0];
+            if (phys_.sst->source) source(c);
+        }
+    const int n = T ? static_cast<int>(T->rest.size()) : ce - cb;
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
+    for (int i = 0; i < n; ++i) {
+        const int c = T ? T->rest[static_cast<size_t>(i)] : cb + i;
         if (sst_solid(c)) {
             sst_R_[static_cast<size_t>(c)] = {0.0, 0.0, 0.0};
             continue;
@@ -687,11 +763,7 @@ void CellFluxEngine::sst_gather(const CellMesh& m, int cb, int ce, bool replace,
             sst_R_[static_cast<size_t>(c)][q] = sum * inv;
         }
         sst_R_[static_cast<size_t>(c)][2] = flow[c - cb][0];
-        if (phys_.sst->source) {
-            double add[2] = {0.0, 0.0};
-            phys_.sst->source(m.xc(c), m.yc(c), height(m, c), add);
-            for (size_t q = 0; q < 2; ++q) sst_R_[static_cast<size_t>(c)][q] += add[q];
-        }
+        if (phys_.sst->source) source(c);
     }
     if (!cut_ready_ || !cut_moving()) return;
     const CutGeometry& g = *cut_geo_;

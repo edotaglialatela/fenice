@@ -69,6 +69,11 @@ struct SweepBox {
     // Per side of the box (2 axis + upper) that lies on a side of the domain: the viscous fluxes of its faces, row by row in the order x, y, z
     // of the other axes (null: a side between cells). The cells beyond it hold the viscous ghost states.
     const State* wall[6] = {};
+    // An eddy viscosity per cell of the mesh (null: none; not with a closure of the viscous terms) and the conductivity per unit of it: a face
+    // takes the mean of its two cells'. `counted`: per cell, whether its time-step speed counts (null: every cell of the box).
+    const double* eddy = nullptr;
+    double eddy_heat = 0.0;
+    const char* counted = nullptr;
 };
 
 // Viscous (parabolic) part of the compressible Navier-Stokes residual: Newtonian

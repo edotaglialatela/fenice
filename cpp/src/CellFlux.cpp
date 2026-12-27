@@ -735,6 +735,8 @@ void CellFluxEngine::rebuild_lists_whole(const CellMesh& m) {
                 if (face.left >= cb) mark(face.left);
                 if (face.right >= cb) mark(face.right);
             }
+            for (int c = cb; phys_.sst && c < ce; ++c)   // (the model's sources: a leaf whose neighbours are all finer has no face of its level)
+                if (!m.inner[static_cast<size_t>(c)]) mark(c);
             std::vector<int> own;
             take_marked(seen, cb, ce, own);
             v.insert(v.end(), own.begin(), own.end());

@@ -530,11 +530,11 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         // which the engine marks: a mesh looks for them only once the engine and the pose of the body are there (initialize_field,
         // load_checkpoint). Several ranks cut their shares from this mesh, which itself is never advanced: its blocks need no marks.
         BlockRule rule;
-        if ((size == 1 || !replicated_storage()) && !p.fourth_flux() && !p.positivity_fallback && !p.sst() && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
+        if ((size == 1 || !replicated_storage()) && !p.fourth_flux() && !p.positivity_fallback && !switch_on("FENICE_NO_FUSED") && !switch_on("FENICE_HALO_REACH"))
         {
             rule = {muscl && muscl->scheme() == Reconstruction::Weno5 ? 3 : 2, ns != nullptr};
             rule.sides = CellFluxEngine::swept_sides(boundaries, muscl.get());
-            rule.apart = CellFluxEngine::plain_sides(boundaries, riemann);
+            rule.apart = CellFluxEngine::apart_sides(boundaries, riemann, p.sst());
         }
         const BlockRule first = p.use_ibm && size == 1 ? BlockRule{} : rule;
         if (mesh.is3d())   // an octree

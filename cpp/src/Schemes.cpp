@@ -791,6 +791,7 @@ struct FusedGrid {
     double weno_eps;         // relative regularisation of the WENO smoothness indicators
     const char* solid;       // WENO5-Z with an immersed body: the solid cells on the padded layout (null: none)
     const char* keep;           // per cell of the mesh: its residual is wanted; the speed of a face between two others does not count (null: all are)
+    double* const* mass;        // block_residual: where the mass fluxes go (null: nowhere)
     size_t P(int ii, int jj, int kk) const { return (static_cast<size_t>(kk) * PY + jj) * PX + ii; }
 };
 
@@ -1207,12 +1208,21 @@ void fused_tile(const FusedGrid& g, Field& R, double& local, FusedScratch& scrat
     fx.resize(static_cast<size_t>(nx) + 1);
     below.resize(static_cast<size_t>(nx));
     above.resize(static_cast<size_t>(nx));
+    const auto mass = [&](int axis, size_t at, const State* line, int n) {
+        if (!g.mass) return;
+        double* const out = g.mass[axis] + at;
+        for (int i = 0; i < n; ++i) out[i] = line[i][0];
+    };
+    const size_t sx = static_cast<size_t>(nx), sy = static_cast<size_t>(ny);
     if (!m.is3d()) {
         const double inv_area = 1.0 / m.cell_area(), dxl = m.dx, dyl = m.dy;
         fused_line(g, 1, 0, 0, below.data(), local, scratch);
+        mass(1, 0, below.data(), nx);
         for (int j = 0; j < ny; ++j) {
             fused_line(g, 0, j, 0, fx.data(), local, scratch);
             fused_line(g, 1, j + 1, 0, above.data(), local, scratch);
+            mass(0, static_cast<size_t>(j) * (sx + 1), fx.data(), nx + 1);
+            mass(1, static_cast<size_t>(j + 1) * sx, above.data(), nx);
             State* const row = &R[m.cell(g.o[0], g.o[1] + j, 0)];
             for (int i = 0; i < nx; ++i) {
                 const State &fl = fx[i], &fr = fx[i + 1], &fb = below[i], &ft = above[i];
@@ -1227,12 +1237,17 @@ void fused_tile(const FusedGrid& g, Field& R, double& local, FusedScratch& scrat
     zlow.resize(static_cast<size_t>(nx) * ny);
     zhigh.resize(zlow.size());
     for (int j = 0; j < ny; ++j) fused_line(g, 2, j, 0, &zlow[static_cast<size_t>(j) * nx], local, scratch);
+    mass(2, 0, zlow.data(), nx * ny);
     for (int k = 0; k < nz; ++k) {
         for (int j = 0; j < ny; ++j) fused_line(g, 2, j, k + 1, &zhigh[static_cast<size_t>(j) * nx], local, scratch);
         fused_line(g, 1, 0, k, below.data(), local, scratch);
+        mass(2, static_cast<size_t>(k + 1) * sy * sx, zhigh.data(), nx * ny);
+        mass(1, static_cast<size_t>(k) * (sy + 1) * sx, below.data(), nx);
         for (int j = 0; j < ny; ++j) {
             fused_line(g, 0, j, k, fx.data(), local, scratch);
             fused_line(g, 1, j + 1, k, above.data(), local, scratch);
+            mass(0, (static_cast<size_t>(k) * sy + static_cast<size_t>(j)) * (sx + 1), fx.data(), nx + 1);
+            mass(1, (static_cast<size_t>(k) * (sy + 1) + static_cast<size_t>(j + 1)) * sx, above.data(), nx);
             State* const row = &R[m.cell(g.o[0], g.o[1] + j, g.o[2] + k)];
             const State *front = &zlow[static_cast<size_t>(j) * nx], *back = &zhigh[static_cast<size_t>(j) * nx];
             for (int i = 0; i < nx; ++i) {
@@ -1279,10 +1294,11 @@ double MusclReconstruction::muscl_residual(const RiemannSolver& riemann, const F
     return fused_residual(g, mesh_tiles(m, threads, tile), threads, U, &h, R);
 }
 
-double MusclReconstruction::block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep) const {
+double MusclReconstruction::block_residual(const RiemannSolver& riemann, const Field& U, const Mesh& m, Field& R, const char* keep, double* const* mass) const {
     static const FaceField no_sides;   // (no face of the tile lies on a side)
     FusedGrid g = make_grid(riemann, eos_, lim_, scheme_, weno_eps_, no_sides, no_sides, m, Halos{});
     g.keep = keep;
+    g.mass = mass;
     const int p = g.pad, pz = m.is3d() ? p : 0;
     FusedGrid tile = tile_grid(g, {{p, p, pz}, {m.nx - p, m.ny - p, m.nz - pz}});
     thread_local std::vector<double> W;
@@ -1294,11 +1310,12 @@ double MusclReconstruction::block_residual(const RiemannSolver& riemann, const F
     return local;
 }
 
-double RiemannSolver::block_residual(const Field& U, const Mesh& m, Field& R, const char* keep) const {
+double RiemannSolver::block_residual(const Field& U, const Mesh& m, Field& R, const char* keep, double* const* mass) const {
     static const FaceField no_sides;
     FusedGrid g = make_grid(*this, eos_, Limiter::Minmod, Reconstruction::Muscl, 0.0, no_sides, no_sides, m, Halos{});
     g.U = &U;
     g.keep = keep;
+    g.mass = mass;
     const int p = g.pad, pz = m.is3d() ? p : 0;
     const FusedGrid tile = tile_grid(g, {{p, p, pz}, {m.nx - p, m.ny - p, m.nz - pz}});
     FusedScratch scratch;

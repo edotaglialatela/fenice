@@ -654,6 +654,64 @@ void viscous_cells_simd(const EOS& eos, const State* U, const int* nbr, const in
     end_batch();
 }
 
+void sst_leaves_simd(int dim, const State* U, const int* nbr, const double* kw, int first, const double* h2, int c0, int n, double* const* in) {
+    const V eps = set1(kEosEps), one = set1(1.0);
+    const int ns = 2 * dim;
+    static const int kSlot[3] = {1, 2, 4};
+    for (int i = 0; i < n; i += 4) {
+        const int c = c0 + i;
+        const int* const nb = nbr + static_cast<size_t>(ns) * c;
+        const auto state = [&](int s, int q) { return set4(U[nb[s]][q], U[nb[ns + s]][q], U[nb[2 * ns + s]][q], U[nb[3 * ns + s]][q]); };
+        const auto value = [&](int s, int q) {
+            const auto at = [&](int lane) { return kw[2 * static_cast<size_t>(nb[lane * ns + s] - first) + static_cast<size_t>(q)]; };
+            return set4(at(0), at(1), at(2), at(3));
+        };
+        const Vec5 u = load4(U + c);
+        const V rho = vmax(u.q[0], eps), inv = dv(one, rho);
+        V drho[3], grad = set1(0.0);
+        for (int b = 0; b < dim; ++b) {
+            const V h = set1(h2[b]);
+            drho[b] = dv(sub(state(2 * b + 1, 0), state(2 * b, 0)), h);
+            const V part = mul(dv(sub(value(2 * b + 1, 0), value(2 * b, 0)), h), dv(sub(value(2 * b + 1, 1), value(2 * b, 1)), h));
+            grad = b == 0 ? part : add(grad, part);
+        }
+        const auto slope = [&](int a, int b) {   // du_a / dx_b
+            const int q = kSlot[a];
+            return dv(sub(dv(sub(state(2 * b + 1, q), state(2 * b, q)), set1(h2[b])), mul(mul(u.q[q], inv), drho[b])), rho);
+        };
+        V vorticity = sub(slope(1, 0), slope(0, 1));
+        if (dim == 3) {
+            const V x = sub(slope(2, 1), slope(1, 2)), y = sub(slope(0, 2), slope(2, 0));
+            vorticity = vsqrt(add(add(mul(x, x), mul(y, y)), mul(vorticity, vorticity)));
+        } else vorticity = vabs(vorticity);
+        const double* const own = kw + 2 * static_cast<size_t>(c - first);
+        store(in[0] + i, u.q[0]);
+        store(in[1] + i, set4(own[0], own[2], own[4], own[6]));
+        store(in[2] + i, set4(own[1], own[3], own[5], own[7]));
+        store(in[4] + i, vorticity);
+        store(in[5] + i, grad);
+    }
+    end_batch();
+}
+
+void sst_line_simd(Limiter lim, bool second, const double* value, const double* g, const double* mass, long stride, double h, double area, int n, double* F) {
+    const V half = set1(0.5), zero = set1(0.0), vh = set1(h), varea = set1(area);
+    const auto four = [&](int i) {
+        const V a = load(value + i - stride), b = load(value + i), d = sub(b, a), m = load(mass + i);
+        V left = a, right = b;
+        if (second) {
+            left = add(a, mul(half, vlimiter(lim, sub(a, load(value + i - 2 * stride)), d)));
+            right = sub(b, mul(half, vlimiter(lim, sub(load(value + i + stride), b), d)));
+        }
+        const V carried = blend(right, left, lt(zero, m)), gf = mul(half, add(load(g + i - stride), load(g + i)));
+        store(F + i, mul(sub(mul(m, carried), dv(mul(gf, d), vh)), varea));
+    };
+    int i = 0;
+    for (; i + 4 <= n; i += 4) four(i);
+    if (i < n) four(n - 4);   // (the faces it repeats get the same bits)
+    end_batch();
+}
+
 void sst_arguments_simd(const SstConstants& s, const double* const* in, int n, double* arg1, double* arg2, double* cross) {
     const V mu = set1(s.mu), two = set1(2.0), four = set1(4.0), bs = set1(s.beta_star), sw = set1(s.sigma_w[1]), c500 = set1(500.0), least = set1(1e-20);
     for (int i = 0; i < n; i += 4) {
@@ -717,8 +775,48 @@ double viscous_speed_simd(const EOS& eos, double mu, double k_cond, const State*
     return r;
 }
 
+namespace {
+// The mask of the lanes i with p[i] != 0
+inline V chosen(const char* p) { return lt(set1(0.0), set4(p[0] ? 1.0 : 0.0, p[1] ? 1.0 : 0.0, p[2] ? 1.0 : 0.0, p[3] ? 1.0 : 0.0)); }
+// The viscosity and the conductivity of four faces with the mean eddy viscosity of their cells
+struct Coefficients {
+    V mu, k;
+};
+inline Coefficients with_eddy(V mu, V k, V k_turb, const double* left, const double* right) {
+    const V t = mul(set1(0.5), add(load(left), load(right)));
+    return {add(mu, t), add(k, mul(t, k_turb))};
+}
+}   // namespace
+
+double viscous_speed3d_simd(const EOS& eos, double mu, double k_cond, double L, double inv_h2, const State* W, int n, const double* mu_t, double k_turb,
+                            const char* counted) {
+    const VEos E(eos);
+    const V vmu = set1(mu), vk = set1(k_cond), gm1 = set1(eos.gamma - 1.0), c43 = set1(4.0 / 3.0), tiny = set1(1e-12), scale = mul(mul(set1(2.0), set1(L)), set1(inv_h2));
+    V local = set1(0.0);
+    for (int i = 0; i < n; i += 4) {
+        const Vec5 w = load4(W + i);
+        const V rho = w.q[0];
+        V mu_c = vmu, k_c = vk;
+        if (mu_t) {
+            const V t = load(mu_t + i);
+            mu_c = add(vmu, t);
+            k_c = add(vk, mul(t, set1(k_turb)));
+        }
+        const V nu_eff = add(vmax(mul(c43, dv(mu_c, rho)), dv(mul(k_c, gm1), rho)), tiny);
+        V s = add(add(vmax(vmax(vabs(w.q[1]), vabs(w.q[2])), vabs(w.q[4])), E.sound_speed(w.q[3], rho)), mul(scale, nu_eff));
+        if (counted) s = blend(set1(0.0), s, chosen(counted + i));
+        local = vmax(local, s);
+    }
+    double t[4];
+    store(t, local);
+    end_batch();
+    double r = 0.0;   // (a NaN is ignored, as by std::max(local, s))
+    for (int i = 0; i < 4; ++i) r = (r < t[i]) ? t[i] : r;
+    return r;
+}
+
 double viscous_row_cells_simd(const EOS& eos, double mu, double k_cond, double L, double inv_h2, double dx, double dy, const State* cur,
-                              const State* north, const State* south, int i0, int n, double* const* out) {
+                              const State* north, const State* south, int i0, int n, double* const* out, const double* mu_t, double k_turb, const char* counted) {
     const VEos E(eos);
     const V two = set1(2.0), tdx = set1(2.0 * dx), tdy = set1(2.0 * dy);
     const V vmu = set1(mu), vk = set1(k_cond), gm1 = set1(eos.gamma - 1.0), c43 = set1(4.0 / 3.0), tiny = set1(1e-12);
@@ -743,8 +841,15 @@ double viscous_row_cells_simd(const EOS& eos, double mu, double k_cond, double L
                         dv(sub(gy[2], mul(v, gy[0])), rho)};
         for (int j = 0; j < 7; ++j) store(out[j] + c, r[j]);
         // wave-speed bound of the cell: viscous_nu_eff and viscous_speed_bound (ViscousBound.hpp) in the same order
-        const V nu_eff = add(vmax(mul(c43, dv(vmu, rho)), dv(mul(vk, gm1), rho)), tiny);
-        const V s = add(add(vmax(vabs(u), vabs(v)), E.sound_speed(W.q[3], rho)), mul(mul(two_l, vinv_h2), nu_eff));
+        V mu_c = vmu, k_c = vk;
+        if (mu_t) {
+            const V t = load(mu_t + c);
+            mu_c = add(vmu, t);
+            k_c = add(vk, mul(t, set1(k_turb)));
+        }
+        const V nu_eff = add(vmax(mul(c43, dv(mu_c, rho)), dv(mul(k_c, gm1), rho)), tiny);
+        V s = add(add(vmax(vabs(u), vabs(v)), E.sound_speed(W.q[3], rho)), mul(mul(two_l, vinv_h2), nu_eff));
+        if (counted) s = blend(set1(0.0), s, chosen(counted + c));
         local = vmax(local, s);
     }
     double t[4];
@@ -757,10 +862,13 @@ double viscous_row_cells_simd(const EOS& eos, double mu, double k_cond, double L
 
 // Face fluxes of the uniform 2-D viscous row sweep (scalar twins: the lambdas xflux / yflux of NavierStokes::viscous_residual_rows,
 // interior faces only: no ghost value, no cross-derivative override).  Components 1..3 of the flux, the others are zero.
-void viscous_row_xfaces_simd(double mu, double k_cond, double dx, double dy, const double* u, const double* v, const double* T,
-                             const double* dudy, const double* dvdy, int i0, int n, double* f1, double* f2, double* f3) {
-    const V half = set1(0.5), c43 = set1(4.0 / 3.0), c23 = set1(2.0 / 3.0), vmu = set1(mu), mk = set1(-k_cond), vdx = set1(dx),
-            vdy = set1(dy);
+namespace {
+template <bool Eddy>
+void row_xfaces(double mu, double k_cond, double dx, double dy, const double* u, const double* v, const double* T,
+                const double* dudy, const double* dvdy, int i0, int n, double* f1, double* f2, double* f3, const double* eddy, double k_turb) {
+    const V half = set1(0.5), c43 = set1(4.0 / 3.0), c23 = set1(2.0 / 3.0), vdx = set1(dx), vdy = set1(dy), kt = set1(k_turb);
+    Coefficients c = {set1(mu), set1(k_cond)};
+    const Coefficients c0 = c;
     for (int k = 0; k < n; k += 4) {
         const int i = i0 + k;   // face i lies between the cells i-1 and i
         const V uL = load(u + i - 1), uR = load(u + i);
@@ -770,21 +878,32 @@ void viscous_row_xfaces_simd(double mu, double k_cond, double dx, double dy, con
         const V du_dx = dv(sub(uR, uL), vdx), dv_dx = dv(sub(vR, vL), vdx), dT_dx = dv(sub(TR, TL), vdx);
         const V du_dy = mul(half, add(load(dudy + i - 1), load(dudy + i)));
         const V dv_dy = mul(half, add(load(dvdy + i - 1), load(dvdy + i)));
-        const V tau_xx = mul(vmu, sub(mul(c43, du_dx), mul(c23, dv_dy)));
-        const V tau_xy = mul(vmu, add(du_dy, dv_dx));
-        const V q_x = mul(mk, dT_dx);
+        if constexpr (Eddy) c = with_eddy(c0.mu, c0.k, kt, eddy + i - 1, eddy + i);
+        const V tau_xx = mul(c.mu, sub(mul(c43, du_dx), mul(c23, dv_dy)));
+        const V tau_xy = mul(c.mu, add(du_dy, dv_dx));
+        const V q_x = mul(c.k, dT_dx);   // (minus the flux of heat)
         store(f1 + i, mul(tau_xx, vdy));
         store(f2 + i, mul(tau_xy, vdy));
-        store(f3 + i, mul(sub(add(mul(u_f, tau_xx), mul(v_f, tau_xy)), q_x), vdy));
+        store(f3 + i, mul(add(add(mul(u_f, tau_xx), mul(v_f, tau_xy)), q_x), vdy));
     }
     end_batch();
 }
+}   // namespace
+
+void viscous_row_xfaces_simd(double mu, double k_cond, double dx, double dy, const double* u, const double* v, const double* T,
+                             const double* dudy, const double* dvdy, int i0, int n, double* f1, double* f2, double* f3, const double* eddy, double k_turb) {
+    if (eddy) row_xfaces<true>(mu, k_cond, dx, dy, u, v, T, dudy, dvdy, i0, n, f1, f2, f3, eddy, k_turb);
+    else row_xfaces<false>(mu, k_cond, dx, dy, u, v, T, dudy, dvdy, i0, n, f1, f2, f3, nullptr, 0.0);
+}
 
 // B and T: the cell quantities of the rows below and above the faces (u, v, T, du/dx, dv/dx); faces i0 .. i0+n-1 of the row.
-void viscous_row_yfaces_simd(double mu, double k_cond, double dx, double dy, const double* const* B, const double* const* Tp, int i0,
-                             int n, double* g1, double* g2, double* g3) {
-    const V half = set1(0.5), c43 = set1(4.0 / 3.0), c23 = set1(2.0 / 3.0), vmu = set1(mu), mk = set1(-k_cond), vdx = set1(dx),
-            vdy = set1(dy);
+namespace {
+template <bool Eddy>
+void row_yfaces(double mu, double k_cond, double dx, double dy, const double* const* B, const double* const* Tp, int i0,
+                int n, double* g1, double* g2, double* g3, const double* eddy_b, const double* eddy_t, double k_turb) {
+    const V half = set1(0.5), c43 = set1(4.0 / 3.0), c23 = set1(2.0 / 3.0), vdx = set1(dx), vdy = set1(dy), kt = set1(k_turb);
+    Coefficients c = {set1(mu), set1(k_cond)};
+    const Coefficients c0 = c;
     for (int k = 0; k < n; k += 4) {
         const int i = i0 + k;
         const V uB = load(B[0] + i), uT = load(Tp[0] + i);
@@ -794,21 +913,34 @@ void viscous_row_yfaces_simd(double mu, double k_cond, double dx, double dy, con
         const V dv_dy = dv(sub(vT, vB), vdy), du_dy = dv(sub(uT, uB), vdy), dT_dy = dv(sub(TT, TB), vdy);
         const V du_dx = mul(half, add(load(B[3] + i), load(Tp[3] + i)));
         const V dv_dx = mul(half, add(load(B[4] + i), load(Tp[4] + i)));
-        const V tau_yy = mul(vmu, sub(mul(c43, dv_dy), mul(c23, du_dx)));
-        const V tau_yx = mul(vmu, add(du_dy, dv_dx));
-        const V q_y = mul(mk, dT_dy);
+        if constexpr (Eddy) c = with_eddy(c0.mu, c0.k, kt, eddy_b + i, eddy_t + i);
+        const V tau_yy = mul(c.mu, sub(mul(c43, dv_dy), mul(c23, du_dx)));
+        const V tau_yx = mul(c.mu, add(du_dy, dv_dx));
+        const V q_y = mul(c.k, dT_dy);   // (minus the flux of heat)
         store(g1 + i, mul(tau_yx, vdx));
         store(g2 + i, mul(tau_yy, vdx));
-        store(g3 + i, mul(sub(add(mul(u_f, tau_yx), mul(v_f, tau_yy)), q_y), vdx));
+        store(g3 + i, mul(add(add(mul(u_f, tau_yx), mul(v_f, tau_yy)), q_y), vdx));
     }
     end_batch();
 }
+}   // namespace
 
-void viscous_faces3d_simd(int d, double mu, double k_cond, double h, double area, const double* const* vel, const double* T,
-                          const double* const* gc, long delta, int n, State* out) {
-    const V half = set1(0.5), c43 = set1(4.0 / 3.0), c23 = set1(2.0 / 3.0), vmu = set1(mu), mk = set1(-k_cond), vh = set1(h),
+void viscous_row_yfaces_simd(double mu, double k_cond, double dx, double dy, const double* const* B, const double* const* Tp, int i0,
+                             int n, double* g1, double* g2, double* g3, const double* eddy_b, const double* eddy_t, double k_turb) {
+    if (eddy_b) row_yfaces<true>(mu, k_cond, dx, dy, B, Tp, i0, n, g1, g2, g3, eddy_b, eddy_t, k_turb);
+    else row_yfaces<false>(mu, k_cond, dx, dy, B, Tp, i0, n, g1, g2, g3, nullptr, nullptr, 0.0);
+}
+
+namespace {
+template <bool Eddy>
+void faces3d(int d, double mu, double k_cond, double h, double area, const double* const* vel, const double* T,
+                          const double* const* gc, long delta, int n, State* out, const double* eddy_left, const double* eddy_right, double k_turb) {
+    const V half = set1(0.5), c43 = set1(4.0 / 3.0), c23 = set1(2.0 / 3.0), vh = set1(h), kt = set1(k_turb),
             varea = set1(area), zero = set1(0.0);
+    Coefficients c = {set1(mu), set1(k_cond)};
+    const Coefficients c0 = c;
     for (int k = 0; k < n; k += 4) {
+        if constexpr (Eddy) c = with_eddy(c0.mu, c0.k, kt, eddy_left + k, eddy_right + k);
         V Gn[3], vf[3];
         for (int a = 0; a < 3; ++a) {
             const V vL = load(vel[a] + k), vR = load(vel[a] + k + delta);
@@ -821,23 +953,23 @@ void viscous_faces3d_simd(int d, double mu, double k_cond, double h, double area
         V tau[3];
         if (d == 0) {
             const V others = add(add(zero, g[1]), g[2]);
-            tau[0] = mul(vmu, sub(mul(c43, Gn[0]), mul(c23, others)));
-            tau[1] = mul(vmu, add(Gn[1], g[0]));
-            tau[2] = mul(vmu, add(Gn[2], g[3]));
+            tau[0] = mul(c.mu, sub(mul(c43, Gn[0]), mul(c23, others)));
+            tau[1] = mul(c.mu, add(Gn[1], g[0]));
+            tau[2] = mul(c.mu, add(Gn[2], g[3]));
         } else if (d == 1) {
             const V others = add(add(zero, g[0]), g[2]);
-            tau[0] = mul(vmu, add(Gn[0], g[1]));
-            tau[1] = mul(vmu, sub(mul(c43, Gn[1]), mul(c23, others)));
-            tau[2] = mul(vmu, add(Gn[2], g[3]));
+            tau[0] = mul(c.mu, add(Gn[0], g[1]));
+            tau[1] = mul(c.mu, sub(mul(c43, Gn[1]), mul(c23, others)));
+            tau[2] = mul(c.mu, add(Gn[2], g[3]));
         } else {
             const V others = add(add(zero, g[0]), g[1]);
-            tau[0] = mul(vmu, add(Gn[0], g[2]));
-            tau[1] = mul(vmu, add(Gn[1], g[3]));
-            tau[2] = mul(vmu, sub(mul(c43, Gn[2]), mul(c23, others)));
+            tau[0] = mul(c.mu, add(Gn[0], g[2]));
+            tau[1] = mul(c.mu, add(Gn[1], g[3]));
+            tau[2] = mul(c.mu, sub(mul(c43, Gn[2]), mul(c23, others)));
         }
-        const V q_d = mul(mk, dT);
+        const V q_d = mul(c.k, dT);   // (minus the flux of heat)
         const V f[5] = {zero, mul(tau[0], varea), mul(tau[1], varea),
-                        mul(sub(add(add(mul(vf[0], tau[0]), mul(vf[1], tau[1])), mul(vf[2], tau[2])), q_d), varea), mul(tau[2], varea)};
+                        mul(add(add(add(mul(vf[0], tau[0]), mul(vf[1], tau[1])), mul(vf[2], tau[2])), q_d), varea), mul(tau[2], varea)};
         double t[4];
         for (int q = 0; q < 5; ++q) {
             store(t, f[q]);
@@ -845,6 +977,13 @@ void viscous_faces3d_simd(int d, double mu, double k_cond, double h, double area
         }
     }
     end_batch();
+}
+}   // namespace
+
+void viscous_faces3d_simd(int d, double mu, double k_cond, double h, double area, const double* const* vel, const double* T,
+                          const double* const* gc, long delta, int n, State* out, const double* eddy_left, const double* eddy_right, double k_turb) {
+    if (eddy_left) faces3d<true>(d, mu, k_cond, h, area, vel, T, gc, delta, n, out, eddy_left, eddy_right, k_turb);
+    else faces3d<false>(d, mu, k_cond, h, area, vel, T, gc, delta, n, out, nullptr, nullptr, 0.0);
 }
 
 void viscous_cells3d_simd(double dx, double dy, double dz, const State* W, const State* xm, const State* xp, const State* ym,

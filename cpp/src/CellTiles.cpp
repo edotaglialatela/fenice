@@ -11,6 +11,7 @@
 // out of them by mark_wall (CellCut.cpp), and a wall that comes to one all the same is an error here.
 #include "fv/CellFlux.hpp"
 #include "DynamicLES.hpp"
+#include "SchemesSimd.hpp"
 #include "fv/CellKey.hpp"
 #include "fv/ParallelScan.hpp"
 #include "fv/Profile.hpp"
@@ -168,6 +169,13 @@ int CellFluxEngine::plain_sides(const BoundaryManager& bc, const RiemannSolver& 
     return sides;
 }
 
+int CellFluxEngine::apart_sides(const BoundaryManager& bc, const RiemannSolver& riemann, bool sst) {
+    int sides = plain_sides(bc, riemann);
+    for (int s = 0; s < 6 && sst; ++s)
+        if (bc.type(static_cast<Face>(s)) != BCType::Periodic) sides |= 1 << s;
+    return sides;
+}
+
 bool CellFluxEngine::plain_face(const CellMesh& m, const CellFace& f, int sides) const {
     for (const int c : {f.left, f.right}) {
         if (c < 0) continue;
@@ -181,7 +189,7 @@ bool CellFluxEngine::plain_face(const CellMesh& m, const CellFace& f, int sides)
 
 bool CellFluxEngine::tiles_allowed() const {
     static const bool off = switch_on("FENICE_NO_FUSED");
-    return use_tiles && !off && !fallback_on && !phys_.sst;
+    return use_tiles && !off && !fallback_on && !(phys_.sst && fourth_flux);
 }
 
 int CellFluxEngine::tiled_leaves(const CellMesh& m, int l) { return tiles_allowed() ? level_tiles(m, l).leaves : 0; }
@@ -228,6 +236,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     T.faces.clear();
     T.need.clear();
     T.cells.clear();
+    T.model.clear();
     T.leaves = 0;
     T.cost = 0;
     T.found = true;
@@ -251,12 +260,12 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     std::vector<CellBlock> found;
     const CellBlock *first = nullptr, *last = nullptr;
     const bool no_solid = pad == 3 && !solid_.empty();
-    const int swept = swept_sides(), apart = plain_sides(bc_, riemann_);
+    const int swept = swept_sides(), apart = apart_sides(bc_, riemann_, phys_.sst != nullptr);
     const auto band = [&](int c) { return !leaf_cut_.empty() && leaf_cut_[static_cast<size_t>(c)] >= 0; };
     const auto solid = [&](int c) { return no_solid && solid_[static_cast<size_t>(c)]; };
     if (m.block_rule.on()) {   // the mesh has found the blocks, and has no face inside them
         if (fourth || m.block_rule.reach < pad || (phys_.ns && !m.block_rule.diagonal)) throw std::logic_error("CellFluxEngine: the blocks of the mesh do not suit the reconstruction or the viscous terms");
-        if (apart & ~m.block_rule.apart) throw std::logic_error("CellFluxEngine: the blocks of the mesh reach the leaves beside a non-reflecting side");
+        if (apart & ~m.block_rule.apart) throw std::logic_error("CellFluxEngine: the blocks of the mesh reach the leaves beside a side they should keep clear of");
         if (m.block_rule.sides & ~swept) throw std::logic_error("CellFluxEngine: the blocks of the mesh reach sides of the domain the sweeps cannot take");
         if (m.inner.size() != static_cast<size_t>(m.num_leaves())) throw std::logic_error("CellFluxEngine: the blocks of the mesh were not looked for after its rule was set");
         if (!leaf_cut_.empty() || no_solid) {   // the blocks must know the wall of the body as it is now (BlockRule::marks)
@@ -315,7 +324,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                 int g = c;
                 for (int d = 1; d <= pad && ok; ++d) {
                     g = beside(g, s);
-                    if (g == -1 && (d > ((apart >> s & 1) ? 2 : 1) || (swept >> s & 1))) break;   // beyond a side of the domain: its ghost layers, the mirror of the leaves passed
+                    if (g == -1 && !(apart >> s & 1) && d > ((swept >> s & 1) ? 0 : 1)) break;   // beyond a side of the domain: its ghost layers, the mirror of the leaves passed
                     ok = g >= lb && g < le && !solid(g) && !(d == 1 && band(g));
                 }
             }
@@ -464,14 +473,68 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
             if (face.left >= 0) read[static_cast<size_t>(face.left)] = 1;
             if (face.right >= 0) read[static_cast<size_t>(face.right)] = 1;
         }
-        for (const int c : vcells_[static_cast<size_t>(l)])
-            if (read[static_cast<size_t>(c)]) T.cells.push_back(c);
+        for (const int c : vcells_[static_cast<size_t>(l)]) {
+            const bool model = phys_.sst && !(c >= b && c < e && T.in[static_cast<size_t>(c - b)]);
+            if (read[static_cast<size_t>(c)] || model) T.cells.push_back(c);
+            if (model) T.model.push_back(c);
+        }
     }
     tile_read_.assign(static_cast<size_t>(nleaf_) + vroot_.size() + interp_.size() + 1, 0);
     level_need(m, T.faces, T.need, tile_read_);
 }
 
-double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, const double* u_target, Field* R) const {
+// The residuals of rho k and rho omega in a block from the mass fluxes of its faces, as sst_fluxes and sst_gather make them.
+namespace {
+void sst_line(Limiter lim, bool second, const double* value, const double* g, const double* mass, int stride, double h, double area, int n, double* F) {
+#ifdef FV_SIMD
+    if (n >= 4 && detail::simd_available()) {
+        detail::sst_line_simd(lim, second, value, g, mass, stride, h, area, n, F);
+        return;
+    }
+#endif
+    for (int i = 0; i < n; ++i) {
+        const double a = value[i - stride], b = value[i];
+        double carried = mass[i] > 0.0 ? a : b;
+        if (second) carried = mass[i] > 0.0 ? a + 0.5 * apply_limiter(lim, a - value[i - 2 * stride], b - a) : b - 0.5 * apply_limiter(lim, value[i + stride] - b, b - a);
+        F[i] = (mass[i] * carried - 0.5 * (g[i - stride] + g[i]) * (b - a) / h) * area;
+    }
+}
+
+void sst_block(Limiter lim, bool second, const Mesh& m, int pad, int edge, const double* const* value, const double* const* g, const double* const* mass, double* const* R) {
+    const bool three = m.is3d();
+    const size_t e = static_cast<size_t>(edge), planes = three ? e : 1;
+    const double inv = 1.0 / m.cell_volume(), area[3] = {m.face_area(0), m.face_area(1), m.face_area(2)};
+    const int row = m.nx, plane = m.nx * m.ny;
+    thread_local std::vector<double> work;
+    work.resize(e + 1 + 2 * e + 2 * e * e);
+    for (int q = 0; q < 2; ++q) {
+        double *fx = work.data(), *below = fx + e + 1, *above = below + e, *front = above + e, *back = front + e * e;
+        const auto at = [&](size_t j, size_t k) { return m.cell(pad, pad + static_cast<int>(j), three ? pad + static_cast<int>(k) : 0); };
+        const auto z_faces = [&](size_t k, double* F) {
+            for (size_t j = 0; j < e; ++j) sst_line(lim, second, value[q] + at(j, k), g[q] + at(j, k), mass[2] + (k * e + j) * e, plane, m.dz, area[2], edge, F + j * e);
+        };
+        if (three) z_faces(0, front);
+        for (size_t k = 0; k < planes; ++k) {
+            if (three) z_faces(k + 1, back);
+            const auto y_faces = [&](size_t j, double* F) { sst_line(lim, second, value[q] + at(j, k), g[q] + at(j, k), mass[1] + (k * (e + 1) + j) * e, row, m.dy, area[1], edge, F); };
+            y_faces(0, below);
+            for (size_t j = 0; j < e; ++j) {
+                sst_line(lim, second, value[q] + at(j, k), g[q] + at(j, k), mass[0] + (k * e + j) * (e + 1), 1, m.dx, area[0], edge + 1, fx);
+                y_faces(j + 1, above);
+                double* const out = R[q] + at(j, k);
+                if (three)
+                    for (size_t i = 0; i < e; ++i) out[i] = (((0.0 - (fx[i + 1] - fx[i])) - (above[i] - below[i])) - (back[j * e + i] - front[j * e + i])) * inv;
+                else
+                    for (size_t i = 0; i < e; ++i) out[i] = ((0.0 - (fx[i + 1] - fx[i])) - (above[i] - below[i])) * inv;
+                std::swap(below, above);
+            }
+            std::swap(front, back);
+        }
+    }
+}
+}   // namespace
+
+double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, const double* u_target, Field* R) {
     const Field& U = *us_;
     const int pad = six_cell_stencil() ? 3 : 2;
     const bool fourth = fourth_flux && !tnb_.empty();
@@ -482,6 +545,9 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
     thread_local std::vector<detail::Similarity> Sb;   // its similarity terms in the block
     thread_local std::vector<char> keep_cells;
     thread_local Field wall_flux;
+    const bool sst = phys_.sst != nullptr;
+    thread_local std::vector<double> scalars, mass, balance;   // the SST model: k, omega, mu_t and the two diffusivities in the block; the mass fluxes; the residuals
+    thread_local std::vector<char> counted;
     double s_max = 0.0;
     for (int t = first; t < last; ++t) {
         const LevelTiles::Tile& tile = T.tiles[static_cast<size_t>(t)];
@@ -523,7 +589,27 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
         } else {
             for (int q = 0; q < ng; ++q) Ub[static_cast<size_t>(s.ghost[static_cast<size_t>(q)])] = U[static_cast<size_t>(from[q])];
         }
-        s_max = std::max(s_max, fourth ? muscl_->fourth_block_residual(riemann_, Ub, block, Rb, keep) : muscl_ ? muscl_->block_residual(riemann_, Ub, block, Rb, keep) : riemann_.block_residual(Ub, block, Rb, keep));
+        double* mass_of[3] = {nullptr, nullptr, nullptr};
+        if (sst) {
+            const size_t e = static_cast<size_t>(s.edge), faces = (e + 1) * e * (dim_ == 3 ? e : 1);
+            mass.resize(3 * faces);
+            for (size_t a = 0; a < 3; ++a) mass_of[a] = mass.data() + a * faces;
+            scalars.resize(5 * cells);
+            if (check) std::fill(scalars.begin(), scalars.end(), kNaN);
+            const auto put = [&](int at, int c) {
+                const std::array<double, 2>& kw = sst_kw_[static_cast<size_t>(c - sst_b_)];
+                const std::array<double, 4>& eddy = sst_eddy_[static_cast<size_t>(c)];
+                double* const v = scalars.data() + at;
+                v[0] = kw[0];
+                v[cells] = kw[1];
+                v[2 * cells] = eddy[0];
+                v[3 * cells] = eddy[1];
+                v[4 * cells] = eddy[2];
+            };
+            for (int q = 0; q < count; ++q) put(s.inner[static_cast<size_t>(q)], tile.first + q);
+            for (int q = 0; q < ng; ++q) put(s.ghost[static_cast<size_t>(q)], from[q] < 0 ? ~from[q] : from[q] >= nleaf_ ? (from[q] - nleaf_) / 6 : from[q]);   // (beyond a side: nothing kept reads it)
+        }
+        s_max = std::max(s_max, fourth ? muscl_->fourth_block_residual(riemann_, Ub, block, Rb, keep) : muscl_ ? muscl_->block_residual(riemann_, Ub, block, Rb, keep, sst ? mass_of : nullptr) : riemann_.block_residual(Ub, block, Rb, keep, sst ? mass_of : nullptr));
         if (phys_.ns) {
             const int e = pad + s.edge;
             SweepBox box{{pad, pad, dim_ == 3 ? pad : 0}, {e, e, dim_ == 3 ? e : 1}, keep};
@@ -554,11 +640,34 @@ double CellFluxEngine::tile_fluxes(const CellMesh& m, const LevelTiles& T, int f
                 box.model = &dynamic_->model;
                 box.similar = Sb.data();
             }
+            if (sst) {
+                box.eddy = scalars.data() + 2 * cells;
+                box.eddy_heat = eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl);
+                bool solid = false;
+                for (int q = 0; q < count && !solid; ++q) solid = sst_solid(tile.first + q);
+                if (tile.partial || solid) {   // (the others' speed is sst_speed's, that inside a body counts nowhere)
+                    counted.assign(cells, 0);
+                    for (int q = 0; q < count; ++q) counted[static_cast<size_t>(s.inner[static_cast<size_t>(q)])] = T.in[static_cast<size_t>(tile.first + q - T.begin)] && !sst_solid(tile.first + q);
+                    box.counted = counted.data();
+                }
+            }
             s_max = std::max(s_max, phys_.ns->viscous_residual_box(Ub, block, box, Rb));
         }
         if (!R) continue;
         State* const out = R->data() + (tile.first - (residual_by_leaf ? 0 : T.begin));
         for (int q = 0; q < count; ++q) out[q] = Rb[static_cast<size_t>(s.inner[static_cast<size_t>(q)])];
+        if (!sst) continue;
+        balance.resize(2 * cells);
+        double* const kw_out[2] = {balance.data(), balance.data() + cells};
+        const double* const v = scalars.data();
+        const double *const value[2] = {v, v + cells}, *const g[2] = {v + 3 * cells, v + 4 * cells};
+        sst_block(muscl_ ? muscl_->limiter() : Limiter::Minmod, muscl_ != nullptr, block, pad, s.edge, value, g, mass_of, kw_out);
+        for (int q = 0; q < count; ++q) {
+            const int c = tile.first + q;
+            const size_t at = static_cast<size_t>(s.inner[static_cast<size_t>(q)]);
+            if (sst_solid(c)) sst_R_[static_cast<size_t>(c)] = {0.0, 0.0, 0.0};
+            else sst_R_[static_cast<size_t>(c)] = {kw_out[0][at], kw_out[1][at], out[q][0]};
+        }
     }
     return s_max;
 }
@@ -569,6 +678,12 @@ void CellFluxEngine::poison_fluxes(const CellMesh& m, int l) {
     if (!phys_.ns) return;
     resize_work(Fv_, m.faces.size());
     for (const int f : lface_[static_cast<size_t>(l)]) Fv_[static_cast<size_t>(f)] = kBad;
+    if (phys_.sst) {
+        sst_setup(m);
+        sst_flux_.resize(m.faces.size());
+        for (const int f : lface_[static_cast<size_t>(l)]) sst_flux_[static_cast<size_t>(f)] = {kNaN, kNaN};
+        std::fill(sst_eddy_.begin() + m.level_begin[l], sst_eddy_.begin() + m.level_begin[l + 1], std::array<double, 4>{kNaN, kNaN, kNaN, kNaN});
+    }
     for (CellArray* a : {&su_, &sv_, &sw_, &sT_, &dudx_, &dudy_, &dudz_, &dvdx_, &dvdy_, &dvdz_, &dwdx_, &dwdy_, &dwdz_})
         if (!a->empty()) {
             for (const int c : vcells_[static_cast<size_t>(l)]) (*a)[static_cast<size_t>(c)] = kBad[0];
