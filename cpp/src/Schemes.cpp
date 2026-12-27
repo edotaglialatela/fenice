@@ -441,7 +441,7 @@ void MusclReconstruction::reconstruct_weno(FaceField& UL, FaceField& UR, const F
 #ifdef FV_SIMD
     const bool vec = detail::simd_available();
 #else
-    const bool vec = false;
+    [[maybe_unused]] const bool vec = false;
 #endif
     thread_local std::vector<double> planes_scratch[kNVar];
     std::vector<double>(&planes_)[kNVar] = planes_scratch;   // the master's buffers: the worker threads write through this name

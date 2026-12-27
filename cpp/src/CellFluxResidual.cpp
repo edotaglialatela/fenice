@@ -1398,8 +1398,8 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
 #pragma omp parallel if (count >= least)
     {
         constexpr int kBatch = 32;
-        const State *F[6 * kBatch], *H[6 * kBatch];
-        State* out[kBatch];
+        [[maybe_unused]] const State *F[6 * kBatch], *H[6 * kBatch];   // (unused without the vector kernels)
+        [[maybe_unused]] State* out[kBatch];
         int nb = 0, batch_level = 0;
         const auto flush = [&] {
 #ifdef FV_SIMD
