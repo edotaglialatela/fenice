@@ -290,10 +290,16 @@ TEST(viscous_cell_kernels_equal_scalar_bit_for_bit) {
             for (int c = b; c < e; ++c) s = std::max(s, viscous_cell_speed(eos, mu, k_cond, U[c], dxl[level[c]], dyl[level[c]]));
             return s;
         };
+        const double k_turb = 1.7;   // (the same with an eddy viscosity per leaf)
+        std::vector<double> eddy(U.size());
+        for (size_t c = 0; c < eddy.size(); ++c) eddy[c] = mu * static_cast<double>((c * 37) % 101);
         bad = 0;
         for (const auto& r : runs) {
             const double sb = viscous_speed_range(eos, mu, k_cond, U.data(), level.data(), dxl, dyl, r.first, r.first + r.second);
             bad += same(sb, serial(r.first, r.first + r.second)) ? 0 : 1;
+            double t = 0.0;
+            for (int c = r.first; c < r.first + r.second; ++c) t = std::max(t, viscous_cell_speed(eos, mu + eddy[c], k_cond + eddy[c] * k_turb, U[c], dxl[level[c]], dyl[level[c]]));
+            bad += same(viscous_speed_range(eos, mu, k_cond, U.data(), level.data(), dxl, dyl, r.first, r.first + r.second, eddy.data() + r.first, k_turb), t) ? 0 : 1;
         }
         std::vector<State> Un(9, State{nan, nan, nan, nan, 0.0});
         std::vector<int> ln(9, 1);

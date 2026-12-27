@@ -27,7 +27,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     if (fourth_flux && !states_only_ && !tnb_.empty()) {
         double s_max = fluxes_fourth(m, faces, u_target);
         if (tiles) {
-            [[maybe_unused]] const bool par = tiles->leaves >= kOmpMinWork;
+            [[maybe_unused]] const bool par = tiles->leaves >= kOmpMinCellWork;
 #pragma omp parallel if (par)
             {
                 const double local = tiles_of_thread(m, *tiles, u_target, R);
@@ -150,7 +150,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
         return code >= 0 && code < nleaf_ && m.level[static_cast<size_t>(code)] == level &&
                (solid_.empty() || !solid_[static_cast<size_t>(code)]);
     };
-#pragma omp parallel if (nlist + (tiles ? tiles->leaves : 0) >= (collect ? kOmpMinHeavyWork : kOmpMinWork))
+#pragma omp parallel if (nlist + (tiles ? tiles->leaves : 0) >= (collect ? kOmpMinHeavyWork : kOmpMinCellWork))
     {
         double local = 0.0;
         // The Riemann problems of the faces go to the solver in chunks (four at a time with AVX2); the results are the same as
@@ -600,14 +600,14 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
     const int plain_side = plain_sides(bc_, riemann_);
     const int nE = static_cast<int>(Es.size()), nP = static_cast<int>(Ps.size()), nlist = static_cast<int>(faces.size());
     // good: reconstructed in conserved variables, positive states, the shock sensor quiet
-#pragma omp parallel for schedule(static) if (nE >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (nE >= kOmpMinCellWork)
     for (int k = 0; k < nE; ++k) {
         const size_t g = static_cast<size_t>(Es[static_cast<size_t>(k)]);
         good4_[g] = rec4_[g] && eos4.quiet(S4L_[g], S4R_[g], sb) ? 1 : 0;
     }
     // point values where the faces next to it along every transverse axis are good too, and the Riemann problem of every face of P
     constexpr int chunk = 128;
-#pragma omp parallel for schedule(static) if (nP >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (nP >= kOmpMinCellWork)
     for (int first = 0; first < nP; first += chunk) {
         State left[chunk], right[chunk], flux[chunk];
         int axis[chunk];
@@ -649,7 +649,7 @@ double CellFluxEngine::fluxes_fourth(const CellMesh& m, const std::vector<int>& 
     }
     // the flux of the faces of the list: corrected where the faces next to it have point values too
     double smax_all = 0.0;
-#pragma omp parallel if (nlist >= kOmpMinWork)
+#pragma omp parallel if (nlist >= kOmpMinCellWork)
     {
         double local = 0.0;
 #pragma omp for schedule(static) nowait
@@ -735,17 +735,19 @@ double viscous_cell_speed_3d(const EOS& eos, double mu, double k_cond, const Sta
 }
 
 double viscous_speed_range(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dx_of_level,
-                           const double* dy_of_level, int cb, int ce) {
+                           const double* dy_of_level, int cb, int ce, const double* mu_t, double k_turb) {
     double s_max = 0.0;
     int done = 0;
 #ifdef FV_SIMD
     if (detail::simd_available()) {
         done = (ce - cb) & ~3;
-        if (done > 0) s_max = detail::viscous_speed_simd(eos, mu, k_cond, U, level, dx_of_level, dy_of_level, cb, done);
+        if (done > 0) s_max = detail::viscous_speed_simd(eos, mu, k_cond, U, level, dx_of_level, dy_of_level, cb, done, mu_t, k_turb);
     }
 #endif
-    for (int c = cb + done; c < ce; ++c)
-        s_max = std::max(s_max, viscous_cell_speed(eos, mu, k_cond, U[c], dx_of_level[level[c]], dy_of_level[level[c]]));
+    for (int c = cb + done; c < ce; ++c) {
+        const double t = mu_t ? mu_t[c - cb] : 0.0;
+        s_max = std::max(s_max, viscous_cell_speed(eos, mu_t ? mu + t : mu, mu_t ? k_cond + t * k_turb : k_cond, U[c], dx_of_level[level[c]], dy_of_level[level[c]]));
+    }
     return s_max;
 }
 
@@ -782,7 +784,7 @@ void CellFluxEngine::cell_quantities(const CellMesh& m, const std::vector<int>& 
     const int nblock = (n + kViscBlock - 1) / kViscBlock;
     // Runs of consecutive leaves whose four neighbours are leaves go to the range kernel (four at a time with AVX2); a cell with a
     // virtual neighbour or a physical edge is done on its own.
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
     for (int b = 0; b < nblock; ++b) {
         const int kb = b * kViscBlock, ke = std::min(n, kb + kViscBlock);
         int run_c = 0, run_n = 0;
@@ -823,7 +825,7 @@ void CellFluxEngine::cell_quantities(const CellMesh& m, const std::vector<int>& 
     const EOS& eos = eos_;
     const Field& U = *us_;
     const int n = static_cast<int>(cells.size());
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
     for (int k = 0; k < n; ++k) {
         const int c = cells[k];
         const int l = m.level[c];
@@ -865,7 +867,7 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
     const Field& U = *us_;
     const bool bo2 = bc_.params().boundary_order == 2;
     if (Fv_.size() != m.faces.size()) resize_work(Fv_, m.faces.size());
-#pragma omp parallel for schedule(static) if (nlist >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (nlist >= kOmpMinCellWork)
     for (int fi = 0; fi < nlist; ++fi) {
         const int f = faces[static_cast<size_t>(fi)];
         const CellFace& face = m.faces[f];
@@ -993,7 +995,7 @@ double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce, const ch
     const LevelSizes hs(m);
     const int nblock = (ce - cb + kViscBlock - 1) / kViscBlock;
     double s_max = 0.0;
-#pragma omp parallel if (ce - cb >= kOmpMinWork)
+#pragma omp parallel if (ce - cb >= kOmpMinCellWork)
     {
         double local = 0.0;
         // blocks of consecutive leaves, four at a time with AVX2: a maximum does not depend on the grouping (every speed is > 0 or
@@ -1025,7 +1027,7 @@ double CellFluxEngine::viscous_speed(const CellMesh& m, int cb, int ce, const ch
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
     const Field& U = *us_;
     double s_max = 0.0;
-#pragma omp parallel if (ce - cb >= kOmpMinWork)
+#pragma omp parallel if (ce - cb >= kOmpMinCellWork)
     {
         double local = 0.0;
 #pragma omp for schedule(static) nowait
@@ -1057,7 +1059,7 @@ void CellFluxEngine::cell_quantities_3d(const CellMesh& m, const std::vector<int
                              {dvdx_.data(), dvdy_.data(), dvdz_.data()},
                              {dwdx_.data(), dwdy_.data(), dwdz_.data()}};
     double* const vel[3] = {su_.data(), sv_.data(), sw_.data()};
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
     for (int k = 0; k < n; ++k) {
         const int c = cells[static_cast<size_t>(k)];
         const int l = m.level[c];
@@ -1119,7 +1121,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
         return viscous_cell_speed_3d(eos_, viscosity, conductivity, U[c], m.dx(l), m.dy(l), m.dz(l));
     };
     double s_max = 0.0;
-#pragma omp parallel if (nlist >= kOmpMinWork)
+#pragma omp parallel if (nlist >= kOmpMinCellWork)
     {
     double local = 0.0;
 #pragma omp for schedule(static) nowait
@@ -1279,7 +1281,7 @@ double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce, const
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, ns.prandtl());
     const Field& U = *us_;
     double s_max = 0.0;
-#pragma omp parallel if (ce - cb >= kOmpMinWork)
+#pragma omp parallel if (ce - cb >= kOmpMinCellWork)
     {
         double local = 0.0;
 #pragma omp for schedule(static) nowait
@@ -1319,7 +1321,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
     const std::vector<int>* const rest = T && !phys_.body && !phys_.source ? &T->rest : nullptr;
     const int count = rest ? static_cast<int>(rest->size()) : ce - cb;
     const int chunk = in && !rest ? 128 : std::max(1, (count + threads - 1) / threads);
-    const int least = rest ? kOmpMinHeavyWork : kOmpMinWork;
+    const int least = rest ? kOmpMinHeavyWork : kOmpMinCellWork;
     if (dim_ == 3) {   // convective, viscous, body force, sources (the 2-D order of the terms)
 #pragma omp parallel for schedule(static, chunk) if (count >= least)
         for (int k0 = 0; k0 < count; ++k0) {
@@ -1528,11 +1530,15 @@ double CellFluxEngine::level_fluxes(const CellMesh& m, const Field& U, int l, bo
         cell_quantities(m, T ? T->cells : vcells_[static_cast<size_t>(l)]);
         const bool sst_wall_cells = phys_.sst && cut_ready_ && l == m.max_level;
         if (sst_wall_cells) cut_fit();   // (its gradients in the cells beside the wall)
-        if (phys_.sst) sst_cells(m, vcells_[static_cast<size_t>(l)], sst_wall_cells);
+        if (phys_.sst) {
+            ProfileScope ps_sst(Section::AmrSstCells);
+            sst_cells(m, vcells_[static_cast<size_t>(l)], sst_wall_cells);
+        }
         ps_cells.stop();
         ProfileScope ps_faces(Section::AmrViscousFaces);
         const double s_les = viscous_fluxes(m, T ? T->faces : mine);
         if (phys_.sst) {   // (no tiles)
+            ProfileScope ps_sst(Section::AmrSstFaces);
             s = std::max({s, sst_wall_fluxes(m, mine), sst_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)])});
             sst_fluxes(m, mine);
         } else s = std::max(s, phys_.ns->closure() ? s_les : viscous_speed(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], T ? T->in.data() : nullptr));

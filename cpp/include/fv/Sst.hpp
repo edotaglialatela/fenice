@@ -46,11 +46,11 @@ struct SstModel {
 
     // The model at one point.
     struct Point {
-        double f1 = 0.0;             // 1 in the wall layer, 0 outside
         double mu_t = 0.0;           // eddy viscosity
         double gk = 0.0, gw = 0.0;   // diffusivities of k and omega (mu + sigma mu_t)
         double sk = 0.0, sw = 0.0;   // sources of rho k and rho omega
         double jk = 0.0, jw = 0.0;   // their destruction rates [1/s], for the point-implicit update
+        double f1 = 0.0;             // 1 in the wall layer, 0 outside
     };
     // rho, k, omega, the distance d to the wall, the vorticity's magnitude and grad k . grad omega.
     Point evaluate(double rho, double k, double w, double d, double vorticity, double grad) const {

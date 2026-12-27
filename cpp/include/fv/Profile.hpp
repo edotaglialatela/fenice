@@ -21,6 +21,9 @@ enum class Section {
     AmrDynamicModel,    // AMR (nested in AmrFluxes): the coefficients and similarity terms of the dynamic model (les_model = dmm1)
     AmrViscousCells,    // AMR (nested in AmrFluxes): the velocity gradients and temperature of the cells
     AmrViscousFaces,    // AMR (nested in AmrFluxes): the viscous face fluxes and the viscous time-step bound
+    AmrSstCells,        // AMR (nested in AmrViscousCells): k, omega, the eddy viscosity and the sources of the cells
+    AmrSstFaces,        // AMR (nested in AmrViscousFaces): the fluxes of k and omega and the time-step bound with the eddy viscosity
+    AmrSstUpdate,       // AMR: k and omega advanced over a stage, limited and set beside the walls
     AmrRegisters,       // AMR: the flux registers of the coarse-fine faces
     AmrGather,          // AMR: the fluxes summed into the residual of the cells
     AmrForce,           // AMR: the body forcing / ghost fill before the first pass and after each level

@@ -89,9 +89,10 @@ void viscous_cell_quantities_run(const EOS& eos, const State* U, const int* nbr,
 double viscous_cell_speed(const EOS& eos, double mu, double k_cond, const State& U, double dx, double dy);
 // The same in 3-D (the time-step length and the sum of 1/h^2 of the leaf's own sizes).
 double viscous_cell_speed_3d(const EOS& eos, double mu, double k_cond, const State& U, double dx, double dy, double dz);
-// Maximum of viscous_cell_speed over the leaves cb .. ce-1 (0 for none; NaN speeds are ignored, like std::max(s_max, s)).
+// Maximum of viscous_cell_speed over the leaves cb .. ce-1 (0 for none; NaN speeds are ignored, like std::max(s_max, s)). mu_t: null, or per leaf from cb
+// on an eddy viscosity, which adds itself to mu and k_turb times itself to k_cond.
 double viscous_speed_range(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dx_of_level,
-                           const double* dy_of_level, int cb, int ce);
+                           const double* dy_of_level, int cb, int ce, const double* mu_t = nullptr, double k_turb = 0.0);
 
 // 3-D immersed body: true if a cell of the finest level of `m` inside the cell (level, i, j, k) has its centre within `reach` of the
 // body's surface (the distance to ImmersedBoundary::closest_wall_point3). A parent is near iff one of its children is, so the rule is
@@ -783,7 +784,12 @@ private:
     double sst_fraction(int c) const;   // the fluid fraction of a leaf beside the wall, 1 elsewhere
     std::vector<std::array<double, 2>> sst_flux_, sst_reg_;   // sst_reg_: the registers of the coarse-fine faces (reg_slot_)
     std::vector<std::array<double, 4>> sst_virtual_;          // per virtual cell k, omega and (interpolated ones) their values at the fine face
-    Field sst_R_, sst_T0_;
+    Field sst_R_;
+    std::vector<std::array<double, 2>> sst_T0_;
+    // k and omega of the leaves sst_b_ .. sst_b_ + size - 1, those of the level of the pass (each is read by its neighbours' gradients and fluxes)
+    std::vector<std::array<double, 2>> sst_kw_;
+    int sst_b_ = 0;
+    void sst_divide(const CellMesh& m, int level);
     long long sst_version_ = -1;
     void sst_setup(const CellMesh& m);
     void sst_cells(const CellMesh& m, const std::vector<int>& cells, bool with_wall);

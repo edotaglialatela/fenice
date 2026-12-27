@@ -272,8 +272,23 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
     }
 }
 
+// k and omega of the leaves of `level` (< 0: of all) for the pass that begins.
+void CellFluxEngine::sst_divide(const CellMesh& m, int level) {
+    if (m.T.size() != static_cast<size_t>(nleaf_)) throw std::logic_error("CellFluxEngine: the mesh has no k and omega");
+    sst_b_ = level < 0 ? 0 : m.level_begin[level];
+    const int n = (level < 0 ? nleaf_ : m.level_begin[level + 1]) - sst_b_;
+    sst_kw_.resize(static_cast<size_t>(n));
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
+    for (int i = 0; i < n; ++i) {
+        const size_t c = static_cast<size_t>(sst_b_ + i);
+        const double rho = (*us_)[c][0];
+        sst_kw_[static_cast<size_t>(i)] = {m.T[c][0] / rho, m.T[c][1] / rho};
+    }
+}
+
 // k (q = 0) or omega (q = 1) of a leaf or a virtual cell of the last pass.
 double CellFluxEngine::sst_value(const CellMesh& m, int code, int q) const {
+    if (const int i = code - sst_b_; i >= 0 && i < static_cast<int>(sst_kw_.size())) return sst_kw_[static_cast<size_t>(i)][static_cast<size_t>(q)];
     if (code < nleaf_) return m.T[static_cast<size_t>(code)][static_cast<size_t>(q)] / (*us_)[static_cast<size_t>(code)][0];
     return sst_virtual_[static_cast<size_t>(code - nleaf_)][static_cast<size_t>(q)];
 }
@@ -285,7 +300,7 @@ void CellFluxEngine::sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int
     static const bool poison = switch_on("FENICE_CHECK_HALO");
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();
     if (sst_virtual_.size() != nm + interp_.size() || poison) sst_virtual_.assign(nm + interp_.size(), {nan, nan, nan, nan});
-#pragma omp parallel for schedule(static) if (v1 - v0 >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (v1 - v0 >= kOmpMinCellWork)
     for (int v = v0; v < v1; ++v) {
         const State T = eval(m.T, vroot_[static_cast<size_t>(v)]);
         const double rho = Vc_[static_cast<size_t>(v)][0];
@@ -322,8 +337,8 @@ void CellFluxEngine::sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int
 void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells, bool with_wall) {
     sst_setup(m);
     const SstModel& sst = *phys_.sst;
-    const Field &U = *us_, &T = m.T;
-    if (T.size() != static_cast<size_t>(nleaf_)) throw std::logic_error("CellFluxEngine: the mesh has no k and omega");
+    const Field& U = *us_;
+    if (m.T.size() != static_cast<size_t>(nleaf_)) throw std::logic_error("CellFluxEngine: the mesh has no k and omega");
     double* const G[3][3] = {{dudx_.data(), dudy_.data(), dudz_.data()}, {dvdx_.data(), dvdy_.data(), dvdz_.data()}, {dwdx_.data(), dwdy_.data(), dwdz_.data()}};   // du_a / dx_b
     for (const SstNear& w : sst_near_) {
         if (w.from != 0) continue;
@@ -360,7 +375,7 @@ void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells,
         }
     }
     const int n = static_cast<int>(cells.size());
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
     for (int i = 0; i < n; ++i) {
         const size_t c = static_cast<size_t>(cells[static_cast<size_t>(i)]);
         SstLeaf& L = sst_leaf_[c];
@@ -370,7 +385,7 @@ void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells,
             L.p = SstModel::Point{};
             continue;
         }
-        const double rho = U[c][0], k = T[c][0] / rho, w = T[c][1] / rho;
+        const double rho = U[c][0], k = sst_value(m, static_cast<int>(c), 0), w = sst_value(m, static_cast<int>(c), 1);
         double kn[6], wn[6];
         const int* const nb = &nbr_[static_cast<size_t>(ns_) * c];
         for (int s = 0; s < ns_; ++s) {
@@ -407,6 +422,9 @@ void CellFluxEngine::sst_cells(const CellMesh& m, const std::vector<int>& cells,
 // The viscous fluxes of the no-slip sides: the shear of the wall law, no heat flux. Returns the time-step speed of their leaves with the
 // viscosity that shear stands for.
 double CellFluxEngine::sst_wall_fluxes(const CellMesh& m, const std::vector<int>& faces) {
+    bool any = false;
+    for (int s = 0; s < ns_; ++s) any = any || bc_.type(static_cast<Face>(s)) == BCType::NoSlip;
+    if (!any) return 0.0;
     double s_max = 0.0;
     const double mu = phys_.sst->mu, k_cond = eos_.transport_law().thermal_conductivity(mu, phys_.ns->prandtl());
     std::vector<int> at;   // (few: found in one pass over the list)
@@ -444,16 +462,30 @@ double CellFluxEngine::sst_leaf_speed(const CellMesh& m, int c, double mu, doubl
 double CellFluxEngine::sst_speed(const CellMesh& m, int cb, int ce) const {
     const double mu = phys_.sst->mu;
     const double k_cond = eos_.transport_law().thermal_conductivity(mu, phys_.ns->prandtl()), k_turb = eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl);
+    constexpr int kBlock = 256;
+    const int nblock = (ce - cb + kBlock - 1) / kBlock;
+    std::vector<double> dx(static_cast<size_t>(m.max_level) + 1), dy(dx.size());
+    for (int l = 0; l <= m.max_level; ++l) {
+        dx[static_cast<size_t>(l)] = m.dx(l);
+        dy[static_cast<size_t>(l)] = m.dy(l);
+    }
     double s_max = 0.0;
-#pragma omp parallel if (ce - cb >= kOmpMinWork)
+#pragma omp parallel if (ce - cb >= kOmpMinCellWork)
     {
         double local = 0.0;
 #pragma omp for schedule(static) nowait
-        for (int c = cb; c < ce; ++c) {
-            const size_t q = static_cast<size_t>(c);
-            if (sst_solid(c)) continue;
-            const double mu_t = sst_leaf_[q].p.mu_t;
-            local = std::max(local, sst_leaf_speed(m, c, mu + mu_t, k_cond + mu_t * k_turb));
+        for (int b = 0; b < nblock; ++b) {   // (2-D: the runs of leaves outside the body four at a time)
+            const int c1 = std::min(ce, cb + (b + 1) * kBlock);
+            double mu_t[kBlock];
+            for (int c = cb + b * kBlock; c < c1;) {
+                int e = c;
+                for (; e < c1 && !sst_solid(e); ++e) {
+                    mu_t[e - c] = sst_leaf_[static_cast<size_t>(e)].p.mu_t;
+                    if (dim_ == 3) local = std::max(local, sst_leaf_speed(m, e, mu + mu_t[e - c], k_cond + mu_t[e - c] * k_turb));
+                }
+                if (dim_ == 2 && e > c) local = std::max(local, viscous_speed_range(eos_, mu, k_cond, us_->data(), m.level.data(), dx.data(), dy.data(), c, e, mu_t, k_turb));
+                c = e + 1;
+            }
         }
 #pragma omp critical(fv_cellsst_speed)
         s_max = std::max(s_max, local);
@@ -474,7 +506,7 @@ void CellFluxEngine::sst_fluxes(const CellMesh& m, const std::vector<int>& faces
     const Limiter lim = muscl_ ? muscl_->limiter() : Limiter::Minmod;
     if (sst_flux_.size() != m.faces.size()) sst_flux_.resize(m.faces.size());
     const int n = static_cast<int>(faces.size());
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
     for (int i = 0; i < n; ++i) {
         const size_t f = static_cast<size_t>(faces[static_cast<size_t>(i)]);
         const CellFace& face = m.faces[f];
@@ -579,27 +611,27 @@ void CellFluxEngine::sst_cut_fluxes(const CellMesh& m) {
 // density (slot 2) from the residual of the flow, `flow` = its entry of leaf cb. replace: the registers at the faces of finer leaves.
 void CellFluxEngine::sst_gather(const CellMesh& m, int cb, int ce, bool replace, const State* flow) {
     sst_R_.resize(static_cast<size_t>(nleaf_));
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinCellWork)
     for (int c = cb; c < ce; ++c) {
         if (sst_solid(c)) {
             sst_R_[static_cast<size_t>(c)] = State{};
             continue;
         }
         const double inv = 1.0 / (sst_fraction(c) * m.volume(c));
+        double flux[6][2];   // per side
+        for (int s = 0; s < ns_; ++s) {
+            const int first = m.side_ptr[static_cast<size_t>(ns_) * c + s], end = m.side_ptr[static_cast<size_t>(ns_) * c + s + 1];
+            flux[s][0] = flux[s][1] = 0.0;
+            for (int k = first; k < end; ++k) {
+                const size_t f = static_cast<size_t>(m.side_face[static_cast<size_t>(k)]);
+                const bool reg = replace && m.faces[f].level > m.level[static_cast<size_t>(c)];
+                const std::array<double, 2>& part = reg ? sst_reg_[static_cast<size_t>(reg_slot_[f])] : sst_flux_[f];
+                for (size_t q = 0; q < 2; ++q) flux[s][q] = k == first ? part[q] : flux[s][q] + part[q];
+            }
+        }
         for (size_t q = 0; q < 2; ++q) {
-            const auto flux = [&](int s) {
-                double sum = 0.0;
-                const int first = m.side_ptr[static_cast<size_t>(ns_) * c + s], end = m.side_ptr[static_cast<size_t>(ns_) * c + s + 1];
-                for (int k = first; k < end; ++k) {
-                    const size_t f = static_cast<size_t>(m.side_face[static_cast<size_t>(k)]);
-                    const bool reg = replace && m.faces[f].level > m.level[static_cast<size_t>(c)];
-                    const double part = reg ? sst_reg_[static_cast<size_t>(reg_slot_[f])][q] : sst_flux_[f][q];
-                    sum = k == first ? part : sum + part;
-                }
-                return sum;
-            };
-            double sum = (0.0 - (flux(1) - flux(0))) - (flux(3) - flux(2));
-            if (dim_ == 3) sum -= flux(5) - flux(4);
+            double sum = (0.0 - (flux[1][q] - flux[0][q])) - (flux[3][q] - flux[2][q]);
+            if (dim_ == 3) sum -= flux[5][q] - flux[4][q];
             sst_R_[static_cast<size_t>(c)][q] = sum * inv;
         }
         sst_R_[static_cast<size_t>(c)][2] = flow[c - cb][0];
@@ -621,7 +653,10 @@ void CellFluxEngine::sst_gather(const CellMesh& m, int cb, int ce, bool replace,
 
 void CellFluxEngine::sst_begin(const CellMesh& m, int l) {
     if (m.T.size() != static_cast<size_t>(nleaf_)) throw std::logic_error("CellFluxEngine: the mesh has no k and omega");
-    sst_T0_.assign(m.T.begin() + owned_begin(l), m.T.begin() + owned_end(l));
+    const int cb = owned_begin(l), n = owned_end(l) - cb;
+    sst_T0_.resize(static_cast<size_t>(n));
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int i = 0; i < n; ++i) sst_T0_[static_cast<size_t>(i)] = {m.T[static_cast<size_t>(cb + i)][0], m.T[static_cast<size_t>(cb + i)][1]};
 }
 
 void CellFluxEngine::sst_update(CellMesh& m, int l, double a, double b, double dt) {
@@ -638,7 +673,7 @@ void CellFluxEngine::sst_combine(CellMesh& m, int l, double a, double b) {
 
 void CellFluxEngine::sst_euler(CellMesh& m, int l, double dt) {
     const int cb = owned_begin(l), ce = owned_end(l);
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinCellWork)
     for (int c = cb; c < ce; ++c) {
         State& T = m.T[static_cast<size_t>(c)];
         const State& R = sst_R_[static_cast<size_t>(c)];

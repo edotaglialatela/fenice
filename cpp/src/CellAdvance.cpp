@@ -189,7 +189,7 @@ void CellAdvance::extrapolate_coarser(int l, double tau) {
         if (!X.on) continue;
         const double s = tau - X.t;
         const int n = static_cast<int>(X.band.size());
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
         for (int i = 0; i < n; ++i) {
             State u;
             const size_t c = static_cast<size_t>(X.band[static_cast<size_t>(i)]);
@@ -283,7 +283,10 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     // the walls, then sent to the ranks that read them
     const bool sst = engine_.sst_on();
     const auto sst_ready = [&](const Field& Unow, bool final) {
-        engine_.sst_limit(mesh_, Unow, l);
+        {
+            ProfileScope ps(Section::AmrSstUpdate);
+            engine_.sst_limit(mesh_, Unow, l);
+        }
         if (!par) return;
         if (final) par->exchange_final(l, mesh_.T);
         else par->exchange_stage(l, mesh_.T);
@@ -293,9 +296,13 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
         ~StageDone() { hook = nullptr; }
     } stage_done{scheme_.stage_done};
     if (sst) {
-        engine_.sst_begin(mesh_, l);
+        {
+            ProfileScope ps(Section::AmrSstUpdate);
+            engine_.sst_begin(mesh_, l);
+        }
         const bool with_wall = engine_.cut_ready() && l == mesh_.max_level;   // (its post_stage makes the forward-Euler part)
         scheme_.stage_done = [this, l, with_wall](double a, double b_, double h) {
+            ProfileScope ps(Section::AmrSstUpdate);
             if (with_wall) engine_.sst_combine(mesh_, l, a, b_);
             else engine_.sst_update(mesh_, l, a, b_, h);
         };

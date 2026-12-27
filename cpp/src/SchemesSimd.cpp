@@ -655,9 +655,9 @@ void viscous_cells_simd(const EOS& eos, const State* U, const int* nbr, const in
 }
 
 double viscous_speed_simd(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dxl,
-                          const double* dyl, int c0, int n) {
+                          const double* dyl, int c0, int n, const double* mu_t, double k_turb) {
     const VEos E(eos);
-    const V one = set1(1.0), two = set1(2.0), vmu = set1(mu), vk = set1(k_cond), gm1 = set1(eos.gamma - 1.0), c43 = set1(4.0 / 3.0),
+    const V one = set1(1.0), two = set1(2.0), mu0 = set1(mu), k0 = set1(k_cond), vkt = set1(k_turb), gm1 = set1(eos.gamma - 1.0), c43 = set1(4.0 / 3.0),
             tiny = set1(1e-12);
     V local = set1(0.0);
     for (int k = 0; k < n; k += 4) {
@@ -666,6 +666,12 @@ double viscous_speed_simd(const EOS& eos, double mu, double k_cond, const State*
         const V L = vmin(hx, hy), inv_h2 = add(dv(one, mul(hx, hx)), dv(one, mul(hy, hy)));
         const Vec5 W = E.cons_to_prim(load4(U + c));
         const V rho = W.q[0];
+        V vmu = mu0, vk = k0;
+        if (mu_t) {
+            const V t = load(mu_t + k);
+            vmu = add(mu0, t);
+            vk = add(k0, mul(t, vkt));
+        }
         const V nu_eff = add(vmax(mul(c43, dv(vmu, rho)), dv(mul(vk, gm1), rho)), tiny);
         const V s = add(add(vmax(vabs(W.q[1]), vabs(W.q[2])), E.sound_speed(W.q[3], rho)), mul(mul(mul(two, L), inv_h2), nu_eff));
         local = vmax(local, s);

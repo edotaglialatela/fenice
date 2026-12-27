@@ -846,7 +846,7 @@ void CellFluxEngine::cut_gather_zone(const Field& src, int b, int e, Field* into
         const std::vector<int>& zone = w.zone();
         const int nz = static_cast<int>(zone.size());
         int missing = 0;
-#pragma omp parallel for schedule(static) reduction(+ : missing) if (nz >= kOmpMinWork)
+#pragma omp parallel for schedule(static) reduction(+ : missing) if (nz >= kOmpMinCellWork)
         for (int t = 0; t < nz; ++t) {
             const int c = zone[static_cast<size_t>(t)], l = cut_leaf_[static_cast<size_t>(c)];
             if (!cut_owns(c) || l < b || l >= e) ++missing;

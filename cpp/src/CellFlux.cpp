@@ -1133,7 +1133,7 @@ void CellFluxEngine::force_level(const CellMesh& m, const Field& U, int l) {
     forced_.resize(static_cast<size_t>(m.num_leaves()));
     const std::vector<int>& held = lheld_[static_cast<size_t>(l)];
     const int nh = static_cast<int>(held.size());
-#pragma omp parallel for schedule(static) if (nh >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (nh >= kOmpMinCellWork)
     for (int k = 0; k < nh; ++k) {
         const int c = held[static_cast<size_t>(k)];
         State W = eos_.cons_to_prim(U[c]);
@@ -1428,6 +1428,7 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const
     } else {
         us_ = &U;
     }
+    if (phys_.sst) sst_divide(m, level);
     Vc_.resize(vroot_.size() + interp_.size());
     Wint_.resize(interp_.size());
     // The virtual cells the pass reads. Those of a level's own size (its stencils and gradients) and of the size below it (round the coarse
@@ -1451,7 +1452,7 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const
             std::fill(W_.begin(), W_.end(), nan);
         }
     }
-#pragma omp parallel for schedule(static) if (v1 - v0 >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (v1 - v0 >= kOmpMinCellWork)
     for (int v = v0; v < v1; ++v) Vc_[static_cast<size_t>(v)] = eval(*us_, vroot_[static_cast<size_t>(v)]);
     double u_target[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // mass-flow inlets: the ghost of a coarse leaf on such a side
     if (i1 > i0 && muscl_ && bc_.params().boundary_order == 2) side_averages(m, u_target);
@@ -1628,7 +1629,7 @@ void CellFluxEngine::refresh_all(int N) {
     resize_work(W_, static_cast<size_t>(N) + vroot_.size() + interp_.size());
     const EOS& eos = eos_;
     const Field& U = *us_;
-#pragma omp parallel for schedule(static) if (N >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (N >= kOmpMinCellWork)
     for (int c = 0; c < N; ++c) W_[c] = eos.cons_to_prim(U[c]);
     for (size_t v = 0; v < vroot_.size(); ++v) W_[N + v] = eos.cons_to_prim(Vc_[v]);
     for (size_t k = 0; k < interp_.size(); ++k) W_[N + vroot_.size() + k] = Wint_[k];
@@ -1640,7 +1641,7 @@ void CellFluxEngine::refresh_some(int N, const std::vector<int>& idx) {
     const EOS& eos = eos_;
     const Field& U = *us_;
     const int n = static_cast<int>(idx.size());
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
     for (int k = 0; k < n; ++k) {
         const int i = idx[k];
         W_[i] = i < N ? eos.cons_to_prim(U[i])

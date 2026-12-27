@@ -243,7 +243,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     // Tiles no larger than a quarter of a thread's leaves, so that the threads finish together. What the tiles are does not show in the results.
     int threads = 1;
 #ifdef _OPENMP
-    if (n >= kOmpMinWork) threads = omp_get_max_threads();
+    if (n >= kOmpMinCellWork) threads = omp_get_max_threads();
 #endif
     size_t largest = 0;
     while (largest + 1 < shape.size() && static_cast<long long>(shape[largest].inner.size()) * kTilesPerThread * threads > n) ++largest;
@@ -261,7 +261,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
         if (m.inner.size() != static_cast<size_t>(m.num_leaves())) throw std::logic_error("CellFluxEngine: the blocks of the mesh were not looked for after its rule was set");
         if (!leaf_cut_.empty() || no_solid) {   // the blocks must know the wall of the body as it is now (BlockRule::marks)
             int bad = 0;
-#pragma omp parallel for schedule(static) reduction(+ : bad) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) reduction(+ : bad) if (n >= kOmpMinCellWork)
             for (int c = b; c < e; ++c) {
                 if (!m.inner[static_cast<size_t>(c)]) continue;
                 bool ok = !band(c) && !solid(c);
@@ -293,7 +293,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
                 if (!free[a] && (x[a] < 3 || x[a] >= nl[a] - 3)) return false;
             return true;
         };
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
         for (int c = b; c < e; ++c) {
             if (full && inside(c)) {
                 regular[static_cast<size_t>(c - b)] = 1;
@@ -361,7 +361,7 @@ void CellFluxEngine::find_tiles(const CellMesh& m, int l, LevelTiles& T) {
     }
     T.ghosts.resize(total);
     const int nt = static_cast<int>(T.tiles.size());
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
     for (int t = 0; t < nt; ++t) {
         const LevelTiles::Tile& tile = T.tiles[static_cast<size_t>(t)];
         const int edge = shape[static_cast<size_t>(tile.shape)].edge;

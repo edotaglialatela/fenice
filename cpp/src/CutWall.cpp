@@ -1491,7 +1491,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     }
     // then each band cell's sum, in the order of the band cells (ascending) and of their sides: the fluxes of the band cells below and on
     // the left come first, its own four sides after them (the same bits on any thread count and any share)
-#pragma omp parallel for schedule(static) if (nb >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (nb >= kOmpMinCellWork)
     for (int k = 0; k < nb; ++k) {
         const int c = band_[k].cell, below = band_of_[c - nx], left = band_of_[c - 1];
         State& r = Rv_[k];
@@ -1511,7 +1511,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     // per cut cell its wall traction and speed bound (a rank's share: those it holds, the others gathered), then the sums in their order
     std::vector<double> txs(g.cut.size(), 0.0), tys(g.cut.size(), 0.0), vss(g.cut.size(), 0.0);
     const int ncut = static_cast<int>(g.cut.size());
-#pragma omp parallel for schedule(static) if (ncut >= (opt_.slide ? kOmpMinHeavyWork : kOmpMinWork))   // (the wall law is an iteration)
+#pragma omp parallel for schedule(static) if (ncut >= (opt_.slide ? kOmpMinHeavyWork : kOmpMinCellWork))   // (the wall law is an iteration)
     for (int ic = 0; ic < ncut; ++ic) {
         const size_t kc = static_cast<size_t>(ic);
         const int c = g.cut[kc], k = band_of_[c];
@@ -1581,7 +1581,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
         mz -= (g.wall_mid[kc][0] - opt_.cx) * ty - (g.wall_mid[kc][1] - opt_.cy) * tx;
         S = std::max(S, vss[kc]);
     }
-#pragma omp parallel for schedule(static) if (nb >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (nb >= kOmpMinCellWork)
     for (int k = 0; k < nb; ++k) {
         const int c = band_[k].cell;
         if (!held(c)) continue;

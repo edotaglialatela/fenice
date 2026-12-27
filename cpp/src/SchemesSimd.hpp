@@ -60,11 +60,11 @@ void fourth_correct_simd(const State* c, const State* const up[2], const State* 
 void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W, const int* st, int n, State* UL, State* UR, bool conserved);
 // Viscous cell kernels of the AMR engine for the leaves c0 .. c0+n-1 (n a multiple of 4), bit-identical to the scalar functions of
 // CellFlux.cpp; the arguments are those of viscous_cell_quantities_run and viscous_speed_range (CellFlux.hpp), with `out` the seven
-// arrays of ViscousCellArrays in their order (u, v, T, du/dx, du/dy, dv/dx, dv/dy).
+// arrays of ViscousCellArrays in their order (u, v, T, du/dx, du/dy, dv/dx, dv/dy).  mu_t: null, or the eddy viscosity of leaf c0 + k at mu_t[k].
 void viscous_cells_simd(const EOS& eos, const State* U, const int* nbr, const int* level, const double* dxl, const double* dyl,
                         int c0, int n, double* const* out);
 double viscous_speed_simd(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dxl,
-                          const double* dyl, int c0, int n);
+                          const double* dyl, int c0, int n, const double* mu_t, double k_turb);
 // Cell quantities of the uniform 2-D viscous row sweep (NavierStokes::viscous_residual_rows) for the columns i0 .. i0+n-1 of one row
 // (n a multiple of 4, 1 <= i0, i0+n <= nx-1: the east / west neighbours are cells of the row): the seven arrays of `out` (u, v, T,
 // du/dx, du/dy, dv/dx, dv/dy) at index i, and the largest wave-speed bound of the cells (0 if none is positive). `north` / `south`

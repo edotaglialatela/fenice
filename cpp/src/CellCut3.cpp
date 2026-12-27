@@ -555,7 +555,7 @@ void CellFluxEngine::cut3_gather_zone(const Field& src, int b, int e, Field* int
     };
     if (!cut_allgather) {
         const int nz = static_cast<int>(zone.size());
-#pragma omp parallel for schedule(static) if (nz >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (nz >= kOmpMinCellWork)
         for (int t = 0; t < nz; ++t) {
             const int l = leaf_at(static_cast<size_t>(t));
             if (l < 0) continue;
