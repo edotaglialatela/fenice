@@ -318,6 +318,21 @@ private:
 
     std::vector<int> face_off_;   // faces made by leaf c: faces[face_off_[c] .. face_off_[c + 1])
     bool faceless_ = false;
+    // the work arrays of adapt, kept from one to the next (new ones cost their first touch every time); a copy of the mesh starts without
+    struct NewLeaf {
+        uint64_t key;
+        int src;     // >= 0: the leaf it is (kept) or a child of; < 0: the parent of the group anchored at leaf -1 - src
+        bool kept;
+    };
+    struct AdaptWork {
+        std::vector<NewLeaf> streams, merged, order;
+        AdaptWork() = default;
+        AdaptWork(const AdaptWork&) {}
+        AdaptWork(AdaptWork&&) = default;
+        AdaptWork& operator=(const AdaptWork&) { return *this; }
+        AdaptWork& operator=(AdaptWork&&) = default;
+    };
+    AdaptWork work_;
     std::vector<CellFace> face_spare_;   // the face list before last, reused as the buffer of the next rebuild
 
     // True if the leaves from c on, before `end`, are a whole aligned block.

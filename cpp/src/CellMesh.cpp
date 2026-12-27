@@ -901,7 +901,7 @@ double CellMesh::memory_bytes() const {
     return container_bytes(level_begin) + container_bytes(level) + container_bytes(ci) + container_bytes(cj) + container_bytes(ck) +
            container_bytes(U) + container_bytes(faces) + container_bytes(face_level_begin) + container_bytes(side_ptr) +
            container_bytes(side_face) + container_bytes(prev_leaf) + container_bytes(topo_dirty) + container_bytes(prev_face) +
-           container_bytes(grid_) + container_bytes(mkey_) + container_bytes(face_off_) + container_bytes(face_spare_) +
+           container_bytes(grid_) + container_bytes(mkey_) + container_bytes(face_off_) + container_bytes(face_spare_) + container_bytes(work_.streams) + container_bytes(work_.merged) + container_bytes(work_.order) +
            container_bytes(blocks) + container_bytes(inner);
 }
 
@@ -1165,11 +1165,6 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
     // carries where its state comes from (src >= 0: that leaf; src < 0: the group anchored at leaf -1 - src, a parent
     // mean or a child's injection), so the state is written once, into its final place.  The streams are filled in
     // parallel (blocks of the leaves of each level, counted first) and merged in parallel (their keys are distinct).
-    struct NewLeaf {
-        uint64_t key;
-        int i, j, k, src;
-        bool kept;
-    };
     const bool has_u = static_cast<int>(U.size()) == N;
     const int nlev = max_level + 1;
     // per target level t: [keep | kids | parents] of t, then the merged level, at nb[t] in the new list
@@ -1208,12 +1203,14 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
     }
     const size_t nn = static_cast<size_t>(nb[static_cast<size_t>(nlev)]);
     // stream entries of level t at streams[nb[t] ..]: keep, then kids, then parents
-    std::unique_ptr<NewLeaf[]> streams(new NewLeaf[nn + 1]), order_buf(new NewLeaf[nn + 1]), tmp(new NewLeaf[nn + 1]);
+    for (std::vector<NewLeaf>* w : {&work_.streams, &work_.merged, &work_.order})
+        if (w->size() < nn || w->size() / 2 > nn) std::vector<NewLeaf>(nn + nn / 8).swap(*w);
+    NewLeaf *const streams = work_.streams.data(), *const merged = work_.merged.data(), *const order = work_.order.data();   // order: all new leaves in order
     for (int l = 0; l < nlev; ++l) {
         const std::array<int, 3>* bl = &before[static_cast<size_t>(l) * (kScanBlocks + 1)];
-        NewLeaf* keep = streams.get() + nb[static_cast<size_t>(l)];
-        NewLeaf* kids = l + 1 < nlev ? streams.get() + nb[static_cast<size_t>(l) + 1] + nk[static_cast<size_t>(l) + 1] : nullptr;
-        NewLeaf* parents = l > 0 ? streams.get() + nb[static_cast<size_t>(l) - 1] + nk[static_cast<size_t>(l) - 1] +
+        NewLeaf* keep = streams + nb[static_cast<size_t>(l)];
+        NewLeaf* kids = l + 1 < nlev ? streams + nb[static_cast<size_t>(l) + 1] + nk[static_cast<size_t>(l) + 1] : nullptr;
+        NewLeaf* parents = l > 0 ? streams + nb[static_cast<size_t>(l) - 1] + nk[static_cast<size_t>(l) - 1] +
                                        nc[static_cast<size_t>(l) - 1]
                                  : nullptr;
 #pragma omp parallel for schedule(static) if (level_begin[l + 1] - level_begin[l] >= kOmpMinWork)
@@ -1228,12 +1225,12 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
                     for (int q = 0; q < nch; ++q) {   // in key order
                         int o[3];
                         child_offset(q, o);
-                        kids[k1++] = {key_of(2 * i + o[0], 2 * j + o[1], 2 * k + o[2]), 2 * i + o[0], 2 * j + o[1], 2 * k + o[2], c, false};
+                        kids[k1++] = {key_of(2 * i + o[0], 2 * j + o[1], 2 * k + o[2]), c, false};
                     }
                 } else if (merge_anchor[c]) {
-                    parents[k2++] = {key_of(i >> 1, j >> 1, k >> 1), i >> 1, j >> 1, k >> 1, -1 - c, false};
+                    parents[k2++] = {key_of(i >> 1, j >> 1, k >> 1), -1 - c, false};
                 } else {
-                    keep[k0++] = {mkey_[c], i, j, k, c, true};
+                    keep[k0++] = {mkey_[c], c, true};
                 }
             }
         }
@@ -1242,10 +1239,13 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
     for (int t = 0; t < nlev; ++t) {
         const size_t b = static_cast<size_t>(nb[static_cast<size_t>(t)]);
         const int a = nk[static_cast<size_t>(t)], k = nc[static_cast<size_t>(t)], p = np[static_cast<size_t>(t)];
-        parallel_merge(streams.get() + b, a, streams.get() + b + a, k, tmp.get() + b, by_key);
-        parallel_merge(tmp.get() + b, a + k, streams.get() + b + a + k, p, order_buf.get() + b, by_key);
+        if (k == 0) {
+            parallel_merge(streams + b, a, streams + b + a, p, order + b, by_key);
+            continue;
+        }
+        parallel_merge(streams + b, a, streams + b + a, k, p == 0 ? order + b : merged + b, by_key);
+        if (p > 0) parallel_merge(merged + b, a + k, streams + b + a + k, p, order + b, by_key);
     }
-    const NewLeaf* order = order_buf.get();   // all new leaves in order
     std::vector<int> nlevel(nn), ni(nn), nj(nn), nkz(nn);
     for (int t = 0; t < nlev; ++t) {
         const int b = nb[static_cast<size_t>(t)], e = nb[static_cast<size_t>(t) + 1];
@@ -1287,9 +1287,17 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
 #pragma omp parallel for schedule(static) if (nn >= static_cast<size_t>(kOmpMinWork))
     for (long long k = 0; k < static_cast<long long>(nn); ++k) {
         const NewLeaf& n = order[static_cast<size_t>(k)];
-        ni[static_cast<size_t>(k)] = n.i;
-        nj[static_cast<size_t>(k)] = n.j;
-        nkz[static_cast<size_t>(k)] = n.k;
+        int x[3];   // its place, from the leaf it comes from (a child: the last bits of its key)
+        {
+            const size_t from = static_cast<size_t>(n.src >= 0 ? n.src : -1 - n.src);
+            const int at[3] = {ci[from], cj[from], ck[from]};
+            int o[3] = {0, 0, 0};
+            if (n.src >= 0 && !n.kept) child_offset(static_cast<int>(n.key & static_cast<uint64_t>(nch - 1)), o);
+            for (int a = 0; a < 3; ++a) x[a] = n.src < 0 ? at[a] >> 1 : n.kept ? at[a] : 2 * at[a] + o[a];
+        }
+        ni[static_cast<size_t>(k)] = x[0];
+        nj[static_cast<size_t>(k)] = x[1];
+        nkz[static_cast<size_t>(k)] = x[2];
         prev_leaf[static_cast<size_t>(k)] = n.kept ? n.src : -1;
         int g[8];
         if (n.src < 0) group(-1 - n.src, g);
@@ -1307,8 +1315,8 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
         if (n.src >= 0) {
             nU[static_cast<size_t>(k)] = n.kept || !fill.quadratic   // stays, or a child
                                              ? U[n.src]
-                                             : kid_states[static_cast<size_t>(kid_at[static_cast<size_t>(n.src)] + (n.i & 1) + 2 * (n.j & 1) +
-                                                                              4 * (n.k & 1))];
+                                             : kid_states[static_cast<size_t>(kid_at[static_cast<size_t>(n.src)] + (x[0] & 1) + 2 * (x[1] & 1) +
+                                                                              4 * (x[2] & 1))];
             if (has_t) nT[static_cast<size_t>(k)] = n.kept ? T[n.src] : child_turbulence(T[n.src], U[n.src][0], nU[static_cast<size_t>(k)][0]);
         } else if (nch == 4) {
             const State &a = U[g[0]], &b = U[g[1]], &cc = U[g[2]], &d = U[g[3]];
