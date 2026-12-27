@@ -469,6 +469,7 @@ private:
     double viscous_speed_3d(const CellMesh& m, int cb, int ce, const char* in = nullptr) const;
     // `T`: R holds the balance of the fluxes of its tiled leaves already (null: of none)
     void gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const LevelTiles* T = nullptr);
+    void leaf_balance(const CellMesh& m, int c, bool replace, State& r) const;   // (one leaf of it)
     void update_source(const CellMesh& m, int cb, int ce);
 
     EOS eos_;
@@ -644,6 +645,9 @@ private:
     // ghost values of the solid cells: the table on the finest level, its cells -> leaves, ready when all of them are finest-level leaves
     std::shared_ptr<ImmersedBoundary> ghost_ib_;
     std::unordered_map<int, int> fine_leaf_;
+    // the table's cells as leaves (ImmersedBoundary::ghost_slots), made again after a change of the table or of fine_leaf_ (ghost_slots_of_: 0 then)
+    mutable std::vector<int> ghost_slots_;
+    mutable unsigned long long ghost_slots_of_ = 0;
     std::vector<std::pair<int, int>> ghost_reads_leaf_;
     std::vector<char> ghost_leaf_mask_, held_mask_, ghost_incomplete_;
     int ghost_whole_ready_ = -1;

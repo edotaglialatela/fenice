@@ -70,6 +70,9 @@ void sst_leaves_simd(int dim, const State* U, const int* nbr, const double* kw, 
 // The fluxes of k or omega through n faces (any n >= 4) in a row: value and diffusivity g of the right cell of face i at value[i], g[i], the cells before
 // it `stride` apart; `mass`: the mass fluxes. The scalar twin is sst_line of CellSst.cpp.
 void sst_line_simd(Limiter lim, bool second, const double* value, const double* g, const double* mass, long stride, double h, double area, int n, double* F);
+// The balances of the fluxes of n leaves with one face per side (CellFluxEngine::gather): leaf k has the convective fluxes *F[2 dim k + s], the viscous
+// ones *H[2 dim k + s] (null: none), its sides the measures length[axis]; inv: 1 / its volume.
+void balance_simd(int dim, const State* const* F, const State* const* H, const double* length, double inv, int n, State* const* r);
 void sst_arguments_simd(const SstConstants& s, const double* const* in, int n, double* arg1, double* arg2, double* cross);
 void sst_points_simd(const SstConstants& s, const double* const* in, const double* f1, const double* f2, const double* cross, int n, double* const* out);
 // Viscous cell kernels of the AMR engine for the leaves c0 .. c0+n-1 (n a multiple of 4), bit-identical to the scalar functions of

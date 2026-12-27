@@ -1309,6 +1309,69 @@ double CellFluxEngine::viscous_speed_3d(const CellMesh& m, int cb, int ce, const
     return s_max;
 }
 
+// The balance of the fluxes of leaf c. Side integrals: sum of (face flux * face measure), one face per side or two (3-D: four, summed in pairs, in slot
+// order: a fixed order); the viscous face fluxes are stored times the measure already. A finer face on the side of the leaf: its coarse side uses the
+// registered time average (`replace`).
+void CellFluxEngine::leaf_balance(const CellMesh& m, int c, bool replace, State& r) const {
+    const bool visc = phys_.ns != nullptr;
+    if (dim_ == 3) {
+        State G[6], H[6];
+        for (int s = 0; s < 6; ++s) {
+            const int b = m.side_ptr[6 * c + s], e = m.side_ptr[6 * c + s + 1];
+            State part[4], vpart[4];
+            for (int k = b; k < e; ++k) {
+                const int fi = m.side_face[k];
+                const CellFace& f = m.faces[fi];
+                const bool reg = replace && f.level > m.level[c];
+                const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
+                for (int q = 0; q < kNVar; ++q) part[k - b][q] = Fk[q] * f.length;
+                if (visc) vpart[k - b] = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
+            }
+            if (e - b == 1) {
+                G[s] = part[0];
+                if (visc) H[s] = vpart[0];
+            } else {
+                for (int q = 0; q < kNVar; ++q) G[s][q] = (part[0][q] + part[1][q]) + (part[2][q] + part[3][q]);
+                if (visc)
+                    for (int q = 0; q < kNVar; ++q) H[s][q] = (vpart[0][q] + vpart[1][q]) + (vpart[2][q] + vpart[3][q]);
+            }
+        }
+        const double inv_vol = 1.0 / m.volume(c);   // (the sweeps' 1 / cell_volume())
+        for (int q = 0; q < kNVar; ++q)
+            r[q] = (((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) - (G[5][q] - G[4][q])) * inv_vol;
+        if (visc)   // NavierStokes::viscous_residual_3d, accumulated
+            for (int q = 0; q < kNVar; ++q)
+                r[q] += (((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) + (H[5][q] - H[4][q])) * inv_vol;
+        return;
+    }
+    State G[4], H[4];
+    for (int s = 0; s < 4; ++s) {
+        const int b = m.side_ptr[4 * c + s], e = m.side_ptr[4 * c + s + 1];
+        for (int k = b; k < e; ++k) {
+            const int fi = m.side_face[k];
+            const CellFace& f = m.faces[fi];
+            // a finer face on the side of this leaf: its coarse side uses the registered time average
+            const bool reg = replace && f.level > m.level[c];
+            const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
+            if (k == b)
+                for (int q = 0; q < kNVar; ++q) G[s][q] = Fk[q] * f.length;
+            else
+                for (int q = 0; q < kNVar; ++q) G[s][q] += Fk[q] * f.length;
+            if (visc) {
+                const State& Vk = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
+                if (k == b)
+                    H[s] = Vk;
+                else
+                    for (int q = 0; q < kNVar; ++q) H[s][q] += Vk[q];
+            }
+        }
+    }
+    const double inv_area = 1.0 / m.area(c);   // the same multiplication by 1 / area as the sweeps'
+    for (int q = 0; q < kNVar; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
+    if (visc)
+        for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;
+}
+
 void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Field& R, const LevelTiles* T) {
     R.resize(static_cast<size_t>(residual_by_leaf ? nleaf_ : ce - cb));
     State* const Rb = R.data() + (residual_by_leaf ? cb : 0);   // the entry of leaf cb
@@ -1327,43 +1390,44 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
     const int count = rest ? static_cast<int>(rest->size()) : ce - cb;
     const int chunk = in && !rest ? 128 : std::max(1, (count + threads - 1) / threads);
     const int least = rest ? kOmpMinHeavyWork : kOmpMinCellWork;
-    if (dim_ == 3) {   // convective, viscous, body force, sources (the 2-D order of the terms)
-#pragma omp parallel for schedule(static, chunk) if (count >= least)
+    // One face per side (no finer neighbour): four components at a time, 32 leaves in a batch.
+    bool vec = false;
+#ifdef FV_SIMD
+    vec = detail::simd_available() && (phys_.rhs_sources || (!phys_.body && !phys_.source));
+#endif
+#pragma omp parallel if (count >= least)
+    {
+        constexpr int kBatch = 32;
+        const State *F[6 * kBatch], *H[6 * kBatch];
+        State* out[kBatch];
+        int nb = 0, batch_level = 0;
+        const auto flush = [&] {
+#ifdef FV_SIMD
+            if (nb == 0) return;
+            const double dx = m.dx(batch_level), dy = m.dy(batch_level), dz = dim_ == 3 ? m.dz(batch_level) : 1.0;
+            const double length[3] = {dim_ == 3 ? dy * dz : dy, dim_ == 3 ? dx * dz : dx, dx * dy};
+            detail::balance_simd(dim_, F, visc ? H : nullptr, length, 1.0 / (dim_ == 3 ? dx * dy * dz : dx * dy), nb, out);
+            nb = 0;
+#endif
+        };
+#pragma omp for schedule(static, chunk)
         for (int k0 = 0; k0 < count; ++k0) {
             const int c = rest ? (*rest)[static_cast<size_t>(k0)] : cb + k0;
-            // side integrals: sum of (face flux * face area), one face or four (summed in pairs, in slot order: a fixed order);
-            // the viscous face fluxes are stored times the area already
             State& r = Rb[c - cb];
-            if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
-                State G[6], H[6];
-                for (int s = 0; s < 6; ++s) {
-                    const int b = m.side_ptr[6 * c + s], e = m.side_ptr[6 * c + s + 1];
-                    State part[4], vpart[4];
-                    for (int k = b; k < e; ++k) {
-                        const int fi = m.side_face[k];
-                        const CellFace& f = m.faces[fi];
-                        const bool reg = replace && f.level > m.level[c];
-                        const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
-                        for (int q = 0; q < kNVar; ++q) part[k - b][q] = Fk[q] * f.length;
-                        if (visc) vpart[k - b] = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
-                    }
-                    if (e - b == 1) {
-                        G[s] = part[0];
-                        if (visc) H[s] = vpart[0];
-                    } else {
-                        for (int q = 0; q < kNVar; ++q) G[s][q] = (part[0][q] + part[1][q]) + (part[2][q] + part[3][q]);
-                        if (visc)
-                            for (int q = 0; q < kNVar; ++q) H[s][q] = (vpart[0][q] + vpart[1][q]) + (vpart[2][q] + vpart[3][q]);
-                    }
-                }
-                const double inv_vol = 1.0 / m.volume(c);   // (the sweeps' 1 / cell_volume())
-                for (int q = 0; q < kNVar; ++q)
-                    r[q] = (((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) - (G[5][q] - G[4][q])) * inv_vol;
-                if (visc)   // NavierStokes::viscous_residual_3d, accumulated
-                    for (int q = 0; q < kNVar; ++q)
-                        r[q] += (((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) + (H[5][q] - H[4][q])) * inv_vol;
-            }
             if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
+            else if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
+                const int* const side = &m.side_ptr[static_cast<size_t>(ns_) * c];
+                if (vec && side[ns_] - side[0] == ns_) {
+                    if (nb == kBatch || (nb > 0 && batch_level != m.level[c])) flush();
+                    batch_level = m.level[c];
+                    for (int s = 0; s < ns_; ++s) {
+                        const size_t fi = static_cast<size_t>(m.side_face[side[s]]);
+                        F[ns_ * nb + s] = &F_[fi];
+                        if (visc) H[ns_ * nb + s] = &Fv_[fi];
+                    }
+                    out[nb++] = &r;
+                } else leaf_balance(m, c, replace, r);
+            }
             if (!phys_.rhs_sources && phys_.body) {
                 const ConstantBodyForce& bf = *phys_.body;
                 r[1] += U[c][0] * bf.gx;
@@ -1377,55 +1441,7 @@ void CellFluxEngine::gather(const CellMesh& m, int cb, int ce, bool replace, Fie
             if (!phys_.rhs_sources && phys_.source)
                 for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
         }
-        if (phys_.rhs_sources) phys_.rhs_sources->apply(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);
-        return;
-    }
-#pragma omp parallel for schedule(static, chunk) if (count >= least)
-    for (int k0 = 0; k0 < count; ++k0) {
-        const int c = rest ? (*rest)[static_cast<size_t>(k0)] : cb + k0;
-        // side integrals: sum of (face flux * face length), one or two faces per side
-        State& r = Rb[c - cb];
-        if (!in || !in[c - cb]) {   // (else the tile sweep wrote the balance of the fluxes)
-            State G[4], H[4];
-            for (int s = 0; s < 4; ++s) {
-                const int b = m.side_ptr[4 * c + s], e = m.side_ptr[4 * c + s + 1];
-                for (int k = b; k < e; ++k) {
-                    const int fi = m.side_face[k];
-                    const CellFace& f = m.faces[fi];
-                    // a finer face on the side of this leaf: its coarse side uses the registered time average
-                    const bool reg = replace && f.level > m.level[c];
-                    const State& Fk = reg ? reg_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : F_[fi];
-                    if (k == b)
-                        for (int q = 0; q < kNVar; ++q) G[s][q] = Fk[q] * f.length;
-                    else
-                        for (int q = 0; q < kNVar; ++q) G[s][q] += Fk[q] * f.length;
-                    if (visc) {
-                        const State& Vk = reg ? regv_[static_cast<size_t>(reg_slot_[static_cast<size_t>(fi)])] : Fv_[fi];
-                        if (k == b)
-                            H[s] = Vk;
-                        else
-                            for (int q = 0; q < kNVar; ++q) H[s][q] += Vk[q];
-                    }
-                }
-            }
-            const double inv_area = 1.0 / m.area(c);   // the same multiplication by 1 / area as the sweeps'
-            for (int q = 0; q < kNVar; ++q) r[q] = ((0.0 - (G[1][q] - G[0][q])) - (G[3][q] - G[2][q])) * inv_area;
-            if (visc)
-                for (int q = 0; q < kNVar; ++q) r[q] += ((0.0 + (H[1][q] - H[0][q])) + (H[3][q] - H[2][q])) * inv_area;
-        }
-        if (cut_ready_ && leaf_cut_[static_cast<size_t>(c)] >= 0) r = cut_R_[static_cast<size_t>(leaf_cut_[static_cast<size_t>(c)])];   // a band cell: the wall's
-        if (!phys_.rhs_sources && phys_.body) {
-            const ConstantBodyForce& bf = *phys_.body;
-            r[1] += U[c][0] * bf.gx;
-            r[2] += U[c][0] * bf.gy;
-            r[3] += U[c][1] * bf.gx + U[c][2] * bf.gy;
-            if (bf.gz != 0.0) {
-                r[3] += U[c][4] * bf.gz;
-                r[4] += U[c][0] * bf.gz;
-            }
-        }
-        if (!phys_.rhs_sources && phys_.source)
-            for (int q = 0; q < kNVar; ++q) r[q] += src_[c][q];
+        flush();
     }
     if (phys_.rhs_sources)
         phys_.rhs_sources->apply(m, U, Rb, cb, ce, stage_time, phys_.source ? &src_ : nullptr);

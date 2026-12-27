@@ -258,6 +258,12 @@ public:
     using CellIndex = std::function<int(int)>;
     using CellState = std::function<const State&(int)>;
     void fill_ghost_cells(const CellIndex& local, const CellState& in, Field& U_part, const EOS& eos) const;
+    // The same with every cell resolved beforehand (ghost_slots: nine entries per ghost cell, its own first, then the eight its image point reads, -1 for
+    // one that is not there or not read): the states come from `in`, `missing` stands for one that is not there; `only`: the entries to fill (null: all).
+    std::vector<int> ghost_slots(const CellIndex& local) const;
+    void fill_ghost_cells(const std::vector<int>& slots, const Field& in, const State& missing, const std::vector<char>* only, Field& U_part, const EOS& eos) const;
+    // A number that changes whenever the ghost table is made again (its wall velocities may change without it).
+    unsigned long long ghost_table() const { return ghost_table_; }
     // (ghost cell, cell it reads) pairs, the ghost cells, and every cell the ghost fill reads.
     std::vector<std::pair<int, int>> ghost_reads() const;
     std::vector<int> ghost_cell_list() const;
@@ -370,7 +376,8 @@ private:
     struct Probe {
         int cell[8] = {0, 0, 0, 0, 0, 0, 0, 0};       // 2-D (and bodies extruded along z): the first four, bilinear in the layer
         double w[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // sphere, surface: all eight, trilinear
-        State at(const CellState& in, const EOS& eos) const;
+        // in(k): the state of cell[k]
+        template <class In> State at(const In& in, const EOS& eos) const;
     };
     struct Ghost {
         int cell = 0;
@@ -381,6 +388,8 @@ private:
         double wx = 0.0, wy = 0.0, wz = 0.0;   // the closest wall point
         Probe image;
     };
+    unsigned long long ghost_table_ = 0;
+    template <class Local, class In> void fill_ghosts(const Local& local, const In& in, Field& U, const EOS& eos) const;
     BodyPose built_;                 // the pose of the last geometry build
     double reach_ = 0.0;             // largest distance of the body from the pivot (rotation moves the polygon by angle * reach_)
     void fill_solid(Field& U, const EOS& eos, bool reset) const;   // the ghost cells, the deeper solid cells stopped or reset

@@ -712,6 +712,40 @@ void sst_line_simd(Limiter lim, bool second, const double* value, const double* 
     end_batch();
 }
 
+void balance_simd(int dim, const State* const* F, const State* const* H, const double* length, double inv, int n, State* const* r) {
+    const V zero = set1(0.0), vinv = set1(inv), len[3] = {set1(length[0]), set1(length[1]), set1(length[2])};
+    const int ns = 2 * dim;
+    for (int k = 0; k < n; ++k) {
+        const State* const* f = F + ns * k;
+        const auto diff = [&](int a) { return sub(mul(load(f[2 * a + 1]->data()), len[a]), mul(load(f[2 * a]->data()), len[a])); };
+        const auto diff4 = [&](int a) { return (*f[2 * a + 1])[4] * length[a] - (*f[2 * a])[4] * length[a]; };
+        V sum = sub(sub(zero, diff(0)), diff(1));
+        double last = (0.0 - diff4(0)) - diff4(1);
+        if (dim == 3) {
+            sum = sub(sum, diff(2));
+            last = last - diff4(2);
+        }
+        sum = mul(sum, vinv);
+        last = last * inv;
+        if (H) {
+            const State* const* h = H + ns * k;
+            const auto dh = [&](int a) { return sub(load(h[2 * a + 1]->data()), load(h[2 * a]->data())); };
+            const auto dh4 = [&](int a) { return (*h[2 * a + 1])[4] - (*h[2 * a])[4]; };
+            V v = add(add(zero, dh(0)), dh(1));
+            double v4 = (0.0 + dh4(0)) + dh4(1);
+            if (dim == 3) {
+                v = add(v, dh(2));
+                v4 = v4 + dh4(2);
+            }
+            sum = add(sum, mul(v, vinv));
+            last = last + v4 * inv;
+        }
+        store(r[k]->data(), sum);
+        (*r[k])[4] = last;
+    }
+    end_batch();
+}
+
 void sst_arguments_simd(const SstConstants& s, const double* const* in, int n, double* arg1, double* arg2, double* cross) {
     const V mu = set1(s.mu), two = set1(2.0), four = set1(4.0), bs = set1(s.beta_star), sw = set1(s.sigma_w[1]), c500 = set1(500.0), least = set1(1e-20);
     for (int i = 0; i < n; i += 4) {

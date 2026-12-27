@@ -1,6 +1,7 @@
 #include "fv/Physics.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -1380,11 +1381,11 @@ void ImmersedBoundary::closest_wall_point3(double x, double y, double z, double&
     nz = 0.0;
 }
 
-State ImmersedBoundary::Probe::at(const CellState& in, const EOS& eos) const {
+template <class In> State ImmersedBoundary::Probe::at(const In& in, const EOS& eos) const {
     State r{};
     for (int k = 0; k < 8; ++k) {
         if (w[k] == 0.0) continue;
-        const State W = eos.cons_to_prim(in(cell[k]));
+        const State W = eos.cons_to_prim(in(k));
         for (int q = 0; q < kNVar; ++q) r[q] += w[k] * W[q];
     }
     return r;
@@ -1719,6 +1720,8 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     slip_ = slip;
     curvature_ = curvature;
     ghost_.clear();
+    static std::atomic<unsigned long long> tables{0};
+    ghost_table_ = ++tables;
     fallback_ = 0;
     if (sparse_)
         ghost_mask_.clear();   // no array over the mesh: the ghost cells are ghost_cell_list()
@@ -1852,6 +1855,34 @@ static const double kCurvLow = 0.5, kCurvHigh = 2.0;
 static const double kCurvAlpha = 0.2;
 
 void ImmersedBoundary::fill_ghost_cells(const CellIndex& local, const CellState& in, Field& U, const EOS& eos) const {
+    fill_ghosts([&](size_t k) { return local(ghost_[k].cell); }, [&](size_t k, int s) -> const State& { return in(ghost_[k].image.cell[s]); }, U, eos);
+}
+
+std::vector<int> ImmersedBoundary::ghost_slots(const CellIndex& local) const {
+    std::vector<int> v;
+    v.reserve(9 * ghost_.size());
+    for (const Ghost& g : ghost_) {
+        v.push_back(local(g.cell));
+        for (int s = 0; s < 8; ++s) v.push_back(g.image.w[s] == 0.0 ? -1 : local(g.image.cell[s]));
+    }
+    return v;
+}
+
+void ImmersedBoundary::fill_ghost_cells(const std::vector<int>& slots, const Field& in, const State& missing, const std::vector<char>* only, Field& U, const EOS& eos) const {
+    if (slots.size() != 9 * ghost_.size()) throw std::logic_error("ImmersedBoundary::fill_ghost_cells: not the cells of this ghost table");
+    fill_ghosts(
+        [&](size_t k) {
+            const int c = slots[9 * k];
+            return c >= 0 && only && !(*only)[static_cast<size_t>(c)] ? -1 : c;
+        },
+        [&](size_t k, int s) -> const State& {
+            const int c = slots[9 * k + 1 + static_cast<size_t>(s)];
+            return c < 0 ? missing : in[static_cast<size_t>(c)];
+        },
+        U, eos);
+}
+
+template <class Local, class In> void ImmersedBoundary::fill_ghosts(const Local& local, const In& in, Field& U, const EOS& eos) const {
     // every ghost state is computed from fluid cells only, then written: the result does not depend on the order
     const int ng = static_cast<int>(ghost_.size());
     std::vector<State> val(static_cast<size_t>(ng));
@@ -1859,9 +1890,9 @@ void ImmersedBoundary::fill_ghost_cells(const CellIndex& local, const CellState&
 #pragma omp parallel for schedule(static) if (ng >= kOmpMinHeavyWork)
     for (int k = 0; k < ng; ++k) {
         const Ghost& g = ghost_[static_cast<size_t>(k)];
-        dst[static_cast<size_t>(k)] = local(g.cell);
+        dst[static_cast<size_t>(k)] = local(static_cast<size_t>(k));
         if (dst[static_cast<size_t>(k)] < 0) continue;
-        State W = g.image.at(in, eos);
+        State W = g.image.at([&](int s) -> const State& { return in(static_cast<size_t>(k), s); }, eos);
         if (hydro_) W[3] -= W[0] * g.span * (gx_ * g.nx + gy_ * g.ny + (nz_ > 1 ? gz_ * g.nz : 0.0));   // hydrostatic pressure from the image point to the ghost cell
         const bool d3 = nz_ > 1;   // the 2-D lines stay as they were (no extra zero terms: the bits of the 2-D run are fixed)
         if (moving_) {   // the wall condition in the frame of the wall point: relative velocity through zero (no-slip) or reflected (slip)
