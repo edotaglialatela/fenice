@@ -5,12 +5,11 @@
 
 Runs the "Taylor-Green Vortex 3D" case to t = 20 into results/validation/taylor_green_3d/<scheme>_n<N>/ (cached):
 `muscl` (the case default: Van Leer, SSP-RK2) and `weno5` (SSP-RK3, which the WENO schemes need), with the monitor and
-snapshots. Figures:
+snapshots. Figure:
 
 * taylor_green_3d_schemes.png: dissipation rate -dE_k/dt of the two schemes at 32^3 and 64^3 against the DNS peak
   (van Rees et al. 2011), the shell spectrum E(k) of the velocity at the peak of the dissipation (log-log, up to the Nyquist
-  shell n/2), and the decay of E(k) of the WENO5-Z run at five times;
-* taylor_green_3d_vorticity_weno5.png: |omega| on the box faces and on the plane x = 0 at four times, WENO5-Z.
+  shell n/2), and the decay of E(k) of the WENO5-Z run at five times.
 
 The peak values, the time of the peak and the share of the dissipation added by the scheme go to the output
 (share = (-dK/dt - 2 nu Z)/(-dK/dt) with the spectral enstrophy Z of the snapshot nearest to the peak).
@@ -24,7 +23,7 @@ import fenice
 from fenice import spectra, study
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from taylor_green_3d import CASE, DNS_PEAK, L, NU, pick_snapshot, read_vtr, vorticity, vorticity_figure  # noqa: E402
+from taylor_green_3d import CASE, DNS_PEAK, L, NU, read_vtr  # noqa: E402
 
 STUDY = "taylor_green_3d"
 SCHEMES = {   # label: (sets, colour)
@@ -132,13 +131,6 @@ def main():
              Line2D([], [], color="k", ls="--", lw=1, label="slope $-5/3$"), Line2D([], [], color="0.4", ls=":", lw=1, label="Nyquist shell")]
     fig.legend(handles=keys, loc="outside lower center", ncol=4, frameon=False)
     study.save(fig, STUDY, "taylor_green_3d_schemes.png", args.docs, dpi=200)
-
-    # box images of the WENO5 run
-    shots = {}
-    for ts, path in fenice.read_pvd(runs["weno5", nbig]["case"]):
-        pick_snapshot(shots, ts, vorticity(read_vtr(path)[1]))
-    fig = vorticity_figure(plt, shots)
-    study.save(fig, STUDY, "taylor_green_3d_vorticity_weno5.png", args.docs)
 
 
 if __name__ == "__main__":

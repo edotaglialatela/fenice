@@ -2,7 +2,7 @@
 
     python cases/validation/benchmarks/taylor_green_3d.py            # 32^3 and 64^3 (the 64^3 run takes minutes)
     python cases/validation/benchmarks/taylor_green_3d.py --skip-64  # 32^3 only
-    python cases/validation/benchmarks/taylor_green_3d.py --grids 32 64 96 --vorticity-n 96 --mpi 16 --q-animation --docs
+    python cases/validation/benchmarks/taylor_green_3d.py --grids 32 64 96 128 --vorticity-n 128 --fine --docs
 
 Runs the "Taylor-Green Vortex 3D" case to t = 20 into results/validation/taylor_green_3d/n<N>/
 (existing runs are reused; --force re-runs them):
@@ -18,11 +18,9 @@ Runs the "Taylor-Green Vortex 3D" case to t = 20 into results/validation/taylor_
 The grids are deliberately coarse: the case is a 3-D bug check (vortex stretching, the
 dissipation peak, the energy cascade), not a converged DNS.
 
-Figures: taylor_green_3d_validation.png and taylor_green_3d_vorticity.png; with --q-animation
-(needs PyVista: python prerequisites.py --viz3d) also taylor_green_3d_q.gif,
-the iso-surface Q = 3 of the Q-criterion coloured by omega_z, from t = 3.5 (Q first exceeds 3) to 20.
+Figures: taylor_green_3d_validation.png and taylor_green_3d_vorticity.png. The pictures of the fields on a finer grid, and the
+animation of the vortices: taylor_green_3d_fields.py.
 """
-import os
 
 import numpy as np
 
@@ -69,7 +67,8 @@ def velocity_gradient(vel):
 
 # one blue per resolution, light to dark (the resolution is ordered), with a line style each as a second cue
 SHADES = {32: ("#93c1f2", (0, (1.2, 1.2))), 64: ("#4f97e4", (0, (4, 1.5))), 96: ("#1f66c2", (0, (6, 1.5, 1, 1.5))),
-          128: ("#0b3a75", "-")}
+          128: ("#0b3a75", "-"), 192: ("#b34919", "-")}
+FINE = 192   # the run of taylor_green_3d_fields.py: WENO5-Z, the other grids MUSCL
 
 
 def validation_figure(plt, energy, dissipation, resolved):
@@ -94,50 +93,12 @@ def validation_figure(plt, energy, dissipation, resolved):
         a.set_xlim(0, 20)
         a.set_xlabel("$t$")
     a2.set_ylim(0, None)
-    hs = [Line2D([], [], color=SHADES[n][0], ls=SHADES[n][1], lw=1.4, label=f"${n}^3$") for n in SHADES if n in energy]
+    hs = [Line2D([], [], color=SHADES[n][0], ls=SHADES[n][1], lw=1.4, label=f"${n}^3$" + (", WENO5-Z" if n == FINE else "")) for n in SHADES if n in energy]
     hs += [Line2D([], [], color="0.3", lw=1.4, label=r"total, $-\mathrm{d}E_k/\mathrm{d}t$"),
            Line2D([], [], color="0.3", ls="none", marker="o", ms=3.2, mfc="white", mew=1.0, label=r"resolved, $2\nu\zeta$"),
            Line2D([], [], color="#191919", ls="none", marker="*", ms=9, mec="white", mew=0.6, label="DNS peak")]
-    fig.legend(handles=hs, loc="outside lower center", ncol=len(hs), frameon=False, columnspacing=1.1, handlelength=2.2)
+    fig.legend(handles=hs, loc="outside lower center", ncol=4 if len(hs) > 7 else len(hs), frameon=False, columnspacing=1.1, handlelength=2.2)
     return fig
-
-def q_animation(case_dir, n, docs, t_start=3.5, frames=60, size=520, q_level=3.0, wz_range=8.0):
-    """Iso-surface Q = q_level of the Q-criterion Q = (|Omega|^2 - |S|^2)/2, coloured by omega_z, one frame
-    per snapshot from t_start while the camera turns 60 degrees; writes taylor_green_3d_q.gif."""
-    import pyvista as pv   # optional: python prerequisites.py --viz3d
-    from PIL import Image
-    snaps = [s for s in snapshots(case_dir) if s[0] >= t_start - 1e-9]
-    pick = [snaps[int(k)] for k in np.rint(np.linspace(0, len(snaps) - 1, min(frames, len(snaps))))]
-    h = L / n
-    images = []
-    for k, (ts, path) in enumerate(pick):
-        g = velocity_gradient(read_vtr(path)[1])
-        grid = pv.ImageData(dimensions=(n, n, n), spacing=(h, h, h), origin=(h / 2, h / 2, h / 2))
-        grid.point_data["Q"] = (-0.5 * sum(g[i][j] * g[j][i] for i in range(3) for j in range(3))).ravel()
-        grid.point_data["wz"] = (g[1][0] - g[0][1]).ravel()
-        p = pv.Plotter(off_screen=True, window_size=(size, size))
-        p.set_background("white")
-        iso = grid.contour([q_level], scalars="Q")
-        if iso.n_points:
-            p.add_mesh(iso, scalars="wz", cmap="coolwarm", clim=(-wz_range, wz_range), smooth_shading=True,
-                       specular=0.3, show_scalar_bar=False)
-        p.add_mesh(pv.Box(bounds=(0, L, 0, L, 0, L)).outline(), color="#9aa0a6", line_width=1)
-        p.camera_position = "iso"
-        p.camera.Azimuth(60.0 * k / max(len(pick) - 1, 1))   # vtkCamera rotation about the view-up axis
-        p.add_text(f"t = {ts:.1f}", position="lower_left", font_size=10, color="#51606f")
-        images.append(Image.fromarray(p.screenshot(return_img=True)))
-        p.close()
-    # One palette for every frame (no flicker), from a strip of sample frames
-    sample = Image.new("RGB", (size, 4 * size))
-    for i, im in enumerate(images[:: max(1, len(images) // 4)][:4]):
-        sample.paste(im, (0, i * size))
-    palette = sample.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
-    gif = [im.quantize(palette=palette, dither=Image.Dither.NONE) for im in images]
-    out = study.study_dir(STUDY) / "taylor_green_3d_q.gif"
-    gif[0].save(out, save_all=True, append_images=gif[1:], duration=[80] * (len(gif) - 1) + [1500], loop=0)
-    print(f"[GIF] {out}  ({len(gif)} frames, {os.path.getsize(out) / 1e6:.1f} MB)")
-    if docs:
-        study.copy_to_docs(out)
 
 
 def pick_snapshot(shots, ts, om):
@@ -165,9 +126,10 @@ def cube_faces(ax, field, vmax):
     ax.set_axis_off()
 
 
-def vorticity_figure(plt, shots):
-    """|omega| at the four times of SNAP_TIMES: the box above, the plane x = 0 below, one colour bar beside them."""
-    vmax = max(np.percentile(f, 99.5) for _, f in shots.values())
+def vorticity_figure(plt, shots, vmax=None):
+    """|omega| at the four times of SNAP_TIMES: the box above, the plane x = 0 below, one colour bar beside them (its end: vmax)."""
+    extend = "max" if vmax else "neither"
+    vmax = vmax or max(np.percentile(f, 99.5) for _, f in shots.values())
     fig = plt.figure(figsize=(study.FULL, 3.25), layout="none")
     left, width, gap = 0.065, 0.193, 0.018
     for c, target in enumerate(SNAP_TIMES):
@@ -183,7 +145,7 @@ def vorticity_figure(plt, shots):
         ax.set_xlabel("$y$", labelpad=1)
         if c == 0:
             ax.set_ylabel("$z$", labelpad=0)
-    fig.colorbar(im, cax=fig.add_axes([left + 4 * width + 3 * gap + 0.02, 0.125, 0.014, 0.76]), label=r"$|\omega|$")
+    fig.colorbar(im, cax=fig.add_axes([left + 4 * width + 3 * gap + 0.02, 0.125, 0.014, 0.76]), label=r"$|\omega|$", extend=extend)
     return fig
 
 
@@ -194,8 +156,7 @@ def main():
     ap.add_argument("--skip-64", action="store_true", help="same as --grids 32")
     ap.add_argument("--vorticity-n", type=int, default=32, metavar="N",
                     help="grid of the vorticity figure (default 32); its run keeps snapshots and joins the curves")
-    ap.add_argument("--q-animation", action="store_true",
-                    help="also animate the Q-criterion iso-surface of the --vorticity-n run (needs PyVista)")
+    ap.add_argument("--fine", action="store_true", help="add the 192^3 WENO5-Z run of taylor_green_3d_fields.py (run that first)")
     args = ap.parse_args()
     plt = study.use_style()
     nv = args.vorticity_n
@@ -214,9 +175,13 @@ def main():
         k = int(np.argmax(eps))
         print(f"      {n}^3: E_k(20)/E_k(0) = {ke[-1] / ke[0]:.3f}, peak eps = {eps[k]:.4f} at t = {t[k]:.2f}")
 
-    # Resolved (physical) dissipation 2 nu zeta from the snapshots (32^3 and the vorticity grid)
+    if args.fine:
+        case_dirs[FINE] = study.case_output(study.study_dir(STUDY) / f"q{FINE}")
+        runs[FINE] = read_monitor(case_dirs[FINE])
+
+    # Resolved (physical) dissipation 2 nu zeta from the snapshots (32^3, the vorticity grid and the fine run)
     resolved, shots = {}, {}
-    for n in sorted({32, nv}):
+    for n in sorted({32, nv} | ({FINE} if args.fine else set())):
         t_s, eps_phys = [], []
         for ts, path in snapshots(case_dirs[n]):
             rho, vel = read_vtr(path)
@@ -233,10 +198,7 @@ def main():
     study.save(fig, STUDY, "taylor_green_3d_validation.png", args.docs)
 
     fig = vorticity_figure(plt, shots)
-    study.save(fig, STUDY, "taylor_green_3d_vorticity.png", args.docs)
-
-    if args.q_animation:
-        q_animation(case_dirs[nv], nv, args.docs)
+    study.save(fig, STUDY, "taylor_green_3d_vorticity.png")
 
 
 if __name__ == "__main__":

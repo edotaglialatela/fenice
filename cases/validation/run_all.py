@@ -74,8 +74,8 @@ GROUPS = {
         "les_sphere": (["benchmarks/les_sphere.py", "--quick"], "quick", None),   # two short runs, the finer started from the coarser
         "les_channel": (["benchmarks/les_channel.py", "--quick"], "quick", None),
         "taylor_green_3d": (["benchmarks/taylor_green_3d.py", "--grids", "32", "64", "96", "--vorticity-n", "96",
-                             "--mpi", "16", "--q-animation"], "long", None),   # the settings of the docs figures
-        "taylor_green_3d_schemes": (["benchmarks/taylor_green_3d_schemes.py"], "long", None),   # MUSCL / WENO5-Z at 32^3 and 64^3, spectra to Nyquist, WENO5 box images
+                             "--mpi", "16"], "long", None),   # the page adds 128^3 and the 192^3 run of the card (taylor_green_3d_fields.py)
+        "taylor_green_3d_schemes": (["benchmarks/taylor_green_3d_schemes.py"], "long", None),   # MUSCL / WENO5-Z at 32^3 and 64^3, spectra to Nyquist
         "vv20": (["benchmarks/vv20.py"], "long", None),   # validation uncertainty (needs the runs of gci.py)
         "gci": (["benchmarks/gci.py"], "long", None),   # grid convergence index of the cavity, airfoil and 3-D TG results
         "compressible_hit": (["benchmarks/compressible_hit.py", "--dynamic"], "long", None),   # LES against filtered DNS, 128^3: no model, Smagorinsky, DMM-1
