@@ -511,7 +511,8 @@ private:
                 f.Fv = Fv_.p ? Fv_.p + 4 * d * stride_ : nullptr;
                 f.law = law_;
             }
-            dev_->run(f, faces_of(L, d));
+            if (g_.refined) dev_->run(typename K::RefinedFlux{f}, faces_of(L, d));
+            else dev_->run(f, faces_of(L, d));
             speed += faces_of(L, d);
         }
         if (run_.ns) side_fluxes(l);
@@ -567,7 +568,10 @@ private:
         u.F = F_.p;
         u.Fv = Fv_.p;
         u.U = U_.p;
-        u.u0 = weights_.size() > 1 ? P_.p : nullptr;
+        // one level alone: its first stage leaves the start of the step where it is and the new state goes to the other array
+        const bool swap = weights_.size() > 1 && st == 0 && t_.level.size() == 1;
+        u.to = swap ? P_.p : U_.p;
+        u.u0 = weights_.size() > 1 && !swap ? P_.p : nullptr;
         u.source = run_.source ? source_.p : nullptr;
         u.W = W_.p;
         u.gas = run_.eos.gas_law();
@@ -594,7 +598,9 @@ private:
             u.sum_visc = sum_visc_.p;
             for (int d = 0; d < 3; ++d) u.fine_area[d] = sizes_[static_cast<size_t>(l) + 1].area[d];
         }
-        dev_->run(u, L.count);
+        if (u.finer) dev_->run(typename K::RefinedUpdate{u}, L.count);
+        else dev_->run(u, L.count);
+        if (swap) std::swap(U_, P_);
     }
 
     std::unique_ptr<Device> dev_;

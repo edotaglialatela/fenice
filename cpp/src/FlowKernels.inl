@@ -255,10 +255,12 @@ inline void flux_item(const FluxArgs& a, int i) {
         else flux_item<3, 2, refined>(a, i);
     }
 }
-inline void item(const FluxArgs& a, int i) {
-    if (a.cells.refined) flux_item<true>(a, i);
-    else flux_item<false>(a, i);
-}
+inline void item(const FluxArgs& a, int i) { flux_item<false>(a, i); }
+// The same on a refined mesh, a kernel of its own: in one with both the uniform mesh pays for the registers of this one.
+struct RefinedFluxArgs : FluxArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::RefinedFlux;
+};
+inline void item(const RefinedFluxArgs& a, int i) { flux_item<true>(a, i); }
 
 // The rules of the sides on the card: a state with [q] and the gas, always in double.
 struct CellState {
@@ -798,7 +800,8 @@ struct UpdateArgs {
     static constexpr bool kInSingle = kSingle;
     CellTable cells;
     const Real *F, *Fv;            // of axis d from d * 5 * stride (Fv, in double: d * 4 * stride; null: inviscid) on
-    double *U, *u0;                // u0: the start of the step (null: not kept)
+    const double* U;
+    double *to, *u0;               // to: the new state (U: in place); u0: the start of the step (null: the first stage does not keep it)
     const double* source;          // (null: none)
     Real* W;
     GasLaw gas;
@@ -807,17 +810,17 @@ struct UpdateArgs {
     double a, b, dt;
     double area[3], inv_volume, g[3];
     bool combine, body;            // combine: a later stage; else u0 is written
-    // sides with finer leaves (finer null: none)
+    // sides with finer leaves (RefinedUpdateArgs)
     const unsigned char* finer;    // DeviceTables::finer
     const int* slot_of;            // DeviceTables::slot_of
     const double *sum, *sum_visc;  // RegisterArgs
     double fine_area[3];
 };
-template <int dim>
+template <int dim, bool refined>
 inline void update_item(const UpdateArgs& a, int item) {
     const long long n = a.cells.cells;
     const int i = a.cells.first + item;
-    const int finer = a.finer ? a.finer[i] : 0;
+    const int finer = refined ? a.finer[i] : 0;
     double r[5], u[5];
     int low[3];
     FV_UNROLL
@@ -837,7 +840,7 @@ inline void update_item(const UpdateArgs& a, int item) {
         FV_UNROLL
         for (int d = 0; d < dim; ++d) {
             const Real* const f = a.F + (5 * d + q) * a.stride;
-            const bool finer_low = finer >> (2 * d) & 1, finer_high = finer >> (2 * d + 1) & 1;
+            const bool finer_low = refined && (finer >> (2 * d) & 1), finer_high = refined && (finer >> (2 * d + 1) & 1);
             if (kSingle) {   // (times the measure already) without rounding: what leaves a cell enters the next one
                 if (finer_low) s += from_finer(a.sum, q, 2 * d, 1.0);
                 else add_exactly(sum, lost, f[low[d]]);
@@ -860,8 +863,8 @@ inline void update_item(const UpdateArgs& a, int item) {
             FV_UNROLL
             for (int d = 0; d < dim; ++d) {
                 const Real* const f = a.Fv + (4 * d + k) * a.stride;
-                const double upper = finer >> (2 * d + 1) & 1 ? from_finer(a.sum_visc, k, 2 * d + 1, 1.0) : f[i];
-                const double lower = finer >> (2 * d) & 1 ? from_finer(a.sum_visc, k, 2 * d, 1.0) : f[low[d]];
+                const double upper = refined && (finer >> (2 * d + 1) & 1) ? from_finer(a.sum_visc, k, 2 * d + 1, 1.0) : f[i];
+                const double lower = refined && (finer >> (2 * d) & 1) ? from_finer(a.sum_visc, k, 2 * d, 1.0) : f[low[d]];
                 s = s + (upper - lower);
             }
             r[kSlot[k]] += s * a.inv_volume;
@@ -890,13 +893,21 @@ inline void update_item(const UpdateArgs& a, int item) {
     for (int q = 0; q < 5; ++q) {
         const double e = u[q] + a.dt * r[q];
         u[q] = a.combine ? a.a * start[q] + a.b * e : e;
-        a.U[q * a.stride + i] = u[q];
+        a.to[q * a.stride + i] = u[q];
     }
     store_primitives(a.gas, a.shift, u, a.W, a.stride, i);
 }
 inline void item(const UpdateArgs& a, int i) {
-    if (a.cells.dim == 2) update_item<2>(a, i);
-    else update_item<3>(a, i);
+    if (a.cells.dim == 2) update_item<2, false>(a, i);
+    else update_item<3, false>(a, i);
+}
+// The same where some leaves have finer neighbours.
+struct RefinedUpdateArgs : UpdateArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::RefinedUpdate;
+};
+inline void item(const RefinedUpdateArgs& a, int i) {
+    if (a.cells.dim == 2) update_item<2, true>(a, i);
+    else update_item<3, true>(a, i);
 }
 
 // The time history of a level with a finer one (CellAdvance::advance): item i is leaf first + i. Its state at the start of the step goes to P, and
@@ -956,6 +967,7 @@ struct FlowKernels {
     using Number = Real;
     using Primitives = PrimitivesArgs;
     using Flux = FluxArgs;
+    using RefinedFlux = RefinedFluxArgs;
     using Gradient = GradientArgs;
     using Beside = BesideArgs;
     using Mean = MeanArgs;
@@ -966,6 +978,7 @@ struct FlowKernels {
     using Largest = LargestArgs;
     using Register = RegisterArgs;
     using Update = UpdateArgs;
+    using RefinedUpdate = RefinedUpdateArgs;
     using Keep = KeepArgs;
     using Extrapolate = ExtrapolateArgs;
     using Law = Viscosity;

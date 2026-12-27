@@ -46,11 +46,13 @@ protected:
                                         {loop<d::JumpArgs>, loop<s::JumpArgs>},
                                         {loop<d::GhostArgs>, loop<s::GhostArgs>},
                                         {loop<d::FluxArgs>, loop<s::FluxArgs>},
+                                        {loop<d::RefinedFluxArgs>, loop<s::RefinedFluxArgs>},
                                         {loop<d::GradientArgs>, loop<s::GradientArgs>},
                                         {loop<d::SideFluxArgs>, loop<s::SideFluxArgs>},
                                         {loop<d::LargestArgs>, loop<s::LargestArgs>},
                                         {loop<d::RegisterArgs>, loop<s::RegisterArgs>},
                                         {loop<d::UpdateArgs>, loop<s::UpdateArgs>},
+                                        {loop<d::RefinedUpdateArgs>, loop<s::RefinedUpdateArgs>},
                                         {loop<d::KeepArgs>, loop<s::KeepArgs>},
                                         {loop<d::ExtrapolateArgs>, loop<s::ExtrapolateArgs>}};
         static_assert(sizeof(loops) / sizeof(loops[0]) == static_cast<size_t>(DeviceKernel::Count), "a loop per kernel");

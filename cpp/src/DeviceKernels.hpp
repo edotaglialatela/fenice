@@ -13,7 +13,7 @@
 namespace fv {
 
 // The kernels of the card, in the order of the names of kDeviceKernels (DeviceCard.cpp).
-enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, Gradient, SideFlux, Largest, Register, Update, Keep, Extrapolate, Count };
+enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, RefinedFlux, Gradient, SideFlux, Largest, Register, Update, RefinedUpdate, Keep, Extrapolate, Count };
 
 // The cells on the card (DeviceTables.hpp) and those a pass over the leaves of one level works on: the leaves, then the cells that stand for what
 // the leaves see across a jump of the level and beyond the sides of the domain.

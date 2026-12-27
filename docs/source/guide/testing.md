@@ -49,7 +49,7 @@ These checks see what a comparison of bits cannot: a read past a halo that happe
 
 One more Linux job compiles the kernels of the graphics card (`-DFV_GPU=ON`) and runs them on the CPU: in double precision they must give the bits of
 the solver, kernel by kernel (`fenice_tests device`) and in whole runs. `cpp/tests/device_runs.py` takes every configuration of the regression, random
-combinations of sides, schemes and gases, and runs with tabulated sides and a resume. A run must have the CPU's final state byte for byte, or be refused
+combinations of sides, schemes and gases on uniform and refined meshes, and runs with tabulated sides and a resume. A run must have the CPU's final state byte for byte, or be refused
 with the setting the card does not cover. The hosted machines have no card, so the card itself is checked by hand, on a machine that has one:
 
 ```powershell

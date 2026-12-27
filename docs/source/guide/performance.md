@@ -96,13 +96,15 @@ identical to the serial one.
 With `device = gpu` the time steps of a run are taken on an NVIDIA graphics card. The program has to be built with `FV_GPU`
 (`build.ps1 -Gpu`, see the [build options]({{root}}guide/getting-started.html#build-options)). The state stays on the card between the steps and
 comes back for snapshots, monitor rows, checkpoints and the scan of the state every 50 steps, so frequent output costs more there than on the CPU.
+On a refined mesh all levels are stepped on the card, with their subcycling. The leaves to refine are chosen on the CPU: the state comes back for every
+remesh, and goes up again with the new mesh when the leaves have changed.
 
 ```powershell
 build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set nx=128 --set ny=128 --set nz=128 --set device=gpu
 ```
 
-**What it covers.** Uniform meshes in 2-D and 3-D, in one process: first order, MUSCL and WENO5-Z, every limiter, both Riemann solvers, the three time schemes, the
-viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas. Bodies, refined meshes,
+**What it covers.** Uniform and refined meshes in 2-D and 3-D, with at least three cells of the base mesh along each axis, in one process: first order, MUSCL and WENO5-Z, every limiter, both Riemann solvers, the three time schemes, the
+viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas. Bodies,
 mesh files, turbulence models, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
 start with an error that names the setting.
 
@@ -126,6 +128,10 @@ The rounding of `mixed` is best read against the error of the mesh (the differen
 
 * The error of the mesh falls with the cell size and the rounding does not, so its share grows on a finer mesh and with a more accurate scheme.
 * At Mach 0.01 the flow itself is that sensitive: in double precision, an initial pressure moved by one part in $10^{10}$ changes the velocity by 2 % and 7 % of the error of the mesh.
+* On meshes refined by one or two levels in a fixed box (base $64^2$ and $128^2$) the shares are of the same size: at most 0.2 % for the vortex with MUSCL and the Taylor-Green flow at Mach 0.1, 0.7 % with `weno5`, 3 % at Mach 0.01.
+* Where a shock crosses a refined mesh with a reconstruction, a rounding can decide which leaves are refined and where a level jump falls back to limited slopes. Single leaves
+  then differ by about 1 % between `mixed` and `double`, and by as much between two runs in double precision whose initial states differ by one part in $10^{13}$. The error against the
+  exact shock tube is the same within 0.1 %.
 * In a gas like water ($p_\infty = 6\cdot10^8$ Pa) the largest difference in pressure is 0.02 to 0.04 % of its range for a pulse of 1 MPa, and about 1 % for a vortex of 1 m/s (Mach 0.0006), where it is 1.6 % of the error of the mesh.
 
 For flows slower than Mach 0.03, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
@@ -133,6 +139,7 @@ A `mixed` run whose largest Mach number at the start (of the initial flow, a mov
 
 **Speed.** On a GeForce RTX 4060 the viscous Taylor-Green vortex on $128^3$ (MUSCL, SSP-RK2) takes 9.4 ms per step in `mixed`, against 87 ms on 8 threads of the desktop processor
 beside it (Ryzen 7 7800X3D); in `double` this card is as fast as the 8 threads.
+The same flow on $64^3$ cells refined once in a box (1.87 million leaves) takes 44 ms per step of the base level in `mixed`, against 270 ms, the remesh every three steps included.
 
 ## Cost of the reconstructions
 
