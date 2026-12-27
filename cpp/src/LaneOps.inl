@@ -10,6 +10,10 @@ struct V {
 inline V number(Real x) { return {x, false}; }
 inline V mask(bool on) { return {Real(0), on}; }
 
+// In single precision the kernels keep the small differences of a slow flow apart from the large numbers they ride on: the jumps U* - U of the
+// HLLC solver are products of differences (their rounding is multiplied by the sound speed), and pressures count from VEos::shift.
+constexpr bool kSmallDifferences = sizeof(Real) != sizeof(double);
+
 inline V set1(double x) { return number(static_cast<Real>(x)); }
 inline V add(V a, V b) { return number(a.x + b.x); }
 inline V sub(V a, V b) { return number(a.x - b.x); }

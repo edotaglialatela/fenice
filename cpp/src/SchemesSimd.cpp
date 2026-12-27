@@ -46,6 +46,7 @@ void quadratic_simd(const State* w, int i, int terms, const int* offsets, const 
 
 namespace {
 
+constexpr bool kSmallDifferences = false;   // (LaneOps.inl: in single precision only)
 #define FV_FLUX_KERNEL
 #include "FluxKernels.inl"   // the equation of state, HLLC, the limiters and the WENO values, on V
 #undef FV_FLUX_KERNEL

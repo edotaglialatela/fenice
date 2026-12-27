@@ -20,8 +20,9 @@ struct PrimitivesArgs {
     Real* W;
     long long stride;
     GasLaw gas;
+    double shift = 0.0;   // in single the pressures are counted from it (VEos::shift)
 };
-inline void store_primitives(const GasLaw& gas, const double* u, Real* W, long long stride, int i) {
+inline void store_primitives(const GasLaw& gas, double shift, const double* u, Real* W, long long stride, int i) {
     if (kSingle) {   // the same with few operations in double (a card for graphics has few units for them): the difference of the energies alone
         const double rho = u[0] < kEosEps ? kEosEps : u[0];
         const Real inv = Real(1) / static_cast<Real>(rho);
@@ -31,7 +32,7 @@ inline void store_primitives(const GasLaw& gas, const double* u, Real* W, long l
         W[i] = static_cast<Real>(rho);
         W[stride + i] = static_cast<Real>(u[1]) * inv;
         W[2 * stride + i] = static_cast<Real>(u[2]) * inv;
-        W[3 * stride + i] = static_cast<Real>(p < kEosEps ? kEosEps : p);
+        W[3 * stride + i] = static_cast<Real>((p < kEosEps ? kEosEps : p) - shift);
         W[4 * stride + i] = static_cast<Real>(u[4]) * inv;
         return;
     }
@@ -47,7 +48,7 @@ inline void item(const PrimitivesArgs& a, int i) {
     double u[5];
     FV_UNROLL
     for (int q = 0; q < 5; ++q) u[q] = a.U[q * a.stride + i];
-    store_primitives(a.gas, u, a.W, a.stride, i);
+    store_primitives(a.gas, a.shift, u, a.W, a.stride, i);
 }
 
 // From the reconstructed primitive states to the entry of the HLLC core. In double the way of the CPU, over the conservative states (its

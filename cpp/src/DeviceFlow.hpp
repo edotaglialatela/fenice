@@ -27,8 +27,10 @@ public:
         const Field* source;                // steady source per leaf (null: none)
         const TimeScheme& scheme;
         TimeSchemeType type;
+        double pressure = 0.0;
     };
-    // `mixed`: the fluxes in single precision (the state, the differences of the fluxes and the update stay in double).
+    // `mixed`: the fluxes in single precision (the state, the differences of the fluxes and the update stay in double). They count the pressure
+    // from Run::pressure, any number not above the pressures of the flow; the bits of a run depend on it.
     static std::unique_ptr<DeviceFlow> make(std::unique_ptr<Device> device, const Run& run, bool mixed);
     virtual ~DeviceFlow() = default;
 

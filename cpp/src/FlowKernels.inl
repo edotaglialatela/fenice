@@ -130,6 +130,12 @@ inline void flux_item(const FluxArgs& a, int i) {
                 const V eps = set1(a.weno_eps);
                 FV_UNROLL
                 for (int q = 0; q < 5; ++q) {
+                    if (kSingle && q == 3) {   // the regularisation is a part of the whole pressure
+                        const auto whole = [&](const Vec5& c) { return add(c.q[3], E.shift); };
+                        wl.q[3] = weno5z_of(d0.q[3], c0.q[3], c1.q[3], c2.q[3], c3.q[3], weno5z_eps(whole(d0), whole(c0), whole(c1), whole(c2), whole(c3), eps));
+                        wr.q[3] = weno5z_of(d3.q[3], c3.q[3], c2.q[3], c1.q[3], c0.q[3], weno5z_eps(whole(d3), whole(c3), whole(c2), whole(c1), whole(c0), eps));
+                        continue;
+                    }
                     wl.q[q] = weno5z_v(d0.q[q], c0.q[q], c1.q[q], c2.q[q], c3.q[q], eps);
                     wr.q[q] = weno5z_v(d3.q[q], c3.q[q], c2.q[q], c1.q[q], c0.q[q], eps);
                 }
@@ -160,7 +166,8 @@ inline void flux_item(const FluxArgs& a, int i) {
             Gc[u][u] = mean(u, u);
             Gc[axis][u] = mean(axis, u);
         }
-        viscous_flux<dim, axis>(vL, vR, c1.q[3].x / c1.q[0].x, c2.q[3].x / c2.q[0].x, Gc, a.h, a.area, a.law, out);
+        const auto temperature = [&](const Vec5& c) { return (kSingle ? c.q[3].x + E.shift.x : c.q[3].x) / c.q[0].x; };
+        viscous_flux<dim, axis>(vL, vR, temperature(c1), temperature(c2), Gc, a.h, a.area, a.law, out);
     }
     Real total[5];
     FV_UNROLL
@@ -243,6 +250,7 @@ struct GhostArgs {
     double u_target[6];
     double h[3];
     SideGas gas;
+    double shift;         // as in PrimitivesArgs
     double *U, *Uvisc;    // Uvisc (null: inviscid): of ghost cell cells + g at [q ghosts + g]
     Real* W;
     long long stride, ghosts;
@@ -274,7 +282,8 @@ inline void ghost_item(const GhostArgs& a, int i) {
     } else {
         u = side_ghost(a.rules, s, Ui, a.u_target[s], a.gas);
     }
-    const CellState w = a.gas.cons_to_prim(u);
+    CellState w = a.gas.cons_to_prim(u);
+    if (kSingle) w[3] -= a.shift;
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.W[q * a.stride + g] = static_cast<Real>(w.q[q]);
     if (a.conserved)
@@ -453,6 +462,7 @@ struct UpdateArgs {
     double* out;
     Real* W;
     GasLaw gas;
+    double shift;                  // as in PrimitivesArgs
     long long stride;
     double a, b, dt;
     double area[3], inv_volume, g[3];
@@ -511,7 +521,7 @@ inline void update_item(const UpdateArgs& a, int i) {
         u[q] = a.combine ? a.a * a.u0[q * a.stride + i] + a.b * e : e;
         a.out[q * a.stride + i] = u[q];
     }
-    store_primitives(a.gas, u, a.W, a.stride, i);
+    store_primitives(a.gas, a.shift, u, a.W, a.stride, i);
 }
 inline void item(const UpdateArgs& a, int i) {
     if (a.cells.dim == 2) update_item<2>(a, i);

@@ -73,9 +73,15 @@ std::unique_ptr<DeviceFlow> Simulation::device_flow() {
     }
     std::printf("[GPU] Time steps on %s, %s\n", device->name().c_str(),
                 p.gpu_precision == "mixed" ? "fluxes in single precision, states and balances in double" : "all in double precision");
+    const bool mixed = p.gpu_precision == "mixed";
+    if (mixed && !gpu_pressure_) {   // (a resumed run has that of its checkpoint)
+        double least = fluid.cons_to_prim(cells->U.front())[3];
+        for (const State& u : cells->U) least = std::min(least, fluid.cons_to_prim(u)[3]);
+        gpu_pressure_ = least;
+    }
     const DeviceFlow::Run run{*cells, *cell_engine, fluid, riemann, muscl.get(), boundaries, ns.get(), body_force.get(),
-                              p.use_source ? &cell_engine->source() : nullptr, *scheme, parse_time_scheme(p.time_scheme)};
-    auto flow = DeviceFlow::make(std::move(device), run, p.gpu_precision == "mixed");
+                              p.use_source ? &cell_engine->source() : nullptr, *scheme, parse_time_scheme(p.time_scheme), mixed ? *gpu_pressure_ : 0.0};
+    auto flow = DeviceFlow::make(std::move(device), run, mixed);
     flow->before_stage = [this](double stage_time) { update_boundary_values(stage_time, boundaries); };
     flow->upload(cells->U);
     return flow;

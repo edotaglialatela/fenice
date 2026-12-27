@@ -13,9 +13,19 @@ struct Vec5 {
 struct VEos {
     bool ideal;
     V gamma, gm1, gpinf, pinf, eps, half;
+    // What the pressures are counted from (kSmallDifferences; else 0). A gas with p - shift in the place of p and p_inf + shift in the place of
+    // p_inf has the same sound speed and, but for a constant in the energy, the same fluxes; the momentum flux is less by the constant shift.
+    V shift = set1(0.0);
     explicit VEos(const GasLaw& e)
         : ideal(e.ideal), gamma(set1(e.gamma)), gm1(set1(e.gamma - 1.0)), gpinf(set1(e.gamma * e.p_inf)),
           pinf(set1(e.p_inf)), eps(set1(kEosEps)), half(set1(0.5)) {}
+
+    // The law of a gas whose pressures are counted from `shift`.
+    static VEos counted_from(const GasLaw& e, double shift) {
+        VEos E(shift == 0.0 ? e : GasLaw{false, e.gamma, (e.ideal ? 0.0 : e.p_inf) + shift});
+        E.shift = set1(shift);
+        return E;
+    }
 
     // EOS::cons_to_prim, [rho, u, v, p, w]; `inv_rho` receives 1 / rho
     Vec5 cons_to_prim(const Vec5& U, V* inv_rho = nullptr) const {
@@ -77,7 +87,7 @@ struct Face4 {
 };
 
 // RiemannSolver::hllc_core for four faces
-FV_FLUX_KERNEL void hllc4(const VEos& /*E*/, double sb, const AxisMasks& ax, const Face4& f, Vec5& F, V& smax) {
+FV_FLUX_KERNEL void hllc4([[maybe_unused]] const VEos& E, double sb, const AxisMasks& ax, const Face4& f, Vec5& F, V& smax) {
     const Vec5 &UL = f.UL, &UR = f.UR, &WL = f.WL, &WR = f.WR;
     const V inv_L = f.inv_L, inv_R = f.inv_R;
     const V rho_L = WL.q[0], p_L = WL.q[3], rho_R = WR.q[0], p_R = WR.q[3];
@@ -122,6 +132,27 @@ FV_FLUX_KERNEL void hllc4(const VEos& /*E*/, double sb, const AxisMasks& ax, con
     }
     UsL.q[3] = mul(fL, add(E_L, mul(sub(S_M, Vn_L), add(S_M, dv(p_L, mul(rho_L, den_pL))))));
     UsR.q[3] = mul(fR, add(E_R, mul(sub(S_M, Vn_R), add(S_M, dv(p_R, mul(rho_R, den_pR))))));
+    Vec5 dL, dR;   // U* - U
+    if constexpr (kSmallDifferences) {
+        const V aL = sub(S_M, Vn_L), aR = sub(S_M, Vn_R);
+        const V gL = mul(rho_L, dv(aL, den_star_L)), gR = mul(rho_R, dv(aR, den_star_R));   // rho* - rho
+        dL.q[0] = gL;
+        dR.q[0] = gR;
+        FV_UNROLL
+        for (int a = 0; a < 3; ++a) {
+            const V tl = mul(gL, velL[a]), tr = mul(gR, velR[a]);
+            dL.q[kSlot[a]] = blend(tl, add(tl, mul(fL, aL)), is_axis[a]);
+            dR.q[kSlot[a]] = blend(tr, add(tr, mul(fR, aR)), is_axis[a]);
+        }
+        dL.q[3] = add(mul(gL, E_L), mul(mul(fL, aL), add(S_M, dv(p_L, mul(rho_L, den_pL)))));
+        dR.q[3] = add(mul(gR, E_R), mul(mul(fR, aR), add(S_M, dv(p_R, mul(rho_R, den_pR)))));
+    } else {
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) {
+            dL.q[q] = sub(UsL.q[q], UL.q[q]);
+            dR.q[q] = sub(UsR.q[q], UR.q[q]);
+        }
+    }
 
     const V zero = set1(0.0);
     const V c1 = ge(S_L, zero);
@@ -132,15 +163,17 @@ FV_FLUX_KERNEL void hllc4(const VEos& /*E*/, double sb, const AxisMasks& ax, con
     for (int q = 0; q < 5; ++q) {
         V f = zero;
         f = blend(f, FL.q[q], c1);
-        f = blend(f, add(FL.q[q], mul(S_L, sub(UsL.q[q], UL.q[q]))), c2);
-        f = blend(f, add(FR.q[q], mul(S_R, sub(UsR.q[q], UR.q[q]))), c3);
+        f = blend(f, add(FL.q[q], mul(S_L, dL.q[q])), c2);
+        f = blend(f, add(FR.q[q], mul(S_R, dR.q[q])), c3);
         f = blend(f, FR.q[q], c4);
         F.q[q] = f;
     }
     // Shock-face dissipation, as in RiemannSolver::hllc (same operations, same order)
     if (sb > 0.0) {
         const V vsb = set1(sb), one = set1(1.0);
-        const V s = dv(vabs(sub(p_R, p_L)), vmin(p_L, p_R));
+        V least = vmin(p_L, p_R);
+        if constexpr (kSmallDifferences) least = add(least, E.shift);
+        const V s = dv(vabs(sub(p_R, p_L)), least);
         const V on = lt(vsb, s);
         const V phi = vmin(dv(sub(s, vsb), vsb), one);
         const V inv = dv(one, sub(S_R, S_L));
@@ -220,10 +253,11 @@ inline V vlimiter(Limiter l, V a, V b) {
 }
 
 // WENO5-Z and WENO3-Z values at a face (scalar twins: weno5z, weno3z in Schemes.cpp).
-inline V weno5z_v(V c0, V c1, V c2, V c3, V c4, V eps_rel) {
+inline V weno5z_eps(V c0, V c1, V c2, V c3, V c4, V eps_rel) {
+    return add(mul(mul(eps_rel, add(add(add(add(mul(c0, c0), mul(c1, c1)), mul(c2, c2)), mul(c3, c3)), mul(c4, c4))), set1(0.2)), tiny());
+}
+inline V weno5z_of(V c0, V c1, V c2, V c3, V c4, V eps) {
     const V m1 = set1(-1.0);
-    const V eps = add(mul(mul(eps_rel, add(add(add(add(mul(c0, c0), mul(c1, c1)), mul(c2, c2)), mul(c3, c3)), mul(c4, c4))), set1(0.2)),
-                      tiny());
     const V six = set1(6.0);
     const V p0 = dv(add(sub(mul(set1(2.0), c0), mul(set1(7.0), c1)), mul(set1(11.0), c2)), six);
     const V p1 = dv(add(add(mul(c1, m1), mul(set1(5.0), c2)), mul(set1(2.0), c3)), six);
@@ -242,6 +276,8 @@ inline V weno5z_v(V c0, V c1, V c2, V c3, V c4, V eps_rel) {
     const V a2 = mul(set1(0.3), add(one, dv(tau, add(b2, eps))));
     return dv(add(add(mul(a0, p0), mul(a1, p1)), mul(a2, p2)), add(add(a0, a1), a2));
 }
+
+inline V weno5z_v(V c0, V c1, V c2, V c3, V c4, V eps_rel) { return weno5z_of(c0, c1, c2, c3, c4, weno5z_eps(c0, c1, c2, c3, c4, eps_rel)); }
 
 inline V weno3z_v(V c0, V c1, V c2, V eps_rel) {
     const V eps = add(mul(mul(eps_rel, add(add(mul(c0, c0), mul(c1, c1)), mul(c2, c2))), set1(1.0 / 3.0)), tiny());

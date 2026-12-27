@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 
 #include "fv/Boundaries.hpp"
@@ -207,6 +208,8 @@ private:
         // Section::Step of the profile covers the whole iteration (false: the engine times its own step).
         bool profile_iteration = true;
     };
+    // What the fluxes in single precision count the pressure from: the least pressure at the start of the run, kept in its checkpoints.
+    std::optional<double> gpu_pressure_;
     // The time steps of this run on the graphics card (device = gpu), with the state of the leaves at hand there.
     std::unique_ptr<DeviceFlow> device_flow();
     // How the time loop ended.

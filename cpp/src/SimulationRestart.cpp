@@ -62,6 +62,7 @@ NpzArchive Simulation::checkpoint_header(int step) const {
     NpzArchive a;
     if (cells && !flat()) a["S"] = NpyArray::from_double(cell_speed_);   // the wave-speed bound the next time step is taken from
     a["format_version"] = NpyArray::from_int(kCheckpointFormat);
+    if (gpu_pressure_) a["gpu_pressure"] = NpyArray::from_double(*gpu_pressure_);
     a["t"] = NpyArray::from_double(t);
     a["step"] = NpyArray::from_int(step);
     a["nx"] = NpyArray::from_int(mesh.nx);
@@ -508,6 +509,7 @@ int Simulation::load_checkpoint() {
         U = npy_to_field(a.at("U"));
         if (p.sst()) turbulence = read_turbulence(a);
     }
+    if (a.count("gpu_pressure")) gpu_pressure_ = a.at("gpu_pressure").scalar();
     t = a.at("t").scalar();
     const int step = static_cast<int>(a.at("step").scalar());
     exporter.collection.clear();

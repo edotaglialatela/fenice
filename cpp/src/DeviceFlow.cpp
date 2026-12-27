@@ -20,7 +20,7 @@ class Flow : public DeviceFlow {
     using Real = typename K::Number;
 
 public:
-    Flow(std::unique_ptr<Device> device, const Run& run) : dev_(std::move(device)), run_(run), gas_(run.eos.gas_law()) {
+    Flow(std::unique_ptr<Device> device, const Run& run) : dev_(std::move(device)), run_(run), gas_(K::Gas::counted_from(run.eos.gas_law(), sizeof(Real) == sizeof(double) ? 0.0 : run.pressure)) {
         side_gas_.law = detail::one_double::VEos(run.eos.gas_law());
         const CellMesh& m = run.mesh;
         g_.dim = m.dim;
@@ -129,6 +129,7 @@ public:
         w.W = W_;
         w.stride = stride_;
         w.gas = run_.eos.gas_law();
+        w.shift = run_.pressure;
         dev_->run(w, n);
     }
     void download(Field& U) override {
@@ -201,6 +202,7 @@ private:
         a.rules = run_.sides.rules();
         for (int d = 0; d < 3; ++d) a.h[d] = h_[d];
         a.gas = side_gas_;
+        a.shift = run_.pressure;
         a.U = U;
         a.Uvisc = Uvisc_;
         a.W = W_;
@@ -312,6 +314,7 @@ private:
         u.out = out;
         u.W = W_;
         u.gas = run_.eos.gas_law();
+        u.shift = run_.pressure;
         u.stride = stride_;
         u.a = a;
         u.b = b;
