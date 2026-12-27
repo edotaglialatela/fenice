@@ -112,6 +112,12 @@ cross the wall, and the small cells are redistributed with their mass, so the to
 grid lines has the same friction as a `no_slip` side. A wall at an angle to the grid needs a finer mesh: on a flat plate at a Reynolds number of 5 million per unit length,
 0.97 behind the nose, the friction is 3 % above the reference along the grid and 6 % and 12 % (the two sides) below it at 15 degrees with 25 cells across the layer, and 1 % above, 1 % and 6 % below with 50.
 
+**Cells across the layer.** The wall law holds in the inner part of a boundary layer. Where the layer is thinner than some 15 cells the sample lies in its outer part
+and the friction comes out too high; a layer of only a few cells also spreads too fast, and the error is carried downstream. On the plate along the grid the friction 0.97 behind the nose is
+10 % too high with 13 cells across the layer and 3 % with 25. Near the nose of a wing the layer is always thin: a NACA 0012 at zero incidence, a chord Reynolds number of 6 million and Mach 0.15 has
+$C_d = 0.0089$ with 2048 cells along the chord (0.0090 with 1024) against 0.0081 of body-fitted solutions with the same model, 10 % too much; most of
+the difference is friction ahead of mid-chord. At incidence the mesh itself adds drag: without viscosity, at 10 degrees and with 512 cells along the chord, the airfoil has a drag coefficient of 0.0010 instead of zero.
+
 **Moving bodies** (2-D). The wall law reads the velocity relative to the wall. When the wall moves, $\rho k$ and $\rho\omega$ go with the mass: the gas its motion
 carries out of a covered cell or into an uncovered one takes the $k$ and $\omega$ of the cell it comes from, so a uniform $k$ stays uniform and the totals are
 conserved. The distances to the body follow it after every step of the finest level there, and once per time step on the coarser leaves.
