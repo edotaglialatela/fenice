@@ -286,7 +286,7 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
     sst_setup(m);
     const SstModel& sst = *phys_.sst;
     const int cb = owned_begin(l), ce = owned_end(l);
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinCellWork)
     for (int c = cb; c < ce; ++c) {
         State& T = m.T[static_cast<size_t>(c)];
         const double rho = U[static_cast<size_t>(c)][0];
@@ -790,30 +790,33 @@ void CellFluxEngine::sst_links() {
 
 void CellFluxEngine::sst_begin(const CellMesh& m, int l) {
     if (m.T.size() != static_cast<size_t>(nleaf_)) throw std::logic_error("CellFluxEngine: the mesh has no k and omega");
-    const int cb = owned_begin(l), n = owned_end(l) - cb;
-    sst_T0_.resize(static_cast<size_t>(n));
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-    for (int i = 0; i < n; ++i) sst_T0_[static_cast<size_t>(i)] = {m.T[static_cast<size_t>(cb + i)][0], m.T[static_cast<size_t>(cb + i)][1]};
-}
-
-void CellFluxEngine::sst_update(CellMesh& m, int l, double a, double b, double dt) {
-    sst_euler(m, l, dt);
-    sst_combine(m, l, a, b);
+    sst_T0_.resize(static_cast<size_t>(owned_end(l) - owned_begin(l)));
+    sst_first_ = true;
 }
 
 void CellFluxEngine::sst_combine(CellMesh& m, int l, double a, double b) {
     const int cb = owned_begin(l), ce = owned_end(l);
-#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinCellWork)
     for (int c = cb; c < ce; ++c)
         for (size_t q = 0; q < 2; ++q) m.T[static_cast<size_t>(c)][q] = a * sst_T0_[static_cast<size_t>(c - cb)][q] + b * m.T[static_cast<size_t>(c)][q];
 }
 
-void CellFluxEngine::sst_euler(CellMesh& m, int l, double dt) {
+void CellFluxEngine::sst_euler(CellMesh& m, int l, double dt) { sst_stage<false>(m, l, 0.0, 1.0, dt); }
+
+void CellFluxEngine::sst_update(CellMesh& m, int l, double a, double b, double dt) { sst_stage<true>(m, l, a, b, dt); }
+
+// The forward-Euler part of a stage and, with `Whole`, its combination with the step's start in the same pass. The first stage of a step keeps that start.
+template <bool Whole>
+void CellFluxEngine::sst_stage(CellMesh& m, int l, double a, double b, double dt) {
     const int cb = owned_begin(l), ce = owned_end(l);
     if (cb < ce && (cb < sst_b_ || ce > sst_b_ + static_cast<int>(sst_kw_.size()))) throw std::logic_error("CellFluxEngine: the last pass was not that of the level to update");
+    const bool first = sst_first_;
+    sst_first_ = false;
 #pragma omp parallel for schedule(static) if (ce - cb >= kOmpMinCellWork)
     for (int c = cb; c < ce; ++c) {
         State& T = m.T[static_cast<size_t>(c)];
+        std::array<double, 2>& start = sst_T0_[static_cast<size_t>(c - cb)];
+        if (first) start = {T[0], T[1]};
         const std::array<double, 3>& R = sst_R_[static_cast<size_t>(c)];
         const std::array<double, 4>& p = sst_rate_[static_cast<size_t>(c)];
         // d(rho k)/dt = k d(rho)/dt + rho dk/dt, the destruction implicit in the second part only: without sources a uniform k follows rho, and
@@ -822,7 +825,8 @@ void CellFluxEngine::sst_euler(CellMesh& m, int l, double dt) {
         const std::array<double, 2>& value = sst_kw_[static_cast<size_t>(c - sst_b_)];
         for (size_t q = 0; q < 2; ++q) {
             const double with_rho = value[q] * R[2];
-            T[q] = T[q] + dt * (with_rho + (R[q] - with_rho + S[q]) / (1.0 + dt * J[q]));
+            const double next = T[q] + dt * (with_rho + (R[q] - with_rho + S[q]) / (1.0 + dt * J[q]));
+            T[q] = Whole ? a * start[q] + b * next : next;
         }
     }
 }

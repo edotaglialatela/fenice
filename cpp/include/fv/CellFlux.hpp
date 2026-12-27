@@ -209,7 +209,7 @@ public:
 
     // --- the SST model (CellPhysics::sst; CellSst.cpp) ---
     bool sst_on() const { return phys_.sst != nullptr; }
-    // The stages of level l, by CellAdvance: keep rho k and rho omega of the start of the step (the leaves this rank owns), ...
+    // The stages of level l, by CellAdvance: a step starts (its first stage keeps rho k and rho omega of the leaves this rank owns), ...
     void sst_begin(const CellMesh& mesh, int l);
     // ... after a stage of the flow, T = a T_start + b (T + dt R), R the residual of its last pass with the destruction point-implicit, ...
     void sst_update(CellMesh& mesh, int l, double a, double b, double dt);
@@ -793,6 +793,9 @@ private:
     void sst_links();   // cut_links of sst_R_
     Field sst_links_;
     std::vector<std::array<double, 2>> sst_T0_;
+    bool sst_first_ = false;   // the next stage is the first of its step: it keeps the values it starts from
+    template <bool Whole>
+    void sst_stage(CellMesh& mesh, int l, double a, double b, double dt);
     // k and omega of the leaves sst_b_ .. sst_b_ + size - 1, those of the level of the pass (each is read by its neighbours' gradients and fluxes)
     std::vector<std::array<double, 2>> sst_kw_;
     int sst_b_ = 0;
