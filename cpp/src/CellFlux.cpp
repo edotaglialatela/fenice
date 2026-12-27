@@ -125,7 +125,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         old_special.swap(special_);
     }
     nleaf_ = m.num_leaves();
-    sst_leaf_.clear();   // (made again at the first use)
+    sst_d_.clear();   // (made again at the first use)
     // A rank's share built over the one before (CellMesh::build_from with reuse): the old tables are those of a partial mesh, where
     // kOutside stands for what that share did not hold. Such a leaf or face is computed, not copied.
     std::vector<char> stale;
@@ -883,7 +883,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     ghost_reads_leaf_.swap(nreads);
     // commit
     nleaf_ = new_n;
-    sst_leaf_.clear();
+    sst_d_.clear();
     nbr_raw_.swap(nraw);
     nbr_.swap(nnbr);
     stencil_.swap(nst);

@@ -539,7 +539,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
             U[static_cast<size_t>(leaves[k])] = Uw[static_cast<size_t>(reads[k])];
             if (sst_on()) (*turbulence)[static_cast<size_t>(leaves[k])] = Tw[static_cast<size_t>(reads[k])];
         }
-    const bool known = sst_on() && sst_version_ == m.version && sst_leaf_.size() == static_cast<size_t>(nleaf_);
+    const bool known = sst_on() && sst_version_ == m.version && sst_d_.size() == static_cast<size_t>(nleaf_);
     cut_after_move(m);
     if (known) {   // (the coarser leaves keep the distances of the start of the coarse step: sst_follow_body)
         sst_version_ = m.version;
@@ -983,7 +983,7 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
                             const SstCut law = sst_cut_law(kc, w.states()[static_cast<size_t>(sample)]);
                             return CutWall2::Shear{law.tau, law.u, law.v};
                         },
-                        [&](int c) { return sst_leaf_[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])].p.mu_t; }, eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl));
+                        [&](int c) { return sst_eddy_[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])][0]; }, eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl));
         s = std::max(s, w.viscous(*phys_.ns, ordinary, held, [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
         if (phys_.sst) w.set_shear(nullptr, nullptr, 0.0);   // (they refer to this pass)
     }

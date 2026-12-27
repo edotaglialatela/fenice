@@ -660,7 +660,7 @@ TEST(sst_k_goes_back_to_the_cells_when_the_wall_stays) {
     s.e.cut_record(true);
     s.e.residual(s.m, s.m.U, R);
     s.e.cut_record(false);
-    const Field T = s.e.sst_residual();
+    const auto T = s.e.sst_residual();
     const double dt = 1e-5;
     const auto off = [&] {
         double worst = 0.0;
@@ -781,7 +781,8 @@ TEST(sst_wall_of_a_body_along_the_grid_is_a_no_slip_side) {
         r->e.residual(r->m, r->m.U, R[b]);
         for (int c = 0; c < r->m.num_leaves(); ++c) {
             if (row(c) < 0) continue;
-            const State &F = R[b][c], &G = r->e.sst_residual()[c];
+            const State& F = R[b][c];
+            const auto& G = r->e.sst_residual()[c];
             got[b][{r->m.ci[c], row(c)}] = {F[0], F[1], F[2], F[3], r->m.T[c][1], G[0], G[1], r->e.sst_point(c).mu_t};
         }
         for (const auto& [leaf, sample] : r->e.sst_wall_samples(r->m, r->m.U))
@@ -911,7 +912,8 @@ TEST(sst_nothing_outside_a_body_reads_k_inside_it) {
         for (int c = 0; c < s.m.num_leaves(); ++c)
             s.m.U[c] = s.rig.sim.fluid.prim_to_cons({1.0 + 0.1 * std::sin(kPi2 * s.m.xc(c)), 0.5, 0.1 * std::sin(kPi2 * s.m.yc(c)), 18.0, 0.0});
         s.fill([](double x, double y) { return 0.03 + 0.01 * std::sin(kPi2 * x) * std::cos(kPi2 * y); }, [](double x, double) { return 7.0 + 2.0 * std::cos(kPi2 * x); });
-        Field R, before, flow;
+        Field R, flow;
+        std::vector<std::array<double, 3>> before;
         int inside = 0, differ = 0;
         s.e.residual(s.m, s.m.U, R);
         flow = R;

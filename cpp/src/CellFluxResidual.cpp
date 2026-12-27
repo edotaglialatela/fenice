@@ -862,7 +862,7 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
     const NavierStokes& ns = *phys_.ns;
     const double mu_mol = ns.mu();
     const double k_mol = eos_.transport_law().thermal_conductivity(mu_mol, ns.prandtl());
-    const SstLeaf* const sst = phys_.sst ? sst_leaf_.data() : nullptr;
+    const std::array<double, 4>* const sst = phys_.sst ? sst_eddy_.data() : nullptr;
     const double k_turb = eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl);
     const Field& U = *us_;
     const bool bo2 = bc_.params().boundary_order == 2;
@@ -966,7 +966,7 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
         const double len = face.length;
         double mu = mu_mol, k_cond = k_mol;
         if (sst) {   // the mean eddy viscosity of the two leaves (at a side of the domain that of the leaf)
-            const double mu_t = 0.5 * (sst[face.left >= 0 ? face.left : face.right].p.mu_t + sst[face.right >= 0 ? face.right : face.left].p.mu_t);
+            const double mu_t = 0.5 * (sst[face.left >= 0 ? face.left : face.right][0] + sst[face.right >= 0 ? face.right : face.left][0]);
             mu += mu_t;
             k_cond += mu_t * k_turb;
         }
@@ -1096,7 +1096,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
     const NavierStokes& ns = *phys_.ns;
     const double mu_mol = ns.mu();
     const double k_mol = eos_.transport_law().thermal_conductivity(mu_mol, ns.prandtl());
-    const SstLeaf* const sst = phys_.sst ? sst_leaf_.data() : nullptr;
+    const std::array<double, 4>* const sst = phys_.sst ? sst_eddy_.data() : nullptr;
     const double k_turb = sst ? eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl) : 0.0;
     const Field& U = *us_;
     const bool bo2 = bc_.params().boundary_order == 2;
@@ -1224,7 +1224,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
         const double dT = (TR - TL) / h;
         double mu = mu_mol, k_cond = k_mol;
         if (sst) {   // the mean eddy viscosity of the two leaves (at a side of the domain that of the leaf)
-            const double mu_t = 0.5 * (sst[face.left >= 0 ? face.left : face.right].p.mu_t + sst[face.right >= 0 ? face.right : face.left].p.mu_t);
+            const double mu_t = 0.5 * (sst[face.left >= 0 ? face.left : face.right][0] + sst[face.right >= 0 ? face.right : face.left][0]);
             mu += mu_t;
             k_cond += mu_t * k_turb;
         }
@@ -1468,7 +1468,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
     if (cut_ready_) cut_pass(m, u_target, s);
     gather(m, 0, N, false, R);
     if (phys_.sst) sst_gather(m, 0, N, false, R.data());
-    if (phys_.sst && cut_ready_) cut_links(sst_R_, 0, N);
+    if (phys_.sst && cut_ready_) sst_links();
     if (cut_ready_) cut_links(R, 0, N);
     return s;
 }
@@ -1553,7 +1553,7 @@ void CellFluxEngine::gather_level(const CellMesh& m, int l, bool replace, Field&
     if (T && (Rl.size() != (residual_by_leaf ? static_cast<size_t>(nleaf_) : T->in.size()) || Rl.data() != tiled_out_[static_cast<size_t>(l)])) throw std::logic_error("CellFluxEngine::gather_level: not the residual the last flux pass of the level was given");
     gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl, T);
     if (phys_.sst) sst_gather(m, lown_b_[static_cast<size_t>(l)], lown_e_[static_cast<size_t>(l)], replace, Rl.data() + (residual_by_leaf ? lown_b_[static_cast<size_t>(l)] : 0));
-    if (phys_.sst && cut_ready_ && l == m.max_level) cut_links(sst_R_, 0, nleaf_);
+    if (phys_.sst && cut_ready_ && l == m.max_level) sst_links();
     if (cut_ready_ && l == m.max_level) cut_links(Rl, residual_by_leaf ? 0 : lown_b_[static_cast<size_t>(l)], residual_by_leaf ? nleaf_ : lown_e_[static_cast<size_t>(l)]);
 }
 

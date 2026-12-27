@@ -654,6 +654,39 @@ void viscous_cells_simd(const EOS& eos, const State* U, const int* nbr, const in
     end_batch();
 }
 
+void sst_arguments_simd(const SstConstants& s, const double* const* in, int n, double* arg1, double* arg2, double* cross) {
+    const V mu = set1(s.mu), two = set1(2.0), four = set1(4.0), bs = set1(s.beta_star), sw = set1(s.sigma_w[1]), c500 = set1(500.0), least = set1(1e-20);
+    for (int i = 0; i < n; i += 4) {
+        const V rho = load(in[0] + i), k = load(in[1] + i), w = load(in[2] + i), d = load(in[3] + i), grad = load(in[5] + i);
+        const V nu = dv(mu, rho), cr = mul(dv(mul(mul(two, rho), sw), w), grad);
+        const V a = dv(vsqrt(k), mul(mul(bs, w), d)), b = dv(mul(c500, nu), mul(mul(d, d), w));
+        const V c = dv(mul(mul(mul(four, rho), sw), k), mul(mul(vmax(cr, least), d), d));
+        const V a1 = vmin(vmax(a, b), c), a2 = vmax(mul(two, a), b), a11 = mul(a1, a1);
+        store(arg1 + i, mul(a11, a11));
+        store(arg2 + i, mul(a2, a2));
+        store(cross + i, cr);
+    }
+    end_batch();
+}
+
+void sst_points_simd(const SstConstants& s, const double* const* in, const double* f1, const double* f2, const double* cross, int n, double* const* out) {
+    const V mu = set1(s.mu), one = set1(1.0), zero = set1(0.0), bs = set1(s.beta_star), va1 = set1(s.a1), limit = set1(s.limit);
+    const auto mix = [&](V f, V rest, const double* c) { return add(mul(f, set1(c[0])), mul(rest, set1(c[1]))); };
+    for (int i = 0; i < n; i += 4) {
+        const V rho = load(in[0] + i), k = load(in[1] + i), w = load(in[2] + i), vort = load(in[4] + i), f = load(f1 + i), rest = sub(one, f);
+        const V mu_t = dv(mul(mul(rho, va1), k), vmax(mul(va1, w), mul(vort, load(f2 + i))));
+        store(out[0] + i, mu_t);
+        store(out[1] + i, add(mu, mul(mix(f, rest, s.sigma_k), mu_t)));
+        store(out[2] + i, add(mu, mul(mix(f, rest, s.sigma_w), mu_t)));
+        const V o2 = mul(vort, vort), sink = mul(mul(mul(bs, rho), k), w), beta = mix(f, rest, s.beta), extra = mul(rest, load(cross + i));
+        store(out[3] + i, sub(vmin(mul(mu_t, o2), mul(limit, sink)), sink));
+        store(out[4] + i, add(sub(mul(mul(mix(f, rest, s.gamma), rho), o2), mul(mul(mul(beta, rho), w), w)), extra));
+        store(out[5] + i, mul(bs, w));
+        store(out[6] + i, add(mul(beta, w), dv(vmax(mul(set1(-1.0), extra), zero), mul(rho, w))));
+    }
+    end_batch();
+}
+
 double viscous_speed_simd(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dxl,
                           const double* dyl, int c0, int n, const double* mu_t, double k_turb) {
     const VEos E(eos);

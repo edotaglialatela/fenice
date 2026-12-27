@@ -671,7 +671,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
                              const SstCut law = sst_cut_law(kc, wl.states()[static_cast<size_t>(wl.slot(sample))]);
                              return CutWall3::Shear{law.tau, {law.u, law.v, law.w}};
                          },
-                         [&](int c) { return sst_leaf_[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])].p.mu_t; }, eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl));
+                         [&](int c) { return sst_eddy_[static_cast<size_t>(cut_leaf_[static_cast<size_t>(c)])][0]; }, eos_.transport_law().thermal_conductivity(1.0, SstModel::kPrandtl));
         s = std::max(s, wl.viscous(*phys_.ns, [&](int c) -> const State& { return cut_sweep_[static_cast<size_t>(c)]; }, held,
                                    [&](int c, const State& r) { cut_R_[static_cast<size_t>(c)] = r; }));
         if (phys_.sst) wl.set_shear(nullptr, nullptr, 0.0);   // (they refer to this pass)

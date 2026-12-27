@@ -58,6 +58,14 @@ void fourth_correct_simd(const State* c, const State* const up[2], const State* 
 // engine: face k has its primitive cells at W[st[ns * k + p]], p = 0 .. ns - 1 (ns = 4 or 6, the cells in order along the normal);
 // UL[k] / UR[k] are bit-identical to MusclReconstruction::weno_face_states' scalar loop (weno3_value / weno5_value, prim_to_cons).
 void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W, const int* st, int n, State* UL, State* UR, bool conserved);
+// The SST model at n points (a multiple of 4), as SstModel::evaluate: `in` = rho, k, omega, the wall distance, the vorticity and grad k . grad omega.
+// First the arguments of the two blending functions (their tanh is the caller's) and the cross-diffusion term, then the values: `out` = mu_t,
+// the diffusivities of k and omega, their sources and their destruction rates.
+struct SstConstants {
+    double mu, beta_star, a1, limit, sigma_k[2], sigma_w[2], beta[2], gamma[2];
+};
+void sst_arguments_simd(const SstConstants& s, const double* const* in, int n, double* arg1, double* arg2, double* cross);
+void sst_points_simd(const SstConstants& s, const double* const* in, const double* f1, const double* f2, const double* cross, int n, double* const* out);
 // Viscous cell kernels of the AMR engine for the leaves c0 .. c0+n-1 (n a multiple of 4), bit-identical to the scalar functions of
 // CellFlux.cpp; the arguments are those of viscous_cell_quantities_run and viscous_speed_range (CellFlux.hpp), with `out` the seven
 // arrays of ViscousCellArrays in their order (u, v, T, du/dx, du/dy, dv/dx, dv/dy).  mu_t: null, or the eddy viscosity of leaf c0 + k at mu_t[k].

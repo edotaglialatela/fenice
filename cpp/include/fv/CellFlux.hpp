@@ -221,9 +221,12 @@ public:
     // ... and, U being the new state of the flow, its halo included: k and omega limited, omega set beside the no-slip sides.
     void sst_limit(CellMesh& mesh, const Field& U, int l);
     // The model at leaf c as of the last pass.
-    const SstModel::Point& sst_point(int c) const { return sst_leaf_[static_cast<size_t>(c)].p; }
+    SstModel::Point sst_point(int c) const {
+        const std::array<double, 4>&e = sst_eddy_[static_cast<size_t>(c)], &r = sst_rate_[static_cast<size_t>(c)];
+        return {e[0], e[1], e[2], r[0], r[1], r[2], r[3], e[3]};
+    }
     // The residual of rho k and rho omega (slots 0 and 1, one entry per leaf; slot 2: the density's) without their sources, as of the last pass and gather.
-    const Field& sst_residual() const { return sst_R_; }
+    const std::vector<std::array<double, 3>>& sst_residual() const { return sst_R_; }
     // The wall model at the no-slip sides for the states U: one sample per leaf beside them that this rank owns.
     std::vector<std::pair<int, CutWall3::WallSample>> sst_wall_samples(const CellMesh& mesh, const Field& U);
 
@@ -741,16 +744,14 @@ private:
     // 3-D: the body built once on the base mesh; a leaf is solid when ImmersedBoundary::solid_at of its centre says so (no mask
     // of a uniform mesh of a level)
     std::shared_ptr<ImmersedBoundary> ibm_geo_;
-    // the SST model: per leaf the wall distance and, from the last pass, k, omega and the model's values; the leaves below the wall model's
+    // the SST model: per leaf the wall distance and, from the last pass, the model's values; the leaves below the wall model's
     // samples (`from` cells from the side); per face the fluxes times its length; the residual without sources; the start of the step
-    struct SstLeaf {
-        double d = 0.0, k = 0.0, w = 0.0;
-        SstModel::Point p;
-    };
     struct SstNear {
         int leaf, side, from;
     };
-    std::vector<SstLeaf> sst_leaf_;
+    std::vector<double> sst_d_;                       // the distance to the wall
+    std::vector<std::array<double, 4>> sst_eddy_;    // mu_t, the diffusivities of k and omega (what the faces of the leaf read) and F1
+    std::vector<std::array<double, 4>> sst_rate_;    // the sources of rho k and rho omega and their destruction rates (what the update reads)
     std::vector<SstNear> sst_near_;
     // a body: the leaves below its samples with the cut cell nearest to them (index in the geometry's list) and their distance; per cut cell
     // what the wall law gives from the last limited state, the same on every rank
@@ -784,7 +785,9 @@ private:
     double sst_fraction(int c) const;   // the fluid fraction of a leaf beside the wall, 1 elsewhere
     std::vector<std::array<double, 2>> sst_flux_, sst_reg_;   // sst_reg_: the registers of the coarse-fine faces (reg_slot_)
     std::vector<std::array<double, 4>> sst_virtual_;          // per virtual cell k, omega and (interpolated ones) their values at the fine face
-    Field sst_R_;
+    std::vector<std::array<double, 3>> sst_R_;
+    void sst_links();   // cut_links of sst_R_
+    Field sst_links_;
     std::vector<std::array<double, 2>> sst_T0_;
     // k and omega of the leaves sst_b_ .. sst_b_ + size - 1, those of the level of the pass (each is read by its neighbours' gradients and fluxes)
     std::vector<std::array<double, 2>> sst_kw_;

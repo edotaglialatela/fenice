@@ -44,6 +44,13 @@ struct SstModel {
         return std::sqrt(visc * visc + log * log);
     }
 
+    // The production constant of omega in the wall layer (0) and in the outer flow (1).
+    static double gamma(int layer) {
+        static const double root = std::sqrt(kBetaStar);
+        static const double value[2] = {kBeta[0] / kBetaStar - kSigmaW[0] * kKappa * kKappa / root, kBeta[1] / kBetaStar - kSigmaW[1] * kKappa * kKappa / root};
+        return value[layer];
+    }
+
     // The model at one point.
     struct Point {
         double mu_t = 0.0;           // eddy viscosity
@@ -61,15 +68,13 @@ struct SstModel {
         const double arg1 = std::min(std::max(a, b), c), arg2 = std::max(2.0 * a, b);
         Point p;
         p.f1 = std::tanh((arg1 * arg1) * (arg1 * arg1));
-        const double f2 = std::tanh(arg2 * arg2);
+        const double f2 = vorticity <= kA1 * w ? 1.0 : std::tanh(arg2 * arg2);   // (no larger than 1: it cannot matter then)
         p.mu_t = rho * kA1 * k / std::max(kA1 * w, vorticity * f2);
         p.gk = mu + mix(p.f1, kSigmaK) * p.mu_t;
         p.gw = mu + mix(p.f1, kSigmaW) * p.mu_t;
-        static const double root = std::sqrt(kBetaStar);
-        static const double gamma[2] = {kBeta[0] / kBetaStar - kSigmaW[0] * kKappa * kKappa / root, kBeta[1] / kBetaStar - kSigmaW[1] * kKappa * kKappa / root};
         const double o2 = vorticity * vorticity, sink = kBetaStar * rho * k * w, beta = mix(p.f1, kBeta), extra = (1.0 - p.f1) * cross;
         p.sk = std::min(p.mu_t * o2, kProductionLimit * sink) - sink;
-        p.sw = (p.f1 * gamma[0] + (1.0 - p.f1) * gamma[1]) * rho * o2 - beta * rho * w * w + extra;
+        p.sw = (p.f1 * gamma(0) + (1.0 - p.f1) * gamma(1)) * rho * o2 - beta * rho * w * w + extra;
         p.jk = kBetaStar * w;
         p.jw = beta * w + std::max(-extra, 0.0) / (rho * w);
         return p;
