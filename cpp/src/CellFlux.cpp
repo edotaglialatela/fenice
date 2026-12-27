@@ -107,6 +107,7 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
     // incremental: right after an adapt of the mesh of the last build (CellMesh::prev_leaf), same interpolation setting
     const bool inc = !m.prev_leaf.empty() && built_mesh_ == &m && built_version_ == m.version - 1 && built_ip_ == ip &&
                      static_cast<int>(m.prev_leaf.size()) == m.num_leaves();
+    incremental_ = inc;
     const int old_n = nleaf_;
     std::vector<int> old_raw, old_nbr;
     std::vector<std::array<int, 4>> old_st;
@@ -1397,12 +1398,18 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
     // A rank's share (the readiness a collective fact of the whole mesh, given as `ghost_whole_ready_`, or looked up in `whole`) keeps
     // the table entries of the leaves it has; a ghost leaf whose image leaves it lacks is marked incomplete (as in 2-D).
     const bool known = ghost_whole_ready_ >= 0, part = known || whole;
+    const bool same_body = incremental_ && ghost_source_.body == ibm_geo_;
+    const bool was_clear = same_body && ghost_clear_;
+    ghost_clear_ = false;
     if (known && ghost_whole_ready_ == 0) return;   // not (yet) refined: the wall is not ready
     if (!known) {
         const CellMesh& all = whole ? *whole : m;
         const double reach = 6.0 * std::max({hf[0], hf[1], hf[2]});
+        const auto near = [&](int c) { return near_body_surface(geo, all, all.level[c], all.ci[c], all.cj[c], all.ck[c], reach); };
+        const bool kept = was_clear && !whole;   // (the leaves of the last build were tested: the new ones are left)
         for (int c = 0; c < all.level_begin[M]; ++c)
-            if (near_body_surface(geo, all, all.level[c], all.ci[c], all.cj[c], all.ck[c], reach)) return;   // not (yet) refined: the wall is not ready
+            if (!(kept && m.prev_leaf[static_cast<size_t>(c)] >= 0) && near(c)) return;   // not (yet) refined: the wall is not ready
+        ghost_clear_ = !whole;
     }
     // 2) the table from the solid finest leaves, in cell order of the finest level
     if (static_cast<long long>(NX) * NY * NZ > 2147483647LL) return;
@@ -1410,10 +1417,14 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
     for (int c = m.level_begin[M]; c < m.level_begin[M + 1]; ++c)
         if (solid_[c]) cand.push_back((m.ck[c] * NY + m.cj[c]) * NX + m.ci[c]);
     std::sort(cand.begin(), cand.end());
-    const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);
-    auto ib = std::make_shared<ImmersedBoundary>(geo);
-    ib->enable_ghost_cells_sparse(fine, phys_.ibm_slip, false, cand);
-    ghost_ib_ = ib;
+    GhostSource src{ibm_geo_, {NX, NY, NZ}, phys_.ibm_slip, std::move(cand)};
+    if (!(same_body && ghost_ib_ && src.cells == ghost_source_.cells && src.slip == ghost_source_.slip && src.solid == ghost_source_.solid)) {
+        const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);
+        auto ib = std::make_shared<ImmersedBoundary>(geo);
+        ib->enable_ghost_cells_sparse(fine, phys_.ibm_slip, false, src.solid);
+        ghost_ib_ = ib;
+    }
+    ghost_source_ = std::move(src);
     // 3) every cell the wall reads is a finest leaf
     for (const int fc : ghost_ib_->referenced_cells()) {
         const int leaf = m.find(M, fc % NX, (fc / NX) % NY, fc / (NX * NY));

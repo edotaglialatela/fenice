@@ -119,6 +119,7 @@ public:
         band_w_ = band_h_ = 0;
         band_ready_ = false;
         band_geo_.reset();
+        leaf_band_.clear();
     }
 
     // Before every step of a run with a moving body: where its wall could come to the regular blocks of the mesh in that step (the body travelled over
@@ -135,6 +136,8 @@ public:
 
     // True if the leaf lies in the finest-level band of the body.
     bool in_body_band(int leaf);
+    // What the remeshes have kept of it: 1 in the band, 0 outside, -1 not asked for.
+    int kept_band(int leaf) const { return leaf_band_.empty() || leaf_band_[static_cast<size_t>(leaf)] == kNotAsked ? -1 : leaf_band_[static_cast<size_t>(leaf)] == kInBand; }
 
     // The decisions of remesh() (before the ripple and the merge test of CellMesh::adapt) for the leaves `which` of `m`, from
     // the state U of `m`: refine[k] / coarsen[k] for leaf which[k]. `m` may be a partial mesh (see CellIndicator::evaluate).
@@ -152,9 +155,10 @@ public:
 
 private:
     void build_band();
+    void follow_leaves();
     bool in_body_band(int level, int i, int j, int k);
-    // refine / coarsen of one leaf from its indicator values and the body band
-    void decide(int max_level, int level, int i, int j, int k, double xi, double xi_parent, char& refine, char& coarsen);
+    // refine / coarsen of one leaf from its indicator values and the body band. `known`: whether the leaf is in the band (InBand), written when it is asked for (null: not kept)
+    void decide(int max_level, int level, int i, int j, int k, double xi, double xi_parent, char& refine, char& coarsen, char* known = nullptr);
 
     CellMesh& mesh_;
     CellFluxEngine& engine_;
@@ -173,6 +177,10 @@ private:
     bool flow_ = true;
     bool band_ready_ = false;   // the 2-D band has been made for the present pose
     std::shared_ptr<ImmersedBoundary> band_geo_;   // 3-D: the body built once on the base mesh (its geometry)
+    // Per leaf of the mesh of version leaf_band_version_: is it in the band? It depends on the leaf and the body alone, so a leaf kept by a remesh keeps it.
+    enum InBand : char { kNotAsked = 0, kOutOfBand, kInBand };
+    std::vector<char> leaf_band_;
+    long long leaf_band_version_ = -1;
 };
 
 }   // namespace fv

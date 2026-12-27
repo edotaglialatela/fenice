@@ -678,6 +678,17 @@ private:
     std::vector<char> ghost_leaf_mask_, held_mask_, ghost_incomplete_;
     int ghost_whole_ready_ = -1;
     bool ghost_ready_ = false;
+    // Octree, a body at rest: what a build may take over from the one before (GhostSource: all the table is made from; ghost_clear_: every
+    // coarser leaf of the mesh was found far from the surface). FENICE_FULL_REBUILD=1 takes over nothing.
+    struct GhostSource {
+        std::shared_ptr<ImmersedBoundary> body;
+        std::array<int, 3> cells{};
+        bool slip = false;
+        std::vector<int> solid;   // the solid finest leaves, as cells of the finest level
+    };
+    GhostSource ghost_source_;
+    bool ghost_clear_ = false;
+    bool incremental_ = false;    // the build under way follows an adapt of the mesh of the last one
     void map_ghost_cells(const CellMesh& m, const CellMesh* whole);
     void map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole);
     bool same_fine_leaves(const CellFluxEngine& o) const;   // the sparse table of the finest level from the solid finest leaves

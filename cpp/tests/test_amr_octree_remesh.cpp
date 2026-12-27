@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <map>
+#include <random>
 #include <string>
 #include <tuple>
 
@@ -312,6 +313,147 @@ TEST(cellremesh3d_keeps_the_body_band_on_the_finest_level) {
             std::printf("    %s, margin %d: %d leaves, %d in the band%s\n", shape, margin, m.num_leaves(), band,
                         margin == 6 ? (r.eng->ghost_ready() ? ", ghost table ready" : ", ghost table NOT ready") : "");
         }
+}
+
+TEST(cellremesh3d_what_a_build_keeps_of_a_body_equals_a_fresh_one) {
+    // A sphere of 13 finest cells and a mesh whose leaves change at random, inside the body too: the ghost table, its leaves and whether it is ready are
+    // those of an engine that has seen no other mesh, also after one group of leaves near the surface was joined (not ready, though no ghost cell may read it) and
+    // refined again (ready).
+    const BCs bc = {"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"};
+    const KV kv = {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.4"}, {"ibm_cx", "0.83"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.51"}, {"reconstruction", "muscl"}};
+    Rig3 r(bc, kv, 14, 9, 9, 2);
+    CellPhysics ph = physics_of(r.sim);
+    r.eng->set_physics(ph);
+    CellMesh& m = *r.m;
+    CellAdaptor ad(m, *r.eng, r.sim.fluid, CellIndicator{});
+    ad.set_body(r.sim.ibm_factory, 6);
+    const auto init = [&](CellMesh& mm) { mm.U.assign(static_cast<size_t>(mm.num_leaves()), r.sim.fluid.prim_to_cons({1.0, 0.5, 0.0, 1.0, 0.0})); };
+    init(m);
+    r.eng->build(m);
+    ad.init_adapt(init);
+    const ImmersedBoundary geo = r.sim.ibm_factory(r.sim.mesh);
+    const int M = m.max_level;
+    const double h = std::max({m.dx(M), m.dy(M), m.dz(M)});
+    const auto solid = [&]() {
+        std::vector<int> v;
+        for (int c = m.level_begin[M]; c < m.level_begin[M + 1]; ++c)
+            if (geo.solid_at(m.xc(c), m.yc(c), m.zc(c))) v.push_back((m.ck[c] * m.ny_at(M) + m.cj[c]) * m.nx_at(M) + m.ci[c]);
+        std::sort(v.begin(), v.end());
+        return v;
+    };
+    std::mt19937_64 gen(11);
+    int ready = 0, not_ready = 0, other_solid = 0, same_solid = 0;
+    std::vector<int> last = solid();
+    for (int it = 0; it < 32; ++it) {
+        const size_t N = static_cast<size_t>(m.num_leaves());
+        std::vector<char> R(N, 0), C(N, 0);
+        const bool spoil = it % 4 == 2, repair = it % 4 == 3, inside = it % 3 != 0;   // (inside: the changes reach the inside of the body)
+        for (size_t c = 0; c < N; ++c) {
+            const bool near = near_body_surface(geo, m, m.level[c], m.ci[c], m.cj[c], m.ck[c], 6.0 * h);
+            const bool in = geo.solid_at(m.xc(static_cast<int>(c)), m.yc(static_cast<int>(c)), m.zc(static_cast<int>(c)));
+            const int dice = static_cast<int>(gen() % 100);
+            if (repair) R[c] = near;
+            else if (near) continue;
+            else if (!in || inside) (dice < 12 ? R : C)[c] = dice < 12 || dice > 20;
+        }
+        if (spoil) {   // one group near the surface: the first that can be joined
+            const int b = m.level_begin[M], n = m.level_begin[M + 1] - b;
+            R.assign(N, 0);
+            C.assign(N, 0);
+            for (int q = 0, c = b + static_cast<int>(gen() % static_cast<unsigned long long>(n)) / 8 * 8; q < n; q += 8, c = b + (c - b + 8) % n) {
+                if (!near_body_surface(geo, m, M - 1, m.ci[c] >> 1, m.cj[c] >> 1, m.ck[c] >> 1, 6.0 * h)) continue;
+                std::fill(C.begin() + c, C.begin() + c + 8, char(1));
+                CellMesh trial = m;
+                if (trial.adapt(R, C)) break;
+                std::fill(C.begin() + c, C.begin() + c + 8, char(0));
+            }
+        }
+        m.adapt(R, C);
+        if (repair) {   // (two levels)
+            r.eng->build(m);
+            std::vector<char> R2(static_cast<size_t>(m.num_leaves()), 0);
+            for (size_t c = 0; c < R2.size(); ++c) R2[c] = near_body_surface(geo, m, m.level[c], m.ci[c], m.cj[c], m.ck[c], 6.0 * h);
+            m.adapt(R2, {});
+        }
+        r.eng->build(m);
+        CellFluxEngine fresh(r.sim.fluid, r.sim.riemann, r.sim.muscl.get(), r.sim.boundaries);
+        fresh.set_physics(ph);
+        fresh.build(m);
+        CHECK(r.eng->ghost_ready() == fresh.ghost_ready());
+        CHECK(r.eng->same_tables(fresh));
+        const std::vector<int> now = solid();
+        if (fresh.ghost_ready()) {
+            CHECK(r.eng->ghost_table()->ghost_cell_list() == fresh.ghost_table()->ghost_cell_list());
+            CHECK(r.eng->ghost_table()->referenced_cells() == fresh.ghost_table()->referenced_cells());
+            CHECK(r.eng->ghost_reads() == fresh.ghost_reads());
+            ++(now == last ? same_solid : other_solid);
+        }
+        ++(fresh.ghost_ready() ? ready : not_ready);
+        last = now;
+    }
+    std::printf("    ready %d times (solid leaves the same %d, others %d), not ready %d times\n", ready, same_solid, other_solid, not_ready);
+    CHECK(ready >= 16 && not_ready >= 6 && other_solid >= 5 && same_solid >= 3);
+
+    // A rank's share that moves over the body, each built over the one before: the solid leaves it holds are others every time
+    CHECK(r.eng->ghost_ready());
+    CellMesh share = m;
+    CellFluxEngine of_share(r.sim.fluid, r.sim.riemann, r.sim.muscl.get(), r.sim.boundaries);
+    of_share.set_physics(ph);
+    size_t fewest = 1u << 30, most = 0;
+    for (int it = 0; it < 6; ++it) {
+        std::vector<char> keep(static_cast<size_t>(m.num_leaves()));
+        const double from = 0.25 * (it % 5), to = from + 0.7;
+        for (int c = 0; c < m.num_leaves(); ++c) keep[static_cast<size_t>(c)] = m.xc(c) > from && m.xc(c) < to;
+        share.build_from(m, keep, nullptr, it > 0);
+        of_share.build(share, &m);
+        CellFluxEngine fresh(r.sim.fluid, r.sim.riemann, r.sim.muscl.get(), r.sim.boundaries);
+        fresh.set_physics(ph);
+        fresh.build(share, &m);
+        CHECK(fresh.ghost_ready() && of_share.ghost_ready());
+        CHECK(of_share.ghost_table()->ghost_cell_list() == fresh.ghost_table()->ghost_cell_list());
+        CHECK(of_share.ghost_reads() == fresh.ghost_reads());
+        fewest = std::min(fewest, fresh.ghost_table()->ghost_cell_list().size());
+        most = std::max(most, fresh.ghost_table()->ghost_cell_list().size());
+    }
+    CHECK(fewest < most);
+}
+
+TEST(cellremesh3d_the_band_kept_for_a_leaf_is_that_of_the_body) {
+    // A blob that moves past a sphere: what the remeshes keep of a leaf is what the surface says of it, and most leaves are kept.
+    Rig3 r({"vel_inlet", "outlet", "wall", "wall", "periodic", "periodic"},
+           {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.2"}, {"ibm_cx", "0.9"}, {"ibm_cy", "0.52"}, {"ibm_cz", "0.47"}, {"reconstruction", "muscl"}}, 14, 9, 9, 2);
+    r.eng->set_physics(physics_of(r.sim));
+    CellMesh& m = *r.m;
+    CellAdaptor ad(m, *r.eng, r.sim.fluid, CellIndicator{});
+    ad.set_body(r.sim.ibm_factory, 6);
+    double shift = -0.5;
+    const auto fill = [&](CellMesh& mm) {
+        mm.U.resize(static_cast<size_t>(mm.num_leaves()));
+        for (int c = 0; c < mm.num_leaves(); ++c) mm.U[static_cast<size_t>(c)] = blob_state(r.sim.fluid, mm.xc(c) - shift, mm.yc(c), mm.zc(c));
+    };
+    fill(m);
+    r.eng->build(m);
+    ad.init_adapt(fill);
+    const ImmersedBoundary geo = r.sim.ibm_factory(r.sim.mesh);
+    const double h = std::max({m.dx(2), m.dy(2), m.dz(2)});
+    int changed = 0, unchanged = 0, wrong = 0;
+    long long known = 0, asked = 0;
+    for (int it = 0; it < 12; ++it) {
+        if (it % 4 != 3) shift += 0.08;   // (every fourth remesh finds nothing to do)
+        fill(m);
+        if (it == 7) ad.body_changed();   // everything is forgotten, also when the remesh after it changes no leaf
+        ++(ad.remesh() ? changed : unchanged);
+        for (int c = 0; c < m.num_leaves(); ++c) {
+            const int k = ad.kept_band(c);
+            ++asked;
+            if (k < 0) continue;
+            ++known;
+            wrong += k != static_cast<int>(near_body_surface(geo, m, m.level[c], m.ci[c], m.cj[c], m.ck[c], 6.0 * h));
+        }
+    }
+    std::printf("    %d remeshes changed leaves, %d did not; the band kept for %.0f %% of the leaves\n", changed, unchanged, 100.0 * static_cast<double>(known) / static_cast<double>(asked));
+    CHECK(wrong == 0);
+    CHECK(changed >= 5 && unchanged >= 1 && known > asked / 4);
 }
 
 TEST(hot_start_helpers_3d) {

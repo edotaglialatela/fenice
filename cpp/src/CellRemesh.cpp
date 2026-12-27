@@ -660,13 +660,18 @@ bool CellAdaptor::in_body_band(int level, int ci, int cj, int ck) {
     return false;
 }
 
-void CellAdaptor::decide(int max_level, int level, int i, int j, int k, double xi, double xi_parent, char& refine, char& coarsen) {
+void CellAdaptor::decide(int max_level, int level, int i, int j, int k, double xi, double xi_parent, char& refine, char& coarsen, char* known) {
     refine = flow_ && level < max_level && xi >= ind_.split;
     // a group is joined on the xi of its parent cell at the parent level (the children's own xi with parent_join off)
     coarsen = flow_ && level > 0 && (ind_.parent_join ? xi_parent : xi) < ind_.join;
-    if (in_body_band(level, i, j, k)) {
-        refine = level < max_level;
-        coarsen = 0;
+    if (body_ && (level < max_level || coarsen)) {   // (a finest leaf that is not joined: the band changes nothing)
+        char in = known ? *known : char(kNotAsked);
+        if (in == kNotAsked) in = in_body_band(level, i, j, k) ? kInBand : kOutOfBand;
+        if (known) *known = in;
+        if (in == kInBand) {
+            refine = level < max_level;
+            coarsen = 0;
+        }
     }
     if (wall_cells_ > 0) {   // in the layer beside a wall of the domain (indices of the finest level)
         const int r = 1 << (max_level - level), at[3] = {i * r, j * r, k * r},
@@ -729,16 +734,21 @@ bool CellAdaptor::remesh(bool rebuild, bool flow) {
     last_xi.swap(ev.xi);
     std::vector<char> refine(static_cast<size_t>(N), 0), coarsen(static_cast<size_t>(N), 0);
     if (body_ && !band_ready_ && !band_geo_) build_band();   // in_body_band only reads it in the loop
+    if (body_ && (leaf_band_version_ != mesh_.version || static_cast<int>(leaf_band_.size()) != N)) {
+        leaf_band_.assign(static_cast<size_t>(N), kNotAsked);
+        leaf_band_version_ = mesh_.version;
+    }
     long long nr = 0;
 #pragma omp parallel for schedule(static) reduction(+ : nr) if (N >= kOmpMinWork)
     for (int c = 0; c < N; ++c) {
-        decide(mesh_.max_level, mesh_.level[c], mesh_.ci[c], mesh_.cj[c], mesh_.ck[c], last_xi[c], ev.xi_parent[c], refine[c], coarsen[c]);
+        decide(mesh_.max_level, mesh_.level[c], mesh_.ci[c], mesh_.cj[c], mesh_.ck[c], last_xi[c], ev.xi_parent[c], refine[c], coarsen[c], body_ ? &leaf_band_[static_cast<size_t>(c)] : nullptr);
         nr += refine[c];
     }
     const auto t1 = Clock::now();
     const int before = mesh_.num_leaves();
     mesh_.fill = child_fill();
     const bool changed = mesh_.adapt(refine, coarsen);
+    if (body_ && changed) follow_leaves();
     n_refined += nr;
     const int extra = mesh_.children() - 1;   // each refined leaf adds 3 (7 in 3-D); each join removes as many
     n_joined += std::max(0, before + extra * static_cast<int>(nr) - mesh_.num_leaves()) / extra;
@@ -752,9 +762,22 @@ bool CellAdaptor::remesh(bool rebuild, bool flow) {
     return changed;
 }
 
+// What was found of the leaves that the adapt has kept, for the leaves of the mesh as it is now.
+void CellAdaptor::follow_leaves() {
+    const int n = static_cast<int>(mesh_.prev_leaf.size());   // (0 with FENICE_FULL_REBUILD=1: every leaf is asked again)
+    std::vector<char> band(static_cast<size_t>(n));
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+    for (int c = 0; c < n; ++c) {
+        const int o = mesh_.prev_leaf[static_cast<size_t>(c)];
+        band[static_cast<size_t>(c)] = o >= 0 ? leaf_band_[static_cast<size_t>(o)] : char(kNotAsked);
+    }
+    leaf_band_.swap(band);
+    leaf_band_version_ = mesh_.version;
+}
+
 bool CellAdaptor::follow_body() {
     if (engine_.wall_clears_blocks(mesh_)) return false;
-    mesh_.refind_blocks();
+    mesh_.refind_blocks();   // (another version of the same leaves: leaf_band_ is asked for again)
     engine_.build(mesh_);
     if (!engine_.wall_clears_blocks(mesh_)) throw std::logic_error("CellAdaptor::follow_body: the new blocks of the mesh do not clear the wall");
     return true;
