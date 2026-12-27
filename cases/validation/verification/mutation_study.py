@@ -51,7 +51,7 @@ FILES = ["cpp/src/Schemes.cpp", "cpp/include/fv/Schemes.hpp", "cpp/src/Physics.c
 NEWER = {"cut wall": (24, ["cpp/src/CutWall.cpp", "cpp/src/CutWall3.cpp", "cpp/src/CutCell.cpp", "cpp/src/CutCell3D.cpp", "cpp/src/CellCut.cpp",
                           "cpp/src/CellCut3.cpp", "cpp/src/SimulationLes.cpp"]),
          "mesh files": (8, ["cpp/src/Unstructured.cpp", "cpp/src/UnstructuredMesh.cpp"]),
-         "vector kernels": (5, ["cpp/src/SchemesSimd.cpp", "cpp/src/SimdOps.hpp"]),
+         "vector kernels": (5, ["cpp/src/SchemesSimd.cpp", "cpp/src/FluxKernels.inl", "cpp/src/SimdOps.hpp"]),
          "dynamic closure": (3, ["cpp/src/DynamicLES.cpp"])}
 OUT_NEWER = OUT.parent / "mutation_newer"
 V = "cases/validation/"

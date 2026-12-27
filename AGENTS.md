@@ -23,7 +23,7 @@ VTK output, `.npz` checkpoints with hot start, a PyQt6 GUI. Entry points: `build
 ```
 cpp/include/fv/   headers, one per module (Core, Boundaries, Schemes, Physics, TimeScheme, Cell* = the engine of uniform and adaptive meshes,
                   Unstructured* = mesh files, SolutionMapping, IO, Params, TestCases, Simulation)
-cpp/src/          implementations; cpp/apps/main.cpp = CLI; Switches.cpp = the FENICE_* environment switches
+cpp/src/          implementations; cpp/apps/main.cpp = CLI; Device*.cpp / .hpp / .inl / .cu = the graphics card; Switches.cpp = the FENICE_* environment switches
 cpp/tests/        unit tests (harness test_common.hpp, main in test_main.cpp), regression.py + reference/*.npz
 cpp/third_party/  toml++ and TinyExpr, vendored unmodified
 cases/            one folder per case with a case.toml (read at run time); cases/validation/ = studies
@@ -37,6 +37,7 @@ results/, build/  output and builds, gitignored
 
 ```powershell
 .\cpp\build.ps1 -Test                      # build (MSVC + Ninja) + unit tests
+.\cpp\build.ps1 -Gpu; build\release\fenice_tests.exe device   # the kernels on this machine's graphics card (before a release: CI has no card)
 python cpp\tests\regression.py --mpi 4     # regression vs references: must print ALL MATCH
 build\release\fenice_tests.exe --list      # unit test names; `fenice_tests NAME` runs the tests containing NAME
 python cases\validation\check_all.py       # every check CI runs, in one command
@@ -86,7 +87,11 @@ MPI needs the MS-MPI SDK; without it the build is OpenMP-only. `build.ps1 -MpiSd
 - **OpenMP**: loops below `kOmpMinWork` (4096) are serial (`if()` clause), keep it; loops over the leaves or faces of a level use `kOmpMinCellWork` (512), loops whose items cost some hundred nanoseconds (the wall's band cells) use `kOmpMinHeavyWork` (128). MSVC is OpenMP 2.0: signed loop indices, no `max` reductions (thread-local max + critical).
 - **Vector kernels** (`SchemesSimd.cpp`, written on the operations of `SimdOps.hpp`: AVX2 on x86-64, runtime-detected, and NEON on ARM64; `FENICE_NO_SIMD=1` disables) must be bit-identical to the scalar twin: only add / sub / mul / div / sqrt and masks,
   the scalar operation order, no FMA (check `dumpbin /disasm` or `objdump -d` for `vfm`), `std::min/max` as compare + blend, leftovers through the scalar function.
-  Change a scalar kernel and its vector twin together. A kernel uses only the operations of `SimdOps.hpp` (no intrinsics); a new operation goes into every backend. Keep CPU-independent code out of that file. Keep a new vector kernel only if it is faster with MSVC too.
+  Change a scalar kernel and its vector twin together. A kernel uses only the operations of `SimdOps.hpp` (no intrinsics); a new operation goes into every backend, and into `LaneOps.inl` if a kernel of `FluxKernels.inl` uses it. Keep CPU-independent code out of that file. Keep a new vector kernel only if it is faster with MSVC too.
+- **Graphics card** (`-DFV_GPU=ON`, `build.ps1 -Gpu`; so far kernels and tests only, no run uses it): one source for CPU and card. `FluxKernels.inl` (gas law, HLLC, limiters, WENO values) is included as text inside a namespace: by `SchemesSimd.cpp` on four doubles,
+  by `DeviceKernels.hpp` on one number (`LaneOps.inl`), once in double and once in single. No standard header in what the card's compiler reads (`KernelTypes.hpp`, the `.inl` files, `DeviceKernels.*`). A kernel is a function `item(args, i)` and one plain argument struct in `DeviceLoops.inl`,
+  with its entry in `DeviceKernels.cu`, its name in `DeviceCard.cpp` and its loop in `Device.cpp`. `Device::host()` runs the same functions on the CPU: what CI checks. In double the card gives the CPU's bits (`device_kernels_in_double_equal_the_solver_bit_for_bit`; `BENCH_DEVICE=host|card bench_riemann`): no contraction, no
+  function that rounds differently (`pow`, `exp`, `tanh`) in a kernel that must keep them. Nothing of the toolkit is linked: the driver is loaded at run time, and a build without the toolkit must stay the default.
 - **IBM**: the cut-cell wall is the only wall (`ibm_method`, `ibm_wall`, `ibm_curvature`, `amr_refine_ibm` are retired keys: `auto`, `cut`, `true` are read, any
   other value is an error). The wall carries only pressure and shear: mass and energy are conserved to roundoff, and a moving wall changes the energy by exactly its
   work. The solid cells a stencil reads hold ghost values (`apply_forcing` inside every residual, all stages); `apply_solid_reset` once per complete step only; the

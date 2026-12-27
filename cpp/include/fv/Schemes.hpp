@@ -11,13 +11,8 @@ namespace fv {
 // Riemann solvers
 // ---------------------------------------------------------------------------
 
-// Approximate Riemann solver variants.
-enum class RiemannType { HLLC, LowMachHLLC };
-
 // Accepts GUI labels ("HLLC (Low-Mach Thornber)") and short aliases ("lowmach").
 RiemannType parse_riemann(const std::string& s);
-
-enum class Limiter;   // defined below
 
 // HLLC-family face-flux solver (stateless, thread-safe).
 class RiemannSolver {
@@ -77,9 +72,6 @@ private:
 // ---------------------------------------------------------------------------
 // TVD limiters  phi(a, b): a = upwind delta, b = downwind delta
 // ---------------------------------------------------------------------------
-
-// TVD slope limiters for MUSCL reconstruction.
-enum class Limiter { Minmod = 0, VanLeer = 1, MC = 2, Koren = 3, Superbee = 4 };
 
 // Limiter from its name (case-insensitive); unknown names throw std::invalid_argument.
 Limiter parse_limiter(const std::string& s);
@@ -164,7 +156,6 @@ struct Halos {
 // below kFaceFloor times that of the cell it belongs to (or is not a number) is replaced by the cell's own primitive state. Where the
 // reconstruction keeps a face near its cell it changes nothing; at the edge of a vacuum it stops a face from reaching the floor of
 // cons_to_prim, whose velocity (momentum over the floored density) would set the time step.
-constexpr double kFaceFloor = 1e-2;
 inline void keep_positive(State& w, const State& own, double p_inf) {
     if (!(w[0] >= kFaceFloor * own[0]) || !(w[3] + p_inf >= kFaceFloor * (own[3] + p_inf))) w = own;
 }

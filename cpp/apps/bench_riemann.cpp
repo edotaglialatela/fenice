@@ -11,6 +11,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../src/Device.hpp"
 #include "fv/Schemes.hpp"
 
 using namespace fv;
@@ -31,6 +32,46 @@ uint64_t bits(double x) {
     std::memcpy(&b, &x, sizeof b);
     return b;
 }
+
+// The fluxes of the pool on a device: the arrays go there once
+struct DeviceRun {
+    Device* d;
+    detail::one_double::RiemannArgs a{};
+    int n;
+    std::vector<double> back;
+    DeviceRun(Device* device, const EOS& eos, RiemannType type, const std::vector<State>& UL, const std::vector<State>& UR, const std::vector<int>& axis)
+        : d(device), n(static_cast<int>(UL.size())) {
+        if (!d) return;
+        const auto put = [&](const std::vector<State>& U) {
+            std::vector<double> s(5 * U.size());
+            for (size_t k = 0; k < U.size(); ++k)
+                for (size_t q = 0; q < 5; ++q) s[q * U.size() + k] = U[k][q];
+            double* const p = d->array<double>(s.size());
+            d->upload(p, s.data(), s.size() * sizeof(double));
+            return p;
+        };
+        a.UL = put(UL);
+        a.UR = put(UR);
+        int* const x = d->array<int>(axis.size());
+        d->upload(x, axis.data(), axis.size() * sizeof(int));
+        a.axis = x;
+        a.F = d->array<double>(6 * UL.size());
+        a.smax = a.F + 5 * UL.size();
+        a.stride = n;
+        a.gas = eos.gas_law();
+        a.lowmach = type == RiemannType::LowMachHLLC;
+        back.resize(6 * UL.size());
+    }
+    void fluxes(std::vector<State>& F, std::vector<double>& smax) {
+        const size_t m = static_cast<size_t>(n);
+        d->run(a, n);
+        d->download(back.data(), a.F, back.size() * sizeof(double));
+        for (size_t k = 0; k < m; ++k) {
+            for (size_t q = 0; q < 5; ++q) F[k][q] = back[q * m + k];
+            smax[k] = back[5 * m + k];
+        }
+    }
+};
 
 }   // namespace
 
@@ -96,11 +137,24 @@ int main(int argc, char** argv) {
             uint64_t h = 1469598103934665603ull;
             double sink = 0.0;
             const bool batch = std::getenv("BENCH_BATCH") != nullptr;
+            const char* const where = std::getenv("BENCH_DEVICE");   // "card": the graphics card, "host": its kernels on the CPU
+            std::unique_ptr<Device> device;
+            if (where) {
+                std::string why;
+                device = std::strcmp(where, "card") == 0 ? Device::card(why) : Device::host();
+                if (!device) {
+                    std::fprintf(stderr, "%s\n", why.c_str());
+                    return 1;
+                }
+            }
+            DeviceRun run(device.get(), eos, type, UL, UR, axis);
             std::vector<State> F(pool);
             std::vector<double> SM(pool);
             const auto t0 = Clock::now();
             for (int n = 0; n < calls; n += pool) {
-                if (batch) {
+                if (device) {
+                    run.fluxes(F, SM);
+                } else if (batch) {
                     rs.face_flux_batch(UL.data(), UR.data(), axis.data(), pool, F.data(), SM.data());
                 } else {
                     for (int k = 0; k < pool; ++k) F[k] = rs.face_flux(UL[k], UR[k], axis[k], SM[k]);

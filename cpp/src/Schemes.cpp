@@ -62,11 +62,7 @@ bool simd_available() {
 
 namespace {
 
-// Guard against near-zero denominators in wave-speed / starred-state formulas.
-constexpr double kDenomEps = 1e-14;
-// Floor for the Mach-number speed (LowMachHLLC).
-constexpr double kMachEps = 1e-12;
-
+// (kDenomEps, kMachEps: KernelTypes.hpp)
 inline double safe_denom(double x) { return std::copysign(std::max(std::abs(x), kDenomEps), x); }
 
 std::string lower(std::string s) {

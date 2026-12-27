@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "fv/KernelTypes.hpp"
+
 namespace fv {
 
 // Number of conservative variables.
@@ -231,9 +233,6 @@ Mesh generate_cartesian_mesh_3d(double Lx, double Ly, double Lz, int nx, int ny,
 // Equations of state
 // ---------------------------------------------------------------------------
 
-// Numerical floor applied to density and pressure.
-constexpr double kEosEps = 1e-10;
-
 // Equation of state: calorically perfect gas, p = (gamma-1) rho e, or stiffened
 // gas, p + p_inf = (gamma-1) rho e (p_inf = 0 recovers the ideal gas).
 struct EOS {
@@ -269,6 +268,9 @@ struct EOS {
     PressureLaw pressure_law() const { return {type, gamma, p_inf}; }
     InternalEnergyLaw internal_energy_law() const { return {type, gamma, p_inf}; }
     TransportLaw transport_law() const { return {gamma}; }
+
+    // The same for the kernels.
+    GasLaw gas_law() const { return {type == Type::IdealGas, gamma, p_inf}; }
 
     // Ideal gas (default: air, gamma = 1.4).
     static EOS ideal(double g = 1.4) { return EOS{Type::IdealGas, g, 0.0}; }

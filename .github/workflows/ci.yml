@@ -158,6 +158,36 @@ jobs:
       - name: Unit tests
         run: ./build/sanitize/fenice_tests --shard ${{ matrix.shard }}/2
 
+  # The code of the graphics card: compiled with the toolkit's compiler library, its kernels run on the CPU (no card here)
+  card:
+    name: Linux x64, kernels of the graphics card
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build
+          python -m pip install --target nvrtc nvidia-cuda-nvrtc-cu12==12.9.86
+      - name: Build
+        run: |
+          cmake --preset release -DFV_USE_MPI=OFF -DFV_WERROR=ON -DFV_GPU=ON -DFV_NVRTC="$PWD/nvrtc/nvidia/cuda_nvrtc/lib/libnvrtc.so.12"
+          cmake --build --preset release -j 4 --target fenice_tests bench_riemann
+      - name: Kernels of the card on the CPU, and the message without a card
+        shell: bash
+        run: |
+          ./build/release/fenice_tests device | tee device.txt
+          grep -q "no graphics card: no driver" device.txt
+      - name: Riemann kernels, scalar and those of the card (same hashes)
+        shell: bash
+        run: |
+          ./build/release/bench_riemann 1000000 | tee scalar.txt
+          BENCH_DEVICE=host ./build/release/bench_riemann 1000000 | tee host.txt
+          diff <(grep -o "hash [0-9a-f]*" scalar.txt) <(grep -o "hash [0-9a-f]*" host.txt)
+
   windows:
     name: Windows x64 (MSVC, MS-MPI)
     runs-on: windows-latest

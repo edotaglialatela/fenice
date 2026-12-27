@@ -11,6 +11,7 @@ option(FV_USE_OPENMP "Multi-threaded kernels (OpenMP)" ON)
 option(FV_USE_MPI    "MPI domain decomposition (needs an MPI SDK, e.g. MS-MPI)" ON)
 option(FV_BUILD_TESTS "Build the C++ unit tests" ON)
 option(FV_BUILD_LAUNCHER "Build the start program of the Windows package" OFF)
+option(FV_GPU       "The kernels of the graphics card (needs the compiler library of the CUDA toolkit; a run needs the driver alone)" OFF)
 option(FV_WERROR     "Treat compiler warnings as errors (CI turns it on)" OFF)
 option(FV_SANITIZE   "Address and undefined-behaviour checks (GCC / Clang; MSVC: address only)" OFF)
 
@@ -30,6 +31,8 @@ add_library(fenice_core STATIC
   src/Boundaries.cpp
   src/Schemes.cpp
   src/SchemesSimd.cpp
+  src/Device.cpp
+  src/DeviceCard.cpp
   src/Physics.cpp
   src/DynamicLES.cpp
   src/TimeScheme.cpp
@@ -85,6 +88,35 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 endif()
 # (SYSTEM: the vendored header is not ours to clean, so its warnings are not reported and FV_WERROR does not stop on them)
 target_include_directories(fenice_core SYSTEM PRIVATE third_party/tomlplusplus)
+
+# The graphics card: its kernels (src/DeviceKernels.cu and the files it reads) are compiled by apps/compile_kernels.cpp with the toolkit's compiler
+# library, loaded by that program, and end up inside the solver, which loads the driver at run time: nothing of the toolkit is linked.
+if(FV_GPU)
+  set(FV_NVRTC "" CACHE FILEPATH "The compiler library of the CUDA toolkit (nvrtc64_*.dll, libnvrtc.so); empty: looked up in CUDA_PATH")
+  if(NOT FV_NVRTC)
+    file(TO_CMAKE_PATH "$ENV{CUDA_PATH}" FV_CUDA_PATH)
+    file(GLOB FV_NVRTC_FOUND "${FV_CUDA_PATH}/bin/nvrtc64_*_0.dll" "${FV_CUDA_PATH}/lib64/libnvrtc.so")
+    if(FV_NVRTC_FOUND)
+      list(GET FV_NVRTC_FOUND 0 FV_NVRTC_FOUND)
+      set(FV_NVRTC "${FV_NVRTC_FOUND}" CACHE FILEPATH "" FORCE)
+    endif()
+  endif()
+  if(NOT EXISTS "${FV_NVRTC}")
+    message(FATAL_ERROR "FV_GPU=ON needs the CUDA toolkit: set CUDA_PATH to its folder, or FV_NVRTC to its compiler library")
+  endif()
+  message(STATUS "Graphics card: kernels compiled with ${FV_NVRTC}")
+  add_executable(compile_kernels apps/compile_kernels.cpp)
+  target_link_libraries(compile_kernels PRIVATE ${CMAKE_DL_LIBS})
+  set(FV_DEVICE_CODE "${CMAKE_CURRENT_BINARY_DIR}/generated/device_code.hpp")
+  add_custom_command(OUTPUT "${FV_DEVICE_CODE}"
+    COMMAND compile_kernels "${FV_NVRTC}" "${CMAKE_CURRENT_SOURCE_DIR}/src/DeviceKernels.cu" "${FV_DEVICE_CODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    DEPENDS compile_kernels src/DeviceKernels.cu src/DeviceKernels.hpp src/DeviceLoops.inl src/FluxKernels.inl src/LaneOps.inl include/fv/KernelTypes.hpp
+    COMMENT "Kernels of the graphics card" VERBATIM)
+  target_sources(fenice_core PRIVATE "${FV_DEVICE_CODE}")
+  target_compile_definitions(fenice_core PRIVATE FV_GPU)
+  target_link_libraries(fenice_core PUBLIC ${CMAKE_DL_LIBS})
+endif()
 
 # TinyExpr (case-file expressions): C, built with the same strict floating point as the solver
 add_library(fenice_tinyexpr STATIC third_party/tinyexpr/tinyexpr.c)
@@ -204,7 +236,7 @@ if(FV_BUILD_TESTS)
     tests/test_amr_mesh.cpp tests/test_amr_physics.cpp tests/test_amr_remesh.cpp tests/test_amr_distributed.cpp
     tests/test_amr_octree.cpp tests/test_amr_octree_flux.cpp tests/test_amr_octree_advance.cpp
     tests/test_amr_octree_physics.cpp tests/test_amr_octree_remesh.cpp
-    tests/test_amr_octree_distributed.cpp tests/test_amr_octree_io.cpp tests/test_cutcell.cpp tests/test_surface.cpp tests/test_sst.cpp tests/test_sst3d.cpp)
+    tests/test_amr_octree_distributed.cpp tests/test_amr_octree_io.cpp tests/test_cutcell.cpp tests/test_surface.cpp tests/test_sst.cpp tests/test_sst3d.cpp tests/test_device.cpp)
   target_link_libraries(fenice_tests PRIVATE fenice_core)
   if(MSVC)
     target_sources(fenice_tests PRIVATE apps/utf8.manifest)

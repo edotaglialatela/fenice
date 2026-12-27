@@ -126,6 +126,8 @@ inline void end_batch() {}
 // std::max(a, b) = (a < b) ? b : a   and   std::min(a, b) = (b < a) ? b : a
 inline V vmax(V a, V b) { return blend(a, b, lt(a, b)); }
 inline V vmin(V a, V b) { return blend(a, b, lt(b, a)); }
+// What keeps the denominators of the WENO weights from zero
+inline V tiny() { return set1(1e-300); }
 inline V vabs(V a) { return andnot(set1(-0.0), a); }
 inline V vcopysign(V x, V y) {
     const V sign = set1(-0.0);

@@ -1,0 +1,42 @@
+// Internal: where the kernels of DeviceKernels.hpp run. The card (DeviceCard.cpp) or the CPU, which runs the same functions in ordinary
+// loops: the check of the card's code on a machine without one.
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <string>
+
+#include "DeviceKernels.hpp"
+
+namespace fv {
+
+class Device {
+public:
+    virtual ~Device() = default;
+    // The CPU in the place of the card.
+    static std::unique_ptr<Device> host();
+    // The first graphics card. Null if there is none this program can use; `why` then says the reason in a sentence. A card that is there but
+    // refuses the program's code (a driver too old) is an error.
+    static std::unique_ptr<Device> card(std::string& why);
+
+    virtual std::string name() const = 0;
+    // Memory of the device, uninitialised, freed with the Device.
+    virtual void* allocate(size_t bytes) = 0;
+    virtual void upload(void* to, const void* from, size_t bytes) = 0;
+    // Waits for the kernels started before it.
+    virtual void download(void* to, const void* from, size_t bytes) = 0;
+    virtual void wait() = 0;
+
+    // Starts a kernel on the items 0 .. count - 1. The pointers of the arguments are the device's. Kernels run in the order they are started.
+    template <class Args>
+    void run(const Args& args, int count) {
+        if (count > 0) start(Args::kKernel, Args::kInSingle, &args, sizeof(Args), count);
+    }
+    template <class T>
+    T* array(size_t n) { return static_cast<T*>(allocate(n * sizeof(T))); }
+
+protected:
+    virtual void start(DeviceKernel kernel, bool single, const void* args, size_t bytes, int count) = 0;
+};
+
+}   // namespace fv

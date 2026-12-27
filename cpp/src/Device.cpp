@@ -1,0 +1,52 @@
+#include "Device.hpp"
+
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+#include "fv/Core.hpp"
+
+namespace fv {
+
+namespace {
+
+using Loop = void (*)(const void* args, int count);
+
+template <class Args>
+void loop(const void* p, int count) {
+    const Args& a = *static_cast<const Args*>(p);
+#pragma omp parallel for schedule(static) if (count >= kOmpMinWork)
+    for (int i = 0; i < count; ++i) item(a, i);
+}
+
+class HostDevice : public Device {
+public:
+    std::string name() const override { return "the CPU in the place of the card"; }
+    void* allocate(size_t bytes) override {
+        blocks_.emplace_back(new double[(bytes + 7) / 8]);
+        return blocks_.back().get();
+    }
+    void upload(void* to, const void* from, size_t bytes) override { std::memcpy(to, from, bytes); }
+    void download(void* to, const void* from, size_t bytes) override { std::memcpy(to, from, bytes); }
+    void wait() override {}
+
+protected:
+    void start(DeviceKernel kernel, bool single, const void* args, size_t, int count) override {
+        namespace d = detail::one_double;
+        namespace s = detail::one_single;
+        static const Loop loops[][2] = {{loop<d::PrimitivesArgs>, loop<s::PrimitivesArgs>},
+                                        {loop<d::RiemannArgs>, loop<s::RiemannArgs>},
+                                        {loop<d::MusclArgs>, loop<s::MusclArgs>}};
+        static_assert(sizeof(loops) / sizeof(loops[0]) == static_cast<size_t>(DeviceKernel::Count), "a loop per kernel");
+        loops[static_cast<int>(kernel)][single ? 1 : 0](args, count);
+    }
+
+private:
+    std::vector<std::unique_ptr<double[]>> blocks_;
+};
+
+}   // namespace
+
+std::unique_ptr<Device> Device::host() { return std::make_unique<HostDevice>(); }
+
+}   // namespace fv

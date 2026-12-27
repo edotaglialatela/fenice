@@ -1,0 +1,17 @@
+// The entry points of the graphics card: one per kernel and precision, named <kernel>_double / <kernel>_single (DeviceCard.cpp looks them up).
+// Compiled by apps/compile_kernels.cpp when the solver is built with FV_GPU=ON, without contraction (no fused multiply-add).
+#include "DeviceKernels.hpp"
+
+#define FV_ENTRY(name, Args)                                                                             \
+    extern "C" __global__ void name##_double(fv::detail::one_double::Args a, int count) {                 \
+        const int i = blockIdx.x * blockDim.x + threadIdx.x;                                              \
+        if (i < count) fv::detail::one_double::item(a, i);                                                \
+    }                                                                                                    \
+    extern "C" __global__ void name##_single(fv::detail::one_single::Args a, int count) {                 \
+        const int i = blockIdx.x * blockDim.x + threadIdx.x;                                              \
+        if (i < count) fv::detail::one_single::item(a, i);                                                \
+    }
+
+FV_ENTRY(primitives, PrimitivesArgs)
+FV_ENTRY(riemann, RiemannArgs)
+FV_ENTRY(muscl, MusclArgs)

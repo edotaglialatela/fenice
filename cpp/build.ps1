@@ -7,6 +7,7 @@
 #   .\cpp\build.ps1 -MpiSdk "C:\Program Files (x86)\Microsoft SDKs\MPI"
 #   .\cpp\build.ps1 -NoMpi               # OpenMP only
 #   .\cpp\build.ps1 -Config Package    # what cpp\package.ps1 ships: no MPI, no tests, build\package
+#   .\cpp\build.ps1 -Gpu                 # with the kernels of the graphics card (needs the CUDA toolkit; runs need the driver alone)
 #   .\cpp\build.ps1 -Werror              # compiler warnings are errors (what CI builds)
 param(
     [ValidateSet("Release", "Debug", "Package")]
@@ -14,6 +15,7 @@ param(
     [string]$MpiSdk = "",
     [switch]$NoMpi,
     [switch]$Werror,
+    [switch]$Gpu,
     [switch]$Test
 )
 $ErrorActionPreference = "Continue"   # native tools write warnings to stderr; exit codes are checked
@@ -36,10 +38,11 @@ if ($MpiSdk) {
 }
 $mpi = if ($NoMpi -or $Config -eq "Package") { "OFF" } else { "ON" }
 $wx = if ($Werror) { "ON" } else { "OFF" }
+$gpuCode = if ($Gpu) { "ON" } else { "OFF" }
 
 Push-Location $root
 try {
-    cmake --preset $preset "-DFV_USE_MPI=$mpi" "-DFV_WERROR=$wx"
+    cmake --preset $preset "-DFV_USE_MPI=$mpi" "-DFV_WERROR=$wx" "-DFV_GPU=$gpuCode"
     if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
     cmake --build --preset $preset
     if ($LASTEXITCODE -ne 0) { throw "Build failed" }
