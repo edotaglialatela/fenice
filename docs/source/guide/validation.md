@@ -94,7 +94,7 @@ uncertainty of the reference too.
 | `les_channel_dns.py` | The same channel started from a box-filtered snapshot of channel DNS at $Re_\tau=1000$ (Graham et al., 2016, doi:10.1080/14685248.2015.1088656) and scored against the DNS averaged over the LES cells: mean profile, resolved fluctuations, subgrid stresses, one-dimensional spectra and an a priori test of the wall law. `prepare` filters the raw snapshot once, `run` needs the filtered field, `score` needs only the run. The reference statistics are the CSV files `les_channel_dns_*.csv` next to the script; they are licensed CC BY-NC-SA 4.0 with attribution, not MIT (see `les_channel_dns_LICENSE.md`). |
 | `taylor_green_3d.py` | 3-D Taylor-Green energy, dissipation, vorticity |
 | `taylor_green_3d_fields.py` | 3-D Taylor-Green at 192³ with WENO5-Z on the graphics card: vorticity images and the animation of the vortices |
-| `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL and WENO5-Z at 32³ and 64³: dissipation, spectra to the Nyquist wavenumber and their decay |
+| `taylor_green_3d_schemes.py` | 3-D Taylor-Green with MUSCL and WENO5-Z at 32³, 64³ and 192³: dissipation, spectra to the Nyquist wavenumber and their decay |
 | `vv20.py` | validation uncertainty (V&V 20): $E = S - D$ and $U_{val}$ of the cavity extrema against Ghia and the 3-D Taylor-Green peak against the DNS |
 | `gci.py` | observed order, Grid Convergence Index and Richardson extrapolation of the cavity, airfoil and 3-D Taylor-Green results |
 | `ibm_loads.py cylinder` / `airfoil` | IBM loads from the monitor, Strouhal number |
@@ -249,8 +249,12 @@ systematic refinement).</figcaption>
 | IBM airfoil, Re = 1000 (coarser triplet) | $\overline{C_d}$, $2 \leq t \leq 6$ | 0.1485, 0.1636, 0.177 | 0.16 | 3 | 189 % | 0.2886 | 1.00 | observed order 0.16 far from the formal 2: Fs = 3 |
 | IBM airfoil, Re = 1000 | $\overline{C_l}$, $2 \leq t \leq 6$ | 0.5253, 0.3765, 0.513 | - | 3 | - | - | - | not monotone: no observed order, no GCI (more or finer grids are needed) |
 | IBM airfoil, Re = 1000 (coarser triplet) | $\overline{C_l}$, $2 \leq t \leq 6$ | 0.1685, 0.5253, 0.3765 | - | 3 | - | - | - | not monotone: no observed order, no GCI (more or finer grids are needed) |
-| 3-D Taylor-Green, Re = 1600 | $E_k(20)/E_k(0)$ | 0.2312, 0.2064, 0.1883 | -0.41 | 3 | - | - | - | apparent order -0.41 <= 0: the solutions do not converge on these grids, no GCI |
-| 3-D Taylor-Green, Re = 1600 | peak $\varepsilon$ | 0.01102, 0.01132, 0.01248 | -3.70 | 3 | - | - | - | DNS 512$^3$ 0.0127; fine - ref = -2.18e-04, no GCI band |
+| 3-D Taylor-Green, Re = 1600 | $E_k(20)/E_k(0)$ | 0.1883, 0.1803, 0.1752 | 2.37 | 1.25 | 2.9 % | 0.1712 | 1.13 | observed order 2.37 > formal 2: the formal order is used |
+| 3-D Taylor-Green, Re = 1600 (coarser triplet) | $E_k(20)/E_k(0)$ | 0.2064, 0.1883, 0.1803 | 1.33 | 3 | 28.6 % | 0.1631 | 1.00 | observed order 1.33 far from the formal 2: Fs = 3 |
+| 3-D Taylor-Green, Re = 1600 (coarser triplet) | $E_k(20)/E_k(0)$ | 0.2312, 0.2064, 0.1883 | -0.40 | 3 | - | - | - | apparent order -0.40 <= 0: the solutions do not converge on these grids, no GCI |
+| 3-D Taylor-Green, Re = 1600 | peak $\varepsilon$ | 0.01248, 0.01221, 0.01207 | 3.05 | 3 | 2.75 % | 0.01196 | 1.42 | DNS 512$^3$ 0.0127; fine - ref = -6.29e-04, outside the GCI band |
+| 3-D Taylor-Green, Re = 1600 (coarser triplet) | peak $\varepsilon$ | 0.01132, 0.01248, 0.01221 | - | 3 | - | - | - | not monotone: no observed order, no GCI (more or finer grids are needed) |
+| 3-D Taylor-Green, Re = 1600 (coarser triplet) | peak $\varepsilon$ | 0.01102, 0.01132, 0.01248 | -3.70 | 3 | - | - | - | apparent order -3.70 <= 0: the solutions do not converge on these grids, no GCI |
 
 </details>
 
@@ -270,9 +274,10 @@ What the table says:
   indicative. The mean lift (0.168, 0.525, 0.377, 0.513) is not monotone. These are means over $2 \leq t \leq 6$ of an
   impulsive start, not of a statistically steady flow; whether that window is what limits the lift was not tested. The AMR run
   lies between the two finest uniform meshes.
-* **3-D Taylor-Green.** The energy at $t = 20$ and the peak dissipation do not converge on 32³, 64³ and 96³
-  (negative apparent orders): the vortex is under-resolved, the peak rises towards the DNS value 0.0127
-  (0.0125 at 96³) but no band can be given.
+* **3-D Taylor-Green, MUSCL.** The energy at $t = 20$ converges on 96³, 128³ and 192³: apparent order 2.4, GCI 2.9 %, extrapolated 0.171 (WENO5-Z at 192³ gives 0.170).
+  On the coarser triplets it does not, or with an order far from 2.
+  The peak dissipation is formally convergent on the finest triplet too, with a GCI of 2.7 % around 0.0120, but the band is not to be trusted: the two coarser triplets do not converge,
+  the order of 3.05 is above the formal one, and WENO5-Z on the same 192³ cells gives 0.0126, outside it.
 
 ### Validation uncertainty (`benchmarks/vv20.py`)
 
@@ -294,7 +299,7 @@ estimate is substituted.
 <figure>
 <img src="{{root}}img/vv20.svg">
 <figcaption>Comparison error as a percentage of the reference value, with the interval $\pm U_{val}$, for the
-benchmarks that have a reference value. A hollow marker has no numerical uncertainty (not assessable).</figcaption>
+benchmarks that have a reference value.</figcaption>
 </figure>
 
 | quantity | $S$ | $D$ | $E = S - D$ | $U_{num}$ | $U_{val}$ | $|E|/U_{val}$ | reading |
@@ -303,15 +308,14 @@ benchmarks that have a reference value. A hollow marker has no numerical uncerta
 | cavity, MUSCL: $u_{\min}$ on $x = 0.5$ | -0.3278 | -0.3273 | -5.23e-04 | 1.77e-03 | 1.77e-03 | 0.30 | within the noise level |
 | cavity, MUSCL: $v_{\max}$ on $y = 0.5$ | 0.3026 | 0.302 | +5.96e-04 | 1.90e-03 | 1.90e-03 | 0.31 | within the noise level |
 | cavity, MUSCL: $v_{\min}$ on $y = 0.5$ | -0.4523 | -0.4499 | -2.35e-03 | 2.95e-03 | 2.95e-03 | 0.80 | within the noise level |
-| 3-D Taylor-Green, Re = 1600: peak $\varepsilon$ | 0.01248 | 0.0127 | -2.18e-04 | - | - | - | not assessable (no numerical uncertainty) |
+| 3-D Taylor-Green, Re = 1600: peak $\varepsilon$ | 0.01207 | 0.0127 | -6.29e-04 | 3.32e-04 | 3.32e-04 | 1.89 | indeterminate |
 
 * **Cavity against Ghia.** For all four extrema $|E| < U_{val}$ ($|E|/U_{val}$ between 0.2 and 0.65): the remaining
   difference to the benchmark is smaller than the numerical uncertainty of the 128² solution, so the cavity
   gives no ground to doubt the model (incompressible-limit compressible Navier-Stokes) and a finer grid, not a
   model change, is what would sharpen the comparison.
-* **3-D Taylor-Green peak dissipation against the DNS.** Not assessable: the grid sequence does not converge (see
-  the GCI table), so there is no numerical uncertainty to compare $E$ with. The difference of 1.7 % to the DNS
-  value is a fact about the 96³ run, not yet evidence for or against the model.
+* **3-D Taylor-Green peak dissipation against the DNS.** Indeterminate: MUSCL at 192³ is 5 % below the DNS value, 1.9 times an uncertainty that is itself doubtful (see
+  the GCI table). The model is not the cause: WENO5-Z solves the same equations on the same cells and ends 1 % below, so most of the difference is numerical.
 * **Assumptions that make $U_{val}$ a lower bound.** $U_{input} = 0$: the inputs (Reynolds number, lid speed,
   domain) are taken as exact, the strong-model assumption. $U_D = 0$: Ghia's tables and the DNS value come without an
   uncertainty, and a benchmark computed by another code is a gray area for validation (Roache, sec. 10.10).
