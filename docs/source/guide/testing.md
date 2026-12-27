@@ -48,8 +48,15 @@ cmake --preset sanitize && cmake --build --preset sanitize --target fenice_tests
 These checks see what a comparison of bits cannot: a read past a halo that happens to hold the right value.
 
 One more Linux job compiles the kernels of the graphics card (`-DFV_GPU=ON`) and runs them on the CPU: in double precision they must give the bits of
-the solver. The hosted machines have no card, so the card itself is checked by hand, on a machine that has one: `.\cpp\build.ps1 -Gpu`, then
-`build\release\fenice_tests.exe device`.
+the solver, kernel by kernel (`fenice_tests device`) and in whole runs. `cpp/tests/device_runs.py` takes every configuration of the regression, random
+combinations of sides, schemes and gases, and runs with tabulated sides and a resume. A run must have the CPU's final state byte for byte, or be refused
+with the setting the card does not cover. The hosted machines have no card, so the card itself is checked by hand, on a machine that has one:
+
+```powershell
+.\cpp\build.ps1 -Gpu
+build\release\fenice_tests.exe device
+python cpp\tests\device_runs.py --card
+```
 
 ## Unit tests (`fenice_tests`)
 
@@ -57,7 +64,7 @@ The tests in `cpp/tests/` use a self-contained harness (`test_common.hpp`), so n
 exits non-zero on failure. They are split by area: `test_core.cpp` (EOS, limiters, Riemann solvers, boundaries, time schemes, IBM,
 mapping, I/O), `test_periodic.cpp` (periodic and 3-D flows), `test_casefile.cpp`, and `test_amr_mesh.cpp`, `test_amr_physics.cpp`,
 `test_amr_remesh.cpp`, `test_amr_distributed.cpp` for the AMR (the helpers they share are in `test_amr_common.hpp`). With no
-argument `fenice_tests` runs all 412 tests; `fenice_tests --list` prints their names and `fenice_tests NAME ..` runs those whose name
+argument `fenice_tests` runs all 422 tests; `fenice_tests --list` prints their names and `fenice_tests NAME ..` runs those whose name
 contains one of the arguments (a filter that matches nothing exits with code 2). They cover:
 
 <details markdown="1">

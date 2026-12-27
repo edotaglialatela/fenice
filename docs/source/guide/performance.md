@@ -91,6 +91,42 @@ Each rank runs one OpenMP thread by default, to avoid oversubscription. Pass
 `--threads N` or set `OMP_NUM_THREADS` for hybrid MPI + OpenMP runs. The MPI result is
 identical to the serial one.
 
+## Graphics card
+
+With `device = gpu` the time steps of a run are taken on an NVIDIA graphics card. The program has to be built with `FV_GPU`
+(`build.ps1 -Gpu`, see the [build options]({{root}}guide/getting-started.html#build-options)). The state stays on the card between the steps and
+comes back for snapshots, monitor rows, checkpoints and the scan of the state every 50 steps, so frequent output costs more there than on the CPU.
+
+```powershell
+build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set nx=128 --set ny=128 --set nz=128 --set device=gpu
+```
+
+**What it covers.** Uniform meshes in 2-D and 3-D, in one process: first order, MUSCL and WENO5-Z, every limiter, both Riemann solvers, the three time schemes, the
+viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas. Bodies, refined meshes,
+mesh files, turbulence models, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
+start with an error that names the setting.
+
+**Precision.** Cards made for graphics compute in double precision at a small part of their speed.
+
+* `gpu_precision = mixed` (the default) computes the fluxes in single precision and keeps the state, the balance of each cell and the update in double. Mass, momentum and energy
+  are conserved as on the CPU. Small differences are kept apart from the large numbers they ride on: the pressure counts from the least pressure at the
+  start of the run, which the checkpoint keeps, so a resumed run is the uninterrupted one.
+* `gpu_precision = double` gives the final state of the CPU, bit for bit. It suits a card with fast double precision, and a check of `mixed`.
+
+The rounding of `mixed` is best read against the error of the mesh (the difference to a run with half the cell size). For the velocity:
+
+| Flow | Mesh | rounding / error of the mesh |
+|---|---|---:|
+| isentropic vortex, MUSCL | $128^2$, $256^2$ | 0.02 %, 0.1 % |
+| isentropic vortex, `weno5` | $128^2$, $256^2$ | 0.2 %, 1.1 % |
+| Taylor-Green, Mach 0.1 | $128^2$, $256^2$ | 0.04 %, 0.2 % |
+| Taylor-Green, Mach 0.01 | $128^2$, $256^2$ | 3 %, 12 % |
+
+It grows as the mesh gets finer and the flow slower. Below Mach 0.05, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
+
+**Speed.** On a GeForce RTX 4060 the viscous Taylor-Green vortex on $128^3$ (MUSCL, SSP-RK2) takes 9.4 ms per step in `mixed`, against 87 ms on 8 threads of the desktop processor
+beside it (Ryzen 7 7800X3D); in `double` this card is as fast as the 8 threads.
+
 ## Cost of the reconstructions
 
 Wall time of the whole run on the 24-core workstation of the next section (gcc, OpenMP, one process, 44 threads), cases as in the validation studies: the 2-D isentropic vortex

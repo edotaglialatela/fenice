@@ -1,0 +1,168 @@
+"""Runs with device = gpu against the CPU of the same build.
+
+In double precision the card gives the CPU's final state byte for byte; what its kernels do not cover is refused with a message that names it. Every
+configuration of regression.py, random combinations of sides, schemes and gases, and runs with tabulated sides, snapshots and a resume go through it.
+With the fluxes in single precision (gpu_precision = mixed) the state stays close, and a resumed run is the uninterrupted one.
+
+    python cpp/tests/device_runs.py            # the card's code on the CPU (FENICE_GPU_ON_CPU=1): any machine, any build
+    python cpp/tests/device_runs.py --card     # on the graphics card too (a build with FV_GPU=ON)
+    python cpp/tests/device_runs.py --random 300 --seed 3
+
+Only numpy is needed.  Exit code 0 when everything matches.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import glob
+import os
+import random
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import regression
+
+# What a refusal may name: anything else is a gap of the kernels nobody decided on
+NOT_COVERED = ("mesh_file", "use_ibm", "use_amr", "use_les", "use_channel_wall_model", "turbulence_model", "flux_quadrature", "positivity_fallback",
+               "a mesh with fewer than three cells", "a source that depends on time")
+# mixed against double, of the largest value of the variable (of the momentum for its components)
+CLOSE = 1e-4
+SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
+
+
+def run(case, values, folder, on_cpu=False):
+    """(final state, or None and the last line the solver printed)"""
+    if case.startswith("riemann2d:"):
+        case = regression.riemann_case_file(int(case.split(":")[1]), folder)
+    dump = os.path.join(folder, "final.npz")
+    values = {"save_interval": 1000000000, "boundary_order": 1, **values, "use_mpi": "false", "output_root": folder, "dump_state": dump}
+    cmd = [regression.EXE, "--case", case, "--no-logo", "--threads", "2"]
+    for k, v in values.items():
+        cmd += ["--set", f"{k}={str(v).replace('{REF}', regression.REF)}"]
+    env = dict(os.environ, FENICE_NO_PIN="1", **({"FENICE_GPU_ON_CPU": "1"} if on_cpu else {}))
+    res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
+    if res.returncode != 0 or not os.path.exists(dump):
+        return None, ((res.stdout + res.stderr).strip().splitlines() or ["no output"])[-1]
+    with np.load(dump) as d:
+        return d["U"].copy(), ""
+
+
+def distance(a, b):
+    scale = np.abs(a).max(axis=0)
+    momentum = [1, 2] + ([4] if a.shape[1] > 4 else [])
+    scale[momentum] = scale[momentum].max()
+    return float((np.abs(a - b).max(axis=0) / np.maximum(scale, 1e-30)).max())
+
+
+def outputs(folder):
+    """The snapshots and tables of a run."""
+    files = [f for f in glob.glob(folder + "/**/*", recursive=True) if f.endswith((".vtr", ".vtu", ".csv"))]
+    return {os.path.relpath(f, folder): open(f, "rb").read() for f in files}
+
+
+def against_cpu(case, values, card):
+    """The findings of one configuration: (verdict, what is wrong)."""
+    with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as tmp:
+        def go(name, extra, on_cpu=False):
+            folder = os.path.join(tmp, name)
+            os.makedirs(folder)
+            return run(case, {**values, **extra}, folder, on_cpu)
+        ref, why = go("cpu", {})
+        if ref is None:
+            return "", f"the CPU run failed: {why}"
+        mixed = {}
+        for name, on_cpu in [("path", True)] + ([("card", False)] if card else []):
+            U, why = go(name, {"device": "gpu", "gpu_precision": "double"}, on_cpu)
+            if U is None:
+                if "device = gpu does not cover" in why and any(k in why for k in NOT_COVERED):
+                    return "not covered: " + why.split("does not cover ")[1].split(":")[0], ""
+                return "", f"{name}: {why}"
+            if U.tobytes() != ref.tobytes():
+                return "", f"{name}: differs from the CPU by {distance(ref, U):.1e}"
+            if outputs(os.path.join(tmp, name)) != outputs(os.path.join(tmp, "cpu")):
+                return "", f"{name}: the snapshots or tables differ from the CPU's"
+            U, why = go(name + "_mixed", {"device": "gpu", "gpu_precision": "mixed"}, on_cpu)
+            if U is None or not distance(ref, U) < CLOSE:
+                return "", f"{name}, mixed: {why or format(distance(ref, U), '.1e') + ' from double'}"
+            mixed[name] = U
+        if card and mixed["path"].tobytes() != mixed["card"].tobytes():
+            return "", "mixed: the card and its code on the CPU differ"
+        return f"same bits, mixed {distance(ref, mixed['path']):.0e}", ""
+
+
+def random_runs(n, seed):
+    r = random.Random(seed)
+    for i in range(n):
+        three = r.random() < 0.5
+        case = r.choice(["Taylor-Green Vortex 3D", "Lid Driven Cavity"] if three else ["Taylor-Green Vortex", "Isentropic Vortex", "Lid Driven Cavity"])
+        v = dict(nx=r.randint(3, 14), ny=r.randint(3, 14), max_steps=8, t_end=50, cfl=0.3)
+        if three:
+            v.update(nz=r.randint(3, 9), Lz=1.0)
+        for a in "xyz" if three else "xy":
+            v[f"bc_{a}min"], v[f"bc_{a}max"] = ("periodic", "periodic") if r.random() < 0.3 else (r.choice(SIDES), r.choice(SIDES))
+        rec = r.choice(["none", "muscl", "muscl", "weno5"])
+        schemes = ["Explicit Euler", "SSP Runge-Kutta 2", "SSP Runge-Kutta 3"]
+        v.update(reconstruction=rec, boundary_order=1 if rec == "none" else r.choice([1, 2]), time_scheme=schemes[2] if rec == "weno5" else r.choice(schemes),
+                 muscl_limiter=r.choice(["Minmod", "Van Leer", "MC", "Koren", "Superbee"]), riemann_solver=r.choice(["HLLC", "HLLC (Low-Mach Thornber)"]),
+                 shock_blend=r.choice([0, 0.2]), use_viscous=r.random() < 0.7, mu=r.choice([0.01, 0.05]), nrbc_beta=r.choice([-1, 0.3, 1]),
+                 u_in=r.choice([0.1, 0.5]), v_in=r.choice([0, 0.2]), rho_in=r.choice([1, 1.3]), p_out=r.choice([0.9, 1.1]))
+        if r.random() < 0.3:
+            v.update(eos_type="Stiffened Gas", gamma=2.5, p_inf=1.0)
+        if r.random() < 0.3:
+            v.update(use_bodyforce=True, gx=0.1, gy=-0.4, gz=0.2 if three else 0)
+        yield f"random {i}", case, v
+
+
+def resumed(case, values, card):
+    """A run stopped and resumed is the uninterrupted one."""
+    for precision in ("double", "mixed"):
+        with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as tmp:
+            one, two = os.path.join(tmp, "one"), os.path.join(tmp, "two")
+            os.makedirs(one)
+            os.makedirs(two)
+            v = {**values, "device": "gpu", "gpu_precision": precision}
+            whole, why = run(case, v, one, not card)
+            run(case, {**v, "max_steps": 13}, two, not card)
+            os.remove(os.path.join(two, "final.npz"))
+            rest, why2 = run(case, {**v, "resume": "true"}, two, not card)
+            if whole is None or rest is None or whole.tobytes() != rest.tobytes():
+                return "", f"{precision}: the resumed run differs {why}{why2}"
+    return "resumed run the same", ""
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--card", action="store_true", help="run on the graphics card too")
+    ap.add_argument("--only", default="", help="substring filter on the names")
+    ap.add_argument("--random", type=int, default=60, help="random combinations (default 60)")
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="runs side by side")
+    args = ap.parse_args()
+    with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as tables:
+        table = os.path.join(tables, "u.csv")
+        with open(table, "w") as f:
+            f.write("t,value\n0,0.1\n0.05,0.9\n0.2,0.4\n")
+        flow = dict(nx=24, ny=20, t_end=0.2, reconstruction="muscl", boundary_order=2, use_viscous="true", mu=0.02, save_interval=4, u_in_table=table)
+        whole = {"moving lid, tabulated": ("Lid Driven Cavity", dict(flow, monitor_interval=3)),
+                 "inlet, tabulated, to a non-reflecting outlet": ("Lid Driven Cavity", dict(flow, bc_xmin="vel_inlet", bc_xmax="nonreflecting", p_out=1, monitor_interval=5,
+                                                                                            time_scheme="SSP Runge-Kutta 3", reconstruction="weno5")),
+                 "3-D vortex": ("Taylor-Green Vortex 3D", dict(nx=12, ny=10, nz=14, t_end=1.5, save_interval=5, monitor_interval=4))}
+        jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for n, c, v in random_runs(args.random, args.seed)]
+        jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
+        jobs = [j for j in jobs if args.only in j[0]]
+        failures = same = 0
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            for (name, *_), (verdict, wrong) in zip(jobs, pool.map(lambda j: j[1](j[2], j[3], args.card), jobs)):
+                failures += bool(wrong)
+                same += verdict.startswith("same bits")
+                print(f"{name:46s} {'WRONG: ' + wrong if wrong else verdict}", flush=True)
+    print(f"\n{'ALL MATCH' if not failures else f'{failures} WRONG'}  ({same} of {len(jobs)} runs covered and equal to the CPU)")
+    return 1 if failures or not same else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

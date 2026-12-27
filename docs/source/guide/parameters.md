@@ -154,6 +154,8 @@ override them. See the [BC formulas]({{root}}modules/Boundaries.html).
 |---|---|---|
 | `use_mpi` | `false` | Run under MPI (re-launch with `mpiexec`) |
 | `n_cpus` | `2` | Number of MPI ranks |
+| `device` | `cpu` | `gpu`: the time steps run on the [graphics card]({{root}}guide/performance.html#graphics-card) (a build with `FV_GPU`, one process, uniform meshes without a body); a setting it does not cover is an error |
+| `gpu_precision` | `mixed` | `mixed`: the fluxes in single precision, the state and its update in double; `double`: everything in double, with the bits of the CPU |
 
 The OpenMP thread count is set with `--threads` or `OMP_NUM_THREADS`.
 

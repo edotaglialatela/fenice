@@ -1,5 +1,6 @@
 // The kernels of the graphics card (DeviceKernels.hpp) against the solver's: on the CPU always, on the card where there is one.
 #include "../src/Device.hpp"
+#include "fv/Simulation.hpp"
 #include "test_common.hpp"
 
 namespace {
@@ -242,5 +243,18 @@ TEST(device_weno_values_equal_the_solver_and_stay_finite_in_single) {
         d::keep_positive_v(d::VEos(eos.gas_law()), wv, ov);
         keep_positive(w, own, eos.p_inf);
         for (size_t q = 0; q < 5; ++q) CHECK(wv.q[q].x == w[q]);
+    }
+}
+
+// A new parameter is refused with device = gpu until it is in one of the lists of SimulationDevice.cpp.
+TEST(device_refusal_knows_every_parameter) {
+    const Params defaults = baseline_defaults();
+    CHECK(device_refusal(SimParams::from(defaults)).empty());
+    for (const char* key : {"use_ibm", "use_amr", "use_les", "use_mpi"}) {
+        Params p = defaults;
+        p.set("use_viscous", "true");   // (what use_les asks for)
+        p.set("nz", "4");
+        p.set(key, "true");
+        CHECK(device_refusal(SimParams::from(p)) == std::string(key) + " = true");
     }
 }

@@ -175,12 +175,16 @@ jobs:
       - name: Build
         run: |
           cmake --preset release -DFV_USE_MPI=OFF -DFV_WERROR=ON -DFV_GPU=ON -DFV_NVRTC="$PWD/nvrtc/nvidia/cuda_nvrtc/lib/libnvrtc.so.12"
-          cmake --build --preset release -j 4 --target fenice_tests bench_riemann
+          cmake --build --preset release -j 4 --target fenice_tests fenice bench_riemann
       - name: Kernels of the card on the CPU, and the message without a card
         shell: bash
         run: |
           ./build/release/fenice_tests device | tee device.txt
           grep -q "no graphics card: no driver" device.txt
+      - name: Whole runs with the card's code on the CPU, equal to the solver's bit for bit
+        run: |
+          python -m pip install numpy && python -m pip install -e python
+          python cpp/tests/device_runs.py
       - name: Riemann kernels, scalar and those of the card (same hashes)
         shell: bash
         run: |
