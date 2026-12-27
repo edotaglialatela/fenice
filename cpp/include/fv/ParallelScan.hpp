@@ -44,7 +44,7 @@ inline void inclusive_scan_inplace(int* a, int n) {
 template <class T, class Less>
 void parallel_merge(const T* a, int na, const T* b, int nb, T* out, Less less) {
     const int n = na + nb;
-    if (n < 4 * kOmpMinWork || na == 0 || nb == 0) {
+    if (n < 4 * kOmpMinWork) {
         std::merge(a, a + na, b, b + nb, out, less);
         return;
     }

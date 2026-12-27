@@ -1264,22 +1264,17 @@ TEST(local_indicator_equals_the_whole_mesh_indicator_for_any_partition) {
                     ind.region(m, owned, need);
                     for (const int c : owned) CHECK(need[static_cast<size_t>(c)]);
                     CellMesh sub(m.Lx, m.Ly, m.nx, m.ny, m.max_level, px, py, m.x0, m.y0);
-                    sub.level.clear();
-                    sub.ci.clear();
-                    sub.cj.clear();
-                    sub.U.clear();
-                    std::vector<int> to_sub(static_cast<size_t>(N), -1);
-                    sub.level_begin.assign(static_cast<size_t>(m.max_level) + 2, 0);
+                    std::vector<int> to_sub(static_cast<size_t>(N), -1), lv, ii, jj;
+                    Field state;
                     for (int c = 0; c < N; ++c)
                         if (need[static_cast<size_t>(c)]) {
-                            to_sub[static_cast<size_t>(c)] = static_cast<int>(sub.level.size());
-                            sub.level.push_back(m.level[static_cast<size_t>(c)]);
-                            sub.ci.push_back(m.ci[static_cast<size_t>(c)]);
-                            sub.cj.push_back(m.cj[static_cast<size_t>(c)]);
-                            sub.U.push_back(m.U[static_cast<size_t>(c)]);
-                            ++sub.level_begin[static_cast<size_t>(m.level[static_cast<size_t>(c)]) + 1];
+                            to_sub[static_cast<size_t>(c)] = static_cast<int>(lv.size());
+                            lv.push_back(m.level[static_cast<size_t>(c)]);
+                            ii.push_back(m.ci[static_cast<size_t>(c)]);
+                            jj.push_back(m.cj[static_cast<size_t>(c)]);
+                            state.push_back(m.U[static_cast<size_t>(c)]);
                         }
-                    for (int l = 0; l <= m.max_level; ++l) sub.level_begin[static_cast<size_t>(l) + 1] += sub.level_begin[static_cast<size_t>(l)];
+                    sub.assign_partial_leaves(lv, ii, jj, &state);   // (as a rank makes it)
                     const CellIndicator::Result part = ind.evaluate(sub, sub.U, eos);
                     ++regions;
                     smaller += sub.num_leaves() < N;

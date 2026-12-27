@@ -39,20 +39,31 @@ using UVec = std::vector<T, UninitAlloc<T>>;
 
 // The cells of one level of the hierarchy: the leaves of that level and the split ancestors of the deeper leaves (whose
 // value is the mean of their 2^D children), sorted by Morton key. A cell at level l exists wherever a leaf of level >= l
-// lies; coarser leaves are not cells of this level.
+// lies; coarser leaves are not cells of this level. A level without split cells is read from the mesh itself (`leaves`).
 struct LevelCells {
-    UVec<uint64_t> key;   // morton_key(i, j) (3-D: morton_key3(i, j, k)), ascending
-    UVec<int> ci, cj, ck;   // ck: 3-D only
-    std::unique_ptr<State[]> val;   // conservative state
-    UVec<int> leaf;       // leaf index, -1 for a split cell
+    int n = 0;
+    const uint64_t* key = nullptr;   // morton_key(i, j) (3-D: morton_key3(i, j, k)), ascending
+    const int *ci = nullptr, *cj = nullptr, *ck = nullptr;   // ck: 3-D only
+    const State* val = nullptr;      // conservative state
+    const CellMesh* leaves = nullptr;   // set: the cells are the leaves of level l from `first` on, and the mesh finds them
+    int l = 0, first = 0;
+    UVec<int> leaf;                  // otherwise: leaf index, -1 for a split cell
+    // the arrays of a level with split cells
+    UVec<uint64_t> own_key;
+    UVec<int> own_i, own_j, own_k;
+    UVec<State> own_val;
     // dense table over the bounding box of the cells (i0, j0, k0, w, h, d) -> cell (-1: none), when the box is small enough; else empty
     UVec<int> grid;
     int box[6] = {0, 0, 0, 0, 0, 0};
-    int NX = 0, NY = 0, dim = 2;
+    int dim = 2;
     // the quantities the tests look at, per cell (the same cons_to_prim as the pair test would do)
     UVec<double> rho, p, speed;
 
     int find(int i, int j, int kk = 0) const {
+        if (leaves) {
+            const int c = leaves->find(l, i, j, kk);
+            return c < 0 ? -1 : c - first;
+        }
         if (!grid.empty()) {
             const int a = i - box[0], b = j - box[1], c = kk - box[2];
             if (a < 0 || a >= box[3] || b < 0 || b >= box[4] || c < 0 || c >= box[5]) return -1;
@@ -60,11 +71,58 @@ struct LevelCells {
         }
         const uint64_t k = dim == 3 ? morton_key3(static_cast<uint32_t>(i), static_cast<uint32_t>(j), static_cast<uint32_t>(kk))
                                     : morton_key(static_cast<uint32_t>(i), static_cast<uint32_t>(j));
-        const auto it = std::lower_bound(key.begin(), key.end(), k);
-        return (it != key.end() && *it == k) ? static_cast<int>(it - key.begin()) : -1;
+        const auto it = std::lower_bound(key, key + n, k);
+        return (it != key + n && *it == k) ? static_cast<int>(it - key) : -1;
     }
-    int size() const { return static_cast<int>(key.size()); }
+    int leaf_of(int c) const { return leaves ? first + c : leaf[static_cast<size_t>(c)]; }
+    void read_own() {
+        key = own_key.data();
+        ci = own_i.data();
+        cj = own_j.data();
+        ck = own_k.data();
+        val = own_val.data();
+    }
 };
+
+// The dense table of the cells of a level with split cells.
+void table_of(LevelCells& L) {
+    const int n = L.n;
+    const bool d3 = L.dim == 3;
+    // the bounding box of the level's cells (a rank's region covers a part of the domain only)
+    int lo[3] = {0, 0, 0}, hi[3] = {-1, -1, -1};
+#pragma omp parallel if (n >= kOmpMinWork)
+    {   // (thread-local extremes, merged in a critical section: MSVC's OpenMP 2.0 has no min / max reductions)
+        int tlo[3] = {1 << 30, 1 << 30, 1 << 30}, thi[3] = {-1, -1, -1};
+#pragma omp for schedule(static)
+        for (int c = 0; c < n; ++c) {
+            const int x[3] = {L.ci[c], L.cj[c], d3 ? L.ck[c] : 0};
+            for (int a = 0; a < 3; ++a) {
+                tlo[a] = std::min(tlo[a], x[a]);
+                thi[a] = std::max(thi[a], x[a]);
+            }
+        }
+#pragma omp critical(indicator_bbox)
+        for (int a = 0; a < 3; ++a) {
+            if (tlo[a] <= thi[a]) {
+                lo[a] = hi[a] < 0 ? tlo[a] : std::min(lo[a], tlo[a]);
+                hi[a] = std::max(hi[a], thi[a]);
+            }
+        }
+    }
+    const int bw = hi[0] - lo[0] + 1, bh = hi[1] - lo[1] + 1, bd = hi[2] - lo[2] + 1;
+    const long long cells = static_cast<long long>(bw) * bh * bd;
+    if (n > 0 && cells <= 4ll * n + 65536) {
+        const int ncell = static_cast<int>(cells);
+        const int bx[6] = {lo[0], lo[1], lo[2], bw, bh, bd};
+        for (int a = 0; a < 6; ++a) L.box[a] = bx[a];
+        L.grid.resize(static_cast<size_t>(ncell));
+#pragma omp parallel for schedule(static) if (ncell >= kOmpMinWork)
+        for (int k = 0; k < ncell; ++k) L.grid[k] = -1;
+#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+        for (int c = 0; c < n; ++c)
+            L.grid[(static_cast<size_t>((d3 ? L.ck[c] : 0) - lo[2]) * bh + (L.cj[c] - lo[1])) * bw + (L.ci[c] - lo[0])] = c;
+    }
+}
 
 }   // namespace
 
@@ -111,6 +169,7 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
     const int N = m.num_leaves(), M = m.max_level;
     const bool d3 = m.dim == 3;
     const int nch = d3 ? 8 : 4, shift = d3 ? 3 : 2, ns = d3 ? 6 : 4;
+    if (static_cast<int>(m.leaf_keys().size()) != N || static_cast<int>(U.size()) != N) throw std::invalid_argument("CellIndicator::evaluate: a mesh with its lookups and one state per leaf");
     // 1) the cells of every level, finest first
     std::vector<LevelCells> lev(static_cast<size_t>(M) + 1);
     for (int l = M; l >= 0; --l) {
@@ -123,17 +182,17 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
             const LevelCells& D = lev[static_cast<size_t>(l) + 1];
             // On a whole mesh the cells one level down come in groups of 2^D consecutive siblings. On a partial one (the leaves
             // a rank needs for its own indicator) a group may be incomplete at the edge: it makes no parent.
-            bool whole = D.size() % nch == 0;
-            for (int q = 0; whole && q < D.size() / nch; ++q) whole = (D.key[nch * q] >> shift) == (D.key[nch * q + nch - 1] >> shift);
+            bool whole = D.n % nch == 0;
+            for (int q = 0; whole && q < D.n / nch; ++q) whole = (D.key[nch * q] >> shift) == (D.key[nch * q + nch - 1] >> shift);
             std::vector<int> first;   // first cell of every complete group (partial mesh only)
             if (!whole)
-                for (int c = 0; c < D.size();) {
+                for (int c = 0; c < D.n;) {
                     int e = c + 1;
-                    while (e < D.size() && (D.key[e] >> shift) == (D.key[c] >> shift)) ++e;
+                    while (e < D.n && (D.key[e] >> shift) == (D.key[c] >> shift)) ++e;
                     if (e - c == nch) first.push_back(c);
                     c = e;
                 }
-            const int np = whole ? D.size() / nch : static_cast<int>(first.size());
+            const int np = whole ? D.n / nch : static_cast<int>(first.size());
             pkey.resize(static_cast<size_t>(np));
             pi.resize(static_cast<size_t>(np));
             pj.resize(static_cast<size_t>(np));
@@ -159,81 +218,55 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
                 pval[q] = s;
             }
         }
-        // merge with the leaves of level l (already in Morton order in the leaf arrays): the sources of the cells in order,
-        // leaf a >= 0 or parent -1 - b (distinct keys)
         const int la = m.level_begin[l], na = m.level_begin[l + 1] - la, nb = static_cast<int>(pkey.size()), n = na + nb;
-        UVec<uint64_t> lkey(static_cast<size_t>(na));
-        UVec<int> sa(static_cast<size_t>(na)), sb(static_cast<size_t>(nb)), src(static_cast<size_t>(n));
-#pragma omp parallel for schedule(static) if (na >= kOmpMinWork)
-        for (int a = 0; a < na; ++a) {
-            lkey[a] = d3 ? morton_key3(static_cast<uint32_t>(m.ci[la + a]), static_cast<uint32_t>(m.cj[la + a]),
-                                       static_cast<uint32_t>(m.ck[la + a]))
-                         : morton_key(static_cast<uint32_t>(m.ci[la + a]), static_cast<uint32_t>(m.cj[la + a]));
-            sa[a] = a;
-        }
-        for (int b = 0; b < nb; ++b) sb[b] = -1 - b;
-        const auto key_of = [&](int x) { return x >= 0 ? lkey[x] : pkey[-1 - x]; };
-        parallel_merge(sa.data(), na, sb.data(), nb, src.data(), [&](int x, int y) { return key_of(x) < key_of(y); });
-        L.key.resize(static_cast<size_t>(n));
-        L.ci.resize(static_cast<size_t>(n));
-        L.cj.resize(static_cast<size_t>(n));
-        if (d3) L.ck.resize(static_cast<size_t>(n));
+        L.n = n;
+        L.l = l;
         L.dim = m.dim;
-        L.val.reset(new State[static_cast<size_t>(n) + 1]);
-        L.leaf.resize(static_cast<size_t>(n));
+        const uint64_t* lkey = m.leaf_keys().data() + la;
+        if (nb == 0) {   // the leaves of the level are its cells
+            L.leaves = &m;
+            L.first = la;
+            L.key = lkey;
+            L.ci = m.ci.data() + la;
+            L.cj = m.cj.data() + la;
+            L.ck = d3 ? m.ck.data() + la : nullptr;
+            L.val = U.data() + la;
+        } else {
+            // merge with the leaves of level l (already in Morton order in the leaf arrays): the sources of the cells in order,
+            // leaf a >= 0 or parent -1 - b (distinct keys)
+            UVec<int> sa(static_cast<size_t>(na)), sb(static_cast<size_t>(nb)), src(static_cast<size_t>(n));
+#pragma omp parallel for schedule(static) if (na >= kOmpMinWork)
+            for (int a = 0; a < na; ++a) sa[a] = a;
+#pragma omp parallel for schedule(static) if (nb >= kOmpMinWork)
+            for (int b = 0; b < nb; ++b) sb[b] = -1 - b;
+            const auto key_of = [&](int x) { return x >= 0 ? lkey[x] : pkey[-1 - x]; };
+            parallel_merge(sa.data(), na, sb.data(), nb, src.data(), [&](int x, int y) { return key_of(x) < key_of(y); });
+            L.own_key.resize(static_cast<size_t>(n));
+            L.own_i.resize(static_cast<size_t>(n));
+            L.own_j.resize(static_cast<size_t>(n));
+            if (d3) L.own_k.resize(static_cast<size_t>(n));
+            L.own_val.resize(static_cast<size_t>(n));
+            L.leaf.resize(static_cast<size_t>(n));
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-        for (int k = 0; k < n; ++k) {
-            const int x = src[k];
-            L.key[k] = key_of(x);
-            if (x >= 0) {
-                L.ci[k] = m.ci[la + x];
-                L.cj[k] = m.cj[la + x];
-                if (d3) L.ck[k] = m.ck[la + x];
-                L.val[k] = U[la + x];
-                L.leaf[k] = la + x;
-            } else {
-                L.ci[k] = pi[-1 - x];
-                L.cj[k] = pj[-1 - x];
-                if (d3) L.ck[k] = pk[-1 - x];
-                L.val[k] = pval[-1 - x];
-                L.leaf[k] = -1;
-            }
-        }
-        L.NX = m.nx_at(l);
-        L.NY = m.ny_at(l);
-        // the bounding box of the level's cells (a rank's region covers a part of the domain only)
-        int lo[3] = {0, 0, 0}, hi[3] = {-1, -1, -1};
-#pragma omp parallel if (n >= kOmpMinWork)
-        {   // (thread-local extremes, merged in a critical section: MSVC's OpenMP 2.0 has no min / max reductions)
-            int tlo[3] = {1 << 30, 1 << 30, 1 << 30}, thi[3] = {-1, -1, -1};
-#pragma omp for schedule(static)
-            for (int c = 0; c < n; ++c) {
-                const int x[3] = {L.ci[c], L.cj[c], d3 ? L.ck[c] : 0};
-                for (int a = 0; a < 3; ++a) {
-                    tlo[a] = std::min(tlo[a], x[a]);
-                    thi[a] = std::max(thi[a], x[a]);
+            for (int k = 0; k < n; ++k) {
+                const int x = src[k];
+                L.own_key[k] = key_of(x);
+                if (x >= 0) {
+                    L.own_i[k] = m.ci[la + x];
+                    L.own_j[k] = m.cj[la + x];
+                    if (d3) L.own_k[k] = m.ck[la + x];
+                    L.own_val[k] = U[la + x];
+                    L.leaf[k] = la + x;
+                } else {
+                    L.own_i[k] = pi[-1 - x];
+                    L.own_j[k] = pj[-1 - x];
+                    if (d3) L.own_k[k] = pk[-1 - x];
+                    L.own_val[k] = pval[-1 - x];
+                    L.leaf[k] = -1;
                 }
             }
-#pragma omp critical(indicator_bbox)
-            for (int a = 0; a < 3; ++a) {
-                if (tlo[a] <= thi[a]) {
-                    lo[a] = hi[a] < 0 ? tlo[a] : std::min(lo[a], tlo[a]);
-                    hi[a] = std::max(hi[a], thi[a]);
-                }
-            }
-        }
-        const int bw = hi[0] - lo[0] + 1, bh = hi[1] - lo[1] + 1, bd = hi[2] - lo[2] + 1;
-        const long long cells = static_cast<long long>(bw) * bh * bd;
-        if (n > 0 && cells <= 4ll * L.size() + 65536) {
-            const int ncell = static_cast<int>(cells);
-            const int bx[6] = {lo[0], lo[1], lo[2], bw, bh, bd};
-            for (int a = 0; a < 6; ++a) L.box[a] = bx[a];
-            L.grid.resize(static_cast<size_t>(ncell));
-#pragma omp parallel for schedule(static) if (ncell >= kOmpMinWork)
-            for (int k = 0; k < ncell; ++k) L.grid[k] = -1;
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-            for (int c = 0; c < n; ++c)
-                L.grid[(static_cast<size_t>((d3 ? L.ck[c] : 0) - lo[2]) * bh + (L.cj[c] - lo[1])) * bw + (L.ci[c] - lo[0])] = c;
+            L.read_own();
+            table_of(L);
         }
         L.rho.resize(static_cast<size_t>(n));
         L.p.resize(static_cast<size_t>(n));
@@ -256,7 +289,7 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
             z >>= 1;
             const LevelCells& K = lev[static_cast<size_t>(k)];
             const int idx = K.find(i, j, z);
-            if (idx >= 0 && K.leaf[idx] >= 0) {
+            if (idx >= 0 && K.leaf_of(idx) >= 0) {
                 kl = k;
                 return idx;
             }
@@ -264,7 +297,7 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
         kl = -1;
         return -1;
     };
-    // 2) xi of every level, for a given criterion (the refine test uses `criterion`; the parent xi of the join test a smaller one)
+    // 2) xi of every level
     // the cell of level l across side s of cell c: false at an edge of the domain that is not periodic
     const auto across = [&](const LevelCells& L, int l, int c, int s, int& i, int& j, int& z) {
         const int NX = m.nx_at(l), NY = m.ny_at(l), NZ = m.nz_at(l);
@@ -285,86 +318,58 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
         }
         return true;
     };
-    // `parents_only`: only the cells that are the parent of a leaf are read afterwards. The xi of a cell after the smoothing
-    // depends on the tests of the cells within `diffusion` same-level steps of it, so the tests are made for those cells only (the
-    // other cells keep 0; the values of the cells read are the ones of a pass over every cell).
-    const auto level_xi = [&](double crit, int top, bool parents_only) {
-    std::vector<std::vector<double>> xi(static_cast<size_t>(M) + 1);
-    for (int l = 0; l <= top; ++l) {
+    // The join test reads the parent xi with a criterion join_band times smaller (a dead band against the refine test: a flow whose
+    // variation sits at the criterion would otherwise be joined and refined again every few remeshes): both xi come from one pass over the faces.
+    std::vector<std::vector<double>> xi(static_cast<size_t>(M) + 1), xij(static_cast<size_t>(M));   // parents live at levels 0..M-1
+    const double join_criterion = criterion * join_band;
+    for (int l = 0; l <= M; ++l) {
         const LevelCells& L = lev[static_cast<size_t>(l)];
+        const int n = L.n;
+        const bool joins = l < M;
         std::vector<double>& x = xi[static_cast<size_t>(l)];
-        const int n = L.size();
         x.assign(static_cast<size_t>(n), 0.0);
-        std::vector<char> active;
-        if (parents_only) {
-            active.assign(static_cast<size_t>(n), 0);
-            std::vector<int> front, next;
-            for (int c = m.level_begin[l + 1]; c < m.level_begin[l + 2]; ++c) {
-                const int par = L.find(m.ci[c] >> 1, m.cj[c] >> 1, d3 ? m.ck[c] >> 1 : 0);
-                if (par >= 0 && !active[static_cast<size_t>(par)]) {
-                    active[static_cast<size_t>(par)] = 1;
-                    front.push_back(par);
-                }
-            }
-            for (int it = 0; it < diffusion && !front.empty(); ++it) {
-                next.clear();
-                for (const int c : front)
-                    for (int s = 0; s < ns; ++s) {
-                        int i, j, z;
-                        if (!across(L, l, c, s, i, j, z)) continue;
-                        const int nb = L.find(i, j, z);
-                        if (nb >= 0 && !active[static_cast<size_t>(nb)]) {
-                            active[static_cast<size_t>(nb)] = 1;
-                            next.push_back(nb);
-                        }
-                    }
-                front.swap(next);
-            }
-        }
+        if (joins) xij[static_cast<size_t>(l)].assign(static_cast<size_t>(n), 0.0);
+        double* xj = joins ? xij[static_cast<size_t>(l)].data() : nullptr;
         // per cell and side: the same-level cell across it (>= 0), -1 against a coarser leaf, -2 at an edge
         UVec<int> nbr(static_cast<size_t>(ns) * n);   // (set to -2 in the loop below)
-        const auto test = [&](double ca, double cb, double floor_value) {
+        const auto test = [&](double ca, double cb, double floor_value, bool& refine, bool& keep) {
             double vmin = std::min(std::abs(ca), std::abs(cb));
             if (vmin < value_floor) vmin = floor_value;
-            return std::abs(cb - ca) / vmin >= crit;
+            const double variation = std::abs(cb - ca) / vmin;
+            refine = refine || variation >= criterion;
+            keep = keep || variation >= join_criterion;
         };
-        const auto flag = [&](const LevelCells& A, int ia, const LevelCells& B, int ib) {
-            bool hit = false;
-            if (use_density) hit = hit || test(A.rho[ia], B.rho[ib], value_floor);
-            if (use_pressure) hit = hit || test(A.p[ia], B.p[ib], value_floor);
-            if (use_velocity) hit = hit || test(A.speed[ia], B.speed[ib], velocity_floor);
-            return hit;
+        const auto flag = [&](const LevelCells& A, int ia, const LevelCells& B, int ib, bool& refine, bool& keep) {
+            if (use_density) test(A.rho[ia], B.rho[ib], value_floor, refine, keep);
+            if (use_pressure) test(A.p[ia], B.p[ib], value_floor, refine, keep);
+            if (use_velocity) test(A.speed[ia], B.speed[ib], velocity_floor, refine, keep);
         };
 #pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
         for (int c = 0; c < n; ++c) {
-            for (int s = 0; s < ns; ++s) nbr[static_cast<size_t>(ns) * c + s] = -2;
-            if (parents_only && !active[static_cast<size_t>(c)]) continue;
-            bool hit = false;
+            bool refine = false, keep = !joins;   // (keep: against joining the children of a parent; not asked for at the finest level)
             for (int s = 0; s < ns; ++s) {
+                int& across_side = nbr[static_cast<size_t>(ns) * c + s];
+                across_side = -2;
                 int i, j, z;
                 if (!across(L, l, c, s, i, j, z)) continue;
                 const int nb = L.find(i, j, z);
                 if (nb >= 0) {
-                    nbr[static_cast<size_t>(ns) * c + s] = nb;
-                    hit = hit || flag(L, c, L, nb);
+                    across_side = nb;
+                    if (!refine || !keep) flag(L, c, L, nb, refine, keep);
                 } else {
                     int kl;
                     const int idx = coarser_leaf(l, i, j, z, kl);
                     if (idx < 0) continue;   // cannot happen in a complete tree
-                    nbr[static_cast<size_t>(ns) * c + s] = -1;
-                    hit = hit || flag(L, c, lev[static_cast<size_t>(kl)], idx);
+                    across_side = -1;
+                    if (!refine || !keep) flag(L, c, lev[static_cast<size_t>(kl)], idx, refine, keep);
                 }
             }
-            if (hit) x[c] = 1.0;
+            if (refine) x[static_cast<size_t>(c)] = 1.0;
+            if (joins && keep) xj[c] = 1.0;
         }
         diffuse_cells(x, nbr.data(), ns);
+        if (joins) diffuse_cells(xij[static_cast<size_t>(l)], nbr.data(), ns);
     }
-    return xi;
-    };
-    const std::vector<std::vector<double>> xi = level_xi(criterion, M, false);
-    // the join test reads the parent xi with a criterion join_band times smaller (a dead band against the refine test: a
-    // flow whose variation sits at the criterion would otherwise be joined and refined again every few remeshes)
-    const std::vector<std::vector<double>> xij = level_xi(criterion * join_band, M - 1, true);   // parents live at levels 0..M-1
     // 3) per leaf: its own xi, and the xi of its parent at the parent level
     Result r;
     r.xi.assign(static_cast<size_t>(N), 0.0);

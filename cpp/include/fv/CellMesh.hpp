@@ -169,6 +169,8 @@ public:
     int find(int l, int i, int j, int k = 0) const;
     // Leaf equal to or containing cell (l, i, j[, k]) (coordinates inside the domain), or -1 if that cell is subdivided.
     int covering(int l, int i, int j, int k = 0) const;
+    // The Morton keys of the leaves, ascending within a level.
+    const std::vector<uint64_t>& leaf_keys() const { return mkey_; }
 
     // --- regular blocks (found again after every adapt; empty without a rule) ---
     // A run whose engine takes the fluxes of the blocks' leaves from the sweeps over a uniform mesh (CellTiles.cpp) sets the rule: two `inner`
