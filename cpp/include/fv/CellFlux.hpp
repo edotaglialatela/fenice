@@ -568,6 +568,15 @@ private:
         double plo = 0.0, phi = 0.0;
     };
     bool jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const;
+    // The quadratics of a pass, one per coarse leaf that the interpolated virtual cells read (eval_interp makes them, the coarse-fine faces of the
+    // level read them again): the leaves in ascending order, per leaf of the mesh its place there (-1: none), and whether it has one
+    // (kStale: not made in this pass, marked with FENICE_CHECK_HALO only).
+    static constexpr char kStale = 2;
+    std::vector<int> jump_leaf_, jump_slot_;
+    std::vector<JumpQuad> jump_;
+    std::vector<char> jump_ok_;
+    void jump_tables();
+    const JumpQuad* jump_of(const CellMesh& m, int C, JumpQuad& own) const;   // null: C has none; own: work space
     // the value of the quadratic at x (sub = 0) or its average over the cube of side `sub` centred at x
     static State quad_value(const JumpQuad& q, const double* x, double sub, int dim);
     bool quad_inside(const JumpQuad& q, const State& v) const;

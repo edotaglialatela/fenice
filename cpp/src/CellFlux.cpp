@@ -399,6 +399,25 @@ void CellFluxEngine::make_virtual_cells(const CellMesh& m) {
         if (m.dim == 3) iv.dt2 = (k[1 + transverse2(iv.axis)] & 1) ? 0.25 : -0.25;
         interp_.push_back(iv);
     }
+    jump_tables();
+}
+
+void CellFluxEngine::jump_tables() {
+    jump_leaf_.clear();
+    for (const InterpVirtual& iv : interp_) jump_leaf_.push_back(iv.coarse);
+    std::sort(jump_leaf_.begin(), jump_leaf_.end());
+    jump_leaf_.erase(std::unique(jump_leaf_.begin(), jump_leaf_.end()), jump_leaf_.end());
+    jump_slot_.assign(jump_leaf_.empty() ? 0 : static_cast<size_t>(jump_leaf_.back()) + 1, -1);
+    for (size_t k = 0; k < jump_leaf_.size(); ++k) jump_slot_[static_cast<size_t>(jump_leaf_[k])] = static_cast<int>(k);
+    jump_.resize(jump_leaf_.size());
+    jump_ok_.assign(jump_leaf_.size(), kStale);
+}
+
+const CellFluxEngine::JumpQuad* CellFluxEngine::jump_of(const CellMesh& m, int C, JumpQuad& own) const {
+    const int k = static_cast<size_t>(C) < jump_slot_.size() ? jump_slot_[static_cast<size_t>(C)] : -1;
+    if (k < 0) return jump_quadratic(m, C, own) ? &own : nullptr;
+    if (jump_ok_[static_cast<size_t>(k)] == kStale) throw std::logic_error("CellFluxEngine: the quadratic of a coarse leaf was not made for this pass");
+    return jump_ok_[static_cast<size_t>(k)] ? &jump_[static_cast<size_t>(k)] : nullptr;
 }
 
 int CellFluxEngine::beyond(const CellMesh& m, int c, Face side, bool interpolate) const {
@@ -900,6 +919,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     vkey_.swap(new_vkey);
     interp_.swap(new_interp);
     ikey_.swap(new_ikey);
+    jump_tables();
     owned_mask_.swap(nowned);
     held_mask_.assign(static_cast<size_t>(new_n), 1);
     all_faces_.resize(m.faces.size());
@@ -1577,12 +1597,37 @@ void CellFluxEngine::eval_interp(const CellMesh& m, const double* u_target, int 
     const bool bo2 = bc_.params().boundary_order == 2;
     const Limiter lim = muscl_->limiter();
     const size_t nm = vroot_.size();
+    // the quadratics of the coarse leaves these cells lie in, each once
+    int c0 = nleaf_, c1 = -1;
+    for (int k = first; k < last; ++k) {
+        c0 = std::min(c0, interp_[static_cast<size_t>(k)].coarse);
+        c1 = std::max(c1, interp_[static_cast<size_t>(k)].coarse);
+    }
+    static const bool poison = switch_on("FENICE_CHECK_HALO");
+    if (poison) std::fill(jump_ok_.begin(), jump_ok_.end(), kStale);
+    const int j0 = jump_slot_[static_cast<size_t>(c0)], j1 = jump_slot_[static_cast<size_t>(c1)] + 1;
+#pragma omp parallel for schedule(static) if (j1 - j0 >= kOmpMinHeavyWork)
+    for (int k = j0; k < j1; ++k) jump_ok_[static_cast<size_t>(k)] = jump_quadratic(m, jump_leaf_[static_cast<size_t>(k)], jump_[static_cast<size_t>(k)]);
     // (each virtual cell reads the state and writes its own two entries: the loop is independent, the bits do not depend on the threads)
 #pragma omp parallel for schedule(static) if (last - first >= kOmpMinHeavyWork)
     for (int kk = first; kk < last; ++kk) {
         const size_t k = static_cast<size_t>(kk);
         const InterpVirtual& iv = interp_[k];
         const int C = iv.coarse;
+        const size_t slot = static_cast<size_t>(jump_slot_[static_cast<size_t>(C)]);
+        if (jump_ok_[slot]) {   // the average of the coarse leaf's quadratic over the fine cell that would sit there, where it has one in range
+            const JumpQuad& jq = jump_[slot];
+            double x[3] = {0.0, 0.0, 0.0};
+            x[iv.axis] = iv.dn;
+            x[transverse1(iv.axis)] = iv.dt;
+            if (dim_ == 3) x[transverse2(iv.axis)] = iv.dt2;
+            const State u = quad_value(jq, x, 0.5, dim_);
+            if (quad_inside(jq, u)) {
+                Vc_[nm + k] = u;
+                Wint_[k] = eos.cons_to_prim(u);
+                continue;
+            }
+        }
         const State Wc = eos.cons_to_prim((*us_)[C]);
         // a side of the coarse leaf on a physical boundary: its own state (first order), or with boundary_order = 2 its ghost layer
         const auto prim_at = [&](int code, int side) {
@@ -1607,21 +1652,6 @@ void CellFluxEngine::eval_interp(const CellMesh& m, const double* u_target, int 
             for (int q = 0; q < kNVar; ++q) w[q] = Wc[q] + iv.dn * sn[q] + iv.dt * st[q];
         else
             for (int q = 0; q < kNVar; ++q) w[q] = Wc[q] + iv.dn * sn[q] + iv.dt * st[q] + iv.dt2 * st2[q];
-        {   // the average of the coarse leaf's quadratic over the fine cell that would sit there, where it has one in range
-            JumpQuad jq;
-            if (jump_quadratic(m, C, jq)) {
-                double x[3] = {0.0, 0.0, 0.0};
-                x[iv.axis] = iv.dn;
-                x[transverse1(iv.axis)] = iv.dt;
-                if (dim_ == 3) x[transverse2(iv.axis)] = iv.dt2;
-                const State u = quad_value(jq, x, 0.5, dim_);
-                if (quad_inside(jq, u)) {
-                    Vc_[nm + k] = u;
-                    Wint_[k] = eos.cons_to_prim(u);
-                    continue;
-                }
-            }
-        }
         Wint_[k] = w;
         Vc_[nm + k] = eos.prim_to_cons(w);
     }

@@ -448,30 +448,16 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                         // transverse axis. At the coarse face's centre every fine face of it had an O(h) state error: an O(1) error of the
                         // residual of the fine leaves next to the jump (it cancels in the coarse leaf's sum only).
                         const int C = fine_left ? s[3] : s[0];
-                        const State Wc = eos.cons_to_prim(U[static_cast<size_t>(C)]);
                         const int lc = m.level[static_cast<size_t>(C)];
                         const double sub = static_cast<double>(1 << (face.level - lc));
                         State& side = fine_left ? wr : wl;
-                        for (int u = 0; u < dim_ - 1; ++u) {
-                            const int t = u == 0 ? transverse1(face.axis) : transverse2(face.axis);
-                            const auto prim_at = [&](int code, int sd) {
-                                if (code >= 0) return eos.cons_to_prim(cell_state(code));
-                                const Face fs = static_cast<Face>(sd);
-                                if (bo2 && side_ok(fs)) return eos.cons_to_prim(bc_.ghost_state(fs, U[static_cast<size_t>(C)], u_target[sd]));
-                                return Wc;
-                            };
-                            const State Wb = prim_at(nbr_raw_[static_cast<size_t>(ns_) * C + 2 * t], 2 * t);
-                            const State Wf = prim_at(nbr_raw_[static_cast<size_t>(ns_) * C + 2 * t + 1], 2 * t + 1);
-                            const int ct = t == 0 ? m.ci[static_cast<size_t>(C)] : (t == 1 ? m.cj[static_cast<size_t>(C)] : m.ck[static_cast<size_t>(C)]);
-                            const int tp = u == 0 ? face.tpos : face.tpos2;
-                            const double off = (tp + 0.5) / sub - (ct + 0.5);
-                            for (int q = 0; q < kNVar; ++q) side[q] += off * apply_limiter(lim, Wc[q] - Wb[q], Wf[q] - Wc[q]);
-                        }
                         // the quadratic level jump, where the coarse leaf has one: two virtual fine cells of the coarse leaf on the normal through
-                        // this fine face (its quadratic averaged over them) and the fine leaf, in the fine side's formula (the slope version
-                        // above stays where a value leaves the range of the cells the quadratic reads)
-                        JumpQuad jq;
-                        if (jump_quadratic(m, C, jq)) {
+                        // this fine face (its quadratic averaged over them) and the fine leaf, in the fine side's formula (the slopes
+                        // below where a value leaves the range of the cells the quadratic reads)
+                        bool placed = false;
+                        JumpQuad own;
+                        if (const JumpQuad* const found = jump_of(m, C, own)) {
+                            const JumpQuad& jq = *found;
                             double xa[3] = {0.0, 0.0, 0.0};
                             for (int u = 0; u < dim_ - 1; ++u) {
                                 const int t = u == 0 ? transverse1(face.axis) : transverse2(face.axis);
@@ -483,6 +469,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                             xb[face.axis] = fine_left ? 0.25 : -0.25;
                             const State ua = quad_value(jq, xa, 0.5, dim_), ub = quad_value(jq, xb, 0.5, dim_);
                             if (quad_inside(jq, ua) && quad_inside(jq, ub)) {
+                                placed = true;
                                 if (st4 && !wall && (fine_left ? short_face(f, cell_state(s[0]), U[s[1]], ua, ub)
                                                                : short_face(f, ub, ua, U[s[2]], cell_state(s[3])))) continue;
                                 const State Wa = eos.cons_to_prim(ua), Wb2 = eos.cons_to_prim(ub);
@@ -490,6 +477,24 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
                                 for (int q = 0; q < kNVar; ++q)
                                     side[q] = fine_left ? (weno ? muscl_->weno3_value(Wb2[q], Wa[q], wfine[q]) : Wa[q] - 0.5 * apply_limiter(lim, Wb2[q] - Wa[q], Wa[q] - wfine[q]))
                                                         : (weno ? muscl_->weno3_value(Wb2[q], Wa[q], wfine[q]) : Wa[q] + 0.5 * apply_limiter(lim, Wa[q] - Wb2[q], wfine[q] - Wa[q]));
+                            }
+                        }
+                        if (!placed) {
+                            const State Wc = eos.cons_to_prim(U[static_cast<size_t>(C)]);
+                            for (int u = 0; u < dim_ - 1; ++u) {
+                                const int t = u == 0 ? transverse1(face.axis) : transverse2(face.axis);
+                                const auto prim_at = [&](int code, int sd) {
+                                    if (code >= 0) return eos.cons_to_prim(cell_state(code));
+                                    const Face fs = static_cast<Face>(sd);
+                                    if (bo2 && side_ok(fs)) return eos.cons_to_prim(bc_.ghost_state(fs, U[static_cast<size_t>(C)], u_target[sd]));
+                                    return Wc;
+                                };
+                                const State Wb = prim_at(nbr_raw_[static_cast<size_t>(ns_) * C + 2 * t], 2 * t);
+                                const State Wf = prim_at(nbr_raw_[static_cast<size_t>(ns_) * C + 2 * t + 1], 2 * t + 1);
+                                const int ct = t == 0 ? m.ci[static_cast<size_t>(C)] : (t == 1 ? m.cj[static_cast<size_t>(C)] : m.ck[static_cast<size_t>(C)]);
+                                const int tp = u == 0 ? face.tpos : face.tpos2;
+                                const double off = (tp + 0.5) / sub - (ct + 0.5);
+                                for (int q = 0; q < kNVar; ++q) side[q] += off * apply_limiter(lim, Wc[q] - Wb[q], Wf[q] - Wc[q]);
                             }
                         }
                     }
