@@ -45,11 +45,14 @@ build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set monitor_interval=
 python cases\validation\benchmarks\taylor_green_3d.py
 # 32³ only (~20 s)
 python cases\validation\benchmarks\taylor_green_3d.py --skip-64
-python cases\validation\benchmarks\taylor_green_3d.py --grids 32 64 96 --vorticity-n 96 --mpi 16 --q-animation
+# 192³ with WENO5-Z on the graphics card: the vorticity figure and the animation
+python cases\validation\benchmarks\taylor_green_3d_fields.py
+# the energy and dissipation figure, with the curve of that run
+python cases\validation\benchmarks\taylor_green_3d.py --grids 32 64 96 128 --vorticity-n 128 --fine
 ```
 
-The last line is what produced the figures below (about 40 min on 16 cores); `--q-animation`
-needs PyVista (`python prerequisites.py --viz3d`).
+The last two lines produced the figures below. The 192³ run takes 24 minutes on a GeForce RTX 4060 ([the graphics card]({{root}}guide/performance.html#graphics-card), mixed precision);
+its pictures need PyVista (`python prerequisites.py --viz3d`).
 
 `monitor_interval` writes the domain-averaged mass and kinetic / total energy to
 `<case>_monitor.csv` (see [IO]({{root}}modules/IO.html#monitor-monitor_interval)), which
@@ -64,26 +67,26 @@ is all a kinetic-energy history needs.
 <figure>
 <img src="{{root}}img/taylor_green_3d_validation.svg">
 <figcaption>Left: kinetic energy. Right: total dissipation rate −dE<sub>k</sub>/dt from the monitor,
-the resolved physical part 2νζ (enstrophy) from the 32³ and 128³ snapshots, and the DNS peak.
-Peak dissipation: 0.0110 at t = 6.4 (32³), 0.0113 at t = 8.5 (64³) and 0.0125 at t = 8.3 (96³),
-against 0.0127 at t ≈ 9 for the DNS; E<sub>k</sub>(20)/E<sub>k</sub>(0) = 0.23, 0.21 and 0.19.</figcaption>
+the resolved physical part 2νζ (enstrophy) from the 32³, 128³ and 192³ snapshots, and the DNS peak. MUSCL (blue) from 32³ to 128³, WENO5-Z (red) at 192³.
+Peak dissipation: 0.0110 at t = 6.4 (32³), 0.0113 at t = 8.6 (64³), 0.0125 at t = 8.3 (96³), 0.0122 at t = 8.5 (128³) and 0.0126 at t = 8.9 (192³, WENO5-Z),
+against 0.0127 at t ≈ 9 for the DNS; E<sub>k</sub>(20)/E<sub>k</sub>(0) = 0.23, 0.21, 0.19, 0.18 and 0.17.</figcaption>
 </figure>
 
 <figure>
 <img src="{{root}}img/taylor_green_3d_vorticity_weno5.svg">
-<figcaption>Vorticity magnitude of the WENO5-Z run at 64³ on three faces of the box (top) and on the periodic
+<figcaption>Vorticity magnitude of the WENO5-Z run at 192³ on three faces of the box (top) and on the periodic
 plane x = 0 (bottom). The initial large-scale vortices (t = 0) roll up into vortex sheets
 (t ≈ 4), the sheets break up near the dissipation peak (t ≈ 8), and small-scale structures
-fill the box (t ≈ 12).</figcaption>
+fill the box (t ≈ 12). The colours end at 8; the cores of the strongest vortices lie above.</figcaption>
 </figure>
 
 <figure>
-<img src="{{root}}img/taylor_green_3d_q.gif" class="w-70">
-<figcaption>Coherent vortices at 96³: iso-surface Q = 3 of the Q-criterion
+<img src="{{root}}img/taylor_green_3d_q.webp" class="w-70" alt="Vortex tubes of the 3-D Taylor-Green vortex forming, breaking down into turbulence and decaying in a turning box">
+<figcaption>Coherent vortices at 192³ (WENO5-Z): iso-surface Q = 3 of the Q-criterion
 Q = ½(‖Ω‖² − ‖S‖²) (rotation dominating strain), coloured by the vorticity ω<sub>z</sub>
-(blue negative, red positive), from t = 3.5, when Q first exceeds 3, to t = 20. Vortex tubes
-form and pair, reconnect into the ring-like lattice of the dissipation peak (t ≈ 8), break
-into small-scale turbulence and decay. The camera turns 60° over the animation.</figcaption>
+(blue negative, red positive), from t = 3.4 to 20. Vortex tubes
+form and pair, break up at the dissipation peak (t ≈ 9) into small-scale turbulence, in which rings stand out
+near the top of the box (t ≈ 12), and decay. The camera turns 60° over the animation.</figcaption>
 </figure>
 
 Reading the curves:
@@ -93,12 +96,14 @@ Reading the curves:
 * **Grid convergence.** At 32³ the scheme's numerical dissipation adds to the viscous
   one, so the energy drops too early and the peak comes too soon. Refining moves the peak
   later and higher, toward the DNS: at 96³ it is 2 % below the DNS value, 0.7 time units
-  early. This is the expected convergence of a 2nd-order finite-volume scheme on the TGV.
+  early. This is the expected convergence of a 2nd-order finite-volume scheme on the TGV. The value of the peak does not grow at
+  every step (0.0122 at 128³); the curve after the peak does move towards that of the finest run. With WENO5-Z at 192³ the peak
+  is 1 % below the DNS, 0.1 time units early.
 * **Resolved vs total dissipation.** $2\nu\zeta$ equals $-dE_k/dt$ at $t = 0$ (the exact
   $0.75\,\nu$). Later it is only a small part of the total at 32³, so most of the
   dissipation there is numerical: the smallest eddies are far below the grid scale. At 96³
   the resolved part is about three times larger and accounts for over a third of the
-  total at the peak.
+  total at the peak; at 192³ with WENO5-Z it is 74 %.
 * **Small oscillations** of the 32³ $-dE_k/dt$ come from acoustic waves at Ma 0.1
   exchanging kinetic and internal energy; the total energy is conserved to round-off.
 

@@ -12,7 +12,7 @@ validation scripts and full documentation.
        alt="Vorticity of a NACA 0012 at Re = 1000 pitched nose-up from 0 to 15 degrees: the leading-edge vortex and the vortex street">
 </p>
 <p align="center">
-  <img src="docs/img/taylor_green_3d_q.gif" height="280"
+  <img src="docs/img/taylor_green_3d_q.webp" height="280"
        alt="Q-criterion isosurfaces of the 3-D Taylor-Green vortex breaking down into turbulence">
   &nbsp;
   <img src="docs/img/supersonic_cylinder_schlieren.gif" height="280"
@@ -188,7 +188,7 @@ conditions, so adding a case needs no C++ and no recompilation. The shipped case
 
 <p align="center">
   <img src="docs/img/taylor_green_3d_vorticity_weno5.svg" width="90%"
-       alt="Vorticity magnitude of the 3-D Taylor-Green vortex at four times (WENO5-Z, 64^3)">
+       alt="Vorticity magnitude of the 3-D Taylor-Green vortex at four times (WENO5-Z, 192^3)">
 </p>
 
 Adaptive mesh refinement is judged by the time to a given error, not by the cost per step. On the
