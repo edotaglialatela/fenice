@@ -181,6 +181,12 @@ struct CutWall3::Cut3 {
     // velocity component (xx, xy, xz, yy, yz, zz; zero for a linear fit)
     std::vector<State> W;
     std::vector<std::array<State, 3>> ug, lg;
+    std::vector<State> lo, hi;   // the range of the cell and its neighbours, for the limiter
+    // what the viscous fluxes read of a band cell at each of its faces: T with its gradient, the velocity its fit gives at the cell's position, the eddy viscosity
+    struct ViscousPoint {
+        double T, gT[3], u[3], mu_t;
+    };
+    std::vector<ViscousPoint> vp;
     std::vector<std::array<double, 18>> H;
     std::vector<State> Rpre, Rv;
     std::vector<State> Q, acc;
@@ -926,12 +932,13 @@ void CutWall3::position(int kb, double* x) const {
 void CutWall3::fit() {
     Cut3& C = *c_;
     if (!active_.empty() && active_.size() != C.band.size()) throw std::logic_error("cut-cell wall: its share is not of this band");
-    const auto neighbour = [&](const Band3& b, int e) { return this->neighbour(b, e); };
     const bool viscous = no_slip();
     const double h = std::min({m_.dx, m_.dy, m_.dz});
     const int nb = static_cast<int>(C.band.size());
     C.W.resize(C.band.size());
     C.ug.resize(C.band.size());
+    C.lo.resize(C.band.size());
+    C.hi.resize(C.band.size());
     C.H.assign(C.band.size(), std::array<double, 18>{});
     // a moving sphere: a walled fit works on the velocity relative to the rigid motion (zero at the walls; slip: its normal part, the spin's
     // normal part taken out as the spin moves the wall along itself); the rigid field is linear, its differences across an offset d are
@@ -963,15 +970,38 @@ void CutWall3::fit() {
             rigid(xb, ur);
             for (int a = 0; a < 3; ++a) Wr[a] = W[kVel[a]] - ur[a];
         }
-        double g[3][kNVar] = {};
-        pair_sum(b.n, b.pr, 3 * kNVar, &g[0][0], [&](int e, double* o) {
+        double g[3][kNVar] = {}, diff[26][kNVar];   // diff: the neighbours' differences from the cell
+        State lo = W, hi = W;
+        for (int e = 0; e < b.n; ++e) {
             const State Wn = neighbour(b, e);
             for (int q = 0; q < kNVar; ++q) {
-                double dq = Wn[q] - W[q];
-                if (rel && (q == 1 || q == 2 || q == 4)) dq -= cross(b.d[e], q == 1 ? 0 : q == 2 ? 1 : 2);
-                for (int a = 0; a < 3; ++a) o[a * kNVar + q] = b.w[e] * b.d[e][a] * dq;
+                lo[q] = std::min(lo[q], Wn[q]);
+                hi[q] = std::max(hi[q], Wn[q]);
+                diff[e][q] = Wn[q] - W[q];
             }
-        });
+            for (int a = 0; a < 3 && rel; ++a) diff[e][kVel[a]] -= cross(b.d[e], a);
+        }
+        C.lo[static_cast<size_t>(kb)] = lo;
+        C.hi[static_cast<size_t>(kb)] = hi;
+        const bool quad = b.walled && b.quad;
+        if (quad) {   // the velocity takes the quadratic fit below
+            double t[6] = {};
+            pair_sum(b.n, b.pr, 6, t, [&](int e, double* o) {
+                for (int a = 0; a < 3; ++a) {
+                    o[2 * a] = b.w[e] * b.d[e][a] * diff[e][0];
+                    o[2 * a + 1] = b.w[e] * b.d[e][a] * diff[e][3];
+                }
+            });
+            for (int a = 0; a < 3; ++a) {
+                g[a][0] = t[2 * a];
+                g[a][3] = t[2 * a + 1];
+            }
+        } else {
+            pair_sum(b.n, b.pr, 3 * kNVar, &g[0][0], [&](int e, double* o) {
+                for (int a = 0; a < 3; ++a)
+                    for (int q = 0; q < kNVar; ++q) o[a * kNVar + q] = b.w[e] * b.d[e][a] * diff[e][q];
+            });
+        }
         std::array<State, 3> out{};
         if (b.walled) {
             double rv[9];
@@ -979,7 +1009,7 @@ void CutWall3::fit() {
                 for (int bb = 0; bb < 3; ++bb) rv[3 * a + bb] = g[bb][kVel[a]];
             // the wall rows' parts (velocity rows 0-8, the curvature balance of p 9-11 and of rho 12-14), summed by pairs
             double wt[15] = {};
-            pair_sum(b.nw, b.wpr, 15, wt, [&](int e, double* o) {
+            if (!quad || !viscous) pair_sum(b.nw, b.wpr, 15, wt, [&](int e, double* o) {
                 for (int q = 0; q < 15; ++q) o[q] = 0.0;
                 if (viscous) {
                     for (int a = 0; a < 3; ++a)
@@ -1029,20 +1059,19 @@ void CutWall3::fit() {
                 apply_sym3(b.invs, r, y);
                 for (int a = 0; a < 3; ++a) out[static_cast<size_t>(a)][static_cast<size_t>(q)] = y[a];
             }
-            for (int p0 = 0; p0 < 9; ++p0) {
+            for (int p0 = 0; p0 < 9 && !quad; ++p0) {
                 double z = 0.0;
                 for (int p1 = 0; p1 < 9; ++p1) z += b.invv[p0 * 9 + p1] * rv[p1];
                 out[static_cast<size_t>(p0 % 3)][static_cast<size_t>(kVel[p0 / 3])] = z;
             }
             if (b.quad) {   // the velocity's quadratic fit replaces the linear one: gradient at the position and H
+                double all[27] = {};   // per component its nine coefficients
+                pair_sum(b.n, b.pr, 27, all, [&](int e, double* o) {
+                    for (int a = 0; a < 3; ++a)
+                        for (int p0 = 0; p0 < 9; ++p0) o[9 * a + p0] = b.qn[e][p0] * diff[e][kVel[a]];
+                });
                 for (int a = 0; a < 3; ++a) {
-                    double x[9] = {};
-                    pair_sum(b.n, b.pr, 9, x, [&](int e, double* o) {
-                        const State Wn = neighbour(b, e);
-                        double dv = Wn[kVel[a]] - W[kVel[a]];
-                        if (rel) dv -= cross(b.d[e], a);
-                        for (int p0 = 0; p0 < 9; ++p0) o[p0] = b.qn[e][p0] * dv;
-                    });
+                    double* const x = all + 9 * a;
                     for (int p0 = 0; p0 < 9; ++p0) x[p0] -= (rel ? Wr[a] : W[kVel[a]]) * b.qs[p0];
                     for (int bb = 0; bb < 3; ++bb) out[static_cast<size_t>(bb)][static_cast<size_t>(kVel[a])] = x[bb] / h;
                     for (int q = 0; q < 6; ++q) C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * a + q)] = x[3 + q] / (h * h);
@@ -1101,14 +1130,7 @@ void CutWall3::reconstruct(const FaceState& set_face_state, const Ghost& ghost, 
         const Band3& b = C.band[static_cast<size_t>(kb)];
         const State& W = C.W[static_cast<size_t>(kb)];
         std::array<State, 3> gr = C.ug[static_cast<size_t>(kb)];
-        State lo = W, hi = W;
-        for (int e = 0; e < b.n; ++e) {
-            const State Wn = neighbour(b, e);
-            for (int q = 0; q < kNVar; ++q) {
-                lo[q] = std::min(lo[q], Wn[q]);
-                hi[q] = std::max(hi[q], Wn[q]);
-            }
-        }
+        const State &lo = C.lo[static_cast<size_t>(kb)], &hi = C.hi[static_cast<size_t>(kb)];
         // Barth-Jespersen: no value at a wetted face point or the wall point leaves the range of the neighbours
         double px[7][3];
         int np = 0;
@@ -1759,19 +1781,12 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     const double delta = les ? std::cbrt(V) : 0.0, heat = les ? ns.turbulent_heat_factor() : 0.0;
     const double L = step_length_3d(m.dx, m.dy, m.dz), inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
     if (opt_.slide && (!shear_ || !eddy_)) throw std::logic_error("CutWall3: a sliding wall needs set_shear");
-    const auto eddy = [&](int kb) { return opt_.slide ? eddy_(C.band[static_cast<size_t>(kb)].cell) : 0.0; };   // the eddy viscosity of a band cell
     C.Rvx.assign(C.band.size(), State{});
-    // a band cell's fit of u, v, w (0, 1, 2: quadratic where the cell has one) and T = p / rho (3: linear), at offset r from its position
+    // a band cell's fit of u, v, w (0, 1, 2: quadratic where the cell has one) at offset r from its position; the gradient of T = p / rho (3: linear) too
     const auto value = [&](int kb, int q, const double* r) {
         const Band3& b = C.band[static_cast<size_t>(kb)];
         const State& W = C.W[static_cast<size_t>(kb)];
         const auto& ug = C.ug[static_cast<size_t>(kb)];
-        if (q == 3) {
-            const double T = W[3] / W[0];
-            double v = T;
-            for (int a = 0; a < 3; ++a) v += ((ug[static_cast<size_t>(a)][3] - T * ug[static_cast<size_t>(a)][0]) / W[0]) * r[a];
-            return v;
-        }
         const double* H = &C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * q)];
         double v = W[kVel[q]];
         for (int a = 0; a < 3; ++a) v += ug[static_cast<size_t>(a)][kVel[q]] * r[a];
@@ -1779,11 +1794,9 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
                           H[3] * (r[1] * r[1] - b.M[3]) + 2.0 * H[4] * (r[1] * r[2] - b.M[4]) + H[5] * (r[2] * r[2] - b.M[5]));
     };
     const auto gradient = [&](int kb, int q, const double* r, double* gr) {
-        const State& W = C.W[static_cast<size_t>(kb)];
         const auto& ug = C.ug[static_cast<size_t>(kb)];
         if (q == 3) {
-            const double T = W[3] / W[0];
-            for (int a = 0; a < 3; ++a) gr[a] = (ug[static_cast<size_t>(a)][3] - T * ug[static_cast<size_t>(a)][0]) / W[0];
+            for (int a = 0; a < 3; ++a) gr[a] = C.vp[static_cast<size_t>(kb)].gT[a];
             return;
         }
         const double* H = &C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * q)];
@@ -1791,6 +1804,21 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         apply_sym3(H, r, Hr);
         for (int a = 0; a < 3; ++a) gr[a] = ug[static_cast<size_t>(a)][kVel[q]] + Hr[a];
     };
+    const std::vector<int>& mine = share_band();
+    const int nmine = static_cast<int>(mine.size());
+    C.vp.resize(C.band.size());
+#pragma omp parallel for schedule(static) if (nmine >= kOmpMinCellWork)
+    for (int t = 0; t < nmine; ++t) {
+        const int kb = mine[static_cast<size_t>(t)];
+        const State& W = C.W[static_cast<size_t>(kb)];
+        const auto& ug = C.ug[static_cast<size_t>(kb)];
+        const double T = W[3] / W[0], zero[3] = {0.0, 0.0, 0.0};
+        Cut3::ViscousPoint& p = C.vp[static_cast<size_t>(kb)];
+        p.T = T;
+        for (int a = 0; a < 3; ++a) p.gT[a] = (ug[static_cast<size_t>(a)][3] - T * ug[static_cast<size_t>(a)][0]) / W[0];
+        for (int a = 0; a < 3; ++a) p.u[a] = value(kb, a, zero);
+        p.mu_t = opt_.slide ? eddy_(C.band[static_cast<size_t>(kb)].cell) : 0.0;
+    }
     // the stress of a velocity gradient G[a][b] = du_a/dx_b on the axis d (the sweep's expressions)
     const auto stress = [&](const double (*G)[3], int d, double viscosity, double* tau) {
         for (int a = 0; a < 3; ++a) {
@@ -1829,7 +1857,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         }
         const double len = std::sqrt(e0[0] * e0[0] + e0[1] * e0[1] + e0[2] * e0[2]);
         const double ex[3] = {e0[0] / len, e0[1] / len, e0[2] / len};
-        const double zero[3] = {0.0, 0.0, 0.0};
+        const Cut3::ViscousPoint &pa = C.vp[static_cast<size_t>(ka)], &pb = C.vp[static_cast<size_t>(kb)];
         double vf[3], G[3][3], dT[3];
         for (int q = 0; q < 4; ++q) {
             if (q < 3) vf[q] = 0.5 * (value(ka, q, oa) + value(kb, q, ob));
@@ -1837,7 +1865,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             gradient(ka, q, sa, ga);
             gradient(kb, q, sb, gb);
             for (int a = 0; a < 3; ++a) gm[a] = 0.5 * (ga[a] + gb[a]);
-            const double corr = (value(kb, q, zero) - value(ka, q, zero)) / len - (gm[0] * ex[0] + gm[1] * ex[1] + gm[2] * ex[2]);
+            const double corr = (q < 3 ? pb.u[q] - pa.u[q] : pb.T - pa.T) / len - (gm[0] * ex[0] + gm[1] * ex[1] + gm[2] * ex[2]);
             double* out = q < 3 ? G[q] : dT;
             for (int a = 0; a < 3; ++a) out[a] = gm[a] + corr * ex[a];
             if (q < 3) {
@@ -1850,7 +1878,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             }
         }
         double tau[3];
-        const double mu_t = opt_.slide ? 0.5 * (eddy(ka) + eddy(kb)) : 0.0;
+        const double mu_t = opt_.slide ? 0.5 * (pa.mu_t + pb.mu_t) : 0.0;
         stress(G, d, mu + mu_t, tau);
         State flux{0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (k_cond + eddy_heat_ * mu_t) * dT[d], tau[2]};
         if (les) {
@@ -1933,7 +1961,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         const int sc = C.s(g.cut[kc]), kb = C.band_of[static_cast<size_t>(sc)];
         if (C.srd_of[static_cast<size_t>(sc)] < 0 && C.link[static_cast<size_t>(sc)] < 0 && C.lalpha[static_cast<size_t>(sc)] < 1.0) {
             const State& W = C.W[static_cast<size_t>(kb)];
-            const double mu_t = eddy(kb);
+            const double mu_t = C.vp[static_cast<size_t>(kb)].mu_t;
             const double sp = viscous_speed_bound(largest_speed(W, static_cast<int>(kc)), fluid_.sound_speed(W[3], W[0]), L, inv_h2,
                                                   viscous_nu_eff(mu + mu_t, k_cond + eddy_heat_ * mu_t, fluid_.gamma, W[0]));
             vsp[kc] = sp / C.lalpha[static_cast<size_t>(sc)];

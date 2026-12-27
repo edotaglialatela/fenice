@@ -173,6 +173,29 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
     }
     std::sort(sst_bface_.begin(), sst_bface_.end());
     sst_bface_.erase(std::unique(sst_bface_.begin(), sst_bface_.end(), [](const auto& a, const auto& b) { return a[0] == b[0]; }), sst_bface_.end());
+    if (finest) {
+        const auto fluid = [&](int c) { return c >= 0 && c < nleaf_ && !sst_solid(c); };
+        const auto position = [&](int leaf, int axis) {
+            const int wc = leaf_cut_[static_cast<size_t>(leaf)];
+            const size_t a = static_cast<size_t>(axis);
+            const int k = wc < 0 ? -1 : cut_wall3_ ? cut_wall3_->geometry().cut_index(wc) : cut_geo_->cut_index(wc);
+            if (k >= 0) return cut_wall3_ ? cut_wall3_->geometry().centroid[static_cast<size_t>(k)][a] : cut_geo_->centroid[static_cast<size_t>(k)][a];
+            return axis == 0 ? m.xc(leaf) : axis == 1 ? m.yc(leaf) : height(m, leaf);
+        };
+        sst_bgeom_.resize(sst_bface_.size());
+        for (size_t k = 0; k < sst_bface_.size(); ++k) {
+            const CellFace& face = m.faces[static_cast<size_t>(sst_bface_[k][0])];
+            const int q4 = sst_bface_[k][1];
+            const double wet = three ? cut_wall3_->geometry().face_beta(wm, q4 / 6, q4 % 6) : cut_geo_->beta[static_cast<size_t>(q4)];
+            double h = 0.0;
+            if (face.kind != CellFaceKind::Boundary && wet > 0.0 && fluid(face.left) && fluid(face.right)) {
+                double apart = position(face.right, face.axis) - position(face.left, face.axis);
+                if (face.axis == 2 && apart < 0.0) apart += m.Lz;   // (across the periodic seam)
+                h = std::max(apart, 0.5 * (face.axis == 0 ? wm.dx : face.axis == 1 ? wm.dy : wm.dz));
+            }
+            sst_bgeom_[k] = {wet, h};
+        }
+    }
     std::vector<int> near(static_cast<size_t>(nleaf_), -1);
 #pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinHeavyWork)
     for (int c = 0; c < nleaf_; ++c) {
@@ -668,23 +691,14 @@ void CellFluxEngine::sst_fluxes(const CellMesh& m, const std::vector<int>& faces
 // the face is then the cell's own.
 void CellFluxEngine::sst_cut_fluxes(const CellMesh& m) {
     const Limiter lim = muscl_ ? muscl_->limiter() : Limiter::Minmod;
-    const Mesh& wm = cut_wall3_ ? cut_wall3_->mesh() : cut_wall_->mesh();
     const auto fluid = [&](int c) { return c >= 0 && c < nleaf_ && !sst_solid(c); };
-    const auto position = [&](int leaf, int axis) {
-        const int wc = leaf_cut_[static_cast<size_t>(leaf)];
-        const size_t a = static_cast<size_t>(axis);
-        const int k = wc < 0 ? -1 : cut_wall3_ ? cut_wall3_->geometry().cut_index(wc) : cut_geo_->cut_index(wc);
-        if (k >= 0) return cut_wall3_ ? cut_wall3_->geometry().centroid[static_cast<size_t>(k)][a] : cut_geo_->centroid[static_cast<size_t>(k)][a];
-        return axis == 0 ? m.xc(leaf) : axis == 1 ? m.yc(leaf) : height(m, leaf);
-    };
     const int n = static_cast<int>(sst_bface_.size());
 #pragma omp parallel for schedule(static) if (n >= kOmpMinHeavyWork)
     for (int k = 0; k < n; ++k) {
         const size_t f = static_cast<size_t>(sst_bface_[static_cast<size_t>(k)][0]);
-        const int q4 = sst_bface_[static_cast<size_t>(k)][1];
         const CellFace& face = m.faces[f];
         std::array<double, 2>& F = sst_flux_[f];
-        const double wet = cut_wall3_ ? cut_wall3_->geometry().face_beta(wm, q4 / 6, q4 % 6) : cut_geo_->beta[static_cast<size_t>(q4)];
+        const double wet = sst_bgeom_[static_cast<size_t>(k)][0], h = sst_bgeom_[static_cast<size_t>(k)][1];
         if (face.kind == CellFaceKind::Boundary) {   // a z side an extruded body reaches: carried by the mass that passes it
             const int own = face.left < 0 ? face.right : face.left;
             const double mass = fluid(own) ? F_[f][0] * wet * face.length : 0.0;
@@ -695,10 +709,7 @@ void CellFluxEngine::sst_cut_fluxes(const CellMesh& m) {
             F = {0.0, 0.0};
             continue;
         }
-        const double mass = F_[f][0], width = face.axis == 0 ? wm.dx : face.axis == 1 ? wm.dy : wm.dz;
-        double apart = position(face.right, face.axis) - position(face.left, face.axis);
-        if (face.axis == 2 && apart < 0.0) apart += m.Lz;   // (across the periodic seam)
-        const double h = std::max(apart, 0.5 * width);
+        const double mass = F_[f][0];
         const std::array<int, 4>& s = stencil_[f];
         const std::array<double, 4>&L = sst_eddy_[static_cast<size_t>(face.left)], &R = sst_eddy_[static_cast<size_t>(face.right)];
         for (int q = 0; q < 2; ++q) {

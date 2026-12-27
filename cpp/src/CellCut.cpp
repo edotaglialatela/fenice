@@ -912,6 +912,32 @@ void CellFluxEngine::cut_solve_faces(const CellMesh& m, double& s) {
     }
 }
 
+const std::vector<int>& CellFluxEngine::cut_plain_faces() {
+    const long long epoch = cut_wall3_ ? cut_wall3_->share_epoch() : cut_wall_->share_epoch();   // (a new one with every wall, share and list of faces)
+    if (cut_plain_epoch_ == epoch) return cut_plain_;
+    cut_plain_epoch_ = epoch;
+    std::vector<int> both;
+    const Mesh& wm = cut_wall3_ ? cut_wall3_->mesh() : cut_wall_->mesh();
+    const int stride[3] = {1, wm.nx, wm.nx * wm.ny};
+    const auto look = [&](const auto& wall, int dim, const auto& wet) {
+        for (const int c : wall.band_cells()) {
+            const int at[3] = {c % wm.nx, (c / wm.nx) % wm.ny, c / stride[2]}, n[3] = {wm.nx, wm.ny, wm.nz};
+            for (int a = 0; a < dim; ++a) {   // (each face from its lower cell)
+                if (at[a] + 1 >= n[a] || !wall.fitted(c) || !wall.fitted(c + stride[a])) continue;
+                const int wf = a == 0 ? wm.xface(at[0] + 1, at[1], at[2]) : a == 1 ? wm.yface(at[0], at[1] + 1, at[2]) : wm.zface(at[0], at[1], at[2] + 1);
+                if (wet(c, a, wf) > 0.0 && cut_wface_[static_cast<size_t>(wf)] >= 0) both.push_back(cut_wface_[static_cast<size_t>(wf)]);
+            }
+        }
+    };
+    if (cut_wall3_) look(*cut_wall3_, 3, [&](int c, int a, int) { return cut_wall3_->geometry().face_beta(wm, c, 2 * a + 1); });
+    else look(*cut_wall_, 2, [&](int, int, int wf) { return cut_geo_->beta[static_cast<size_t>(wf)]; });
+    std::sort(both.begin(), both.end());
+    cut_plain_.clear();
+    for (const int f : cut_bface_)
+        if (!std::binary_search(both.begin(), both.end(), f)) cut_plain_.push_back(f);
+    return cut_plain_;
+}
+
 void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double& s) {
     ProfileScope profile(Section::CutResidual);
     if (cut_wall3_) {
@@ -930,7 +956,7 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
         // replaced by its fit's value at the face's wetted midpoint, then the Riemann problems
         collect_ = true;
         collect_level_ = m.max_level;
-        fluxes(m, cut_bface_, u_target);
+        fluxes(m, cut_plain_faces(), u_target);
         collect_ = false;
         const long long f0 = w.num_first_order();
         w.reconstruct(

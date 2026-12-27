@@ -257,6 +257,11 @@ private:
     const RiemannSolver& riemann_;
     Options opt_;
     bool no_slip() const { return opt_.viscous && !opt_.slide; }   // the fits hold the gas at the wall
+    // What the viscous fluxes read of a band cell at each of its faces: the temperature with its gradient, the velocity its fit gives at the
+    // cell's own position, the eddy viscosity.
+    struct ViscousPoint {
+        double T, Tx, Ty, u, v, mu_t;
+    };
 
     std::vector<std::pair<int, double>> samples_;
     std::function<Shear(int kc)> shear_;
@@ -280,6 +285,8 @@ private:
     int linear_ = 0;                         // use_viscous: walled band cells whose quadratic fit is ill-posed (they keep the linear one)
     // per band cell: the primitive state, its limited gradient (the convective face states) and its unlimited one (the viscous fluxes)
     std::vector<State> W_, gx_, gy_, ugx_, ugy_;
+    std::vector<State> lo_, hi_;   // the range of the cell and its neighbours, for the limiter
+    std::vector<ViscousPoint> vp_;
     std::vector<State> Rpre_, Rv_;   // the viscous pass: the band's residual before the viscous term, and its viscous fluxes
     std::vector<State> vface_;       // the viscous pass: per band cell and side (left, right, bottom, top) the flux of a face computed there,
     std::vector<char> vface_on_;     // and whether it is (work arrays, kept between the calls)

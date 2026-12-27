@@ -654,6 +654,9 @@ private:
     std::shared_ptr<const CutGeometry> cut3_layer_;   // a moving body extruded along z: the 2-D geometry of a layer of the wall's window
     std::unordered_set<int> cut_skip_;            // 3-D: the faces the viscous sum of a band leaf leaves out
     Field cut_sweep_;                             // 3-D: per window cell, a band leaf's viscous sum over the faces kept   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
+    const std::vector<int>& cut_plain_faces();   // those of cut_bface_ that take an ordinary state on a side: the fits give the others both
+    std::vector<int> cut_plain_;
+    long long cut_plain_epoch_ = -1;
     std::vector<int> cut_leaf_, leaf_cut_, cut_bface_all_, cut_bface_;   // (the band's faces between two leaves; those this rank computes)
     std::vector<int> cut_wface_;   // window face -> engine face, -1: not a face of a band cell this mesh holds
     Field cut_R_;
@@ -768,6 +771,8 @@ private:
     };
     std::vector<SstBody> sst_body_;
     std::vector<SstCut> sst_cut_;
+    // the same: its wetted fraction and, between two leaves, the distance of their centroids along its axis
+    std::vector<std::array<double, 2>> sst_bgeom_;
     std::vector<std::array<int, 2>> sst_bface_;   // the faces of the wall's band this engine holds, each once: the face and the wall's index of it (3-D: 6 cell + side)
     // a moving wall: per cut cell what its transpiration carries of rho k and rho omega per unit time (zero at the cells of other ranks), in the last
     // pass and in the stages of a finest substep

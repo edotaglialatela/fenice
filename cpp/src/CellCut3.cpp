@@ -608,7 +608,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     if (muscl_) {
         collect_ = true;   // the reconstruction's states of the band's faces (as in 2-D, cut_pass)
         collect_level_ = m.max_level;
-        fluxes(m, cut_bface_, u_target);
+        fluxes(m, cut_plain_faces(), u_target);
         collect_ = false;
         const long long f0 = wl.num_first_order();
         wl.reconstruct(

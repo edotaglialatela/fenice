@@ -529,6 +529,8 @@ void CutWall2::fit() {
     W_.resize(band_.size());
     ugx_.resize(band_.size());
     ugy_.resize(band_.size());
+    lo_.resize(band_.size());
+    hi_.resize(band_.size());
     H_.assign(band_.size(), std::array<double, 6>{});
     if (!active_.empty() && active_.size() != band_.size()) throw std::logic_error("cut-cell wall: its share is not of this band");
     // (each band cell its own fit: the cells in parallel, the same bits)
@@ -558,10 +560,12 @@ void CutWall2::fit() {
             Wr[1] -= ur;
             Wr[2] -= vr;
         }
-        State gx{}, gy{};
+        State gx{}, gy{}, lo = W, hi = W, near[8];   // near: the neighbours
         for (int e = 0; e < b.n; ++e) {
-            const State Wn = fluid_.cons_to_prim(U[b.nb[e]]);
+            const State& Wn = near[e] = fluid_.cons_to_prim(U[b.nb[e]]);
             for (int q = 0; q < kNVar; ++q) {
+                lo[q] = std::min(lo[q], Wn[q]);
+                hi[q] = std::max(hi[q], Wn[q]);
                 double d = Wn[q] - W[q];
                 if (rel && q == 1) d += om * b.dy[e];
                 if (rel && q == 2) d -= om * b.dx[e];
@@ -569,35 +573,39 @@ void CutWall2::fit() {
                 gy[q] += b.w[e] * b.dy[e] * d;
             }
         }
+        lo_[k] = lo;
+        hi_[k] = hi;
         if (b.walled && no_slip()) {
             // the no-slip adiabatic wall in the fit: u = 0 and v = 0 at each wall midpoint, zero normal gradients of pressure and
             // density there (so of the temperature too); no curvature term (the tangential velocity is zero at the wall)
-            double rv[4] = {gx[1], gy[1], gx[2], gy[2]};
-            for (int e = 0; e < b.nw; ++e) {
-                rv[0] -= b.wv[e] * Wr[1] * b.wdx[e];
-                rv[1] -= b.wv[e] * Wr[1] * b.wdy[e];
-                rv[2] -= b.wv[e] * Wr[2] * b.wdx[e];
-                rv[3] -= b.wv[e] * Wr[2] * b.wdy[e];
-            }
             for (const int q : {0, 3}) {
                 const double rx = gx[q], ry = gy[q];
                 gx[q] = b.invs[0] * rx + b.invs[1] * ry;
                 gy[q] = b.invs[1] * rx + b.invs[2] * ry;
             }
-            double z[4] = {};
-            for (int p0 = 0; p0 < 4; ++p0)
-                for (int p1 = 0; p1 < 4; ++p1) z[p0] += b.invv[p0 * 4 + p1] * rv[p1];
-            gx[1] = z[0];
-            gy[1] = z[1];
-            gx[2] = z[2];
-            gy[2] = z[3];
+            if (!b.quad) {   // (else the velocity takes the quadratic fit below)
+                double rv[4] = {gx[1], gy[1], gx[2], gy[2]};
+                for (int e = 0; e < b.nw; ++e) {
+                    rv[0] -= b.wv[e] * Wr[1] * b.wdx[e];
+                    rv[1] -= b.wv[e] * Wr[1] * b.wdy[e];
+                    rv[2] -= b.wv[e] * Wr[2] * b.wdx[e];
+                    rv[3] -= b.wv[e] * Wr[2] * b.wdy[e];
+                }
+                double z[4] = {};
+                for (int p0 = 0; p0 < 4; ++p0)
+                    for (int p1 = 0; p1 < 4; ++p1) z[p0] += b.invv[p0 * 4 + p1] * rv[p1];
+                gx[1] = z[0];
+                gy[1] = z[1];
+                gx[2] = z[2];
+                gy[2] = z[3];
+            }
             const double rx = gx[4], ry = gy[4];
             gx[4] = b.inv[0] * rx + b.inv[1] * ry;
             gy[4] = b.inv[1] * rx + b.inv[2] * ry;
             if (b.quad) {   // the velocity's quadratic fit replaces the linear one: gradient at the position and H
                 double x[2][5] = {};
                 for (int e = 0; e < b.n; ++e) {
-                    const State Wn = fluid_.cons_to_prim(U[b.nb[e]]);
+                    const State& Wn = near[e];
                     for (int q = 0; q < 2; ++q) {
                         double d = Wn[q + 1] - W[q + 1];
                         if (rel) d += q == 0 ? om * b.dy[e] : -om * b.dx[e];
@@ -716,14 +724,8 @@ void CutWall2::reconstruct(const FaceState& set_face_state, const std::vector<ch
         }
         const BandCell& b = band_[k];
         const State& W = W_[k];
-        State gx = ugx_[k], gy = ugy_[k], lo = W, hi = W;
-        for (int e = 0; e < b.n; ++e) {
-            const State Wn = fluid_.cons_to_prim(U[b.nb[e]]);
-            for (int q = 0; q < kNVar; ++q) {
-                lo[q] = std::min(lo[q], Wn[q]);
-                hi[q] = std::max(hi[q], Wn[q]);
-            }
-        }
+        const State &lo = lo_[k], &hi = hi_[k];
+        State gx = ugx_[k], gy = ugy_[k];
         // Barth-Jespersen: no value at a face or wall point leaves the range of the neighbours
         const int c = b.cell, i = c % nx, j = c / nx;
         const int fs[4] = {m.xface(i, j), m.xface(i + 1, j), m.yface(i, j), m.yface(i, j + 1)};
@@ -1379,27 +1381,21 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
         const double tau_yy = mu * (kMuDiag * dv_dy - kMuOff * du_dx), tau_yx = mu * (du_dy + dv_dx), q_y = -k_cond * dT_dy;
         return {0.0, tau_yx * dx, tau_yy * dx, (u_f * tau_yx + v_f * tau_yy - q_y) * dx, 0.0};
     };
-    // a band cell's fit of u, v (0, 1: quadratic where the cell has one, H = 0 otherwise) and T = p / rho (2: linear): the value and the
-    // gradient at a point. The fit preserves the cell's average, so its value at the position is the average minus H:M / 2.
+    // a band cell's fit of u, v (0, 1: quadratic where the cell has one, H = 0 otherwise): the value at a point, and with T = p / rho (2:
+    // linear) the gradient. The fit preserves the cell's average, so its value at the position is the average minus H:M / 2.
     const auto value = [&](int k, int q, double x, double y) {
         const BandCell& b = band_[k];
         const State& W = W_[k];
         const double rx = x - b.x, ry = y - b.y;
-        if (q == 2) {
-            const double T = W[3] / W[0];
-            return T + ((ugx_[k][3] - T * ugx_[k][0]) / W[0]) * rx + ((ugy_[k][3] - T * ugy_[k][0]) / W[0]) * ry;
-        }
         const double* H = &H_[k][3 * q];
         return W[q + 1] + ugx_[k][q + 1] * rx + ugy_[k][q + 1] * ry +
                0.5 * (H[0] * (rx * rx - b.M[0]) + 2.0 * H[1] * (rx * ry - b.M[1]) + H[2] * (ry * ry - b.M[2]));
     };
     const auto gradient = [&](int k, int q, double x, double y, double& gx, double& gy) {
         const BandCell& b = band_[k];
-        const State& W = W_[k];
         if (q == 2) {
-            const double T = W[3] / W[0];
-            gx = (ugx_[k][3] - T * ugx_[k][0]) / W[0];
-            gy = (ugy_[k][3] - T * ugy_[k][0]) / W[0];
+            gx = vp_[k].Tx;
+            gy = vp_[k].Ty;
             return;
         }
         const double* H = &H_[k][3 * q];
@@ -1411,9 +1407,23 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
     // are the mean of the two fits there; the face gradient is the mean of the two fits' gradients at the midpoint of the segment between
     // the two positions, its component along the segment replaced by the difference of the two fits' values at their positions (exact for a
     // quadratic), then carried to the face point with the mean H
+    if (opt_.slide && (!shear_ || !eddy_)) throw std::logic_error("CutWall2: a sliding wall needs set_shear");
+    vp_.resize(band_.size());
+#pragma omp parallel for schedule(static) if (nb >= kOmpMinCellWork)
+    for (int k = 0; k < nb; ++k) {
+        if (!on(k)) {
+            constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+            if (poison_) vp_[k] = {nan, nan, nan, nan, nan, nan};
+            continue;
+        }
+        const State& W = W_[k];
+        const double T = W[3] / W[0];
+        vp_[k] = {T, (ugx_[k][3] - T * ugx_[k][0]) / W[0], (ugy_[k][3] - T * ugy_[k][0]) / W[0], value(k, 0, band_[k].x, band_[k].y), value(k, 1, band_[k].x, band_[k].y),
+                  opt_.slide ? eddy_(band_[k].cell) : 0.0};
+    }
     const double mu_gas = mu, k_gas = k_cond;
     const auto band_flux = [&](int ka, int kb, bool xface, double x, double y) -> State {
-        const double mu_t = opt_.slide ? 0.5 * (eddy_(band_[ka].cell) + eddy_(band_[kb].cell)) : 0.0;
+        const double mu_t = opt_.slide ? 0.5 * (vp_[ka].mu_t + vp_[kb].mu_t) : 0.0;
         const double mu = opt_.slide ? mu_gas + mu_t : mu_gas, k_cond = opt_.slide ? k_gas + eddy_heat_ * mu_t : k_gas;
         const BandCell &A = band_[ka], &B = band_[kb];
         const double u_f = 0.5 * (value(ka, 0, x, y) + value(kb, 0, x, y));
@@ -1425,7 +1435,8 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
             gradient(ka, q, sx, sy, ax, ay);
             gradient(kb, q, sx, sy, bx, by);
             const double mx = 0.5 * (ax + bx), my = 0.5 * (ay + by);
-            const double corr = (value(kb, q, B.x, B.y) - value(ka, q, A.x, A.y)) / len - (mx * ex + my * ey);
+            const double own = q == 0 ? vp_[kb].u - vp_[ka].u : q == 1 ? vp_[kb].v - vp_[ka].v : vp_[kb].T - vp_[ka].T;
+            const double corr = own / len - (mx * ex + my * ey);
             gx = mx + corr * ex;
             gy = my + corr * ey;
             if (q < 2) {
@@ -1502,7 +1513,6 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
             if (vface_on_[t])
                 for (int q = 0; q < kNVar; ++q) r[q] += vface_[t][q];
     }
-    if (opt_.slide && (!shear_ || !eddy_)) throw std::logic_error("CutWall2: a sliding wall needs set_shear");
     // the wall of each cut cell: the stress of its no-slip fit at the wall midpoint on the wall vector (out of the fluid); an adiabatic wall
     // conducts no heat, and a static one does no work, so the energy is untouched (a moving one: the stress times the wall velocity). The
     // force of the fluid on the body is minus it.
@@ -1528,7 +1538,7 @@ double CutWall2::viscous(const NavierStokes& ns, const OrdinaryViscous& ordinary
             drag = speed > 0.0 ? s.tau / speed * len : 0.0;
             tx = -drag * s.u;
             ty = -drag * s.v;
-            mu_t = eddy_(c);
+            mu_t = vp_[k].mu_t;
         }
         Rv_[k][1] += tx;
         Rv_[k][2] += ty;
