@@ -134,6 +134,23 @@ def resumed(case, values, card):
     return "resumed run the same", ""
 
 
+def slow_flow_warning(case, values, card):
+    """A slow flow in mixed precision says so at the start; a faster one, one at rest and double precision do not."""
+    base = {**values, "device": "gpu", "nx": 8, "ny": 8, "max_steps": 1, "use_mpi": "false", "save_interval": 1000000000}
+    lid = {"use_viscous": "true", "mu": 0.01}
+    for extra, expected in (({"u_in": 0.01}, True), ({"u_in": 0.5}, False), ({"u_in": 0}, False), ({"u_in": 0.01, "gpu_precision": "double"}, False)):
+        with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as tmp:
+            cmd = [regression.EXE, "--case", case, "--no-logo", "--threads", "1"]
+            for k, v in {**base, **lid, **extra, "output_root": tmp}.items():
+                cmd += ["--set", f"{k}={v}"]
+            res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=dict(os.environ, **({} if card else {"FENICE_GPU_ON_CPU": "1"})))
+            if res.returncode != 0:
+                return "", res.stdout[-300:] + res.stderr[-300:]
+            if ("[WARNING] A slow flow" in res.stdout) != expected:
+                return "", f"{extra}: the warning is {'missing' if expected else 'there'}"
+    return "warned when slow, only then", ""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--card", action="store_true", help="run on the graphics card too")
@@ -153,6 +170,7 @@ def main():
                  "3-D vortex": ("Taylor-Green Vortex 3D", dict(nx=12, ny=10, nz=14, t_end=1.5, save_interval=5, monitor_interval=4))}
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for n, c, v in random_runs(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
+        jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]
         failures = same = 0
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

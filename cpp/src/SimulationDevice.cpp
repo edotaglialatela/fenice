@@ -1,6 +1,7 @@
 // A run with device = gpu: what the kernels of the graphics card cover, and the start of its time steps (DeviceFlow.cpp).
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 #include <utility>
@@ -30,6 +31,26 @@ const char* const kFollowed[] = {
 const std::pair<const char*, const char*> kFixed[] = {
     {"mesh_file", ""}, {"use_les", "false"}, {"use_channel_wall_model", "false"}, {"ibm_wall_model", "resolved"}, {"turbulence_model", "none"},
     {"flux_quadrature", "midpoint"}, {"positivity_fallback", "false"}, {"use_ibm", "false"}, {"use_amr", "false"}, {"use_mpi", "false"}};
+
+// Below this Mach number the rounding of the fluxes in single precision comes near the error of the mesh (docs: guide/performance.md).
+constexpr double kSlowMach = 0.03;
+
+// The largest Mach number of the state and of the velocities given at the sides (0: a flow at rest).
+double largest_mach(const Field& U, const EOS& eos, const BoundaryManager& sides, int count) {
+    double mach = 0.0, least_c = 1e300;
+    for (const State& u : U) {
+        const State w = eos.cons_to_prim(u);
+        const double c = eos.sound_speed(w[3], w[0]);
+        least_c = std::min(least_c, c);
+        mach = std::max(mach, std::sqrt(w[1] * w[1] + w[2] * w[2] + w[4] * w[4]) / c);
+    }
+    for (int s = 0; s < count; ++s) {
+        const BCType type = sides.type(static_cast<Face>(s));
+        if (type == BCType::MovingWall || type == BCType::VelInlet || type == BCType::MassflowInlet)
+            mach = std::max(mach, std::hypot(sides.params().u_in, sides.params().v_in) / least_c);
+    }
+    return mach;
+}
 
 bool starts(const std::string& s, const char* with) { return s.rfind(with, 0) == 0; }
 
@@ -79,6 +100,9 @@ std::unique_ptr<DeviceFlow> Simulation::device_flow() {
         for (const State& u : cells->U) least = std::min(least, fluid.cons_to_prim(u)[3]);
         gpu_pressure_ = least;
     }
+    if (const double mach = mixed ? largest_mach(cells->U, fluid, boundaries, cells->sides()) : 0.0; mach > 0.0 && mach < kSlowMach)
+        std::printf("[WARNING] A slow flow: its largest Mach number at the start is %.2g. Below %g the rounding of the fluxes in single precision (gpu_precision = mixed)\n"
+                    "          can come near the error of the mesh. Recommended: gpu_precision = double, or one run with it to compare.\n", mach, kSlowMach);
     const DeviceFlow::Run run{*cells, *cell_engine, fluid, riemann, muscl.get(), boundaries, ns.get(), body_force.get(),
                               p.use_source ? &cell_engine->source() : nullptr, *scheme, parse_time_scheme(p.time_scheme), mixed ? *gpu_pressure_ : 0.0};
     auto flow = DeviceFlow::make(std::move(device), run, mixed);

@@ -129,6 +129,7 @@ The rounding of `mixed` is best read against the error of the mesh (the differen
 * In a gas like water ($p_\infty = 6\cdot10^8$ Pa) the largest difference in pressure is 0.02 to 0.04 % of its range for a pulse of 1 MPa, and about 1 % for a vortex of 1 m/s (Mach 0.0006), where it is 1.6 % of the error of the mesh.
 
 For flows slower than Mach 0.03, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
+A `mixed` run whose largest Mach number at the start (of the initial flow, a moving wall or an inlet) is below 0.03 prints a warning that recommends `gpu_precision = double`.
 
 **Speed.** On a GeForce RTX 4060 the viscous Taylor-Green vortex on $128^3$ (MUSCL, SSP-RK2) takes 9.4 ms per step in `mixed`, against 87 ms on 8 threads of the desktop processor
 beside it (Ryzen 7 7800X3D); in `double` this card is as fast as the 8 threads.
