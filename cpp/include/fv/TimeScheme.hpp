@@ -71,6 +71,9 @@ public:
 
     double cfl;   // CFL number
 
+    // The time step from the largest wave speed s of the first stage: cfl * min_delta / s, not beyond t_max, at most dt_max (0: no limit).
+    double step_size(double s, double min_delta, double t, double t_max, double dt_max) const;
+
     // Applied to every stage's forward-Euler part (U_stage + dt R) before the stage's combination with the step's start, in step() of
     // Euler, SSP-RK2 and SSP-RK3 (with a guard too, before the guard looks at the stage): the state redistribution of a
     // cut-cell wall. Empty: nothing, and the schemes run the code they always had.

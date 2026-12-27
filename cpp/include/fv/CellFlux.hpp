@@ -144,6 +144,10 @@ public:
     bool same_special(const CellFluxEngine& other, const CellMesh* edge_mesh) const;
     // True with WENO5-Z: the faces whose six cells are fluid leaves of their level read one more cell on each side.
     bool six_cell_stencil() const { return muscl_ && muscl_->scheme() == Reconstruction::Weno5; }
+    // Per leaf and side the code of its neighbour: a leaf, or -1 beyond a side of the domain (refined meshes: also virtual cells).
+    const std::vector<int>& neighbour_codes() const { return nbr_; }
+    // The steady source terms per leaf (empty: none).
+    const Field& source() const { return src_; }
     // The faces of level l this rank computes.
     const std::vector<int>& level_faces(int l) const { return lface_[static_cast<size_t>(l)]; }
     // True with a reconstruction (MUSCL or WENO): the level jumps are quadratic and CellAdvance extrapolates the coarse state in time there.

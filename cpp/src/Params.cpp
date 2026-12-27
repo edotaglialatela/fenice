@@ -179,6 +179,8 @@ const std::vector<ParamSpec>& parameter_table() {
 
     {"use_mpi", "parallel", "false"},
     {"n_cpus", "parallel", "2"},
+    {"device", "parallel", "cpu"},
+    {"gpu_precision", "parallel", "mixed"},
 
     {"use_ibm", "ibm", "false"},
     {"ibm_shape", "ibm", "Cylinder"},
@@ -356,6 +358,10 @@ SimParams SimParams::from(const Params& input) {
     }
     s.resume = p.flag("resume");
     s.use_mpi = p.flag("use_mpi");
+    s.device = lower(p.str("device", "cpu"));
+    if (s.device != "cpu" && s.device != "gpu") throw std::invalid_argument("device must be cpu or gpu; got '" + s.device + "'");
+    s.gpu_precision = lower(p.str("gpu_precision", "mixed"));
+    if (s.gpu_precision != "mixed" && s.gpu_precision != "double") throw std::invalid_argument("gpu_precision must be mixed or double; got '" + s.gpu_precision + "'");
     s.n_cpus = p.integer("n_cpus", 1);
     s.use_ibm = p.flag("use_ibm");
     s.ibm_shape = p.str("ibm_shape", "Cylinder");

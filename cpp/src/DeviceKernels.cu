@@ -15,3 +15,7 @@
 FV_ENTRY(primitives, PrimitivesArgs)
 FV_ENTRY(riemann, RiemannArgs)
 FV_ENTRY(muscl, MusclArgs)
+FV_ENTRY(flux, FluxArgs)
+FV_ENTRY(gradient, GradientArgs)
+FV_ENTRY(largest, LargestArgs)
+FV_ENTRY(update, UpdateArgs)

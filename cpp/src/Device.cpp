@@ -36,7 +36,11 @@ protected:
         namespace s = detail::one_single;
         static const Loop loops[][2] = {{loop<d::PrimitivesArgs>, loop<s::PrimitivesArgs>},
                                         {loop<d::RiemannArgs>, loop<s::RiemannArgs>},
-                                        {loop<d::MusclArgs>, loop<s::MusclArgs>}};
+                                        {loop<d::MusclArgs>, loop<s::MusclArgs>},
+                                        {loop<d::FluxArgs>, loop<s::FluxArgs>},
+                                        {loop<d::GradientArgs>, loop<s::GradientArgs>},
+                                        {loop<d::LargestArgs>, loop<s::LargestArgs>},
+                                        {loop<d::UpdateArgs>, loop<s::UpdateArgs>}};
         static_assert(sizeof(loops) / sizeof(loops[0]) == static_cast<size_t>(DeviceKernel::Count), "a loop per kernel");
         loops[static_cast<int>(kernel)][single ? 1 : 0](args, count);
     }

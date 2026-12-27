@@ -12,7 +12,21 @@
 namespace fv {
 
 // The kernels of the card, in the order of the names of kDeviceKernels (DeviceCard.cpp).
-enum class DeviceKernel { Primitives, Riemann, Muscl, Count };
+enum class DeviceKernel { Primitives, Riemann, Muscl, Flux, Gradient, Largest, Update, Count };
+
+// The cells of a uniform mesh on the card: the leaves, then beyond each side that is not periodic three layers of ghost cells, a layer after
+// the other.
+struct CellTable {
+    int dim, cells;
+    const int* neighbour;   // of cell c in direction s (2 axis + upper) at [s cells + c]; beyond a side its ghost cell of the first layer
+    const int* side_cell;   // the cell beside ghost cell cells + g of a first layer at [g]
+    int beside[6];          // cells beside each side (0: periodic)
+    int first_ghost[6];     // the first ghost cell of each side
+    bool layered[6];        // the reconstruction reads the ghost layers of this side
+};
+
+// The states on the two sides of a face: those of the cells, or reconstructed.
+enum class FaceStates { Cells, Muscl, Weno5 };
 
 namespace detail {
 
@@ -29,6 +43,7 @@ using Real = double;
 #include "LaneOps.inl"
 #include "FluxKernels.inl"
 #include "DeviceLoops.inl"
+#include "FlowKernels.inl"
 }   // namespace one_double
 
 namespace one_single {
@@ -36,6 +51,7 @@ using Real = float;
 #include "LaneOps.inl"
 #include "FluxKernels.inl"
 #include "DeviceLoops.inl"
+#include "FlowKernels.inl"
 }   // namespace one_single
 
 #undef FV_FLUX_KERNEL

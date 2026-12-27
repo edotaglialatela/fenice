@@ -35,6 +35,11 @@ namespace fv {
 // Set by the SIGINT handler; the time loops stop cleanly (checkpoint + .pvd).
 extern std::atomic<bool> g_stop_requested;
 
+class DeviceFlow;
+
+// Why the kernels of the graphics card do not cover this run (empty: they do): the first setting they do not follow.
+std::string device_refusal(const SimParams& p);
+
 // Owns every solver object of a run and drives the time loop.
 class Simulation {
 public:
@@ -202,6 +207,8 @@ private:
         // Section::Step of the profile covers the whole iteration (false: the engine times its own step).
         bool profile_iteration = true;
     };
+    // The time steps of this run on the graphics card (device = gpu), with the state of the leaves at hand there.
+    std::unique_ptr<DeviceFlow> device_flow();
     // How the time loop ended.
     struct LoopResult {
         int step = 0;                // last step taken

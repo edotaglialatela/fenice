@@ -141,6 +141,13 @@ void TimeScheme::guard_combine(Field& out, const Field& u0, double a, const Fiel
     });
 }
 
+double TimeScheme::step_size(double s, double min_delta, double t, double t_max, double dt_max) const {
+    double dt = cfl * min_delta / (s + kDtEps);
+    dt = std::min(dt, t_max - t);
+    if (dt_max > 0.0) dt = std::min(dt, dt_max);
+    return dt;
+}
+
 double TimeScheme::first_stage(const Field& U, const ResidualFn& res) {
     const bool use = offered_ && !guard_ && offer_time_ == stage_time && offer_R_.size() == U.size();
     offered_ = false;
@@ -164,9 +171,7 @@ double TimeScheme::advance_fixed_dt(Field& U, const ResidualFn& res, double dt) 
 StepResult ExplicitEuler::step(Field& U, const ResidualFn& res, double min_delta, double t, double t_max, double dt_max) {
     stage_time = t;
     const double s = first_stage(U, res);
-    double dt = cfl * min_delta / (s + kDtEps);
-    dt = std::min(dt, t_max - t);
-    if (dt_max > 0.0) dt = std::min(dt, dt_max);
+    const double dt = step_size(s, min_delta, t, t_max, dt_max);
     if (guard_) {
         guard_euler(g_, U, dt, R1_, [&] { res(U, R1_); });
         U.swap(g_);
@@ -211,9 +216,7 @@ void ssp_combine(Field& U, const Field& U1, double dt, const Field& R2) {
 StepResult SSPRK2::step(Field& U, const ResidualFn& res, double min_delta, double t, double t_max, double dt_max) {
     stage_time = t;
     const double s1 = first_stage(U, res);
-    double dt = cfl * min_delta / (s1 + kDtEps);
-    dt = std::min(dt, t_max - t);
-    if (dt_max > 0.0) dt = std::min(dt, dt_max);
+    const double dt = step_size(s1, min_delta, t, t_max, dt_max);
     if (guard_) {
         guard_euler(tmp_, U, dt, R1_, [&] { res(U, R1_); });
     } else {
@@ -288,9 +291,7 @@ void ssp3_combine(Field& out, const Field& u0, double a, const Field& v, double 
 StepResult SSPRK3::step(Field& U, const ResidualFn& res, double min_delta, double t, double t_max, double dt_max) {
     stage_time = t;
     const double s1 = first_stage(U, res);
-    double dt = cfl * min_delta / (s1 + kDtEps);
-    dt = std::min(dt, t_max - t);
-    if (dt_max > 0.0) dt = std::min(dt, dt_max);
+    const double dt = step_size(s1, min_delta, t, t_max, dt_max);
     if (guard_) {
         guard_euler(tmp_, U, dt, R1_, [&] { res(U, R1_); });
     } else {

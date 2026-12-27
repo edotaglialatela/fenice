@@ -311,6 +311,8 @@ public:
     void weno_face_states(bool five, const State* W, const int* st, int n, State* UL, State* UR, bool conserved = false) const;
     // Active limiter.
     Limiter limiter() const { return lim_; }
+    // Relative regularisation of the WENO smoothness indicators.
+    double weno_eps() const { return weno_eps_; }
     // Active face reconstruction.
     Reconstruction scheme() const { return scheme_; }
 

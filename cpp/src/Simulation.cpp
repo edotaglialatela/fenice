@@ -221,6 +221,8 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         p.amr_max_level = p.amr_init_levels = 0;
         p.amr_force_box.clear();
     }
+    if (p.device == "gpu")
+        if (const std::string what = device_refusal(p); !what.empty()) throw std::invalid_argument("device = gpu does not cover " + what + ": run it with device = cpu");
     test_case = &get_test_case(p.test_case);
     if (!test_case->forces.empty() && !p.use_ibm)
         throw std::invalid_argument("[[force]] outputs need use_ibm = true");

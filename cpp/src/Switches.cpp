@@ -38,6 +38,9 @@ const std::vector<EnvSwitch>& env_switches() {
         {"FENICE_CHECK_HALO", "flag", "solver", "developer",
          "AMR on MPI: when a rank prunes the mesh to its share, walk the dependencies of every face it computes a second time and "
          "stop if one of them is a leaf it does not hold. The unit tests and amr_mpi.py --check run with it; the results are the same."},
+        {"FENICE_GPU_ON_CPU", "flag", "solver", "developer",
+         "A run with device = gpu takes its steps on the CPU, with the code of the graphics card: the check of that code on a machine without one. "
+         "The copy of the state outside is spoiled after every step, so that a read without a copy back shows."},
         {"FENICE_CASES", "path", "solver", "user",
          "The folder that holds the test cases (one folder per case with a case.toml). Default: the cases folder of the repository."},
         {"FENICE_EXE", "path", "python", "user",

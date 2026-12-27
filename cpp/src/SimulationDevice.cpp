@@ -1,0 +1,87 @@
+// A run with device = gpu: what the kernels of the graphics card cover, and the start of its time steps (DeviceFlow.cpp).
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "DeviceFlow.hpp"
+#include "fv/CellParallel.hpp"
+#include "fv/Simulation.hpp"
+#include "fv/Switches.hpp"
+
+namespace fv {
+
+namespace {
+
+// Every parameter is in one of the two lists, so that a new one is refused until somebody has looked at it.
+// The kernels follow these, or they do nothing to the time steps, or they belong to a switch of the second list.
+const char* const kFollowed[] = {
+    "test_case", "Lx", "Ly", "Lz", "nx", "ny", "nz", "eos_type", "gamma", "p_inf", "use_viscous", "mu", "reynolds", "pr", "use_bodyforce", "gx", "gy", "gz",
+    "source_rho", "source_mx", "source_my", "source_mz", "source_E", "bc_xmin", "bc_xmax", "bc_ymin", "bc_ymax", "bc_zmin", "bc_zmax", "u_in", "v_in",
+    "rho_in", "p_out", "u_in_table", "v_in_table", "rho_in_table", "p_out_table", "nrbc_sigma", "nrbc_beta", "riemann_solver", "reconstruction",
+    "muscl_limiter", "weno_epsilon", "boundary_order", "time_scheme", "cfl", "shock_blend", "use_muscl", "t_end", "save_interval", "write_interval_time",
+    "dt_max", "monitor_interval", "max_steps", "resume", "output_root", "dump_state", "vtk_format", "device", "gpu_precision", "use_hot_start",
+    "hot_start_file", "hot_start_src_nx", "hot_start_src_ny", "n_cpus", "les_model", "turbulence_intensity", "turbulence_viscosity_ratio",
+    // (of file meshes alone)
+    "p0_in", "T0_in", "viscous_gradient"};
+// The only value covered.
+const std::pair<const char*, const char*> kFixed[] = {
+    {"mesh_file", ""}, {"use_les", "false"}, {"use_channel_wall_model", "false"}, {"ibm_wall_model", "resolved"}, {"turbulence_model", "none"},
+    {"flux_quadrature", "midpoint"}, {"positivity_fallback", "false"}, {"use_ibm", "false"}, {"use_amr", "false"}, {"use_mpi", "false"}};
+
+bool starts(const std::string& s, const char* with) { return s.rfind(with, 0) == 0; }
+
+}   // namespace
+
+std::string device_refusal(const SimParams& p) {
+    const auto lower_case = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    for (const auto& entry : p.source.values()) {
+        const std::string& key = entry.first;
+        const auto fixed = std::find_if(std::begin(kFixed), std::end(kFixed), [&](const auto& f) { return key == f.first; });
+        if (fixed != std::end(kFixed)) {
+            const std::string def = fixed->second;
+            const bool flag = def == "false";
+            if (flag ? p.source.flag(key) : lower_case(entry.second) != def) return key + " = " + entry.second;
+            continue;
+        }
+        if (starts(key, "ibm_") || starts(key, "amr_")) continue;   // (use_ibm, use_amr)
+        if (std::none_of(std::begin(kFollowed), std::end(kFollowed), [&](const char* k) { return key == k; })) {
+            // (a number a case names for its expressions is no parameter of the solver)
+            const auto& table = parameter_table();
+            if (std::any_of(table.begin(), table.end(), [&](const ParamSpec& s) { return key == s.key; })) return key;
+        }
+    }
+    if (p.source_unsteady) return "a source that depends on time";
+    const std::pair<const char*, const std::string*> sides[] = {{"bc_xmin", &p.bc_xmin}, {"bc_xmax", &p.bc_xmax}, {"bc_ymin", &p.bc_ymin},
+                                                                {"bc_ymax", &p.bc_ymax}, {"bc_zmin", &p.bc_zmin}, {"bc_zmax", &p.bc_zmax}};
+    for (const auto& s : sides)
+        if (parse_bc(*s.second) == BCType::MassflowInlet) return std::string(s.first) + " = " + *s.second;
+    if (std::min(p.nx, p.ny) < 3 || (p.nz > 1 && p.nz < 3)) return "a mesh with fewer than three cells along an axis";
+    return "";
+}
+
+std::unique_ptr<DeviceFlow> Simulation::device_flow() {
+    if (cell_comm.size > 1) throw std::invalid_argument("device = gpu runs in one process");
+    std::unique_ptr<Device> device;
+    if (switch_on("FENICE_GPU_ON_CPU")) {
+        device = Device::host();
+    } else {
+        std::string why;
+        device = Device::card(why);
+        if (!device) throw std::runtime_error("device = gpu: " + why);
+    }
+    std::printf("[GPU] Time steps on %s, %s\n", device->name().c_str(),
+                p.gpu_precision == "mixed" ? "fluxes in single precision, states and balances in double" : "all in double precision");
+    const DeviceFlow::Run run{*cells, *cell_engine, fluid, riemann, muscl.get(), boundaries, ns.get(), body_force.get(),
+                              p.use_source ? &cell_engine->source() : nullptr, *scheme, parse_time_scheme(p.time_scheme)};
+    auto flow = DeviceFlow::make(std::move(device), run, p.gpu_precision == "mixed");
+    flow->before_stage = [this](double stage_time) { update_boundary_values(stage_time, boundaries); };
+    flow->upload(cells->U);
+    return flow;
+}
+
+}   // namespace fv

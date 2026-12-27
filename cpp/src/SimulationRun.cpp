@@ -28,6 +28,7 @@
 
 namespace fs = std::filesystem;
 
+#include "DeviceFlow.hpp"
 #include "SimulationInternal.hpp"
 #include "SimulationPostprocess.hpp"
 
@@ -469,7 +470,16 @@ void Simulation::solve_amr() {
     std::vector<int> g_level, g_ci, g_cj, g_ck;
     Field g_U;
     const bool octree = cm.dim == 3;
+    // the time steps on the graphics card: the state lives there, and whoever reads the mesh's copy asks for it first
+    std::unique_ptr<DeviceFlow> card;
+    const bool spoil = p.device == "gpu" && switch_on("FENICE_GPU_ON_CPU");   // (a read of the mesh's copy without to_host shows)
+    bool card_ahead = false;   // the card has made steps since the mesh got its copy
+    const auto to_host = [&] {
+        if (card_ahead) card->download(cm.U);
+        card_ahead = false;
+    };
     const auto leaves = [&]() -> LeafArrays {
+        to_host();
         if (local_run) {
             cell_par->collect(g_level, g_ci, g_cj, g_ck, g_U, true);   // rank 0 only: it alone writes
             return {&g_level, &g_ci, &g_cj, &g_U, octree ? &g_ck : nullptr};
@@ -641,11 +651,12 @@ void Simulation::solve_amr() {
     };
     // a uniform run: the residual of the monitor row is the first stage of the next step (not with a moving wall, which is remade before it)
     // (nor with the SST model: k and omega need the engine's own last pass)
-    const bool hand_over = uniform && !amr_body_ && !p.sst();
+    const bool hand_over = uniform && !amr_body_ && !p.sst() && p.device == "cpu";
     const double to_monitor = uniform ? 1.0 : mesh.cell_volume();   // (an adaptive run's averages carry the volume of a base cell: IO.md)
     const bool cut = eng.cut_wall();   // the cut-cell wall: fluid-fraction weighted inventory, the wall's own loads
     Field row_R;   // (kept between the rows)
     const auto row = [&](int st, bool write_monitor, bool write_force, bool force_final) {
+        to_host();
         scheme->stage_time = t;
         eng.stage_time = t;
         update_boundary_values(t, boundaries);
@@ -798,7 +809,10 @@ void Simulation::solve_amr() {
         }
         if (cm.max_level == 0) {   // nothing can refine: the CFL step from its own first stage
             ProfileScope ps(Section::Step);
-            const StepResult r = adv.step_cfl(dt_length, t, std::min(p.t_end, t_stop), p.dt_max);
+            const double t_max = std::min(p.t_end, t_stop);
+            const StepResult r = card ? card->step(dt_length, t, t_max, p.dt_max) : adv.step_cfl(dt_length, t, t_max, p.dt_max);
+            card_ahead = card != nullptr;
+            if (spoil) std::fill(cm.U.begin(), cm.U.end(), State{NAN, NAN, NAN, NAN, NAN});
             dt = r.dt;
             S = r.s_max;
         } else {
@@ -891,6 +905,7 @@ void Simulation::solve_amr() {
         return (cell_par ? cell_par->reduce_max(stop) : stop) > 0.0;
     };
     engine.scan = [&](bool admissibility) {   // the leaves this rank owns, level by level
+        to_host();
         StateScan s;
         const char* solid = eng.solid().empty() ? nullptr : eng.solid().data();
         for (int l = 0; l <= cm.max_level; ++l)
@@ -906,6 +921,7 @@ void Simulation::solve_amr() {
         }
         return s;
     };
+    if (p.device == "gpu") card = device_flow();
     restore_time_history(adv);   // a resume: the history the checkpoint holds
     profile_reset();   // the profile counts the time loop only
     const LoopResult loop = run_loop(engine);

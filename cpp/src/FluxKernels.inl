@@ -91,6 +91,7 @@ FV_FLUX_KERNEL void hllc4(const VEos& /*E*/, double sb, const AxisMasks& ax, con
     Vec5 FL, FR;
     FL.q[0] = mul(rho_L, Vn_L);
     FR.q[0] = mul(rho_R, Vn_R);
+    FV_UNROLL
     for (int a = 0; a < 3; ++a) {
         const V fl = mul(mul(rho_L, velL[a]), Vn_L), fr = mul(mul(rho_R, velR[a]), Vn_R);
         FL.q[kSlot[a]] = blend(fl, add(fl, p_L), is_axis[a]);
@@ -114,6 +115,7 @@ FV_FLUX_KERNEL void hllc4(const VEos& /*E*/, double sb, const AxisMasks& ax, con
     Vec5 UsL, UsR;
     UsL.q[0] = fL;
     UsR.q[0] = fR;
+    FV_UNROLL
     for (int a = 0; a < 3; ++a) {
         UsL.q[kSlot[a]] = mul(fL, blend(velL[a], S_M, is_axis[a]));
         UsR.q[kSlot[a]] = mul(fR, blend(velR[a], S_M, is_axis[a]));
@@ -126,6 +128,7 @@ FV_FLUX_KERNEL void hllc4(const VEos& /*E*/, double sb, const AxisMasks& ax, con
     const V c2 = band(lt(S_L, zero), ge(S_M, zero));
     const V c3 = band(lt(S_M, zero), ge(S_R, zero));
     const V c4 = lt(S_R, zero);
+    FV_UNROLL
     for (int q = 0; q < 5; ++q) {
         V f = zero;
         f = blend(f, FL.q[q], c1);
@@ -143,6 +146,7 @@ FV_FLUX_KERNEL void hllc4(const VEos& /*E*/, double sb, const AxisMasks& ax, con
         const V inv = dv(one, sub(S_R, S_L));
         const V hl = ge(S_L, zero), hr = le(S_R, zero);
         const V SLR = mul(S_L, S_R);
+        FV_UNROLL
         for (int q = 0; q < 5; ++q) {
             const V hll = mul(add(sub(mul(S_R, FL.q[q]), mul(S_L, FR.q[q])), mul(SLR, sub(UR.q[q], UL.q[q]))), inv);
             const V Fh = blend(blend(hll, FR.q[q], hr), FL.q[q], hl);
@@ -171,6 +175,7 @@ FV_FLUX_KERNEL void lowmach4(const VEos& E, Face4& f) {
     const V z = vmin(vmax(vmax(M_L, M_R), set1(1e-4)), set1(1.0));
     const V half = set1(0.5);
     static const int kSlot[3] = {1, 2, 4};
+    FV_UNROLL
     for (int a = 0; a < 3; ++a) {
         const int m = kSlot[a];
         const V avg = mul(half, add(WL.q[m], WR.q[m]));
@@ -255,5 +260,6 @@ inline void keep_positive_v(const VEos& E, Vec5& w, const V* own) {
     const V fl = set1(kFaceFloor);
     const V ok = band(ge(w.q[0], mul(fl, own[0])), ge(add(w.q[3], E.pinf), mul(fl, add(own[3], E.pinf))));
     const V bad = andnot(ok, mask_all(true));
+    FV_UNROLL
     for (int q = 0; q < 5; ++q) w.q[q] = blend(w.q[q], own[q], bad);
 }

@@ -92,6 +92,7 @@ struct SimParams {
     bool source_unsteady;   // a source expression uses the time `t`: it is evaluated at every stage time
     bool resume;
     bool use_mpi;
+    std::string device, gpu_precision;   // where the time steps run (cpu, gpu); the numbers of the fluxes there (mixed, double)
     int n_cpus;
     bool use_ibm;
     std::string ibm_shape;                       // Cylinder, Sphere, Airfoil (ibm_file), NACA dddd or Surface (ibm_file)
