@@ -14,11 +14,11 @@ import sys
 
 import numpy as np
 
-from cd_nozzle import BACK, P0, T0, cut, height, invert, shock_location, shock_state, static
+from cd_nozzle import BACK, P0, T0, against_theory, cut, height, invert, shock_location, shock_state, static
 from fenice import read_vtu, study
 
 STUDY = "unstructured/cd_nozzle_convergence"
-SCALES = ("0.5625", "0.75", "1.0", "1.333333")
+SCALES = ("0.25", "0.375", "0.5625", "0.75", "1.0", "1.333333")
 ORDERS = ("MUSCL", "First")
 
 
@@ -28,7 +28,7 @@ def simulate(pair):
     settings = ("reconstruction=muscl", "time_scheme=ssprk2") if order == "MUSCL" else ()
     return study.run_cached(STUDY, f"{order}_{scale}", "cd_nozzle",
                             f"mesh_file={mesh.resolve().as_posix()}", "t_end=60",
-                            "write_interval_time=0.2", *settings, threads=1)
+                            "write_interval_time=0.2", *settings, threads=3 if float(scale) < .5 else 1)
 
 
 def generate(geo, mesh, scale):
@@ -160,11 +160,13 @@ def plot(results, docs=False):
         if target is not None:
             ax.axhline(target, color=".2", ls="--", label="Quasi-1D theory")
         ax.set_title(title)
-        ax.set_xticks(cells)
+        ax.set_xscale("log")
+        ax.set_xticks(cells, [f"{n/1000:.{int(n < 1e4)}f}" for n in cells])
+        ax.minorticks_off()
         if key in ("end_gap_pct", "p_rms_pct"):
             ax.set_ylim(bottom=-.005)
     for ax in axes[-1]:
-        ax.set_xlabel("Half-domain cells")
+        ax.set_xlabel("Half-domain cells (thousands)")
     handles, labels = axes[0, 0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="outside upper center", ncols=3, frameon=False)
     study.save(fig, STUDY, "cd_nozzle_convergence.png" if docs else "convergence.png", docs=docs)
@@ -173,7 +175,7 @@ def plot(results, docs=False):
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--docs", action="store_true", help="also copy the figure into docs/img/")
+    parser.add_argument("--docs", action="store_true", help="also copy the figures into docs/img/")
     docs = parser.parse_args().docs
     results = [analyze(folder, *pair) for folder, pair in zip(runs(), product(SCALES, ORDERS))]
     with (study.study_dir(STUDY) / "summary.csv").open("w", newline="") as out:
@@ -181,6 +183,9 @@ def main():
         writer.writeheader()
         writer.writerows(r[0] for r in results)
     plot(results, docs)
+    finest = study.study_dir(STUDY)
+    against_theory([(finest / f"{order}_{SCALES[0]}", label, color) for order, label, color in
+                    (("First", "First order", "#166998"), ("MUSCL", "MUSCL + SSP-RK2", "#b34919"))], STUDY, "cd_nozzle_quasi1d.png", docs)
     print("Reference", XS, CHOKED, 100*(1-RECOVERY))
 
 

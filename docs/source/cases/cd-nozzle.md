@@ -45,9 +45,9 @@ reflected about the axis; the dashed mark is $x_s$.
 
 ## Steady state against quasi-1D theory
 
-The figure averages Mach number and pressure over vertical sections of the supplied mesh at $t = 240$, weighted by
-the cut length. Upstream of the shock both orders follow the isentropic profile. First order puts the steepest Mach drop at $x = 2.43$
-and MUSCL at $x = 2.51$; the section total pressure at the inlet is within 0.06 % of $p_0$.
+The figure averages Mach number and pressure over vertical sections of the finest mesh of the [mesh study](#mesh-study) (33 013 triangles) at $t = 60$, weighted by
+the cut length. Upstream of the shock both orders follow the isentropic profile. First order puts the shock midpoint at $x = 2.50$
+and MUSCL at $x = 2.51$ (2.43 and 2.50 on the supplied mesh); the section total pressure at the inlet is within 0.07 % of $p_0$.
 
 <img src="{{root}}img/cd_nozzle_quasi1d.svg" alt="Section-mean Mach number and pressure of the first-order and MUSCL runs against quasi-1D theory">
 
@@ -58,24 +58,25 @@ mesh of the animation, at $t = 40$. Every triangle has its own colour: the strea
 
 ## Mesh study
 
-Four meshes scale the size field of `cd_nozzle.geo` by 1.333, 1, 0.75 and 0.5625 (1225 to 6580 triangles). Statistics are
+Six meshes scale the size field of `cd_nozzle.geo` by 1.333, 1, 0.75, 0.5625, 0.375 and 0.25 (1225 to 33 013 triangles). Statistics are
 taken over $t = 40$ to 60:
 
 | | First order | MUSCL + SSP-RK2 | Quasi-1D |
 |---|---|---|---|
-| Shock midpoint $x_s$ | 2.410 → 2.473 | 2.489 → 2.510 | 2.492 |
-| Shock width $\Delta x_{10-90}$ | 0.178 → 0.123 | 0.144 → 0.107 | 0 |
-| Throat mass flow | 0.4039 → 0.4072 | 0.4096 to 0.4097 | 0.41084 |
-| Total-pressure loss | 32.52 → 32.36 % | 32.22 to 32.28 % | 32.26 % |
-| Shock position, standard deviation | below 6e-6 | below 2.7e-4 | |
+| Shock midpoint $x_s$ | 2.410 → 2.502 | 2.489 → 2.514 | 2.492 |
+| Shock width $\Delta x_{10-90}$ | 0.178 → 0.107 | 0.144 → 0.097 | 0 |
+| Throat mass flow | 0.4039 → 0.4086 | 0.4096 to 0.4097 | 0.41084 |
+| Total-pressure loss | 32.52 → 32.34 % | 32.22 to 32.28 % | 32.26 % |
+| Shock position, standard deviation | below 6e-6 | below 6e-4 | |
 
 First order converges towards the MUSCL values. MUSCL itself changes little with the mesh, and the remaining gaps to the quasi-1D column are the model's,
 not the discretisation's: the mass flow is 0.3 % below the 1-D value on every mesh, because the 2-D sonic line is curved, and the shock midpoint moves
-to 0.02 downstream of the quasi-1D position as the 2-D shock is resolved. With MUSCL the shock position has a standard deviation below 2.7e-4, while the pressure fluctuation behind the shock grows with refinement,
-from 0.05 to 0.12 %. On triangles split from quadrangles, with diagonals running across the shock, MC lets the shock wander (standard deviation 0.042); the
+to 0.02 downstream of the quasi-1D position as the 2-D shock is resolved. The width levels off at 0.1 because the shock is curved, not because it is smeared: on the finest mesh it runs from $x = 2.46$
+near the wall to 2.55 on the axis, and a vertical section averages over that. With MUSCL the shock position has a standard deviation below 6e-4; the pressure fluctuation behind the shock grows
+from 0.05 to 0.12 % up to 6580 triangles and stays there on the two finer meshes. On triangles split from quadrangles, with diagonals running across the shock, MC lets the shock wander (standard deviation 0.042); the
 [limiter table]({{root}}modules/Unstructured.html#second-order-reconstruction) gives the limiters that hold it still.
 
-<img src="{{root}}img/cd_nozzle_convergence.svg" alt="Shock position, shock width, mass flow, total-pressure loss, end flow mismatch and downstream pressure fluctuation on four meshes">
+<img src="{{root}}img/cd_nozzle_convergence.svg" alt="Shock position, shock width, mass flow, total-pressure loss, end flow mismatch and downstream pressure fluctuation on six meshes">
 
 ## Method of characteristics
 
@@ -84,7 +85,7 @@ Between the throat and the shock the flow is homentropic and irrotational, so th
 The march starts on Sauer's transonic solution at $x = 0.25$, built with the 5.40 radius of curvature of the diverging wall
 at the throat, 81 points from the axis to the wall, and ends at $x_s$.
 
-<img src="{{root}}img/cd_nozzle_moc.svg" alt="Mach number on the axis and at the wall from the method of characteristics, quasi-1D theory and the 2-D cells next to the axis and the wall; L1 difference between the 2-D runs and the characteristics on four meshes">
+<img src="{{root}}img/cd_nozzle_moc.svg" alt="Mach number on the axis and at the wall from the method of characteristics, quasi-1D theory and the 2-D cells next to the axis and the wall; L1 difference between the 2-D runs and the characteristics on six meshes">
 
 <img src="{{root}}img/cd_nozzle_moc_field.svg" alt="Mach field of the finest MUSCL run with its iso-Mach lines and those of the characteristics, and the characteristic net over the supersonic core">
 
@@ -94,17 +95,16 @@ as a C- one and returns. The colour scale is centred on the sonic line, $M = 1$.
 
 The Mach number at the wall is about 0.1 above the axis value, on either side of the quasi-1D curve, and the 2-D cells
 next to the axis and the wall follow the characteristics. Over the cells from $x = 0.4$ to 0.3 before the shock, MUSCL
-differs from the characteristics by 4.3e-3 to 4.7e-3 (L1) on all four meshes, on average 3.3e-3 to 3.8e-3 above them; first order's
-difference falls to the same L1 level (7.9e-3 to 4.8e-3) with no common sign. The MUSCL offset is the start line's:
+differs from the characteristics by 4.3e-3 to 4.7e-3 (L1) on all six meshes, on average 3.3e-3 to 3.8e-3 above them; first order's
+difference falls to the same L1 level (7.9e-3 to 4.3e-3) and its mean turns from below to above them, towards MUSCL's. The MUSCL offset is the start line's:
 Sauer's solution is first order in the throat's height over its radius and has no input for the converging wall, which is
 4.7 times more curved (radius 1.16). Its line carries a mass flow of 0.41054, 0.22 % more than the 2-D throat's 0.4096, and a larger mass flow
 through the same area lowers the supersonic Mach number by about 0.25 % at $M = 1.5$, the offset measured. The march itself
 keeps the start line's mass flow to 1e-5. The bend in the wall curve near $x = 1.15$ is a wave from the start line's wall end, whose flow angle
 is 4.4e-3 rad below the wall's, reflected at the axis.
 
-The figures come from `cases/validation/unstructured/cd_nozzle.py --docs` (supplied mesh, both orders, `--check` tests choking,
-shock position and conservation), `cd_nozzle_convergence.py --docs` (the mesh study), `cd_nozzle_moc.py --docs` (the characteristics, from the mesh-study runs) and `cd_nozzle_animation.py --docs`
-(the start-up; it needs `fine.msh`, see the script).
+The figures come from `cd_nozzle_convergence.py --docs` in `cases/validation/unstructured/` (the mesh study and the comparison with quasi-1D theory), `cd_nozzle_moc.py --docs` (the characteristics, from the mesh-study runs) and `cd_nozzle_animation.py --docs`
+(the start-up and the contours; it needs `fine.msh`, see the script). `cd_nozzle.py --check` tests choking, shock position and conservation on the supplied mesh.
 
 ## Default parameters
 

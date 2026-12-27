@@ -174,7 +174,7 @@ def main():
         keep = cells & (centre[:, 0] > X0) & (centre[:, 0] < xs - .3)
         order = np.argsort(centre[keep, 0])
         left.plot(centre[keep, 0][order], mach[keep][order], ls="none", marker="o", ms=3, mfc="white",
-                  color=color, markevery=3)
+                  color=color, markevery=max(1, keep.sum() // 25))
     left.plot([], [], ls="none", marker="o", ms=3, mfc="white", color=".3", label="2-D cells next to it")
     left.set(xlabel=r"$x$", ylabel=r"$M$", xlim=(0, xs))
     left.legend(fontsize=8, loc="lower right")
@@ -183,8 +183,8 @@ def main():
         cells = [r["cells"] for r in part]
         right.plot(cells, [r["l1"] for r in part], color=color, marker=marker, ms=4, mfc="white",
                    label="First order" if order == "First" else "MUSCL + SSP-RK2")
-    right.set(xscale="log", xlabel="Half-domain cells", ylabel=r"$\|M_{2D} - M_{MOC}\|_1$", ylim=(0, None))
-    right.set_xticks(cells, [str(c) for c in cells])
+    right.set(xscale="log", xlabel="Half-domain cells (thousands)", ylabel=r"$\|M_{2D} - M_{MOC}\|_1$", ylim=(0, None))
+    right.set_xticks(cells, [f"{n/1000:.{int(n < 1e4)}f}" for n in cells])
     right.minorticks_off()
     right.legend(fontsize=8)
     study.save(fig, STUDY, "cd_nozzle_moc.png", docs=args.docs)

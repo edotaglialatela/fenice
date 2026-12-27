@@ -168,26 +168,34 @@ def contours(plt, data, study_name, title, name="cd_nozzle.png", docs=False):
     plt.close(fig)
 
 
+def against_theory(runs, study_name, name, docs=False, check=False):
+    """Section means of a first-order and a MUSCL run ((folder, label, colour) each) against quasi-1D theory; returns their last snapshots."""
+    plt = study.use_style()
+    fig, axes = plt.subplots(2, 2, figsize=(study.FULL, 4.35), sharex=True, sharey="row")
+    last = []
+    for column, (folder, label, color) in enumerate(runs):
+        print(label)
+        last.append(analyze(folder, axes[:, column], label, color, check))
+    for ax in axes[:, 1]:
+        ax.set_ylabel("")
+    axes[0, 0].legend(loc="upper left", fontsize=8)
+    study.save(fig, study_name, name, docs=docs)
+    plt.close(fig)
+    return last
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--force", action="store_true", help="rerun both orders")
-    parser.add_argument("--docs", action="store_true", help="also copy the figures into docs/img/")
     args = parser.parse_args()
-    plt = study.use_style()
-    fig, axes = plt.subplots(2, 2, figsize=(study.FULL, 4.35), sharex=True, sharey="row")
     runs = [("cd_nozzle_total", "First order", "#166998", ()),
             ("cd_nozzle_total_muscl", "MUSCL + SSP-RK2", "#b34919",
              ("reconstruction=muscl", "time_scheme=ssprk2"))]
-    for column, (tag, label, color, overrides) in enumerate(runs):
-        print(label)
-        folder = study.run_cached("unstructured", tag, "cd_nozzle", *overrides, threads=1, force=args.force)
-        data = analyze(folder, axes[:, column], label, color, args.check)
-        contours(plt, data, "unstructured/" + tag, label + r" at $t=240$")
-    for ax in axes[:, 1]:
-        ax.set_ylabel("")
-    axes[0, 0].legend(loc="upper left", fontsize=8)
-    study.save(fig, STUDY, "cd_nozzle_quasi1d.png" if args.docs else "comparison.png", docs=args.docs)
+    folders = [study.run_cached("unstructured", tag, "cd_nozzle", *overrides, threads=1, force=args.force) for tag, _, _, overrides in runs]
+    last = against_theory([(folder, label, color) for folder, (_, label, color, _) in zip(folders, runs)], STUDY, "comparison.png", check=args.check)
+    for data, (tag, label, _, _) in zip(last, runs):
+        contours(study.use_style(), data, "unstructured/" + tag, label + r" at $t=240$")
 
 
 if __name__ == "__main__":
