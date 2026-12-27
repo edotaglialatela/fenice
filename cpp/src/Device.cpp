@@ -37,8 +37,11 @@ protected:
         static const Loop loops[][2] = {{loop<d::PrimitivesArgs>, loop<s::PrimitivesArgs>},
                                         {loop<d::RiemannArgs>, loop<s::RiemannArgs>},
                                         {loop<d::MusclArgs>, loop<s::MusclArgs>},
+                                        {loop<d::BesideArgs>, loop<s::BesideArgs>},
+                                        {loop<d::GhostArgs>, loop<s::GhostArgs>},
                                         {loop<d::FluxArgs>, loop<s::FluxArgs>},
                                         {loop<d::GradientArgs>, loop<s::GradientArgs>},
+                                        {loop<d::SideFluxArgs>, loop<s::SideFluxArgs>},
                                         {loop<d::LargestArgs>, loop<s::LargestArgs>},
                                         {loop<d::UpdateArgs>, loop<s::UpdateArgs>}};
         static_assert(sizeof(loops) / sizeof(loops[0]) == static_cast<size_t>(DeviceKernel::Count), "a loop per kernel");

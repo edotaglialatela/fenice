@@ -42,10 +42,10 @@ std::string bc_name(BCType t) {
 }
 
 void BoundaryManager::set_boundary_types(BCType left, BCType right, BCType bottom, BCType top) {
-    types_[0] = left;
-    types_[1] = right;
-    types_[2] = bottom;
-    types_[3] = top;
+    rules_.types[0] = left;
+    rules_.types[1] = right;
+    rules_.types[2] = bottom;
+    rules_.types[3] = top;
 }
 
 // ---------------------------------------------------------------------------
@@ -105,51 +105,9 @@ void BoundaryManager::apply_boundary_conditions(const Field& U, FaceField& UL, F
 
 State BoundaryManager::ghost_state(Face side, const State& Ui, double u_target) const {
     const BCType bc = type(side);
-    if (bc == BCType::Transmissive) return Ui;
     if (bc == BCType::Periodic || bc == BCType::NonReflecting)
         throw std::logic_error("BoundaryManager::ghost_state: no single-cell ghost state for this boundary type");
-    const int axis = face_axis(side);
-    const double nxn = axis == 0 ? 1.0 : 0.0;
-    const double nyn = axis == 1 ? 1.0 : 0.0;
-    const double nzn = axis == 2 ? 1.0 : 0.0;
-    const State Wi = eos_.cons_to_prim(Ui);
-    State Wg = Wi;
-    switch (bc) {
-    case BCType::Wall: {
-        const double Vn = Wi[1] * nxn + Wi[2] * nyn + Wi[4] * nzn;
-        Wg[1] = Wi[1] - 2.0 * Vn * nxn;
-        Wg[2] = Wi[2] - 2.0 * Vn * nyn;
-        Wg[4] = Wi[4] - 2.0 * Vn * nzn;
-        break;
-    }
-    case BCType::NoSlip:
-        Wg[1] = -Wi[1];
-        Wg[2] = -Wi[2];
-        Wg[4] = -Wi[4];
-        break;
-    case BCType::VelInlet: Wg[0] = inlet_ghost_density(params_.rho_in, Wi[0]); [[fallthrough]];
-    case BCType::MovingWall:
-        Wg[1] = 2.0 * params_.u_in - Wi[1];
-        Wg[2] = 2.0 * params_.v_in - Wi[2];
-        Wg[4] = -Wi[4];   // wall / inlet velocity has no z-component
-        break;
-    case BCType::MassflowInlet:
-        Wg[1] = 2.0 * u_target - Wi[1];
-        Wg[2] = 2.0 * params_.v_in - Wi[2];
-        Wg[4] = -Wi[4];
-        break;
-    case BCType::Outlet: {
-        const double Vn = Wi[1] * nxn + Wi[2] * nyn + Wi[4] * nzn;
-        const bool outflow = Vn >= 0;
-        Wg[1] = outflow ? Wi[1] : 0.0;
-        Wg[2] = outflow ? Wi[2] : 0.0;
-        Wg[4] = outflow ? Wi[4] : 0.0;
-        Wg[3] = std::max(params_.p_out, 1e-5);
-        break;
-    }
-    default: break;
-    }
-    return eos_.prim_to_cons(Wg);
+    return side_ghost(rules_, static_cast<int>(side), Ui, u_target, eos_);
 }
 
 void BoundaryManager::NrbcMean::add(const BoundaryManager& bc, Face side, const State& Ui, double w) {
@@ -166,54 +124,8 @@ void BoundaryManager::NrbcMean::finish() {
 }
 
 State BoundaryManager::nonreflecting_ghost(Face side, const State& Ui, const NrbcTangent& tg, const double* hs, const NrbcMean& mean) const {
-    const bool isR = (side == Face::Right || side == Face::Top || side == Face::Back);
-    const int axis = face_axis(side);
-    const State Wi = eos_.cons_to_prim(Ui);
-    State Wg = Wi;
-    // Characteristic outlet (Rudy & Strikwerda 1980; Poinsot & Lele 1992; transverse
-    // terms: Lodato, Domingo & Vervisch 2008). The ghost differs from the cell only in
-    // the incoming acoustic characteristic w1 = p - rho c u_out, whose amplitude is
-    //   L1 = K (p - p_out) - (1 - beta) T1,   K = sigma c (1 - M^2) / L,
-    // with T1 the transverse terms of the w1 equation. A pattern that leaves is carried by the mean velocity of the side: beta is
-    // the mean Mach number (Granet et al. 2010; the local one fails where a strong vortex stops or reverses the flow), and the
-    // transport along the side in T1 is relative to the mean velocity (w1 moves along the side with that one). Across one cell the jump is
-    // dw1 = -h L1 / (c - u_out); the K part alone gives -sigma (1 + M) h / L (p - p_out).
-    // Outgoing acoustic, entropy and vorticity waves are extrapolated (as transmissive).
-    const double s = isR ? 1.0 : -1.0;   // outward normal along the axis
-    const int qv = kMom[axis];
-    const double u_out = s * Wi[qv];
-    const double c = eos_.sound_speed(Wi[3], Wi[0]);
-    const double M = std::min(std::max(u_out / c, -1.0), 1.0);
-    if (M >= 1.0) return eos_.prim_to_cons(Wg);   // supersonic outflow: nothing enters
-    const double h = hs[axis];
-    const double K = params_.nrbc_sigma * c * (1.0 - M * M) / params_.length[axis];
-    const double beta = params_.nrbc_beta >= 0.0 ? params_.nrbc_beta : mean.mach;
-    double T1 = 0.0;   // sum over tangential axes t, v_t' = v_t - its mean: v_t' dp/dt + rho c^2 dv_t/dt - rho c s v_t' du_n/dt
-    if (beta < 1.0)
-        for (int t = 0; t < 3; ++t) {
-            if (!tg.use[t]) continue;
-            const State &Wl = tg.Wlo[t], &Wh = tg.Whi[t];
-            const double ht = tg.span[t] * hs[t];
-            const int qt = kMom[t];
-            const double vt = Wi[qt] - mean.velocity[t];
-            T1 += vt * (Wh[3] - Wl[3]) / ht + Wi[0] * c * c * (Wh[qt] - Wl[qt]) / ht -
-                  Wi[0] * c * s * vt * (Wh[qv] - Wl[qv]) / ht;
-        }
-    const double dw1 = -h * (K * (Wi[3] - params_.p_out) - (1.0 - beta) * T1) / (c - u_out);
-    Wg[3] = Wi[3] + 0.5 * dw1;
-    Wg[qv] = Wi[qv] - s * dw1 / (2.0 * Wi[0] * c);
-    Wg[0] = Wi[0] + 0.5 * dw1 / (c * c);
-    return eos_.prim_to_cons(Wg);
+    return nonreflecting_side_ghost(rules_, static_cast<int>(side), Ui, tg, hs, mean, eos_);
 }
-
-namespace {
-// The ghost of a moving wall flips and shifts the momentum; its total energy must follow, so that the ghost has the
-// internal energy (pressure, temperature) of the interior cell: copying E would put a spurious jump of temperature
-// of the order of the kinetic energy difference across the wall.
-inline void match_kinetic_energy(State& g, const State& in) {
-    g[3] = in[3] + 0.5 * (g[1] * g[1] + g[2] * g[2] + g[4] * g[4] - in[1] * in[1] - in[2] * in[2] - in[4] * in[4]) / in[0];
-}
-}   // namespace
 
 bool BoundaryManager::fill_ghost_slab(const Field& U, Face side, int depth, Field& slab) const {
     const Mesh& m = mesh_;
@@ -243,54 +155,9 @@ bool BoundaryManager::fill_ghost_slab(const Field& U, Face side, int depth, Fiel
     return true;
 }
 
-State BoundaryManager::viscous_ghost(Face side, const State& in) const {
-    State g = in;   // zero-gradient copy, then the momentum rules of get_padded_U (2-D)
-    const double u_in = params_.u_in, v_in = params_.v_in;
-    switch (type(side)) {
-    case BCType::NoSlip:
-        g[1] = -in[1];
-        g[2] = -in[2];
-        break;
-    case BCType::Wall:
-        if (side == Face::Bottom || side == Face::Top)
-            g[2] = -in[2];
-        else
-            g[1] = -in[1];
-        break;
-    case BCType::MovingWall:
-        if (side == Face::Bottom || side == Face::Top) {
-            g[1] = 2.0 * in[0] * u_in - in[1];
-            g[2] = -in[2];
-        } else {
-            g[1] = -in[1];
-            g[2] = 2.0 * in[0] * v_in - in[2];
-        }
-        if (params_.boundary_order == 2) match_kinetic_energy(g, in);
-        break;
-    case BCType::VelInlet: return ghost_state(side, in);
-    default: break;
-    }
-    return g;
-}
+State BoundaryManager::viscous_ghost(Face side, const State& in) const { return viscous_side_ghost<2>(rules_, static_cast<int>(side), in, eos_); }
 
-State BoundaryManager::viscous_ghost_3d(Face side, const State& c) const {
-    State gh = c;   // zero-gradient copy, then the momentum rules
-    const double uw[3] = {params_.u_in, params_.v_in, 0.0};   // moving-wall velocity
-    const int d = face_axis(side);
-    switch (type(side)) {
-    case BCType::NoSlip:
-        for (int q : kMom) gh[q] = -c[q];
-        break;
-    case BCType::Wall: gh[kMom[d]] = -c[kMom[d]]; break;
-    case BCType::MovingWall:
-        for (int t = 0; t < 3; ++t) gh[kMom[t]] = (t == d) ? -c[kMom[t]] : 2.0 * c[0] * uw[t] - c[kMom[t]];
-        if (params_.boundary_order == 2) match_kinetic_energy(gh, c);
-        break;
-    case BCType::VelInlet: return ghost_state(side, c);
-    default: break;
-    }
-    return gh;
-}
+State BoundaryManager::viscous_ghost_3d(Face side, const State& in) const { return viscous_side_ghost<3>(rules_, static_cast<int>(side), in, eos_); }
 
 void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, Face side) const {
     const int n = mesh_.boundary_count(side);
@@ -306,7 +173,7 @@ void BoundaryManager::apply_side(const Field& U, FaceField& UL, FaceField& UR, F
         double sum = 0.0, count = n;
         for (int k = 0; k < n; ++k) sum += eos_.cons_to_prim(U[mesh_.boundary_cell(side, k)])[0];
         const double rho_avg = std::max(sum / count, 1e-5);
-        u_target = (params_.rho_in * params_.u_in) / rho_avg;
+        u_target = (rules_.params.rho_in * rules_.params.u_in) / rho_avg;
     }
     u_target_[static_cast<int>(side)] = u_target;
     NrbcMean mean;
@@ -433,8 +300,8 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
         if (jj == ny + 1) return F.top[ii];
         return ii == 0 ? F.left[jj - 1] : F.right[jj - 1];
     };
-    const double u_in = params_.u_in, v_in = params_.v_in;
-    const bool e2 = params_.boundary_order == 2;
+    const double u_in = rules_.params.u_in, v_in = rules_.params.v_in;
+    const bool e2 = rules_.params.boundary_order == 2;
 
     // Bottom
     switch (type(Face::Bottom)) {
@@ -551,7 +418,7 @@ void BoundaryManager::get_padded_frame(const Field& U, PaddedFrame& F) const {
 }
 
 void BoundaryManager::fix_frame_corners(PaddedFrame3& F) const {
-    if (params_.boundary_order != 2) return;
+    if (rules_.params.boundary_order != 2) return;
     // The twelve edges: an entry that is ghost along the two axes a < b takes the ghost of the lower axis applied to the entry shifted
     // inside along it (a face-ghost entry of the other axis, which this does not write)
     const int n3[3] = {F.nx, F.ny, F.nz};
@@ -580,7 +447,7 @@ void BoundaryManager::fix_frame_corners(PaddedFrame3& F) const {
 }
 
 void BoundaryManager::fix_frame_corners(PaddedFrame& F) const {
-    if (params_.boundary_order != 2) return;
+    if (rules_.params.boundary_order != 2) return;
     const int nx = mesh_.nx, ny = mesh_.ny;
     auto at = [&](int jj, int ii) -> State& {
         if (jj == 0) return F.bottom[ii];
@@ -595,7 +462,7 @@ void BoundaryManager::fix_frame_corners(PaddedFrame& F) const {
         case BCType::Wall: g[1] = -in[1]; break;
         case BCType::MovingWall:
             g[1] = -in[1];
-            g[2] = 2.0 * in[0] * params_.v_in - in[2];
+            g[2] = 2.0 * in[0] * rules_.params.v_in - in[2];
             match_kinetic_energy(g, in);
             break;
         case BCType::VelInlet: g = ghost_state(right ? Face::Right : Face::Left, in); break;

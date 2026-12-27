@@ -29,7 +29,7 @@ std::unique_ptr<Device> Device::card(std::string& why) {
 namespace {
 
 // (the kernels in the order of DeviceKernel)
-const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "flux", "gradient", "largest", "update"};
+const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside", "ghost", "flux", "gradient", "side_flux", "largest", "update"};
 static_assert(sizeof(kDeviceKernels) / sizeof(kDeviceKernels[0]) == static_cast<size_t>(DeviceKernel::Count), "a name per kernel");
 
 constexpr int kBlock = 64;               // threads of a block: a small block keeps a level of a few hundred cells short

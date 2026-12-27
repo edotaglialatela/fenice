@@ -1,5 +1,6 @@
 // A run with device = gpu: what the kernels of the graphics card cover, and the start of its time steps (DeviceFlow.cpp).
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <stdexcept>
 #include <utility>
@@ -56,10 +57,6 @@ std::string device_refusal(const SimParams& p) {
         }
     }
     if (p.source_unsteady) return "a source that depends on time";
-    const std::pair<const char*, const std::string*> sides[] = {{"bc_xmin", &p.bc_xmin}, {"bc_xmax", &p.bc_xmax}, {"bc_ymin", &p.bc_ymin},
-                                                                {"bc_ymax", &p.bc_ymax}, {"bc_zmin", &p.bc_zmin}, {"bc_zmax", &p.bc_zmax}};
-    for (const auto& s : sides)
-        if (parse_bc(*s.second) == BCType::MassflowInlet) return std::string(s.first) + " = " + *s.second;
     if (std::min(p.nx, p.ny) < 3 || (p.nz > 1 && p.nz < 3)) return "a mesh with fewer than three cells along an axis";
     return "";
 }

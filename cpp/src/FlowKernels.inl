@@ -187,6 +187,190 @@ inline void item(const FluxArgs& a, int i) {
     }
 }
 
+// The rules of the sides on the card: a state with [q] and the gas, always in double.
+struct CellState {
+    double q[5];
+    double& operator[](int k) { return q[k]; }
+    double operator[](int k) const { return q[k]; }
+};
+struct SideGas {
+    one_double::VEos law = one_double::VEos(GasLaw{});
+    CellState cons_to_prim(const CellState& u) const { return of(law.cons_to_prim(to(u))); }
+    CellState prim_to_cons(const CellState& w) const { return of(law.prim_to_cons(to(w))); }
+    double sound_speed(double p, double rho) const { return law.sound_speed(one_double::number(p), one_double::number(rho)).x; }
+    static one_double::Vec5 to(const CellState& s) {
+        one_double::Vec5 v;
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) v.q[q] = one_double::number(s.q[q]);
+        return v;
+    }
+    static CellState of(const one_double::Vec5& v) {
+        CellState s;
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) s.q[q] = v.q[q].x;
+        return s;
+    }
+};
+inline CellState read_state(const double* U, long long stride, int c) {
+    CellState s;
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) s.q[q] = U[q * stride + c];
+    return s;
+}
+
+// The states of listed cells one after the other: the cells whose average a side needs, for the CPU to add up in its order.
+struct BesideArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::Beside;
+    static constexpr bool kInSingle = kSingle;
+    const double* U;
+    const int* list;
+    double* to;
+    long long stride;
+};
+inline void item(const BesideArgs& a, int i) {
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.to[5ll * i + q] = a.U[q * a.stride + a.list[i]];
+}
+
+// The states of ghost cell cells + i: the primitive one the reconstruction reads, the conservative one of a run without reconstruction, and
+// for the viscous terms that of the gradients (BoundaryManager::ghost_state, nonreflecting_ghost, viscous_ghost, viscous_ghost_3d).
+struct GhostArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::Ghost;
+    static constexpr bool kInSingle = kSingle;
+    CellTable cells;
+    SideRules rules;
+    SideMotion motion[6];
+    double u_target[6];
+    double h[3];
+    SideGas gas;
+    double *U, *Uvisc;    // Uvisc (null: inviscid): of ghost cell cells + g at [q ghosts + g]
+    Real* W;
+    long long stride, ghosts;
+    bool conserved;       // write the ghosts of U
+};
+template <int dim>
+inline void ghost_item(const GhostArgs& a, int i) {
+    const int g = a.cells.cells + i, s = a.cells.side_of(g), layer = a.cells.layer_of(g, s);
+    if (layer > 0 && !a.cells.layered[s]) return;
+    const int c = a.cells.side_cell[i];
+    const CellState Ui = read_state(a.U, a.stride, c);
+    CellState u;
+    if (a.rules.types[s] == BCType::NonReflecting) {
+        TangentStates<CellState> tg;
+        for (int t = 0; t < dim; ++t) {
+            if (t == s / 2) continue;
+            const int cl = a.cells.neighbour[2ll * t * a.cells.cells + c], ch = a.cells.neighbour[(2ll * t + 1) * a.cells.cells + c];
+            const bool low = cl < a.cells.cells, high = ch < a.cells.cells;
+            double span = 2.0;
+            if (!low) span -= 1.0;
+            if (!high) span -= 1.0;
+            if (span <= 0.0) continue;
+            tg.use[t] = true;
+            tg.Wlo[t] = a.gas.cons_to_prim(low ? read_state(a.U, a.stride, cl) : Ui);
+            tg.Whi[t] = a.gas.cons_to_prim(high ? read_state(a.U, a.stride, ch) : Ui);
+            tg.span[t] = span;
+        }
+        u = nonreflecting_side_ghost(a.rules, s, Ui, tg, a.h, a.motion[s], a.gas);
+    } else {
+        u = side_ghost(a.rules, s, Ui, a.u_target[s], a.gas);
+    }
+    const CellState w = a.gas.cons_to_prim(u);
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.W[q * a.stride + g] = static_cast<Real>(w.q[q]);
+    if (a.conserved)
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) a.U[q * a.stride + g] = u.q[q];
+    if (!a.Uvisc || layer > 0) return;
+    const CellState v = viscous_side_ghost<dim>(a.rules, s, Ui, a.gas);
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.Uvisc[q * a.ghosts + i] = v.q[q];
+}
+inline void item(const GhostArgs& a, int i) {
+    if (a.cells.dim == 2) ghost_item<2>(a, i);
+    else ghost_item<3>(a, i);
+}
+
+// The viscous flux of the face at ghost cell cells + i of a first layer, in double (CellFluxEngine::viscous_fluxes, viscous_fluxes_3d): to Fv, in
+// single off the flux of FluxArgs, which goes before.
+struct SideFluxArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::SideFlux;
+    static constexpr bool kInSingle = kSingle;
+    CellTable cells;
+    SideRules rules;
+    SideGas gas;
+    const double* U;
+    const Real* G;
+    Real *F, *Fv;         // of axis d from d * 5 * stride (Fv: d * 4 * stride) on
+    long long stride;
+    double h[3], area[3], mu, k_cond;
+};
+template <int dim, int d>
+inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
+    const int c = a.cells.side_cell[i], n = a.cells.cells;
+    const bool ghost_left = s % 2 == 0;
+    const CellState Uc = read_state(a.U, a.stride, c), Wc = a.gas.cons_to_prim(Uc),
+                    Wg = a.gas.cons_to_prim(viscous_side_ghost<dim>(a.rules, s, Uc, a.gas));
+    double vL[3] = {}, vR[3] = {}, Gc[3][3] = {}, out[4];
+    FV_UNROLL
+    for (int u = 0; u < dim; ++u) {
+        vL[u] = (ghost_left ? Wg : Wc)[kSlot[u]];
+        vR[u] = (ghost_left ? Wc : Wg)[kSlot[u]];
+    }
+    const double Tc = Wc[3] / Wc[0], Tg = Wg[3] / Wg[0];
+    FV_UNROLL
+    for (int b = 0; b < dim; ++b) {
+        if (b == d) continue;
+        if (a.rules.params.boundary_order != 2) {   // the gradient of the cell
+            Gc[b][b] = static_cast<double>(a.G[(3 * b + b) * a.stride + c]);
+            Gc[d][b] = static_cast<double>(a.G[(3 * d + b) * a.stride + c]);
+            continue;
+        }
+        // the difference along b of the face values (ghost and cell average) of the two neighbours; a neighbour beyond a side of b is the ghost
+        // of the cell there, and its ghost the corner entry of the padded state (BoundaryManager::fix_frame_corners)
+        double fval[2][3] = {};
+        FV_UNROLL
+        for (int hi = 0; hi < 2; ++hi) {
+            const int ts = 2 * b + hi, code = a.cells.neighbour[static_cast<long long>(ts) * n + c];
+            CellState in, gh;
+            if (code < n) {
+                in = read_state(a.U, a.stride, code);
+                gh = viscous_side_ghost<dim>(a.rules, s, in, a.gas);
+            } else {
+                in = viscous_side_ghost<dim>(a.rules, ts, Uc, a.gas);
+                gh = d < b ? viscous_side_ghost<dim>(a.rules, s, in, a.gas)
+                           : viscous_side_ghost<dim>(a.rules, ts, viscous_side_ghost<dim>(a.rules, s, Uc, a.gas), a.gas);
+            }
+            const CellState wg = a.gas.cons_to_prim(gh), wi = a.gas.cons_to_prim(in);
+            FV_UNROLL
+            for (int u = 0; u < dim; ++u) fval[hi][u] = 0.5 * (wg[kSlot[u]] + wi[kSlot[u]]);
+        }
+        Gc[b][b] = (fval[1][b] - fval[0][b]) / (2.0 * a.h[b]);
+        Gc[d][b] = (fval[1][d] - fval[0][d]) / (2.0 * a.h[b]);
+    }
+    one_double::Viscosity law;
+    law.mu = a.mu;
+    law.k_cond = a.k_cond;
+    one_double::viscous_flux<dim, d>(vL, vR, ghost_left ? Tg : Tc, ghost_left ? Tc : Tg, Gc, a.h[d], a.area[d], law, out);
+    const int owner = ghost_left ? n + i : c;
+    FV_UNROLL
+    for (int k = 0; k < 4; ++k) {
+        if (kSingle) a.F[(5 * d + kSlot[k]) * a.stride + owner] -= static_cast<Real>(out[k]);
+        else a.Fv[(4 * d + k) * a.stride + owner] = static_cast<Real>(out[k]);
+    }
+}
+inline void item(const SideFluxArgs& a, int i) {
+    const int g = a.cells.cells + i, s = a.cells.side_of(g);
+    if (a.cells.layer_of(g, s) > 0) return;
+    if (a.cells.dim == 2) {
+        if (s < 2) side_flux_item<2, 0>(a, i, s);
+        else side_flux_item<2, 1>(a, i, s);
+    } else {
+        if (s < 2) side_flux_item<3, 0>(a, i, s);
+        else if (s < 4) side_flux_item<3, 1>(a, i, s);
+        else side_flux_item<3, 2>(a, i, s);
+    }
+}
+
 // The velocity gradients of a cell (d u_a / d x_b at [(3 a + b) stride + i]), from central differences of the conservative state, and its bound of
 // the time step with viscous terms (viscous_cell_speed, viscous_cell_speed_3d).
 struct GradientArgs {
@@ -340,6 +524,10 @@ struct FlowKernels {
     using Primitives = PrimitivesArgs;
     using Flux = FluxArgs;
     using Gradient = GradientArgs;
+    using Beside = BesideArgs;
+    using Ghost = GhostArgs;
+    using SideFlux = SideFluxArgs;
+    using GasOfSides = SideGas;
     using Largest = LargestArgs;
     using Update = UpdateArgs;
     using Law = Viscosity;

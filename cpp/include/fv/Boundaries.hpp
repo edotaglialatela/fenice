@@ -9,29 +9,14 @@
 #include <functional>
 
 #include "fv/Core.hpp"
+#include "fv/GhostStates.hpp"
 
 namespace fv {
-
-// Boundary-condition types (see the module page for the ghost-state formulas).
-enum class BCType { Wall, NoSlip, MovingWall, VelInlet, MassflowInlet, Outlet, Transmissive, Periodic, NonReflecting, TotalInlet };
 
 // Accepts both internal names ("no_slip") and GUI labels ("Viscous Wall (No-Slip)").
 BCType parse_bc(const std::string& s);
 // Internal name of a BC type ("no_slip", "vel_inlet", ...).
 std::string bc_name(BCType t);
-
-// Parameters of the inlet / outlet / moving-wall / non-reflecting BCs.
-struct BCParams {
-    double u_in = 0.0, v_in = 0.0, rho_in = 1.0, p_out = 1.0;   // inlet/wall velocity, inlet density, outlet pressure
-    double nrbc_sigma = 0.28;             // non-reflecting outlet: relaxation towards p_out (0: none)
-    double nrbc_beta = -1.0;              // NRBC transverse weight (1: none, 0: full; < 0: Mach number averaged over the side)
-    double length[3] = {1.0, 1.0, 1.0};   // global domain size per axis (relaxation length of the NRBC)
-    int boundary_order = 1;               // 2: the viscous ghost of a moving wall keeps the internal energy of the interior cell
-};
-
-// Density of the ghost of a velocity inlet: the mean of ghost and cell is rho_in, as for the velocity. Beside a cell denser than
-// 1.5 rho_in the ghost stops at rho_in / 2 (the reflected value would go negative).
-inline double inlet_ghost_density(double rho_in, double rho) { return std::max(2.0 * rho_in - rho, 0.5 * rho_in); }
 
 // Builds the ghost states of one (sub)domain from its boundary types (four sides in
 // 2-D, six in 3-D).  Defaults: transmissive left/right, slip walls bottom/top,
@@ -45,14 +30,16 @@ public:
     // Set the BC type of each in-plane side (front / back keep theirs).
     void set_boundary_types(BCType left, BCType right, BCType bottom, BCType top);
     // Set the inlet / outlet / moving-wall parameters.
-    void set_params(const BCParams& p) { params_ = p; }
+    void set_params(const BCParams& p) { rules_.params = p; }
 
     // BC type of side f.
-    BCType type(Face f) const { return types_[static_cast<int>(f)]; }
+    BCType type(Face f) const { return rules_.types[static_cast<int>(f)]; }
     // Change the BC type of one side.
-    void set_type(Face f, BCType t) { types_[static_cast<int>(f)] = t; }
+    void set_type(Face f, BCType t) { rules_.types[static_cast<int>(f)] = t; }
     // Current BC parameters.
-    const BCParams& params() const { return params_; }
+    const BCParams& params() const { return rules_.params; }
+    // Types and parameters together, as the kernels of the graphics card take them.
+    const SideRules& rules() const { return rules_; }
     // Mesh the manager was built for.
     const Mesh& mesh() const { return mesh_; }
 
@@ -65,24 +52,17 @@ public:
     // function builds the ghosts of apply_boundary_conditions.
     State ghost_state(Face side, const State& Ui, double u_target = 0.0) const;
 
-    // Tangential neighbours of a cell next to a non-reflecting side: for each tangential axis t (use[t]) the
-    // primitive states at both ends of the central difference (the cell itself at a domain end, then span = 1) and
-    // the number of cell widths between them (2, or 1 at an end).
-    struct NrbcTangent {
-        bool use[3] = {false, false, false};
-        State Wlo[3], Whi[3];
-        double span[3] = {2.0, 2.0, 2.0};
-    };
+    using NrbcTangent = TangentStates<State>;
     // Averages over a non-reflecting side, the motion that carries a pattern across it: the Mach number out of the domain and the velocity.
     // The cells beside the side are added with their weights (in the order of the side's cells, whatever the partition), then `finish`.
-    struct NrbcMean {
-        double mach = 0.0, velocity[3] = {0.0, 0.0, 0.0}, weight = 0.0;
+    struct NrbcMean : SideMotion {
+        double weight = 0.0;
         void add(const BoundaryManager& bc, Face side, const State& Ui, double w);
         // The averages from the sums; the size of the Mach number, at most 1.
         void finish();
     };
     // Whether the ghosts of a non-reflecting side read these averages (the transverse terms are on).
-    bool nrbc_averages() const { return params_.nrbc_beta < 1.0; }
+    bool nrbc_averages() const { return rules_.params.nrbc_beta < 1.0; }
     // Ghost state of the non-reflecting outlet for the interior state Ui; `hs` are the cell sizes per axis.
     State nonreflecting_ghost(Face side, const State& Ui, const NrbcTangent& tg, const double* hs, const NrbcMean& mean) const;
     // Ghost layers of a physical side in the slab layout of Halos (Schemes.hpp: b/t [(d*nz + k)*nx + i],
@@ -121,9 +101,7 @@ private:
 
     Mesh mesh_;
     EOS eos_;
-    BCType types_[6] = {BCType::Transmissive, BCType::Transmissive, BCType::Wall,
-                        BCType::Wall,         BCType::Periodic,     BCType::Periodic};
-    BCParams params_;
+    SideRules rules_;
     mutable double u_target_[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // mass-flow inlet velocity per side (apply_side)
 };
 
