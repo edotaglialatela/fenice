@@ -57,7 +57,8 @@ A face between two tiles is solved by both, with the same bits, so the tiles do 
 * The viscous terms of a tile are one sweep over its rows as well. The velocity, temperature and their derivatives of two rows (in 3-D: of two planes)
 stay in a small per-thread buffer, and nothing but the state and the residual goes through memory. The dynamic subgrid model is the
 exception: it filters the cell quantities of the whole mesh, which are stored for it.
-* The cells beside a level jump or a body, and beside a few special sides, go face by face. On a uniform mesh nearly every cell lies in a tile.
+* With the SST model the same sweep also makes the eddy viscosity's part of the viscous fluxes and the transport of $k$ and $\omega$.
+* The cells beside a level jump or a body, and beside a few special sides (with the SST model beside every side that is not periodic), go face by face. On a uniform mesh nearly every cell lies in a tile.
 On an adaptive one the gain depends on how many leaves do: most of them in a smooth region refined as a whole, none in a thin refined layer round a body.
 * Passes that only copy or convert a whole array run at the same
 rate on one thread and on sixteen, so they limit the thread scaling of a large mesh; that is why removing them pays most on many
@@ -70,13 +71,13 @@ per face are few.
 WENO5-Z with the fourth-order flux 158 / 13 / 11. These are the numbers of the estimator below.
 
 **Loop parallelism.** Loops shorter than `kOmpMinWork` (4096 items) run on one thread,
-because OpenMP fork/join would cost more than the work; the loops over the cells of an immersed wall, whose items cost far more, use
-threads from `kOmpMinHeavyWork` (128) items. All reductions, such as the
+because OpenMP fork/join would cost more than the work; the loops over the cells and faces of a level, whose items cost more, use threads from
+`kOmpMinCellWork` (512) items, and those over the cells of an immersed wall, whose items cost far more, from `kOmpMinHeavyWork` (128). All reductions, such as the
 maximum wave speed, are order-independent maxima. Results are
 therefore **bit-identical for any thread count**.
 
 **AMR.** A level advances with the other levels frozen, so the face and leaf loops of a level are
-ordinary OpenMP loops (and, like the others, serial below `kOmpMinWork`). The result does not depend on
+ordinary OpenMP loops (serial below `kOmpMinCellWork`). The result does not depend on
 the thread count.
 
 **MPI.** The cells of each level are [distributed over the ranks]({{root}}modules/DomainDecomposition.html) along a Morton
@@ -153,7 +154,7 @@ The measurements, and the error each pair reaches, are on the [AMR]({{root}}modu
 * **MPI against OpenMP** is close on the uniform cases (ranks ahead on the 3-D mesh, 8.7x against 6.0x on 16 workers). On the adaptive meshes OpenMP is ahead up to 16 workers, and the remesh grows with the ranks:
   on the octree sphere 16 ranks take 1.77 s with 1.19 s in the remesh, 48 ranks take 2.9 s with 2.3 s in it, and 16 threads take 1.17 s. Use MPI to go beyond one node; on one node prefer threads, or a few ranks of several threads.
 * **`weno5` scales better than MUSCL on the adaptive airfoil** (7.7x against 5.3x on 48 ranks): the larger arithmetic cost per cell hides part of the remesh (36 % of the time loop against 45 % for MUSCL on 48 ranks). On the uniform meshes the schemes differ little (10.1x for MUSCL and 10.8x for `weno3` on 48 ranks).
-* A mesh of a few thousand cells gains nothing from threads: loops under 4096 items run on one thread, so the fork/join of a longer loop would cost more than the work; MPI ranks or one thread suit such cases.
+* A mesh of a few hundred cells gains nothing from threads: loops under 512 items run on one thread, because the fork/join would cost more than the work.
 * The results are bitwise equal for every rank and thread count; only the time changes.
 
 The weak scaling keeps $1024\times512$ cells per rank (viscous Taylor-Green vortex, MUSCL, 40 steps): the time grows from 2.6 s on one rank to 3.4 s on 4, 4.7 s on 16 and 11.6 s on 48, an efficiency of 0.78, 0.55 and 0.23;

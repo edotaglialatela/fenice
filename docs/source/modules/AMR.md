@@ -120,8 +120,10 @@ A stage repeated by the positivity fallback uses the face list alone; `FENICE_NO
 
 Beyond a side of the domain the cells of a tile are ghost layers, made from the leaves inside as the boundary faces make theirs: the states of the boundary condition for
 the convective sweep, the diffusive ghost states for the viscous one. The viscous fluxes of the faces on the side are computed by the face list first and handed to the sweep
-(`cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit`). The leaves beside a side stay on the face list in three cases: a non-reflecting side (with the low-Mach correction the two rows beside it), a reconstruction with
-`boundary_order = 1`, whose boundary faces are first order, and the fourth-order flux, for the leaves within three cells of a side.
+(`cellflux_tiles_along_sides_equal_the_face_list_bit_for_bit`). The leaves beside a side stay on the face list in four cases: a non-reflecting side (with the low-Mach correction the two rows beside it), a reconstruction with
+`boundary_order = 1`, whose boundary faces are first order, the fourth-order flux, for the leaves within three cells of a side, and the SST model, whose tiles
+read no ghost layer: they keep clear of every side that is not periodic. The sweep of a tile also carries the model's $k$ and $\omega$
+(`sst_blocks_without_inner_faces_equal_the_face_list_bit_for_bit`).
 
 The mesh finds the blocks itself (`CellMesh::BlockRule`, `CellBlocks.cpp`), before it
 makes any face, and makes no face between two regular leaves of a block: the stencils, fluxes and lists numbered by face hold only the faces that are left. The blocks do not depend on the number of
@@ -432,7 +434,7 @@ Every final state is bit for bit the serial one (`amr_mpi.py`). Up to 16 workers
 the uniform run gains 7.7× on 16 threads and its time stays 15 times higher.
 
 * The adaptive step parallelises less well than the uniform sweep because its levels are small (loops
-under 4096 items run on one thread), the remesh scales less than the stepping, and 50 steps are short (the remesh and the setup are a fixed part of them, which a long run
+under 512 items run on one thread), the remesh scales less than the stepping, and 50 steps are short (the remesh and the setup are a fixed part of them, which a long run
 amortises less than it looks: the remesh stays 17-25 % of the time loop on threads, and 42-50 % on ranks).
 * The remesh of a rank's share costs 0.5-1.6 s against 0.2-0.5 s on threads,
 while the stepping alone scales on ranks as well as on threads, so MPI is for runs that do not fit in the memory of one node, or that go beyond it.

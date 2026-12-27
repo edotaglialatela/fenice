@@ -44,7 +44,7 @@ struct LeafDynamicLES;
 // Optional physics of the residual (all pointers / functions must outlive the engine).
 struct CellPhysics {
     const NavierStokes* ns = nullptr;          // viscous terms (needs the cell sizes of the leaves)
-    const SstModel* sst = nullptr;             // k-omega SST (with ns): rho k and rho omega in CellMesh::T, 2-D, the face list only
+    const SstModel* sst = nullptr;             // k-omega SST (with ns): rho k and rho omega in CellMesh::T
     const ConstantBodyForce* body = nullptr;   // body force
     const RhsSourceTerms* rhs_sources = nullptr;   // ordered contributions, applied after convective and viscous residuals
     const Params* source = nullptr;            // source_* expressions (null: none)
