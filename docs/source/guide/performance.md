@@ -113,16 +113,22 @@ start with an error that names the setting.
   start of the run, which the checkpoint keeps, so a resumed run is the uninterrupted one.
 * `gpu_precision = double` gives the final state of the CPU, bit for bit. It suits a card with fast double precision, and a check of `mixed`.
 
-The rounding of `mixed` is best read against the error of the mesh (the difference to a run with half the cell size). For the velocity:
+The rounding of `mixed` is best read against the error of the mesh (the difference to a run with half the cell size), here on $128^2$ and $256^2$ cells:
 
-| Flow | Mesh | rounding / error of the mesh |
-|---|---|---:|
-| isentropic vortex, MUSCL | $128^2$, $256^2$ | 0.02 %, 0.1 % |
-| isentropic vortex, `weno5` | $128^2$, $256^2$ | 0.2 %, 1.1 % |
-| Taylor-Green, Mach 0.1 | $128^2$, $256^2$ | 0.04 %, 0.2 % |
-| Taylor-Green, Mach 0.01 | $128^2$, $256^2$ | 3 %, 12 % |
+| Flow | velocity | pressure | density |
+|---|---:|---:|---:|
+| isentropic vortex, MUSCL | 0.02 %, 0.1 % | 0.07 %, 0.3 % | 0.08 %, 0.5 % |
+| isentropic vortex, `weno5` | 0.2 %, 1.1 % | 0.5 %, 2.7 % | 0.4 %, 2.3 % |
+| Taylor-Green, Mach 0.1 | 0.04 %, 0.2 % | 0.07 %, 0.5 % | 0.1 %, 1.5 % |
+| Taylor-Green, Mach 0.05 | 0.05 %, 0.3 % | 0.1 %, 0.7 % | 0.4 %, 2.5 % |
+| Taylor-Green, Mach 0.03 | 0.08 %, 0.6 % | 0.3 %, 1.2 % | 0.5 %, 3.3 % |
+| Taylor-Green, Mach 0.01 | 3 %, 12 % | 6 %, 43 % | 5 %, 33 % |
 
-It grows as the mesh gets finer and the flow slower. Below Mach 0.05, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
+* The error of the mesh falls with the cell size and the rounding does not, so its share grows on a finer mesh and with a more accurate scheme.
+* At Mach 0.01 the flow itself is that sensitive: in double precision, an initial pressure moved by one part in $10^{10}$ changes the velocity by 2 % and 7 % of the error of the mesh.
+* In a gas like water ($p_\infty = 6\cdot10^8$ Pa) the largest difference in pressure is 0.02 to 0.04 % of its range for a pulse of 1 MPa, and about 1 % for a vortex of 1 m/s (Mach 0.0006), where it is 1.6 % of the error of the mesh.
+
+For flows slower than Mach 0.03, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
 
 **Speed.** On a GeForce RTX 4060 the viscous Taylor-Green vortex on $128^3$ (MUSCL, SSP-RK2) takes 9.4 ms per step in `mixed`, against 87 ms on 8 threads of the desktop processor
 beside it (Ryzen 7 7800X3D); in `double` this card is as fast as the 8 threads.

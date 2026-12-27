@@ -43,6 +43,7 @@ read without third-party libraries, so `numpy.load` reads them directly:
 | `nz`, `Lz` | grid depth (`nz = 1` for 2-D; missing in older files, read as 1) |
 | `leaf_level`, `leaf_i`, `leaf_j`, `leaf_k` | AMR only: the leaves (level and integer coordinates on the level's grid; `leaf_k` in 3-D); `U` has one row per leaf, in the order of these arrays, and `nx`, `ny`, `nz` are the base mesh |
 | `U_prev`, `t_prev` | AMR with a reconstruction, when a level has one: the time history at the level jumps (`t_prev` per level, NaN without a history; `U_prev` as `U`, the state of each leaf at the start of its level's previous step, zero for a leaf the last remesh made), so that a resume continues bit for bit; a file without them resumes with no history |
+| `gpu_pressure` | `device = gpu` with `gpu_precision = mixed`: what the fluxes in single precision count the pressure from (the least pressure at the start of the run), so that a resume continues bit for bit |
 | `collection_time`, `collection_file` | `.pvd` index, restored on resume |
 
 The writer (`NpzWriter`) stores entry after entry; an array can be reserved with its shape and filled later in pieces, which is
