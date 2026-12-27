@@ -34,6 +34,8 @@ CLOSE = 1e-4
 # the same on a refined mesh, of the means over the cells of the base mesh, averaged over them: at a shock a rounding decides which leaves are refined and
 # where a level jump falls back to limited slopes, in double as well
 CLOSE_REFINED = 1e-3
+# where a stiffened gas is in tension
+CLOSE_IN_TENSION = 1e-1
 SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
 
 
@@ -129,12 +131,33 @@ def against_cpu(case, values, card):
             if outputs(os.path.join(tmp, name)) != outputs(os.path.join(tmp, "cpu")):
                 return "", f"{name}: the snapshots or tables differ from the CPU's"
             U, why = go(name + "_mixed", {"device": "gpu", "gpu_precision": "mixed"}, on_cpu)
-            if U is None or not (close(ref, U)[1] or in_tension(ref, values)):
+            if U is None or not (close(ref, U)[1] or (in_tension(ref, values) and close(ref, U)[0] < CLOSE_IN_TENSION)):
                 return "", f"{name}, mixed: {why or format(close(ref, U)[0], '.1e') + ' from double'}"
             mixed[name] = U
         if card and mixed["path"].tobytes() != mixed["card"].tobytes():
             return "", "mixed: the card and its code on the CPU differ"
         return f"same bits, mixed {close(ref, mixed['path'])[0]:.0e}", ""
+
+
+# A stream that carries a spot of gas past a steady source of heat and momentum
+SOURCE_CASE = '''[case]
+name = "Heated Spot"
+[mesh]
+Lx = 1.0
+Ly = 1.0
+nx = 16
+ny = 16
+[boundaries]
+bc_xmin = "periodic"
+bc_xmax = "periodic"
+bc_ymin = "wall"
+bc_ymax = "wall"
+[initial]
+state = { rho = "1 + 0.8*exp(-((x-0.3)^2+(y-0.5)^2)/0.01)", u = 1.0, v = 0.1, p = 1.0 }
+[source]
+source_mx = "0.5*sin(6.283185307179586*y)"
+source_E = "4*exp(-((x-0.7)^2+(y-0.4)^2)/0.02)"
+'''
 
 
 def random_runs(n, seed):
@@ -195,7 +218,9 @@ def resumed(case, values, card):
             os.makedirs(two)
             v = {**values, "device": "gpu", "gpu_precision": precision}
             whole, why = run(case, v, one, not card)
-            run(case, {**v, "max_steps": 13}, two, not card)
+            half, why = run(case, {**v, "max_steps": 13}, two, not card)
+            if half is None:
+                return "", f"{precision}: {why}"
             os.remove(os.path.join(two, "final.npz"))
             rest, why2 = run(case, {**v, "resume": "true"}, two, not card)
             if whole is None or rest is None or whole.tobytes() != rest.tobytes():
@@ -233,14 +258,26 @@ def main():
         with open(table, "w") as f:
             f.write("t,value\n0,0.1\n0.05,0.9\n0.2,0.4\n")
         flow = dict(nx=24, ny=20, t_end=0.2, reconstruction="muscl", boundary_order=2, use_viscous="true", mu=0.02, save_interval=4, u_in_table=table)
+        # (leaves that come and go)
+        refined = dict(t_end=0.04, save_interval=15, use_amr="true", amr_max_level=2, amr_refine_every=2, amr_refine_threshold=0.1, amr_derefine_threshold=0.06)
+        source = os.path.join(tables, "heated_spot")
+        os.makedirs(source)
+        with open(os.path.join(source, "case.toml"), "w") as f:
+            f.write(SOURCE_CASE)
         whole = {"moving lid, tabulated": ("Lid Driven Cavity", dict(flow, monitor_interval=3)),
                  "inlet, tabulated, to a non-reflecting outlet": ("Lid Driven Cavity", dict(flow, bc_xmin="vel_inlet", bc_xmax="nonreflecting", p_out=1, monitor_interval=5,
                                                                                             time_scheme="SSP Runge-Kutta 3", reconstruction="weno5")),
                  "3-D vortex": ("Taylor-Green Vortex 3D", dict(nx=12, ny=10, nz=14, t_end=1.5, save_interval=5, monitor_interval=4)),
+                 "moving lid, tabulated, refined": ("Lid Driven Cavity", {**flow, **refined, "monitor_interval": 3}),
+                 "inlet, tabulated, to a non-reflecting outlet, refined": ("Lid Driven Cavity", {
+                     **flow, **refined, "bc_xmin": "vel_inlet", "bc_xmax": "nonreflecting", "p_out": 1, "time_scheme": "SSP Runge-Kutta 3", "reconstruction": "weno5"}),
+                 "mass flow, tabulated, refined": ("Lid Driven Cavity", {**flow, **refined, "bc_xmin": "massflow_inlet", "bc_xmax": "outlet", "p_out": 1}),
+                 "steady source, refined": (source, {**refined, "reconstruction": "muscl", "t_end": 0.4}),
+                 "refinement without levels": ("Taylor-Green Vortex", dict(nx=20, ny=16, t_end=0.4, use_amr="true", amr_max_level=0, time_scheme="SSP Runge-Kutta 3")),
                  "shock, refined": ("Sod Shock Tube", dict(nx=24, ny=10, Ly=0.4, t_end=0.15, save_interval=5, monitor_interval=4, reconstruction="muscl", boundary_order=2,
                                                            time_scheme="SSP Runge-Kutta 3", use_amr="true", amr_max_level=2)),
                  "3-D vortex, refined": ("Taylor-Green Vortex 3D", dict(nx=8, ny=8, nz=8, t_end=1.5, save_interval=6, monitor_interval=5, use_amr="true", amr_max_level=2,
-                                                                        amr_refine_threshold=0.3, amr_derefine_threshold=0.2, amr_force_box="0,2,1,3,4,6.28"))}
+                                                                        amr_refine_threshold=5, amr_derefine_threshold=3, amr_force_box="0,2,1,3,4,6.28"))}
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
