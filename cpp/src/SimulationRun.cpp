@@ -478,6 +478,24 @@ void Simulation::solve_amr() {
         if (card_ahead) card->download(cm.U);
         card_ahead = false;
     };
+    bool history_ahead = false;   // the same of the time history at the level jumps, which only a checkpoint and a change of the leaves read
+    const auto history_to_host = [&] {
+        if (!history_ahead) return;
+        history_ahead = false;
+        for (int l = 0; l <= cm.max_level; ++l) {
+            double t_prev = 0.0;
+            Field P;
+            if (card->history(l, t_prev, P)) adv.set_time_history(l, t_prev, std::move(P));
+            else adv.forget_time_history(l);
+        }
+    };
+    const auto history_to_card = [&] {
+        for (int l = 0; l <= cm.max_level; ++l) {
+            double t_prev = 0.0;
+            const Field* P = nullptr;
+            if (adv.time_history(l, t_prev, P)) card->set_history(l, t_prev, *P);
+        }
+    };
     const auto leaves = [&]() -> LeafArrays {
         to_host();
         if (local_run) {
@@ -601,6 +619,7 @@ void Simulation::solve_amr() {
             if (root) exporter.export_vtr(file_prefix, fluid, U, mesh, t, st, out);
             return;
         }
+        to_host();
         std::vector<int> owned;
         for (int l = 0; l <= cm.max_level; ++l)
             for (int c = eng.owned_begin(l); c < eng.owned_end(l); ++c) owned.push_back(c);
@@ -811,13 +830,17 @@ void Simulation::solve_amr() {
             ProfileScope ps(Section::Step);
             const double t_max = std::min(p.t_end, t_stop);
             const StepResult r = card ? card->step(dt_length, t, t_max, p.dt_max) : adv.step_cfl(dt_length, t, t_max, p.dt_max);
-            card_ahead = card != nullptr;
-            if (spoil) std::fill(cm.U.begin(), cm.U.end(), State{NAN, NAN, NAN, NAN, NAN});
             dt = r.dt;
             S = r.s_max;
         } else {
             ProfileScope ps(Section::Step);
-            S = adv.step(dt, t);
+            S = card ? card->advance(dt, t) : adv.step(dt, t);
+            history_ahead = card != nullptr;
+        }
+        card_ahead = card != nullptr;
+        if (spoil) {
+            std::fill(cm.U.begin(), cm.U.end(), State{NAN, NAN, NAN, NAN, NAN});
+            for (int l = 0; l <= cm.max_level; ++l) adv.forget_time_history(l);
         }
         if (cut_moving && dynamic && cut_sub != cut_nsub) throw std::logic_error("the moving cut-cell wall missed a finest substep");
         check_progress(t, dt, S, st, p.time_scheme.c_str());
@@ -851,6 +874,8 @@ void Simulation::solve_amr() {
             } else {
                 // the indicator looks at every leaf: the whole mesh and its state on every rank (the replicated remesh)
                 if (cell_par) cell_par->gather_state();
+                to_host();
+                history_to_host();
                 t_gather += seconds_since(r0);
                 changed = cell_adaptor->remesh();
                 if (changed && cell_par) {
@@ -861,8 +886,15 @@ void Simulation::solve_amr() {
             }
             if (changed) {
                 adv.follow_mesh();
+                if (card) {
+                    const auto r2 = Clock::now();
+                    card->follow_mesh();
+                    card->upload(cm.U);
+                    history_to_card();
+                    t_partition += seconds_since(r2);
+                }
                 const auto r1 = Clock::now();
-                S = wave_speed();   // the wave-speed bound follows the new leaves (each rank's leaves, then the maximum)
+                S = card ? card->wave_speed() : wave_speed();   // the wave-speed bound follows the new leaves (each rank's leaves, then the maximum)
                 cell_speed_ = S;
                 t_speed += seconds_since(r1);
             }
@@ -891,6 +923,7 @@ void Simulation::solve_amr() {
         }
         ProfileScope ps(Section::Output);
         export_state(st);
+        history_to_host();
         // (several ranks: rank 0 writes the leaves of each rank as they arrive, the whole mesh is never gathered)
         if (cell_par) save_checkpoint_streamed(st);
         else save_checkpoint(st);
@@ -921,13 +954,20 @@ void Simulation::solve_amr() {
         }
         return s;
     };
-    if (p.device == "gpu") card = device_flow();
     restore_time_history(adv);   // a resume: the history the checkpoint holds
+    if (p.device == "gpu") {
+        card = device_flow();
+        history_to_card();
+    }
     profile_reset();   // the profile counts the time loop only
     const LoopResult loop = run_loop(engine);
     step = loop.step;
     const double loop_wall = loop.wall;
     const bool interrupted = loop.interrupted;
+    if (!uniform) {   // (what the last checkpoint and the final dump read)
+        to_host();
+        history_to_host();
+    }
 
     if (monitoring || !test_case->forces.empty()) {
         const bool monitor_final = monitoring && step % p.monitor_interval != 0;

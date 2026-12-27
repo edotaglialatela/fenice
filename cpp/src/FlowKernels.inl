@@ -1,4 +1,4 @@
-// The time step of a uniform mesh on the graphics card (DeviceFlow.cpp): what each kernel does for one cell or face. A piece of text after
+// The time step of a Cartesian mesh on the graphics card (DeviceFlow.cpp): what each kernel does for one cell or face. A piece of text after
 // DeviceLoops.inl, in the namespaces one_double and one_single: in double every kernel gives the bits of the solver's own passes (the tiles
 // and the face list of CellFluxEngine), so the expressions and their order are those of CellFluxResidual.cpp. In single the states, the
 // differences of the fluxes and the update stay in double, the rest is Real: no bare double constant beside a Real.
@@ -7,33 +7,51 @@
 constexpr int kSlot[4] = {1, 2, 4, 3};
 
 // The axis and the dimension are compile-time numbers inside the kernels: an array with a run-time index does not fit the registers of the card.
-// The cell outward of c in direction s (2 axis + upper) as the reconstruction reads it. Beside a side without ghost layers the last cell repeats.
+// The cell outward of c, a leaf or a ghost cell, in direction s as the reconstruction reads it. Beside a side without ghost layers the last
+// cell repeats.
 template <int s>
 inline int outward(const CellTable& g, int c) {
-    if (c >= g.cells) return c + g.beside[s];
+    if (c >= g.ghosts) return c + g.beside[s];
     const int b = g.neighbour[static_cast<long long>(s) * g.cells + c];
-    return b >= g.cells && !g.layered[s] ? c : b;
+    return b >= g.ghosts && !g.layered[s] ? c : b;
 }
 
-// A face belongs to the cell below it, that of a lower side of the domain to the ghost cell there: item i of an axis is the face of cell i,
-// or beyond the cells that of ghost cell i - cells of the lower side.
+// A face belongs to the cell below it: a leaf, or across the lower side of a leaf the ghost cell or the jump cell there. The items of an axis are
+// the leaves of the level, the ghost cells beyond its lower side, the jump cells across the lower side of the level's leaves.
 struct FaceCells {
     int owner, left, right;
     bool side;         // on a side of the domain
     bool layered;      // of it: with ghost layers
+    bool none;         // no face of this level: finer leaves lie above
+    int jump;          // the jump cell of a face to a coarser leaf: -1 the left one, 1 the right one, 0 none
 };
-template <int axis>
+template <int axis, bool refined>
 inline FaceCells face_cells(const CellTable& g, int i) {
+    constexpr int lo = 2 * axis, hi = lo + 1;
     FaceCells f;
-    f.side = i >= g.cells;
-    f.owner = f.side ? g.first_ghost[2 * axis] + (i - g.cells) : i;
-    f.left = f.owner;
-    f.right = f.side ? g.side_cell[f.owner - g.cells] : g.neighbour[static_cast<long long>(2 * axis + 1) * g.cells + i];
-    f.layered = f.side && g.layered[2 * axis];
-    if (f.right >= g.cells) {
+    f.side = f.layered = f.none = false;
+    f.jump = 0;
+    if (i < g.count) {
+        f.owner = g.first + i;
+        f.right = g.neighbour[static_cast<long long>(hi) * g.cells + f.owner];
+        if (f.right >= g.ghosts) {
+            f.side = true;
+            f.layered = g.layered[hi];
+        } else if (refined && f.right >= g.cells) {
+            f.none = f.right >= g.means;
+            f.jump = 1;
+        }
+    } else if (!refined || i < g.count + g.beside[lo]) {
+        f.owner = g.first_ghost[lo] + (i - g.count);
+        f.right = g.stands_for[f.owner - g.cells];
         f.side = true;
-        f.layered = g.layered[2 * axis + 1];
+        f.layered = g.layered[lo];
+    } else {
+        f.owner = g.low_jump[axis] + (i - g.count - g.beside[lo]);
+        f.right = g.fine[f.owner - g.jumps];
+        f.jump = -1;
     }
+    f.left = f.owner;
     return f;
 }
 
@@ -79,7 +97,9 @@ struct FluxArgs {
     CellTable cells;
     const double* U;      // read without a reconstruction
     const Real* W;
-    Real *F, *smax;       // of this axis (smax null: not asked)
+    const Real* coarse_side;   // the state of the coarse side at the face of jump cell jumps + j at [q (means - jumps) + j]
+    Real* F;              // of this axis
+    Real* smax;           // the wave speed of item i
     long long stride;
     VEos gas = VEos(GasLaw{});
     double blend, weno_eps;
@@ -92,12 +112,16 @@ struct FluxArgs {
     const Real* G;
     Real* Fv;             // of this axis, momentum along x, y, z and energy (double only)
     Viscosity law;
-    Real h, area;
+    Real h, area, jump_h; // jump_h: the distance of the velocities on the two sides of a face to a coarser leaf
 };
-template <int dim, int axis>
+template <int dim, int axis, bool refined>
 inline void flux_item(const FluxArgs& a, int i) {
     const VEos E = a.gas;
-    const FaceCells f = face_cells<axis>(a.cells, i);
+    const FaceCells f = face_cells<axis, refined>(a.cells, i);
+    if (refined && f.none) {
+        a.smax[i] = Real(0);
+        return;
+    }
     constexpr int lo = 2 * axis, hi = lo + 1;
     Face4 face;
     const Vec5 c1 = read5(a.W, a.stride, f.left), c2 = read5(a.W, a.stride, f.right);
@@ -115,7 +139,8 @@ inline void flux_item(const FluxArgs& a, int i) {
         }
     } else {
         if (!f.side || f.layered) {
-            const int i0 = outward<lo>(a.cells, f.left), i3 = outward<hi>(a.cells, f.right);
+            // (behind a jump cell there is nothing to read: its side of the face is made already)
+            const int i0 = refined && f.jump < 0 ? f.left : outward<lo>(a.cells, f.left), i3 = refined && f.jump > 0 ? f.right : outward<hi>(a.cells, f.right);
             const Vec5 c0 = read5(a.W, a.stride, i0), c3 = read5(a.W, a.stride, i3);
             if (a.states == FaceStates::Muscl) {
                 const V half = set1(0.5);
@@ -126,27 +151,54 @@ inline void flux_item(const FluxArgs& a, int i) {
                     wr.q[q] = sub(c2.q[q], mul(half, vlimiter(a.limiter, sub(c3.q[q], c2.q[q]), b)));
                 }
             } else {
-                const Vec5 d0 = read5(a.W, a.stride, outward<lo>(a.cells, i0)), d3 = read5(a.W, a.stride, outward<hi>(a.cells, i3));
                 const V eps = set1(a.weno_eps);
-                FV_UNROLL
-                for (int q = 0; q < 5; ++q) {
-                    if (kSingle && q == 3) {   // the regularisation is a part of the whole pressure
-                        const auto whole = [&](const Vec5& c) { return add(c.q[3], E.shift); };
-                        wl.q[3] = weno5z_of(d0.q[3], c0.q[3], c1.q[3], c2.q[3], c3.q[3], weno5z_eps(whole(d0), whole(c0), whole(c1), whole(c2), whole(c3), eps));
-                        wr.q[3] = weno5z_of(d3.q[3], c3.q[3], c2.q[3], c1.q[3], c0.q[3], weno5z_eps(whole(d3), whole(c3), whole(c2), whole(c1), whole(c0), eps));
-                        continue;
+                const auto whole = [&](const Vec5& c) { return add(c.q[3], E.shift); };   // (in single: the regularisation is a part of the whole pressure)
+                // the six cells: leaves of the level and ghost cells, as far as they are known to have a cell behind them
+                const auto plain_cell = [&](int c) { return !refined || c >= a.cells.ghosts || (c >= a.cells.first && c < a.cells.first + a.cells.count); };
+                bool six = !(refined && f.jump != 0) && plain_cell(i0) && plain_cell(i3);
+                const int j0 = six ? outward<lo>(a.cells, i0) : i0, j3 = six ? outward<hi>(a.cells, i3) : i3;
+                six = six && plain_cell(j0) && plain_cell(j3);
+                if (six) {
+                    const Vec5 d0 = read5(a.W, a.stride, j0), d3 = read5(a.W, a.stride, j3);
+                    FV_UNROLL
+                    for (int q = 0; q < 5; ++q) {
+                        if (kSingle && q == 3) {
+                            wl.q[3] = weno5z_of(d0.q[3], c0.q[3], c1.q[3], c2.q[3], c3.q[3], weno5z_eps(whole(d0), whole(c0), whole(c1), whole(c2), whole(c3), eps));
+                            wr.q[3] = weno5z_of(d3.q[3], c3.q[3], c2.q[3], c1.q[3], c0.q[3], weno5z_eps(whole(d3), whole(c3), whole(c2), whole(c1), whole(c0), eps));
+                            continue;
+                        }
+                        wl.q[q] = weno5z_v(d0.q[q], c0.q[q], c1.q[q], c2.q[q], c3.q[q], eps);
+                        wr.q[q] = weno5z_v(d3.q[q], c3.q[q], c2.q[q], c1.q[q], c0.q[q], eps);
                     }
-                    wl.q[q] = weno5z_v(d0.q[q], c0.q[q], c1.q[q], c2.q[q], c3.q[q], eps);
-                    wr.q[q] = weno5z_v(d3.q[q], c3.q[q], c2.q[q], c1.q[q], c0.q[q], eps);
+                } else {
+                    FV_UNROLL
+                    for (int q = 0; q < 5; ++q) {
+                        if (kSingle && q == 3) {
+                            wl.q[3] = weno3z_of(c0.q[3], c1.q[3], c2.q[3], weno3z_eps(whole(c0), whole(c1), whole(c2), eps));
+                            wr.q[3] = weno3z_of(c3.q[3], c2.q[3], c1.q[3], weno3z_eps(whole(c3), whole(c2), whole(c1), eps));
+                            continue;
+                        }
+                        wl.q[q] = weno3z_v(c0.q[q], c1.q[q], c2.q[q], eps);
+                        wr.q[q] = weno3z_v(c3.q[q], c2.q[q], c1.q[q], eps);
+                    }
                 }
-                keep_positive_v(E, wl, c1.q);
-                keep_positive_v(E, wr, c2.q);
+                if (!refined || f.jump == 0) {
+                    keep_positive_v(E, wl, c1.q);
+                    keep_positive_v(E, wr, c2.q);
+                }
+            }
+            if (refined && f.jump != 0) {
+                const long long all = a.cells.means - a.cells.jumps;
+                const Vec5 coarse = read5(a.coarse_side, all, (f.jump < 0 ? f.left : f.right) - a.cells.jumps);
+                (f.jump < 0 ? wl : wr) = coarse;
             }
         }
         entry_prim(E, wl, wr, face);
     }
+    // the leaves of the two sides: of a jump cell its coarse leaf
+    const int leaf_l = refined && f.jump < 0 ? a.cells.stands_for[f.left - a.cells.cells] : f.left, leaf_r = refined && f.jump > 0 ? a.cells.stands_for[f.right - a.cells.cells] : f.right;
     bool lowmach = a.lowmach;
-    if (a.plain && ((f.left < a.cells.cells && a.plain[f.left]) || (f.right < a.cells.cells && a.plain[f.right]))) lowmach = false;
+    if (a.plain && ((leaf_l < a.cells.cells && a.plain[leaf_l]) || (leaf_r < a.cells.cells && a.plain[leaf_r]))) lowmach = false;
     Vec5 flux;
     const V speed = solve(E, face, lowmach, a.blend, axis, flux);
     // (all read before the first store, all computed before it: a store in between makes the compiler read again)
@@ -155,19 +207,28 @@ inline void flux_item(const FluxArgs& a, int i) {
     if (viscous) {
         const auto mean = [&](int u, int x) {
             const Real* const g = a.G + (3 * u + x) * a.stride;
-            return Real(0.5) * (g[f.left] + g[f.right]);
+            return Real(0.5) * (g[leaf_l] + g[leaf_r]);
         };
+        // (in double a jump cell's velocities come from its conservative state, as on the CPU: its primitive one may differ by a rounding)
+        const auto velocities = [&](int c, const Vec5& w) {
+            if (kSingle) return w;
+            Vec5 u;
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) u.q[q] = set1(a.U[q * a.stride + c]);
+            return E.cons_to_prim(u);
+        };
+        const Vec5 w1 = refined && f.jump < 0 ? velocities(f.left, c1) : c1, w2 = refined && f.jump > 0 ? velocities(f.right, c2) : c2;
         Real vL[3] = {}, vR[3] = {}, Gc[3][3] = {};
         FV_UNROLL
         for (int u = 0; u < dim; ++u) {
-            vL[u] = c1.q[kSlot[u]].x;
-            vR[u] = c2.q[kSlot[u]].x;
+            vL[u] = w1.q[kSlot[u]].x;
+            vR[u] = w2.q[kSlot[u]].x;
             if (u == axis) continue;
             Gc[u][u] = mean(u, u);
             Gc[axis][u] = mean(axis, u);
         }
         const auto temperature = [&](const Vec5& c) { return (kSingle ? c.q[3].x + E.shift.x : c.q[3].x) / c.q[0].x; };
-        viscous_flux<dim, axis>(vL, vR, temperature(c1), temperature(c2), Gc, a.h, a.area, a.law, out);
+        viscous_flux<dim, axis>(vL, vR, temperature(w1), temperature(w2), Gc, refined && f.jump != 0 ? a.jump_h : a.h, a.area, a.law, out);
     }
     Real total[5];
     FV_UNROLL
@@ -177,21 +238,26 @@ inline void flux_item(const FluxArgs& a, int i) {
         for (int k = 0; k < 4; ++k) total[kSlot[k]] -= out[k];
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.F[q * a.stride + f.owner] = total[q];
-    if (a.smax) a.smax[f.owner] = speed.x;
+    a.smax[i] = speed.x;
     if (!kSingle && viscous)
         FV_UNROLL
         for (int k = 0; k < 4; ++k) a.Fv[k * a.stride + f.owner] = out[k];
 }
 
-inline void item(const FluxArgs& a, int i) {
+template <bool refined>
+inline void flux_item(const FluxArgs& a, int i) {
     if (a.cells.dim == 2) {
-        if (a.axis == 0) flux_item<2, 0>(a, i);
-        else flux_item<2, 1>(a, i);
+        if (a.axis == 0) flux_item<2, 0, refined>(a, i);
+        else flux_item<2, 1, refined>(a, i);
     } else {
-        if (a.axis == 0) flux_item<3, 0>(a, i);
-        else if (a.axis == 1) flux_item<3, 1>(a, i);
-        else flux_item<3, 2>(a, i);
+        if (a.axis == 0) flux_item<3, 0, refined>(a, i);
+        else if (a.axis == 1) flux_item<3, 1, refined>(a, i);
+        else flux_item<3, 2, refined>(a, i);
     }
+}
+inline void item(const FluxArgs& a, int i) {
+    if (a.cells.refined) flux_item<true>(a, i);
+    else flux_item<false>(a, i);
 }
 
 // The rules of the sides on the card: a state with [q] and the gas, always in double.
@@ -239,7 +305,251 @@ inline void item(const BesideArgs& a, int i) {
     for (int q = 0; q < 5; ++q) a.to[5ll * i + q] = a.U[q * a.stride + a.list[i]];
 }
 
-// The states of ghost cell cells + i: the primitive one the reconstruction reads, the conservative one of a run without reconstruction, and
+// The means of finer leaves (CellFluxEngine::eval): item i is mean cell means + first + i, of the children at [q count + first + i].
+struct MeanArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::Mean;
+    static constexpr bool kInSingle = kSingle;
+    const int* child;
+    long long count;       // all mean cells
+    int means, first;      // the first mean cell
+    double* U;
+    Real* W;
+    long long stride;
+    GasLaw gas;
+    double shift;          // as in PrimitivesArgs
+    int dim;
+};
+template <int dim>
+inline void mean_item(const MeanArgs& a, int i) {
+    const long long v = a.first + i;
+    double u[5];
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) {
+        const double* const U = a.U + q * a.stride;
+        const auto of = [&](int k) { return U[a.child[k * a.count + v]]; };
+        const double low = (of(0) + of(1)) + (of(2) + of(3));
+        u[q] = dim == 2 ? low * 0.25 : (low + ((of(4) + of(5)) + (of(6) + of(7)))) * 0.125;
+    }
+    const int c = a.means + static_cast<int>(v);
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.U[q * a.stride + c] = u[q];
+    store_primitives(a.gas, a.shift, u, a.W, a.stride, c);
+}
+inline void item(const MeanArgs& a, int i) {
+    if (a.dim == 2) mean_item<2>(a, i);
+    else mean_item<3>(a, i);
+}
+
+// A level jump, all in double: item i is slot first + i, the finer leaves across one side of a coarse leaf. Each sees there the coarse leaf's quadratic
+// averaged over a cell of its own size, or where that leaves the range of the cells it reads the coarse leaf's limited slopes
+// (CellFluxEngine::eval_interp); without a reconstruction the coarse leaf itself. And the state of the coarse side of each face (the
+// coarse-fine faces of CellFluxEngine::fluxes).
+struct JumpArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::Jump;
+    static constexpr bool kInSingle = kSingle;
+    CellTable cells;
+    const int* around;     // DeviceTables::around
+    long long slots;
+    int first;
+    SideRules rules;
+    double u_target[6];
+    SideGas gas;
+    double shift;          // as in PrimitivesArgs
+    double* U;
+    Real *W, *coarse_side; // coarse_side: FluxArgs
+    long long stride;
+    Limiter limiter;
+    double weno_eps;
+    bool reconstruct, weno;
+};
+inline double limited(Limiter l, double a, double b) { return one_double::vlimiter(l, one_double::number(a), one_double::number(b)).x; }
+template <int dim, int axis>
+inline void jump_item(const JumpArgs& a, int i, int side) {
+    constexpr int per = dim == 2 ? 2 : 4, t1 = axis == 0 ? 1 : 0, t2 = axis == 2 ? 1 : 2, pairs = dim == 2 ? 1 : 3;
+    const long long k = a.first + i, faces = static_cast<long long>(a.cells.means) - a.cells.jumps;
+    const int jump = a.cells.jumps + static_cast<int>(k) * per, C = a.cells.stands_for[jump - a.cells.cells];
+    const CellState u0 = read_state(a.U, a.stride, C), Wc = a.gas.cons_to_prim(u0);
+    const auto write = [&](int p, const CellState& u, const CellState& w) {
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) {
+            a.U[q * a.stride + jump + p] = u.q[q];
+            a.W[q * a.stride + jump + p] = static_cast<Real>(kSingle && q == 3 ? w.q[q] - a.shift : w.q[q]);
+        }
+    };
+    if (!a.reconstruct) {
+        for (int p = 0; p < per; ++p) write(p, u0, Wc);
+        return;
+    }
+    const auto around = [&](int e) { return a.around[e * a.slots + k]; };
+    // the quadratic of the coarse leaf, in its widths about its centre (jump_quadratic)
+    const double g1 = a.gas.law.gm1.x, gp = a.gas.law.ideal ? 0.0 : a.gas.law.gpinf.x;
+    const auto pressure = [&](const CellState& u) { return g1 * (u.q[3] - 0.5 * (u.q[1] * u.q[1] + u.q[2] * u.q[2] + u.q[4] * u.q[4]) / u.q[0]) - gp; };
+    const bool whole = around(2 * dim) >= 0;
+    CellState s1[3] = {}, s2[3] = {}, cr[3] = {}, least = u0, most = u0;
+    double p_least = 0.0, p_most = 0.0;
+    if (whole) {
+        p_least = p_most = pressure(u0);
+        const auto take = [&](const CellState& v) {
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) {
+                if (v.q[q] < least.q[q]) least.q[q] = v.q[q];
+                if (most.q[q] < v.q[q]) most.q[q] = v.q[q];
+            }
+            const double p = pressure(v);
+            if (p < p_least) p_least = p;
+            if (p_most < p) p_most = p;
+        };
+        FV_UNROLL
+        for (int d = 0; d < dim; ++d) {
+            const CellState ub = read_state(a.U, a.stride, around(2 * d)), uf = read_state(a.U, a.stride, around(2 * d + 1));
+            take(ub);
+            take(uf);
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) {
+                s1[d].q[q] = 0.5 * (uf.q[q] - ub.q[q]);
+                s2[d].q[q] = 0.5 * (uf.q[q] - 2.0 * u0.q[q] + ub.q[q]);
+            }
+        }
+        FV_UNROLL
+        for (int n = 0; n < pairs; ++n) {
+            const int e = 2 * dim + 4 * n;
+            const CellState d00 = read_state(a.U, a.stride, around(e)), d01 = read_state(a.U, a.stride, around(e + 1)), d10 = read_state(a.U, a.stride, around(e + 2)),
+                            d11 = read_state(a.U, a.stride, around(e + 3));
+            take(d00);
+            take(d01);
+            take(d10);
+            take(d11);
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) cr[n].q[q] = 0.25 * ((d11.q[q] - d10.q[q]) - (d01.q[q] - d00.q[q]));
+        }
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) {
+            const double w = most.q[q] - least.q[q];
+            least.q[q] -= w;
+            most.q[q] += w;
+        }
+        const double w = p_most - p_least;
+        p_least -= w;
+        p_most += w;
+    }
+    // its average over a fine cell centred at x (quad_value), and whether that is a state in range (quad_inside)
+    const auto value = [&](double n, double x1, double x2) {
+        const auto x = [&](int d) { return d == axis ? n : (d == t1 ? x1 : x2); };
+        constexpr double sub = 0.5 * 0.5 / 12.0 - 1.0 / 12.0;
+        CellState v = u0;
+        FV_UNROLL
+        for (int d = 0; d < dim; ++d)
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) v.q[q] += s1[d].q[q] * x(d) + s2[d].q[q] * (x(d) * x(d) + sub);
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) {
+            v.q[q] += cr[0].q[q] * x(0) * x(1);
+            if (dim == 3) v.q[q] += cr[1].q[q] * x(0) * x(2) + cr[2].q[q] * x(1) * x(2);
+        }
+        return v;
+    };
+    const auto inside = [&](const CellState& v) {
+        if (!(v.q[0] > 0.0 && g1 * (v.q[3] * v.q[0] - 0.5 * (v.q[1] * v.q[1] + v.q[2] * v.q[2] + v.q[4] * v.q[4])) > gp * v.q[0])) return false;
+        const double p = pressure(v);
+        if (!(p >= p_least && p <= p_most)) return false;
+        bool in = true;
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) in = in && v.q[q] >= least.q[q] && v.q[q] <= most.q[q];
+        return in;
+    };
+    // the primitive state across side s of the coarse leaf: beyond a side of the domain its ghost, or without ghost layers its own
+    const auto beyond = [&](int s) {
+        const int c = around(s);
+        if (c >= 0) return a.gas.cons_to_prim(read_state(a.U, a.stride, c));
+        if (a.cells.layered[s]) return a.gas.cons_to_prim(side_ghost(a.rules, s, u0, a.u_target[s], a.gas));
+        return Wc;
+    };
+    const bool fine_below = side == 2 * axis + 1;   // the fine leaves see the coarse one across their upper side
+    const auto weno3 = [&](double c0, double c1, double c2) {
+        return one_double::weno3z_v(one_double::number(c0), one_double::number(c1), one_double::number(c2), one_double::number(a.weno_eps)).x;
+    };
+    CellState below{}, above{}, slope{}, slope1{}, slope2{};   // of the coarse leaf: its neighbours along the normal and its limited slopes
+    bool sloped = false;
+    const auto make_slopes = [&] {
+        if (sloped) return;
+        sloped = true;
+        below = beyond(2 * axis);
+        above = beyond(2 * axis + 1);
+        const CellState l1 = beyond(2 * t1), h1 = beyond(2 * t1 + 1);
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) {
+            slope.q[q] = limited(a.limiter, Wc.q[q] - below.q[q], above.q[q] - Wc.q[q]);
+            slope1.q[q] = limited(a.limiter, Wc.q[q] - l1.q[q], h1.q[q] - Wc.q[q]);
+        }
+        if (dim == 3) {
+            const CellState l2 = beyond(2 * t2), h2 = beyond(2 * t2 + 1);
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) slope2.q[q] = limited(a.limiter, Wc.q[q] - l2.q[q], h2.q[q] - Wc.q[q]);
+        }
+    };
+    const double near = fine_below ? -0.25 : 0.25;
+    for (int p = 0; p < per; ++p) {
+        const double x1 = p & 1 ? 0.25 : -0.25, x2 = dim == 3 ? (p & 2 ? 0.25 : -0.25) : 0.0;
+        bool placed = false, second = false;
+        CellState u{}, w{}, behind{};
+        if (whole) {
+            u = value(near, x1, x2);
+            placed = inside(u);
+            if (placed) {
+                w = a.gas.cons_to_prim(u);
+                behind = value(-near, x1, x2);
+                second = inside(behind);
+            }
+        }
+        const CellState wf = a.gas.cons_to_prim(read_state(a.U, a.stride, a.cells.fine[k * per + p]));   // the fine leaf
+        CellState at_face;
+        if (second) {
+            const CellState wb = a.gas.cons_to_prim(behind);
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) {
+                if (a.weno) at_face.q[q] = weno3(wb.q[q], w.q[q], wf.q[q]);
+                else if (fine_below) at_face.q[q] = w.q[q] - 0.5 * limited(a.limiter, wb.q[q] - w.q[q], w.q[q] - wf.q[q]);
+                else at_face.q[q] = w.q[q] + 0.5 * limited(a.limiter, w.q[q] - wb.q[q], wf.q[q] - w.q[q]);
+            }
+        } else {
+            make_slopes();
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) {
+                double s;
+                if (fine_below) s = a.weno ? weno3(above.q[q], Wc.q[q], below.q[q]) : Wc.q[q] - 0.5 * limited(a.limiter, above.q[q] - Wc.q[q], Wc.q[q] - below.q[q]);
+                else s = a.weno ? weno3(below.q[q], Wc.q[q], above.q[q]) : Wc.q[q] + 0.5 * limited(a.limiter, Wc.q[q] - below.q[q], above.q[q] - Wc.q[q]);
+                s += x1 * slope1.q[q];
+                if (dim == 3) s += x2 * slope2.q[q];
+                at_face.q[q] = s;
+            }
+        }
+        if (!placed) {
+            make_slopes();
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) {
+                w.q[q] = Wc.q[q] + near * slope.q[q] + x1 * slope1.q[q];
+                if (dim == 3) w.q[q] = w.q[q] + x2 * slope2.q[q];
+            }
+            u = a.gas.prim_to_cons(w);
+        }
+        write(p, u, w);
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) a.coarse_side[q * faces + k * per + p] = static_cast<Real>(kSingle && q == 3 ? at_face.q[q] - a.shift : at_face.q[q]);
+    }
+}
+inline void item(const JumpArgs& a, int i) {
+    const int side = a.around[(a.cells.dim == 2 ? 8 : 18) * a.slots + a.first + i];
+    if (a.cells.dim == 2) {
+        if (side < 2) jump_item<2, 0>(a, i, side);
+        else jump_item<2, 1>(a, i, side);
+    } else {
+        if (side < 2) jump_item<3, 0>(a, i, side);
+        else if (side < 4) jump_item<3, 1>(a, i, side);
+        else jump_item<3, 2>(a, i, side);
+    }
+}
+
+// The states of ghost cell ghosts + first + i: the primitive one the reconstruction reads, the conservative one of a run without reconstruction, and
 // for the viscous terms that of the gradients (BoundaryManager::ghost_state, nonreflecting_ghost, viscous_ghost, viscous_ghost_3d).
 struct GhostArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::Ghost;
@@ -251,16 +561,16 @@ struct GhostArgs {
     double h[3];
     SideGas gas;
     double shift;         // as in PrimitivesArgs
-    double *U, *Uvisc;    // Uvisc (null: inviscid): of ghost cell cells + g at [q ghosts + g]
+    double *U, *Uvisc;    // Uvisc (null: inviscid): of ghost cell ghosts + g at [q count + g]
     Real* W;
-    long long stride, ghosts;
+    long long stride, count;   // count: all ghost cells
+    int first;
     bool conserved;       // write the ghosts of U
 };
 template <int dim>
-inline void ghost_item(const GhostArgs& a, int i) {
-    const int g = a.cells.cells + i, s = a.cells.side_of(g), layer = a.cells.layer_of(g, s);
-    if (layer > 0 && !a.cells.layered[s]) return;
-    const int c = a.cells.side_cell[i];
+inline void ghost_item(const GhostArgs& a, int item) {
+    const int i = a.first + item, g = a.cells.ghosts + i, s = a.cells.ghost_kind[i] & 7, layer = a.cells.ghost_kind[i] >> 3;
+    const int c = a.cells.stands_for[g - a.cells.cells];
     const CellState Ui = read_state(a.U, a.stride, c);
     CellState u;
     if (a.rules.types[s] == BCType::NonReflecting) {
@@ -268,7 +578,7 @@ inline void ghost_item(const GhostArgs& a, int i) {
         for (int t = 0; t < dim; ++t) {
             if (t == s / 2) continue;
             const int cl = a.cells.neighbour[2ll * t * a.cells.cells + c], ch = a.cells.neighbour[(2ll * t + 1) * a.cells.cells + c];
-            const bool low = cl < a.cells.cells, high = ch < a.cells.cells;
+            const bool low = cl < a.cells.ghosts, high = ch < a.cells.ghosts;
             double span = 2.0;
             if (!low) span -= 1.0;
             if (!high) span -= 1.0;
@@ -292,14 +602,14 @@ inline void ghost_item(const GhostArgs& a, int i) {
     if (!a.Uvisc || layer > 0) return;
     const CellState v = viscous_side_ghost<dim>(a.rules, s, Ui, a.gas);
     FV_UNROLL
-    for (int q = 0; q < 5; ++q) a.Uvisc[q * a.ghosts + i] = v.q[q];
+    for (int q = 0; q < 5; ++q) a.Uvisc[q * a.count + i] = v.q[q];
 }
 inline void item(const GhostArgs& a, int i) {
     if (a.cells.dim == 2) ghost_item<2>(a, i);
     else ghost_item<3>(a, i);
 }
 
-// The viscous flux of the face at ghost cell cells + i of a first layer, in double (CellFluxEngine::viscous_fluxes, viscous_fluxes_3d): to Fv, in
+// The viscous flux of the face at ghost cell ghosts + first + i of a first layer, in double (CellFluxEngine::viscous_fluxes, viscous_fluxes_3d): to Fv, in
 // single off the flux of FluxArgs, which goes before.
 struct SideFluxArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::SideFlux;
@@ -311,11 +621,12 @@ struct SideFluxArgs {
     const Real* G;
     Real *F, *Fv;         // of axis d from d * 5 * stride (Fv: d * 4 * stride) on
     long long stride;
+    int first;
     double h[3], area[3], mu, k_cond;
 };
 template <int dim, int d>
 inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
-    const int c = a.cells.side_cell[i], n = a.cells.cells;
+    const int c = a.cells.stands_for[a.cells.ghosts + i - a.cells.cells], n = a.cells.cells;
     const bool ghost_left = s % 2 == 0;
     const CellState Uc = read_state(a.U, a.stride, c), Wc = a.gas.cons_to_prim(Uc),
                     Wg = a.gas.cons_to_prim(viscous_side_ghost<dim>(a.rules, s, Uc, a.gas));
@@ -341,7 +652,7 @@ inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
         for (int hi = 0; hi < 2; ++hi) {
             const int ts = 2 * b + hi, code = a.cells.neighbour[static_cast<long long>(ts) * n + c];
             CellState in, gh;
-            if (code < n) {
+            if (code < a.cells.ghosts) {
                 in = read_state(a.U, a.stride, code);
                 gh = viscous_side_ghost<dim>(a.rules, s, in, a.gas);
             } else {
@@ -360,16 +671,16 @@ inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
     law.mu = a.mu;
     law.k_cond = a.k_cond;
     one_double::viscous_flux<dim, d>(vL, vR, ghost_left ? Tg : Tc, ghost_left ? Tc : Tg, Gc, a.h[d], a.area[d], law, out);
-    const int owner = ghost_left ? n + i : c;
+    const int owner = ghost_left ? a.cells.ghosts + i : c;
     FV_UNROLL
     for (int k = 0; k < 4; ++k) {
         if (kSingle) a.F[(5 * d + kSlot[k]) * a.stride + owner] -= static_cast<Real>(out[k]);
         else a.Fv[(4 * d + k) * a.stride + owner] = static_cast<Real>(out[k]);
     }
 }
-inline void item(const SideFluxArgs& a, int i) {
-    const int g = a.cells.cells + i, s = a.cells.side_of(g);
-    if (a.cells.layer_of(g, s) > 0) return;
+inline void item(const SideFluxArgs& a, int k) {
+    const int i = a.first + k, s = a.cells.ghost_kind[i] & 7;
+    if (a.cells.ghost_kind[i] >> 3) return;
     if (a.cells.dim == 2) {
         if (s < 2) side_flux_item<2, 0>(a, i, s);
         else side_flux_item<2, 1>(a, i, s);
@@ -386,17 +697,19 @@ struct GradientArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::Gradient;
     static constexpr bool kInSingle = kSingle;
     CellTable cells;
-    const double *U, *Ughost;   // Ughost: the viscous ghost states, of ghost cell g at [q ghosts + g - cells]
-    long long ghosts;
+    const int* list;            // the leaves (null: those of the level)
+    const double *U, *Ughost;   // Ughost: the viscous ghost states (GhostArgs::Uvisc)
+    long long ghosts;           // all ghost cells
     const Real* W;
-    Real *G, *speed;
+    Real *G, *speed;            // speed: of item i (null: not asked)
     long long stride;
     VEos gas = VEos(GasLaw{});
     Real two_h[3];
     Real mu, heat, reach;       // heat: k_cond (gamma - 1); reach: 2 L sum(1/h^2)
 };
 template <int dim>
-inline void gradient_item(const GradientArgs& a, int i) {
+inline void gradient_item(const GradientArgs& a, int k) {
+    const int i = a.list ? a.list[k] : a.cells.first + k;
     const Real rho = a.W[i], p = a.W[3 * a.stride + i];
     Real vel[3] = {}, grad[3][3] = {};
     FV_UNROLL
@@ -405,8 +718,8 @@ inline void gradient_item(const GradientArgs& a, int i) {
     for (int b = 0; b < dim; ++b) {
         const int lo = a.cells.neighbour[static_cast<long long>(2 * b) * a.cells.cells + i], hi = a.cells.neighbour[static_cast<long long>(2 * b + 1) * a.cells.cells + i];
         const auto difference = [&](int q) {
-            const double u0 = lo < a.cells.cells ? a.U[q * a.stride + lo] : a.Ughost[q * a.ghosts + (lo - a.cells.cells)];
-            const double u1 = hi < a.cells.cells ? a.U[q * a.stride + hi] : a.Ughost[q * a.ghosts + (hi - a.cells.cells)];
+            const double u0 = lo < a.cells.ghosts ? a.U[q * a.stride + lo] : a.Ughost[q * a.ghosts + (lo - a.cells.ghosts)];
+            const double u1 = hi < a.cells.ghosts ? a.U[q * a.stride + hi] : a.Ughost[q * a.ghosts + (hi - a.cells.ghosts)];
             return static_cast<Real>(u1 - u0) / a.two_h[b];
         };
         const Real drho = difference(0);
@@ -417,7 +730,7 @@ inline void gradient_item(const GradientArgs& a, int i) {
     Real v = larger(fabs(vel[0]), fabs(vel[1]));
     if (dim == 3) v = larger(v, fabs(vel[2]));
     const Real nu = larger(static_cast<Real>(4.0 / 3.0) * (a.mu / rho), a.heat / rho) + static_cast<Real>(1e-12);
-    a.speed[i] = v + a.gas.sound_speed(number(p), number(rho)).x + a.reach * nu;
+    if (a.speed) a.speed[k] = v + a.gas.sound_speed(number(p), number(rho)).x + a.reach * nu;
     FV_UNROLL
     for (int d = 0; d < dim; ++d)
         FV_UNROLL
@@ -451,30 +764,72 @@ inline void add_exactly(Real& s, Real& e, Real x) {
     s = t;
 }
 
-// The end of a stage for one cell: the balance of its fluxes r (CellFluxEngine::leaf_balance), body force and source, then
-// out = v + dt r, or a u0 + b (v + dt r) of the later stages (TimeScheme.cpp), and the primitive state of out for the next stage.
+// The flux through the faces of a level jump over a step of the coarse level, summed in double: what the fine leaves lose the coarse one gets
+// (CellFluxEngine::accumulate_registers). Item i is jump cell jumps + first + i.
+struct RegisterArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::Register;
+    static constexpr bool kInSingle = kSingle;
+    CellTable cells;
+    const int* around;            // DeviceTables::around, for the sides
+    long long slots;
+    int first;
+    const Real *F, *Fv;           // as in UpdateArgs
+    double *sum, *sum_visc;       // of jump cell jumps + j at [q (means - jumps) + j]; in single F holds both
+    long long stride;
+    double weight;
+    bool fresh;                   // the first of the sum
+};
+inline void item(const RegisterArgs& a, int i) {
+    const int per = a.cells.dim == 2 ? 2 : 4, j = a.first + i;
+    const int side = a.around[(a.cells.dim == 2 ? 8 : 18) * a.slots + j / per], axis = side >> 1;
+    const int owner = side & 1 ? a.cells.fine[j] : a.cells.jumps + j;   // (the cell below the face)
+    const long long all = a.cells.means - a.cells.jumps;
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.sum[q * all + j] = (a.fresh ? 0.0 : a.sum[q * all + j]) + a.weight * a.F[(5 * axis + q) * a.stride + owner];
+    if (!kSingle && a.Fv)
+        FV_UNROLL
+        for (int k = 0; k < 4; ++k) a.sum_visc[k * all + j] = (a.fresh ? 0.0 : a.sum_visc[k * all + j]) + a.weight * a.Fv[(4 * axis + k) * a.stride + owner];
+}
+
+// The end of a stage for one leaf: the balance of its fluxes r (CellFluxEngine::leaf_balance), body force and source, then
+// U = U + dt r, or a u0 + b (U + dt r) of the later stages (TimeScheme.cpp), and its primitive state for the next stage.
 struct UpdateArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::Update;
     static constexpr bool kInSingle = kSingle;
     CellTable cells;
     const Real *F, *Fv;            // of axis d from d * 5 * stride (Fv, in double: d * 4 * stride; null: inviscid) on
-    const double *u0, *v, *source; // (source null: none)
-    double* out;
+    double *U, *u0;                // u0: the start of the step (null: not kept)
+    const double* source;          // (null: none)
     Real* W;
     GasLaw gas;
     double shift;                  // as in PrimitivesArgs
     long long stride;
     double a, b, dt;
     double area[3], inv_volume, g[3];
-    bool combine, body;
+    bool combine, body;            // combine: a later stage; else u0 is written
+    // sides with finer leaves (finer null: none)
+    const unsigned char* finer;    // DeviceTables::finer
+    const int* slot_of;            // DeviceTables::slot_of
+    const double *sum, *sum_visc;  // RegisterArgs
+    double fine_area[3];
 };
 template <int dim>
-inline void update_item(const UpdateArgs& a, int i) {
+inline void update_item(const UpdateArgs& a, int item) {
     const long long n = a.cells.cells;
+    const int i = a.cells.first + item;
+    const int finer = a.finer ? a.finer[i] : 0;
     double r[5], u[5];
     int low[3];
     FV_UNROLL
     for (int d = 0; d < dim; ++d) low[d] = a.cells.neighbour[2 * d * n + i];
+    // the sum over the faces of the finer leaves across side s, of component q of `sum`
+    const long long all = a.cells.means - a.cells.jumps;
+    const auto from_finer = [&](const double* sum, int q, int s, double area) {
+        const int v = a.cells.neighbour[s * n + i] - a.cells.means;
+        const double* const f = sum + q * all + static_cast<long long>(a.slot_of[6 * v + s]) * (dim == 2 ? 2 : 4);
+        const double two = f[0] * area + f[1] * area;
+        return dim == 2 ? two : two + (f[2] * area + f[3] * area);
+    };
     FV_UNROLL
     for (int q = 0; q < 5; ++q) {
         double s = 0.0;
@@ -482,14 +837,21 @@ inline void update_item(const UpdateArgs& a, int i) {
         FV_UNROLL
         for (int d = 0; d < dim; ++d) {
             const Real* const f = a.F + (5 * d + q) * a.stride;
+            const bool finer_low = finer >> (2 * d) & 1, finer_high = finer >> (2 * d + 1) & 1;
             if (kSingle) {   // (times the measure already) without rounding: what leaves a cell enters the next one
-                add_exactly(sum, lost, f[low[d]]);
-                add_exactly(sum, lost, -f[i]);
-            } else s = s - (f[i] * a.area[d] - f[low[d]] * a.area[d]);
+                if (finer_low) s += from_finer(a.sum, q, 2 * d, 1.0);
+                else add_exactly(sum, lost, f[low[d]]);
+                if (finer_high) s -= from_finer(a.sum, q, 2 * d + 1, 1.0);
+                else add_exactly(sum, lost, -f[i]);
+            } else {
+                const double upper = finer_high ? from_finer(a.sum, q, 2 * d + 1, a.fine_area[d]) : f[i] * a.area[d];
+                const double lower = finer_low ? from_finer(a.sum, q, 2 * d, a.fine_area[d]) : f[low[d]] * a.area[d];
+                s = s - (upper - lower);
+            }
         }
-        if (kSingle) s = static_cast<double>(sum) + static_cast<double>(lost);
+        if (kSingle) s = s + (static_cast<double>(sum) + static_cast<double>(lost));
         r[q] = s * a.inv_volume;
-        u[q] = a.v[q * a.stride + i];
+        u[q] = a.U[q * a.stride + i];
     }
     if (!kSingle && a.Fv) {
         FV_UNROLL
@@ -498,7 +860,9 @@ inline void update_item(const UpdateArgs& a, int i) {
             FV_UNROLL
             for (int d = 0; d < dim; ++d) {
                 const Real* const f = a.Fv + (4 * d + k) * a.stride;
-                s = s + (f[i] - f[low[d]]);
+                const double upper = finer >> (2 * d + 1) & 1 ? from_finer(a.sum_visc, k, 2 * d + 1, 1.0) : f[i];
+                const double lower = finer >> (2 * d) & 1 ? from_finer(a.sum_visc, k, 2 * d, 1.0) : f[low[d]];
+                s = s + (upper - lower);
             }
             r[kSlot[k]] += s * a.inv_volume;
         }
@@ -515,17 +879,76 @@ inline void update_item(const UpdateArgs& a, int i) {
     if (a.source)
         FV_UNROLL
         for (int q = 0; q < 5; ++q) r[q] += a.source[q * n + i];
+    double start[5] = {};
+    if (a.combine)
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) start[q] = a.u0[q * a.stride + i];
+    if (a.u0 && !a.combine)
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) a.u0[q * a.stride + i] = u[q];
     FV_UNROLL
     for (int q = 0; q < 5; ++q) {
         const double e = u[q] + a.dt * r[q];
-        u[q] = a.combine ? a.a * a.u0[q * a.stride + i] + a.b * e : e;
-        a.out[q * a.stride + i] = u[q];
+        u[q] = a.combine ? a.a * start[q] + a.b * e : e;
+        a.U[q * a.stride + i] = u[q];
     }
     store_primitives(a.gas, a.shift, u, a.W, a.stride, i);
 }
 inline void item(const UpdateArgs& a, int i) {
     if (a.cells.dim == 2) update_item<2>(a, i);
     else update_item<3>(a, i);
+}
+
+// The time history of a level with a finer one (CellAdvance::advance): item i is leaf first + i. Its state at the start of the step goes to P, and
+// before that the rate over the step before, from the state P held (none, rho = 0, of a new leaf), to R.
+struct KeepArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::Keep;
+    static constexpr bool kInSingle = kSingle;
+    const double* U;
+    double *P, *R;          // R null: no step before; of leaf c at [q rates + c]
+    long long stride, rates;
+    int first;
+    double per_time;        // 1 / the time between the two states
+};
+inline void item(const KeepArgs& a, int i) {
+    const int c = a.first + i;
+    const bool held = a.R && a.P[c] > 0.0;
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) {
+        const double u = a.U[q * a.stride + c];
+        if (a.R) a.R[q * a.rates + c] = held ? (u - a.P[q * a.stride + c]) * a.per_time : 0.0;
+        a.P[q * a.stride + c] = u;
+    }
+}
+// The state of listed leaves at a time of the finer level's stages (CellAdvance::extrapolate_coarser), or with R null at the start again.
+struct ExtrapolateArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::Extrapolate;
+    static constexpr bool kInSingle = kSingle;
+    const int* list;
+    const double *P, *R;
+    double* U;
+    Real* W;
+    long long stride, rates;
+    double time;            // since the start
+    GasLaw gas;
+    double shift;           // as in PrimitivesArgs
+};
+inline void item(const ExtrapolateArgs& a, int i) {
+    const int c = a.list[i];
+    double s[5], u[5];
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) u[q] = s[q] = a.P[q * a.stride + c];
+    if (a.R) {
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) u[q] = s[q] + a.time * a.R[q * a.rates + c];
+        const double ke = 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / (u[0] > 0.0 ? u[0] : 1.0);
+        if (!(u[0] > 0.0 && u[3] - ke > 0.0))
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) u[q] = s[q];
+    }
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.U[q * a.stride + c] = u[q];
+    store_primitives(a.gas, a.shift, u, a.W, a.stride, c);
 }
 
 // The arguments of a precision, for DeviceFlow.
@@ -535,11 +958,16 @@ struct FlowKernels {
     using Flux = FluxArgs;
     using Gradient = GradientArgs;
     using Beside = BesideArgs;
+    using Mean = MeanArgs;
+    using Jump = JumpArgs;
     using Ghost = GhostArgs;
     using SideFlux = SideFluxArgs;
     using GasOfSides = SideGas;
     using Largest = LargestArgs;
+    using Register = RegisterArgs;
     using Update = UpdateArgs;
+    using Keep = KeepArgs;
+    using Extrapolate = ExtrapolateArgs;
     using Law = Viscosity;
     using Gas = VEos;
 };

@@ -1,8 +1,8 @@
 """Runs with device = gpu against the CPU of the same build.
 
 In double precision the card gives the CPU's final state byte for byte; what its kernels do not cover is refused with a message that names it. Every
-configuration of regression.py, random combinations of sides, schemes and gases, and runs with tabulated sides, snapshots and a resume go through it.
-With the fluxes in single precision (gpu_precision = mixed) the state stays close, and a resumed run is the uninterrupted one.
+configuration of regression.py, random combinations of sides, schemes and gases on uniform and refined meshes, and runs with tabulated sides, snapshots
+and a resume go through it. With the fluxes in single precision (gpu_precision = mixed) the state stays close, and a resumed run is the uninterrupted one.
 
     python cpp/tests/device_runs.py            # the card's code on the CPU (FENICE_GPU_ON_CPU=1): any machine, any build
     python cpp/tests/device_runs.py --card     # on the graphics card too (a build with FV_GPU=ON)
@@ -27,15 +27,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regression
 
 # What a refusal may name: anything else is a gap of the kernels nobody decided on
-NOT_COVERED = ("mesh_file", "use_ibm", "use_amr", "use_les", "use_channel_wall_model", "turbulence_model", "flux_quadrature", "positivity_fallback",
+NOT_COVERED = ("mesh_file", "use_ibm", "use_les", "use_channel_wall_model", "turbulence_model", "flux_quadrature", "positivity_fallback",
                "a mesh with fewer than three cells", "a source that depends on time")
 # mixed against double, of the largest value of the variable (of the momentum for its components)
 CLOSE = 1e-4
+# the same on a refined mesh, of the means over the cells of the base mesh, averaged over them: at a shock a rounding decides which leaves are refined and
+# where a level jump falls back to limited slopes, in double as well
+CLOSE_REFINED = 1e-3
 SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
 
 
 def run(case, values, folder, on_cpu=False):
-    """(final state, or None and the last line the solver printed)"""
+    """(final state and leaves (None: a uniform mesh), or None and the last line the solver printed)"""
     if case.startswith("riemann2d:"):
         case = regression.riemann_case_file(int(case.split(":")[1]), folder)
     dump = os.path.join(folder, "final.npz")
@@ -48,14 +51,46 @@ def run(case, values, folder, on_cpu=False):
     if res.returncode != 0 or not os.path.exists(dump):
         return None, ((res.stdout + res.stderr).strip().splitlines() or ["no output"])[-1]
     with np.load(dump) as d:
-        return d["U"].copy(), ""
+        return Final(d["U"].copy(), d["leaf_meta"].copy() if "leaf_meta" in d else None), ""
 
 
-def distance(a, b):
+class Final:
+    """The final state of a run, on the leaves of a refined mesh with their boxes and levels."""
+    def __init__(self, U, leaves):
+        self.U, self.leaves = U, leaves
+
+    def tobytes(self):
+        return self.U.tobytes() + (b"" if self.leaves is None else self.leaves.tobytes())
+
+    def on_base_mesh(self):
+        """The means over the cells of the base mesh."""
+        m = self.leaves
+        dim = (m.shape[1] - 1) // 2
+        size, level = m[:, 1:2 * dim:2] - m[:, 0:2 * dim:2], m[:, -1]
+        h = (size * 2.0 ** level[:, None])[0]
+        at = np.floor((0.5 * (m[:, 0:2 * dim:2] + m[:, 1:2 * dim:2]) - m[:, 0:2 * dim:2].min(axis=0)) / h).astype(int)
+        cell = np.ravel_multi_index(at.T, at.max(axis=0) + 1)
+        out = np.zeros((cell.max() + 1, self.U.shape[1]))
+        np.add.at(out, cell, self.U * 0.5 ** (dim * level[:, None]))
+        return out
+
+
+def close(a, b):
+    """(distance of two runs in double and mixed precision, whether that is close)"""
+    if a.leaves is None:
+        d = distance(a.U, b.U)
+        return d, d < CLOSE
+    if a.tobytes() == b.tobytes():
+        return 0.0, True
+    d = distance(a.on_base_mesh(), b.on_base_mesh(), np.mean)
+    return d, d < CLOSE_REFINED
+
+
+def distance(a, b, over=np.max):
     scale = np.abs(a).max(axis=0)
     momentum = [1, 2] + ([4] if a.shape[1] > 4 else [])
     scale[momentum] = scale[momentum].max()
-    return float((np.abs(a - b).max(axis=0) / np.maximum(scale, 1e-30)).max())
+    return float((over(np.abs(a - b), axis=0) / np.maximum(scale, 1e-30)).max())
 
 
 def outputs(folder):
@@ -82,16 +117,16 @@ def against_cpu(case, values, card):
                     return "not covered: " + why.split("does not cover ")[1].split(":")[0], ""
                 return "", f"{name}: {why}"
             if U.tobytes() != ref.tobytes():
-                return "", f"{name}: differs from the CPU by {distance(ref, U):.1e}"
+                return "", f"{name}: differs from the CPU" + (f" by {distance(ref.U, U.U):.1e}" if ref.U.shape == U.U.shape else ": other leaves")
             if outputs(os.path.join(tmp, name)) != outputs(os.path.join(tmp, "cpu")):
                 return "", f"{name}: the snapshots or tables differ from the CPU's"
             U, why = go(name + "_mixed", {"device": "gpu", "gpu_precision": "mixed"}, on_cpu)
-            if U is None or not distance(ref, U) < CLOSE:
-                return "", f"{name}, mixed: {why or format(distance(ref, U), '.1e') + ' from double'}"
+            if U is None or not close(ref, U)[1]:
+                return "", f"{name}, mixed: {why or format(close(ref, U)[0], '.1e') + ' from double'}"
             mixed[name] = U
         if card and mixed["path"].tobytes() != mixed["card"].tobytes():
             return "", "mixed: the card and its code on the CPU differ"
-        return f"same bits, mixed {distance(ref, mixed['path']):.0e}", ""
+        return f"same bits, mixed {close(ref, mixed['path'])[0]:.0e}", ""
 
 
 def random_runs(n, seed):
@@ -115,6 +150,32 @@ def random_runs(n, seed):
         if r.random() < 0.3:
             v.update(use_bodyforce=True, gx=0.1, gy=-0.4, gz=0.2 if three else 0)
         yield f"random {i}", case, v
+
+
+def refined_runs(n, seed):
+    """The same with up to three levels of refinement: a box that may touch the sides, and leaves the indicator chooses."""
+    r = random.Random(f"refined {seed}")
+    for name, case, v in random_runs(n, seed + 1000):
+        three = "nz" in v
+        if not three and r.random() < 0.4:
+            case = "Sod Shock Tube"
+        v.update({a: r.randint(3, 8 if three else 14) for a in ("nx", "ny")}, max_steps=6, mu=r.choice([0.001, 0.01]), Lx=1.0, Ly=1.0)
+        if three:
+            v["nz"] = r.randint(3, 6)
+        if case == "Isentropic Vortex":
+            v.update(Lx=10.0, Ly=10.0)
+        top = r.choice([1, 2, 2] if three else [1, 2, 3])
+        threshold = r.choice([0.05, 0.15, 0.4, 5])
+        v.update(use_amr="true", amr_max_level=top, amr_init_levels=r.randint(0, top), amr_refine_every=r.choice([1, 2, 3]), amr_diffusion=r.choice([0, 1, 2]),
+                 amr_refine_threshold=threshold, amr_derefine_threshold=threshold * r.choice([0.5, 0.9]))
+        if r.random() < 0.75:
+            box = []
+            for a in ("Lx", "Ly", "Lz")[:3 if three else 2]:
+                low, width = r.uniform(0, 0.8), r.uniform(0.1, 0.45)
+                low = r.choice([0.0, low, 1.0 - width])
+                box += [low * v[a], min(low + width, 1.0) * v[a]]
+            v["amr_force_box"] = ",".join(f"{x:.6g}" for x in box)
+        yield "refined " + name, case, v
 
 
 def resumed(case, values, card):
@@ -155,7 +216,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--card", action="store_true", help="run on the graphics card too")
     ap.add_argument("--only", default="", help="substring filter on the names")
-    ap.add_argument("--random", type=int, default=60, help="random combinations (default 60)")
+    ap.add_argument("--random", type=int, default=60, help="random combinations, and as many on refined meshes (default 60)")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="runs side by side")
     args = ap.parse_args()
@@ -167,8 +228,12 @@ def main():
         whole = {"moving lid, tabulated": ("Lid Driven Cavity", dict(flow, monitor_interval=3)),
                  "inlet, tabulated, to a non-reflecting outlet": ("Lid Driven Cavity", dict(flow, bc_xmin="vel_inlet", bc_xmax="nonreflecting", p_out=1, monitor_interval=5,
                                                                                             time_scheme="SSP Runge-Kutta 3", reconstruction="weno5")),
-                 "3-D vortex": ("Taylor-Green Vortex 3D", dict(nx=12, ny=10, nz=14, t_end=1.5, save_interval=5, monitor_interval=4))}
-        jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for n, c, v in random_runs(args.random, args.seed)]
+                 "3-D vortex": ("Taylor-Green Vortex 3D", dict(nx=12, ny=10, nz=14, t_end=1.5, save_interval=5, monitor_interval=4)),
+                 "shock, refined": ("Sod Shock Tube", dict(nx=24, ny=10, Ly=0.4, t_end=0.15, save_interval=5, monitor_interval=4, reconstruction="muscl", boundary_order=2,
+                                                           time_scheme="SSP Runge-Kutta 3", use_amr="true", amr_max_level=2)),
+                 "3-D vortex, refined": ("Taylor-Green Vortex 3D", dict(nx=8, ny=8, nz=8, t_end=1.5, save_interval=6, monitor_interval=5, use_amr="true", amr_max_level=2,
+                                                                        amr_refine_threshold=0.3, amr_derefine_threshold=0.2, amr_force_box="0,2,1,3,4,6.28"))}
+        jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]

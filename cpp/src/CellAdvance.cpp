@@ -231,6 +231,10 @@ void CellAdvance::set_time_history(int l, double tp, Field P) {
     ext_[static_cast<size_t>(l)].tp = tp;
 }
 
+void CellAdvance::forget_time_history(int l) {
+    if (static_cast<size_t>(l) < hist_.level.size()) hist_.level[static_cast<size_t>(l)].have = false;
+}
+
 void CellAdvance::time_band(int k, Extrap& X) {
     X.band.clear();
     X.finer.clear();

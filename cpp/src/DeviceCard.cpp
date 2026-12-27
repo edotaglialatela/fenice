@@ -29,7 +29,7 @@ std::unique_ptr<Device> Device::card(std::string& why) {
 namespace {
 
 // (the kernels in the order of DeviceKernel)
-const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside", "ghost", "flux", "gradient", "side_flux", "largest", "update"};
+const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside", "mean", "jump", "ghost", "flux", "gradient", "side_flux", "largest", "register", "update", "keep", "extrapolate"};
 static_assert(sizeof(kDeviceKernels) / sizeof(kDeviceKernels[0]) == static_cast<size_t>(DeviceKernel::Count), "a name per kernel");
 
 constexpr int kBlock = 64;               // threads of a block: a small block keeps a level of a few hundred cells short
@@ -56,6 +56,7 @@ struct Driver {
     int(FV_CALL* load)(Handle*, const void*);
     int(FV_CALL* function)(Handle*, Handle, const char*);
     int(FV_CALL* allocate)(Address*, size_t);
+    int(FV_CALL* release)(Address);
     int(FV_CALL* upload)(Address, const void*, size_t);
     int(FV_CALL* download)(void*, Address, size_t);
     int(FV_CALL* launch)(Handle, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, Handle, void**, void**);
@@ -89,6 +90,7 @@ struct Driver {
         set(load, "cuModuleLoadData");
         set(function, "cuModuleGetFunction");
         set(allocate, "cuMemAlloc_v2");
+        set(release, "cuMemFree_v2");
         set(upload, "cuMemcpyHtoD_v2");
         set(download, "cuMemcpyDtoH_v2");
         set(launch, "cuLaunchKernel");
@@ -119,6 +121,9 @@ public:
         Address a = 0;
         check(d_.allocate(&a, bytes ? bytes : 1), ("memory, " + std::to_string(bytes >> 20) + " MB").c_str());
         return reinterpret_cast<void*>(a);
+    }
+    void release(void* p) override {
+        if (p) check(d_.release(reinterpret_cast<Address>(p)), "memory to give back");
     }
     void upload(void* to, const void* from, size_t bytes) override {
         if (bytes) check(d_.upload(reinterpret_cast<Address>(to), from, bytes), "copy to the card");

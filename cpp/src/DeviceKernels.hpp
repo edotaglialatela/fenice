@@ -13,28 +13,27 @@
 namespace fv {
 
 // The kernels of the card, in the order of the names of kDeviceKernels (DeviceCard.cpp).
-enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Ghost, Flux, Gradient, SideFlux, Largest, Update, Count };
+enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, Gradient, SideFlux, Largest, Register, Update, Keep, Extrapolate, Count };
 
-// The cells of a uniform mesh on the card: the leaves, then beyond each side that is not periodic three layers of ghost cells, a layer after
-// the other.
+// The cells on the card (DeviceTables.hpp) and those a pass over the leaves of one level works on: the leaves, then the cells that stand for what
+// the leaves see across a jump of the level and beyond the sides of the domain.
 struct CellTable {
-    int dim, cells;
-    const int* neighbour;   // of cell c in direction s (2 axis + upper) at [s cells + c]; beyond a side its ghost cell of the first layer
-    const int* side_cell;   // the cell ghost cell cells + g mirrors at [g]: that beside the side in the first layer, the next ones in the others
-    int beside[6];          // cells beside each side (0: periodic)
-    int first_ghost[6];     // the first ghost cell of each side
+    int dim, cells;         // cells: the leaves of the mesh
+    int jumps, means, ghosts;   // the first jump cell, mean cell and ghost cell
+    const int* neighbour;   // of leaf c in direction s (2 axis + upper) at [s cells + c]
+    const int* stands_for;  // of cell cells + k at [k]: the coarse leaf of a jump cell, the cell a ghost cell mirrors
+    const int* fine;        // the fine leaf of jump cell jumps + j at [j]
+    const unsigned char* ghost_kind;   // of ghost cell ghosts + g at [g]: its side + 8 layer (0: beside the domain)
     bool layered[6];        // the reconstruction reads the ghost layers of this side
-
-    // The side of ghost cell c, and its layer (0: beside the domain).
-    int side_of(int c) const {
-        int s = 2 * dim - 1;
-        while (s > 0 && (beside[s] == 0 || c < first_ghost[s])) --s;
-        return s;
-    }
-    int layer_of(int c, int s) const { return (c - first_ghost[s]) / beside[s]; }
+    // the level
+    bool refined;           // some leaf of the mesh has a neighbour of another size
+    int first, count;       // its leaves
+    int beside[6];          // of them beside each side
+    int first_ghost[6];     // the first ghost cell of each side
+    int low_jump[3], low_jumps[3];   // per axis the first jump cell across the lower side of its leaves, and how many
 };
 
-// The states on the two sides of a face: those of the cells, or reconstructed.
+// The states on the two sides of a face: those of the cells, or reconstructed (WENO5-Z where the six cells are there, else WENO3-Z).
 enum class FaceStates { Cells, Muscl, Weno5 };
 
 namespace detail {

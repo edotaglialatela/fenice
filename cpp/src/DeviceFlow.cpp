@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "DeviceTables.hpp"
 #include "fv/ViscousBound.hpp"
 
 namespace fv {
@@ -12,234 +13,480 @@ namespace fv {
 namespace {
 
 constexpr int kReduce = 256;   // numbers one item of LargestArgs looks at
-constexpr int kMaxStages = 3;
-constexpr int kLayers = 3;   // of ghost cells beyond a side: what the widest stencil reads
 
 template <class K>
 class Flow : public DeviceFlow {
     using Real = typename K::Number;
+    static constexpr bool kMixed = sizeof(Real) != sizeof(double);
 
 public:
-    Flow(std::unique_ptr<Device> device, const Run& run) : dev_(std::move(device)), run_(run), gas_(K::Gas::counted_from(run.eos.gas_law(), sizeof(Real) == sizeof(double) ? 0.0 : run.pressure)) {
+    Flow(std::unique_ptr<Device> device, const Run& run) : dev_(std::move(device)), run_(run), gas_(K::Gas::counted_from(run.eos.gas_law(), kMixed ? run.pressure : 0.0)) {
         side_gas_.law = detail::one_double::VEos(run.eos.gas_law());
-        const CellMesh& m = run.mesh;
-        g_.dim = m.dim;
-        g_.cells = m.num_leaves();
-        const size_t n = static_cast<size_t>(g_.cells), sides = static_cast<size_t>(m.sides());
-        // the neighbours; beyond a side of the domain the ghost cells, in the order of the sums over a side (CellFluxEngine::side_averages)
-        std::vector<int> neighbour(sides * n), side_cell;
-        const std::vector<int>& codes = run.engine.neighbour_codes();
-        const bool layers = run.muscl && run.sides.params().boundary_order == 2;
-        const int plain_sides = CellFluxEngine::plain_sides(run.sides, run.riemann);
-        std::vector<char> plain(plain_sides ? n : 0, 0);
-        std::vector<int> averaged;
-        for (size_t s = 0; s < sides; ++s) {
-            std::vector<int> beside;
-            for (size_t c = 0; c < n; ++c) {
-                const int code = codes[sides * c + s];
-                if (code >= g_.cells) throw std::logic_error("DeviceFlow: a refined mesh");
-                neighbour[s * n + c] = code;
-                if (code < 0) beside.push_back(static_cast<int>(c));
-            }
-            const auto position = [&](int c) {
-                const size_t i = static_cast<size_t>(c);
-                const int k = m.dim == 3 ? m.ck[i] : 0;
-                return s < 2 ? std::make_pair(k, m.cj[i]) : (s < 4 ? std::make_pair(k, m.ci[i]) : std::make_pair(m.cj[i], m.ci[i]));
-            };
-            std::sort(beside.begin(), beside.end(), [&](int a, int b) { return position(a) < position(b); });
-            const BCType type = run.sides.type(static_cast<Face>(s));
-            g_.beside[s] = static_cast<int>(beside.size());
-            g_.first_ghost[s] = g_.cells + static_cast<int>(side_cell.size());
-            g_.layered[s] = layers && type != BCType::Periodic && type != BCType::NonReflecting;
-            if (beside.empty()) continue;
-            if (run.engine.averaged_side(static_cast<int>(s))) {
-                averaged_.push_back({static_cast<int>(s), averaged.size(), beside.size()});
-                averaged.insert(averaged.end(), beside.begin(), beside.end());
-            }
-            for (size_t k = 0; k < beside.size(); ++k) {
-                neighbour[s * n + static_cast<size_t>(beside[k])] = g_.first_ghost[s] + static_cast<int>(k);
-                if (plain_sides >> s & 1) plain[static_cast<size_t>(beside[k])] = 1;
-            }
-            for (int l = 0; l < kLayers; ++l) {
-                side_cell.insert(side_cell.end(), beside.begin(), beside.end());
-                if (l + 1 < kLayers)
-                    for (int& c : beside) c = codes[sides * static_cast<size_t>(c) + (s ^ 1)];
-            }
-        }
-        ghosts_ = static_cast<int>(side_cell.size());
-        stride_ = static_cast<long long>(n + side_cell.size());
-        g_.neighbour = put(neighbour);
-        g_.side_cell = put(side_cell);
-        plain_ = put(plain);
-        average_list_ = put(averaged);
-        if (!averaged.empty()) {
-            beside_.resize(averaged.size());
-            average_states_ = dev_->array<double>(5 * averaged.size());
-        }
-        if (run.source) {
-            std::vector<double> per_variable(5 * n);
-            for (size_t c = 0; c < n; ++c)
-                for (size_t q = 0; q < 5; ++q) per_variable[q * n + c] = (*run.source)[c][q];
-            source_ = put(per_variable);
-        }
-        const size_t cells = static_cast<size_t>(stride_), dim = static_cast<size_t>(m.dim);
-        h_[0] = m.dx(0);
-        h_[1] = m.dy(0);
-        h_[2] = m.dim == 3 ? m.dz(0) : 0.0;
-        if (m.dim == 3) {
-            area_[0] = h_[1] * h_[2];
-            area_[1] = h_[0] * h_[2];
-            area_[2] = h_[0] * h_[1];
-        } else {
-            area_[0] = h_[1];
-            area_[1] = h_[0];
-        }
-        U_ = dev_->array<double>(5 * cells);
-        if (run.type != TimeSchemeType::ExplicitEuler) V_ = dev_->array<double>(5 * cells);
-        W_ = dev_->array<Real>(5 * cells);
-        F_ = dev_->array<Real>(5 * dim * cells);
-        speeds_ = (dim + (run.ns ? 1 : 0)) * cells;
-        speed_ = dev_->array<Real>(speeds_);
-        const std::vector<Real> zero(speeds_);   // (the entries no kernel writes)
-        dev_->upload(speed_, zero.data(), speeds_ * sizeof(Real));
-        size_t left = speeds_;
-        while (left > 1) {
-            left = (left + kReduce - 1) / kReduce;
-            for (int k = 0; k < kMaxStages; ++k) largest_[k].push_back(dev_->array<Real>(left));
-        }
         if (run.ns) {
-            G_ = dev_->array<Real>(9 * cells);
-            if (ghosts_) Uvisc_ = dev_->array<double>(5 * side_cell.size());
-            if (sizeof(Real) == sizeof(double)) Fv_ = dev_->array<Real>(4 * dim * cells);
             k_cond_ = run.eos.transport_law().thermal_conductivity(run.ns->mu(), run.ns->prandtl());
             law_.mu = static_cast<Real>(run.ns->mu());
             law_.k_cond = static_cast<Real>(k_cond_);
         }
+        weights_ = run.scheme.stage_weights();
+        offsets_ = run.scheme.stage_offsets();
+        follow_mesh();
+    }
+
+    void follow_mesh() override {
+        const CellMesh& m = run_.mesh;
+        const bool layers = run_.muscl && run_.sides.params().boundary_order == 2;
+        t_.build(m, run_.engine, run_.sides, layers, CellFluxEngine::plain_sides(run_.sides, run_.riemann));
+        const size_t n = static_cast<size_t>(t_.leaves), cells = static_cast<size_t>(t_.cells()), dim = static_cast<size_t>(m.dim), jumps = static_cast<size_t>(t_.jumps);
+        stride_ = static_cast<long long>(cells);
+        g_ = CellTable{};
+        g_.dim = m.dim;
+        g_.cells = t_.leaves;
+        g_.jumps = t_.first_jump();
+        g_.means = t_.first_mean();
+        g_.ghosts = t_.first_ghost();
+        g_.refined = t_.slots > 0;
+        g_.neighbour = put(neighbour_, t_.neighbour);
+        g_.stands_for = put(stands_for_, t_.stands_for);
+        g_.fine = put(fine_, t_.fine);
+        g_.ghost_kind = put(ghost_kind_, t_.ghost_kind);
+        for (int s = 0; s < 6; ++s) g_.layered[s] = t_.layered[s];
+        put(around_, t_.around);
+        put(child_, t_.child);
+        put(slot_of_, t_.slot_of);
+        put(finer_, t_.finer);
+        put(plain_, t_.plain);
+        put(coarse_list_, t_.coarse_list);
+        put(band_list_, t_.band_list);
+        put(average_list_, t_.average_list);
+        beside_.resize(t_.average_list.size());
+        need(average_states_, 5 * beside_.size());
+        if (run_.source) {
+            staging_.resize(5 * n);
+            double* const to = staging_.data();
+#pragma omp parallel for schedule(static) if (t_.leaves >= kOmpMinWork)
+            for (int c = 0; c < t_.leaves; ++c)
+                for (size_t q = 0; q < 5; ++q) to[q * n + static_cast<size_t>(c)] = (*run_.source)[static_cast<size_t>(c)][q];
+            need(source_, 5 * n);
+            dev_->upload(source_.p, staging_.data(), 5 * n * sizeof(double));
+        }
+        sizes_.clear();
+        for (int l = 0; l <= m.max_level; ++l) {
+            Sizes z;
+            z.h[0] = m.dx(l);
+            z.h[1] = m.dy(l);
+            z.h[2] = m.dim == 3 ? m.dz(l) : 0.0;
+            if (m.dim == 3) {
+                z.area[0] = z.h[1] * z.h[2];
+                z.area[1] = z.h[0] * z.h[2];
+                z.area[2] = z.h[0] * z.h[1];
+            } else {
+                z.area[0] = z.h[1];
+                z.area[1] = z.h[0];
+            }
+            sizes_.push_back(z);
+        }
+        need(U_, 5 * cells);
+        const bool history = run_.muscl && m.max_level > 0;
+        if (weights_.size() > 1 || history) need(P_, 5 * cells);
+        rates_ = history ? t_.level[static_cast<size_t>(t_.top)].first : 0;
+        need(R_, 5 * static_cast<size_t>(rates_));
+        need(W_, 5 * cells);
+        need(F_, 5 * dim * cells);
+        need(side_, run_.muscl ? 5 * jumps : 0);
+        need(sum_, 5 * jumps);
+        size_t speeds = 0;
+        for (const DeviceTables::Level& L : t_.level) speeds = std::max(speeds, speeds_of(L));
+        need(speed_, speeds);
+        need(part_[0], speeds / kReduce + 1);
+        need(part_[1], speeds / kReduce / kReduce + 1);
+        need(part_[2], speeds / kReduce / kReduce / kReduce + 1);
+        passes_ = std::max(weights_.size(), static_cast<size_t>(1) << (m.max_level + 1));
+        need(largest_, passes_);
+        if (run_.ns) {
+            need(G_, 9 * cells);
+            need(Uvisc_, 5 * static_cast<size_t>(t_.ghosts));
+            if (!kMixed) {
+                need(Fv_, 4 * dim * cells);
+                need(sum_visc_, 4 * jumps);
+            }
+        }
+        time_.assign(static_cast<size_t>(m.max_level) + 1, Time{});
+        fresh_.assign(time_.size(), 0);
     }
 
     void upload(const Field& U) override {
-        staging_.resize(5 * static_cast<size_t>(stride_));
-        const int n = g_.cells;
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-        for (int c = 0; c < n; ++c)
-            for (int q = 0; q < 5; ++q) staging_[static_cast<size_t>(q * stride_ + c)] = U[static_cast<size_t>(c)][static_cast<size_t>(q)];
-        dev_->upload(U_, staging_.data(), staging_.size() * sizeof(double));
+        copy_in(U.data(), U_.p, 0, t_.leaves);
         typename K::Primitives w{};
-        w.U = U_;
-        w.W = W_;
+        w.U = U_.p;
+        w.W = W_.p;
         w.stride = stride_;
         w.gas = run_.eos.gas_law();
         w.shift = run_.pressure;
-        dev_->run(w, n);
+        dev_->run(w, t_.leaves);
     }
-    void download(Field& U) override {
-        staging_.resize(5 * static_cast<size_t>(stride_));
-        dev_->download(staging_.data(), U_, staging_.size() * sizeof(double));
-        const int n = g_.cells;
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
-        for (int c = 0; c < n; ++c)
-            for (int q = 0; q < 5; ++q) U[static_cast<size_t>(c)][static_cast<size_t>(q)] = staging_[static_cast<size_t>(q * stride_ + c)];
+    void download(Field& U) override { copy_out(U_.p, U.data(), 0, t_.leaves); }
+
+    bool history(int l, double& t, Field& P) override {
+        const Time& x = time_[static_cast<size_t>(l)];
+        if (!x.have) return false;
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        t = x.kept;
+        P.resize(static_cast<size_t>(L.count));
+        copy_out(P_.p, P.data(), L.first, L.count);
+        return true;
+    }
+    void set_history(int l, double t, const Field& P) override {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        if (P.size() != static_cast<size_t>(L.count) || !P_.p) throw std::logic_error("DeviceFlow: the time history is not that of the level's leaves");
+        copy_in(P.data(), P_.p, L.first, L.count);
+        time_[static_cast<size_t>(l)] = {true, false, t};
     }
 
     StepResult step(double min_delta, double t, double t_max, double dt_max) override {
-        fluxes(U_, t, 0);
-        const double s = speed(0);
-        const double dt = run_.scheme.step_size(s, min_delta, t, t_max, dt_max);
-        if (run_.type == TimeSchemeType::ExplicitEuler) {
-            update(U_, nullptr, 0.0, U_, 1.0, dt);
-            return {dt, s};
+        StepResult r;
+        const int stages = static_cast<int>(weights_.size());
+        for (int st = 0; st < stages; ++st) {
+            stage(0, stage_time(st, t, r.dt), true, true, static_cast<size_t>(st));
+            if (st == 0) {
+                r.s_max = speed(0, 1);
+                r.dt = run_.scheme.step_size(r.s_max, min_delta, t, t_max, dt_max);
+            }
+            update(0, st, r.dt);
         }
-        update(V_, nullptr, 0.0, U_, 1.0, dt);
-        fluxes(V_, t + dt, 1);
-        if (run_.type == TimeSchemeType::SSPRK2) {
-            update(U_, U_, 0.5, V_, 0.5, dt);
-            return {dt, std::max(s, speed(1))};
-        }
-        update(V_, U_, 0.75, V_, 0.25, dt);
-        fluxes(V_, t + 0.5 * dt, 2);
-        update(U_, U_, 1.0 / 3.0, V_, 2.0 / 3.0, dt);
-        return {dt, std::max(s, std::max(speed(1), speed(2)))};
+        if (stages > 1) r.s_max = std::max(r.s_max, speed(1, static_cast<size_t>(stages) - 1));
+        return r;
+    }
+
+    double advance(double dt, double t) override {
+        pass_ = 0;
+        advance(0, dt, t);
+        return speed(0, pass_);
+    }
+
+    double wave_speed() override {
+        side_averages();
+        for (int l = static_cast<int>(t_.level.size()) - 1; l >= 0; --l) means(l);
+        size_t k = 0;
+        for (int l = 0; l < static_cast<int>(t_.level.size()); ++l)
+            if (t_.level[static_cast<size_t>(l)].count > 0) {
+                fluxes(l);
+                largest(l, k++);
+            }
+        return speed(0, k);
     }
 
 private:
+    // Memory of the device that is kept from one mesh to the next while it is large enough.
     template <class T>
-    T* put(const std::vector<T>& v) {
-        if (v.empty()) return nullptr;
-        T* const p = dev_->array<T>(v.size());
-        dev_->upload(p, v.data(), v.size() * sizeof(T));
-        return p;
+    struct Array {
+        T* p = nullptr;
+        size_t size = 0;
+    };
+    template <class T>
+    void need(Array<T>& a, size_t n) {
+        if (n <= a.size) return;
+        const bool first = !a.p;
+        if (a.p) {
+            dev_->wait();
+            dev_->release(a.p);
+        }
+        a = {};
+        const size_t size = first ? n : n + n / 4;   // (a mesh that grows goes on growing)
+        a.p = dev_->array<T>(size);
+        a.size = size;
+    }
+    template <class T>
+    T* put(Array<T>& a, const std::vector<T>& v) {
+        if (v.empty()) return a.p;
+        need(a, v.size());
+        dev_->upload(a.p, v.data(), v.size() * sizeof(T));
+        return a.p;
+    }
+    // The states of the leaves first .. first + count - 1, one after the other on the CPU, by variable on the device.
+    void copy_in(const State* from, double* to, int first, int count) {
+        const size_t n = static_cast<size_t>(count);
+        staging_.resize(std::max(staging_.size(), 5 * n));
+        double* const s = staging_.data();
+#pragma omp parallel for schedule(static) if (count >= kOmpMinWork)
+        for (int c = 0; c < count; ++c)
+            for (size_t q = 0; q < 5; ++q) s[q * n + static_cast<size_t>(c)] = from[c][q];
+        for (int q = 0; q < 5; ++q) dev_->upload(to + q * stride_ + first, s + static_cast<size_t>(q) * n, n * sizeof(double));
+    }
+    void copy_out(const double* from, State* to, int first, int count) {
+        const size_t n = static_cast<size_t>(count);
+        staging_.resize(std::max(staging_.size(), 5 * n));
+        double* const s = staging_.data();
+        for (int q = 0; q < 5; ++q) dev_->download(s + static_cast<size_t>(q) * n, from + q * stride_ + first, n * sizeof(double));
+#pragma omp parallel for schedule(static) if (count >= kOmpMinWork)
+        for (int c = 0; c < count; ++c)
+            for (size_t q = 0; q < 5; ++q) to[c][q] = s[q * n + static_cast<size_t>(c)];
     }
 
-    // The ghost cells of the state U, from the rules of the sides as they are now.
-    void ghosts(double* U) {
-        if (!ghosts_) return;
-        typename K::Ghost a{};
-        if (!averaged_.empty()) {   // the sums over a side, in the order of the CPU (CellFluxEngine::side_averages)
-            typename K::Beside b{};
-            b.U = U;
-            b.list = average_list_;
-            b.to = average_states_;
-            b.stride = stride_;
-            dev_->run(b, static_cast<int>(beside_.size()));
-            dev_->download(beside_.data(), average_states_, beside_.size() * sizeof(State));
-            const BCParams& values = run_.sides.params();
-            for (const Averaged& side : averaged_) {
-                const State *const first = beside_.data() + side.first, *const last = first + side.count;
-                const Face face = static_cast<Face>(side.side);
-                if (run_.sides.type(face) == BCType::NonReflecting) {
-                    BoundaryManager::NrbcMean mean;
-                    for (const State* u = first; u != last; ++u) mean.add(run_.sides, face, *u, 1.0);
-                    mean.finish();
-                    a.motion[side.side] = mean;
-                } else {
-                    double sum = 0.0;
-                    for (const State* u = first; u != last; ++u) sum += run_.eos.cons_to_prim(*u)[0];
-                    a.u_target[side.side] = (values.rho_in * values.u_in) / std::max(sum / static_cast<double>(side.count), 1e-5);
+    // The cells as a pass over level l sees them.
+    CellTable cells_of(int l) const {
+        CellTable g = g_;
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        g.first = L.first;
+        g.count = L.count;
+        for (int s = 0; s < 6; ++s) {
+            g.beside[s] = L.beside[s];
+            g.first_ghost[s] = L.side_ghost[s];
+        }
+        for (int d = 0; d < 3; ++d) {
+            g.low_jump[d] = L.low_jump[d];
+            g.low_jumps[d] = L.low_jumps[d];
+        }
+        return g;
+    }
+    static int faces_of(const DeviceTables::Level& L, int axis) { return L.count + L.beside[2 * axis] + L.low_jumps[axis]; }
+    size_t speeds_of(const DeviceTables::Level& L) const {
+        size_t n = run_.ns ? static_cast<size_t>(L.count) : 0;
+        for (int d = 0; d < g_.dim; ++d) n += static_cast<size_t>(faces_of(L, d));
+        return n;
+    }
+
+    double stage_time(int st, double t, double dt) const {   // (as TimeScheme::step sets it)
+        const double o = offsets_[static_cast<size_t>(st)];
+        return o == 0.0 ? t : (o == 1.0 ? t + dt : t + o * dt);
+    }
+
+    // CellAdvance::advance
+    void advance(int l, double dt, double t) {
+        const auto present = [&](int k) { return k < static_cast<int>(t_.level.size()) && t_.level[static_cast<size_t>(k)].count > 0; };
+        Time& x = time_[static_cast<size_t>(l)];
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        if (l < t_.top) {
+            if (run_.muscl && present(l)) {
+                typename K::Keep a{};
+                a.U = U_.p;
+                a.P = P_.p;
+                a.stride = stride_;
+                a.rates = rates_;
+                a.first = L.first;
+                x.on = x.have && t > x.kept;
+                if (x.on) {
+                    a.R = R_.p;
+                    a.per_time = 1.0 / (t - x.kept);
                 }
+                dev_->run(a, L.count);
+                x.have = true;
+                x.kept = t;
+            } else {
+                x.have = false;
+            }
+            fresh_[static_cast<size_t>(l) + 1] = 1;
+            for (int sub = 0; sub < 2; ++sub) advance(l + 1, dt / 2, t + sub * (dt / 2));
+            if (x.on) extrapolate(l, 0.0, false);   // back to the state at t
+            x.on = false;
+        } else {
+            x.have = false;
+        }
+        if (!present(l)) return;
+        for (int st = 0; st < static_cast<int>(weights_.size()); ++st) {
+            const double tau = stage_time(st, t, dt);
+            for (int k = 0; k < l; ++k)
+                if (time_[static_cast<size_t>(k)].on) extrapolate(k, tau - time_[static_cast<size_t>(k)].kept, true);
+            stage(l, tau, st == 0, st == 0, pass_);
+            if (st == 0) ++pass_;
+            if (l > 0) registers(l, 0.5 * weights_[static_cast<size_t>(st)]);
+            update(l, st, dt);
+        }
+    }
+
+    // The fluxes of a stage of level l, and (`ask`) the start of the search for the largest speed. `first`: the finer leaves have moved on.
+    void stage(int l, double time, bool first, bool ask, size_t k) {
+        if (before_stage) before_stage(time);
+        side_averages();
+        if (first) {
+            int from = l;   // (with the levels between that have no leaves, whose means nobody has made)
+            while (from + 1 < static_cast<int>(t_.level.size()) && t_.level[static_cast<size_t>(from) + 1].count == 0) ++from;
+            for (; from >= l; --from) means(from);
+        }
+        if (l > 0) means(l - 1);
+        if (l > 1 && run_.ns) means(l - 2);
+        fluxes(l);
+        if (ask) largest(l, k);
+    }
+
+    // The leaves of level l that finer levels read, `time` after the start of its step, or (`forward` false) at its start.
+    void extrapolate(int l, double time, bool forward) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        typename K::Extrapolate a{};
+        a.list = band_list_.p + L.first_band;
+        a.P = P_.p;
+        a.R = forward ? R_.p : nullptr;
+        a.U = U_.p;
+        a.W = W_.p;
+        a.stride = stride_;
+        a.rates = rates_;
+        a.time = time;
+        a.gas = run_.eos.gas_law();
+        a.shift = run_.pressure;
+        dev_->run(a, L.band);
+    }
+
+    // The averages of the sides that need one, over the leaves of every level (CellFluxEngine::side_averages).
+    void side_averages() {
+        if (t_.averaged.empty()) return;
+        typename K::Beside b{};
+        b.U = U_.p;
+        b.list = average_list_.p;
+        b.to = average_states_.p;
+        b.stride = stride_;
+        dev_->run(b, static_cast<int>(beside_.size()));
+        dev_->download(beside_.data(), average_states_.p, beside_.size() * sizeof(State));
+        const BCParams& values = run_.sides.params();
+        for (const DeviceTables::Averaged& side : t_.averaged) {
+            const Face face = static_cast<Face>(side.side);
+            if (run_.sides.type(face) == BCType::NonReflecting) {
+                BoundaryManager::NrbcMean mean;
+                for (size_t k = side.first; k < side.first + side.count; ++k) mean.add(run_.sides, face, beside_[k], t_.average_weight[k]);
+                mean.finish();
+                motion_[side.side] = mean;
+            } else {
+                double sum = 0.0, count = 0.0;
+                for (size_t k = side.first; k < side.first + side.count; ++k) {
+                    sum += run_.eos.cons_to_prim(beside_[k])[0] * t_.average_weight[k];
+                    count += t_.average_weight[k];
+                }
+                u_target_[side.side] = (values.rho_in * values.u_in) / std::max(sum / count, 1e-5);
             }
         }
+    }
+
+    // The mean cells of the size of level l.
+    void means(int l) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        typename K::Mean a{};
+        a.child = child_.p;
+        a.count = t_.means;
+        a.means = g_.means;
+        a.first = L.first_mean;
+        a.U = U_.p;
+        a.W = W_.p;
+        a.stride = stride_;
+        a.gas = run_.eos.gas_law();
+        a.shift = run_.pressure;
+        a.dim = g_.dim;
+        dev_->run(a, L.means);
+    }
+
+    // The jump cells of the leaves of level l, and with viscous terms of the coarser ones, for the gradients of the leaves across a jump.
+    void jumps(int l) {
+        const DeviceTables::Level &L = t_.level[static_cast<size_t>(l)], &from = l > 0 && run_.ns && L.slots > 0 ? t_.level[static_cast<size_t>(l) - 1] : L;
+        const int count = L.first_slot + L.slots - from.first_slot;
+        if (count == 0) return;
+        typename K::Jump a{};
         a.cells = g_;
+        a.around = around_.p;
+        a.slots = t_.slots;
+        a.first = from.first_slot;
         a.rules = run_.sides.rules();
-        for (int d = 0; d < 3; ++d) a.h[d] = h_[d];
+        for (int s = 0; s < 6; ++s) a.u_target[s] = u_target_[s];
         a.gas = side_gas_;
         a.shift = run_.pressure;
-        a.U = U;
-        a.Uvisc = Uvisc_;
-        a.W = W_;
+        a.U = U_.p;
+        a.W = W_.p;
+        a.coarse_side = side_.p;
         a.stride = stride_;
-        a.ghosts = ghosts_;
-        a.conserved = !run_.muscl;
-        dev_->run(a, ghosts_);
+        a.reconstruct = run_.muscl != nullptr;
+        if (run_.muscl) {
+            a.limiter = run_.muscl->limiter();
+            a.weno = run_.muscl->scheme() == Reconstruction::Weno5;
+            a.weno_eps = run_.muscl->weno_eps();
+        }
+        dev_->run(a, count);
     }
+
+    // The ghost cells of the leaves of level l (and as above), from the rules of the sides as they are now.
+    void ghosts(int l) {
+        const DeviceTables::Level &L = t_.level[static_cast<size_t>(l)], &from = l > 0 && run_.ns && L.slots > 0 ? t_.level[static_cast<size_t>(l) - 1] : L;
+        const int count = L.first_ghost + L.ghosts - from.first_ghost;
+        if (count == 0) return;
+        typename K::Ghost a{};
+        a.cells = g_;
+        a.rules = run_.sides.rules();
+        for (int s = 0; s < 6; ++s) {
+            a.motion[s] = motion_[s];
+            a.u_target[s] = u_target_[s];
+        }
+        for (int d = 0; d < 3; ++d) a.h[d] = sizes_[static_cast<size_t>(l)].h[d];   // (of a coarser leaf only the viscous state is read)
+        a.gas = side_gas_;
+        a.shift = run_.pressure;
+        a.U = U_.p;
+        a.Uvisc = Uvisc_.p;
+        a.W = W_.p;
+        a.stride = stride_;
+        a.count = t_.ghosts;
+        a.first = from.first_ghost;
+        a.conserved = !run_.muscl;
+        dev_->run(a, count);
+    }
+
+    // The velocity gradients of the leaves of level l, or of the coarser leaves across its jumps; of its own leaves also the viscous bound of the
+    // time step (to `speed`).
+    void gradients(int l, bool across, Real* speed) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        const double* const h = sizes_[static_cast<size_t>(across ? l - 1 : l)].h;
+        typename K::Gradient a{};
+        a.cells = cells_of(l);
+        a.list = across ? coarse_list_.p + L.first_coarse : nullptr;
+        a.U = U_.p;
+        a.Ughost = Uvisc_.p;
+        a.ghosts = t_.ghosts;
+        a.W = W_.p;
+        a.G = G_.p;
+        a.speed = speed;
+        a.stride = stride_;
+        for (int d = 0; d < 3; ++d) a.two_h[d] = static_cast<Real>(2.0 * h[d]);
+        a.gas = gas_;
+        a.mu = law_.mu;
+        a.heat = static_cast<Real>(k_cond_ * (run_.eos.gamma - 1.0));
+        const double length = g_.dim == 3 ? step_length_3d(h[0], h[1], h[2]) : step_length_2d(h[0], h[1]);
+        a.reach = static_cast<Real>(2.0 * length * (g_.dim == 3 ? inv_h2_3d(h[0], h[1], h[2]) : inv_h2_2d(h[0], h[1])));
+        dev_->run(a, across ? L.coarse : L.count);
+    }
+
     // The viscous fluxes of the faces on the sides.
-    void side_fluxes(const double* U) {
+    void side_fluxes(int l) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        if (L.ghosts == 0) return;
         typename K::SideFlux a{};
         a.cells = g_;
         a.rules = run_.sides.rules();
         a.gas = side_gas_;
-        a.U = U;
-        a.G = G_;
-        a.F = F_;
-        a.Fv = Fv_;
+        a.U = U_.p;
+        a.G = G_.p;
+        a.F = F_.p;
+        a.Fv = Fv_.p;
         a.stride = stride_;
+        a.first = L.first_ghost;
         for (int d = 0; d < 3; ++d) {
-            a.h[d] = h_[d];
-            a.area[d] = area_[d];
+            a.h[d] = sizes_[static_cast<size_t>(l)].h[d];
+            a.area[d] = sizes_[static_cast<size_t>(l)].area[d];
         }
         a.mu = run_.ns->mu();
         a.k_cond = k_cond_;
-        dev_->run(a, ghosts_);
+        dev_->run(a, L.ghosts);
     }
 
-    // The fluxes of the state U, whose primitives are at hand, and, started but not waited for, the largest speed of stage k.
-    void fluxes(double* U, double stage_time, int k) {
-        if (before_stage) before_stage(stage_time);
-        ghosts(U);
-        if (run_.ns) gradients(U);
+    // The fluxes of the faces of level l and their speeds, from the state as it is.
+    void fluxes(int l) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        const Sizes& z = sizes_[static_cast<size_t>(l)];
+        jumps(l);
+        ghosts(l);
         typename K::Flux f{};
-        f.cells = g_;
-        f.U = U;
-        f.W = W_;
+        f.cells = cells_of(l);
+        Real* speed = speed_.p;
+        if (run_.ns) {
+            gradients(l, false, speed);
+            speed += L.count;
+            if (L.coarse > 0) gradients(l, true, nullptr);
+        }
+        f.U = U_.p;
+        f.W = W_.p;
+        f.coarse_side = side_.p;
         f.stride = stride_;
         f.gas = gas_;
         f.blend = run_.riemann.shock_blend();
@@ -249,110 +496,139 @@ private:
             f.states = run_.muscl->scheme() == Reconstruction::Weno5 ? FaceStates::Weno5 : FaceStates::Muscl;
             f.weno_eps = run_.muscl->weno_eps();
         }
-        f.plain = plain_;
+        f.plain = t_.plain.empty() ? nullptr : plain_.p;
         f.lowmach = run_.riemann.type() == RiemannType::LowMachHLLC;
         for (int d = 0; d < g_.dim; ++d) {
             f.axis = d;
-            f.F = F_ + 5 * d * stride_;
-            f.smax = speed_ + d * stride_;
-            f.h = static_cast<Real>(h_[d]);
-            f.area = static_cast<Real>(area_[d]);
+            f.F = F_.p + 5 * d * stride_;
+            f.smax = speed;
+            f.h = static_cast<Real>(z.h[d]);
+            // (first order: the coarse leaf's own velocities, at its centre)
+            f.jump_h = run_.muscl || l == 0 ? f.h : static_cast<Real>(0.5 * (z.h[d] + sizes_[static_cast<size_t>(l) - 1].h[d]));
+            f.area = static_cast<Real>(z.area[d]);
             if (run_.ns) {
-                f.G = G_;
-                f.Fv = Fv_ ? Fv_ + 4 * d * stride_ : nullptr;
+                f.G = G_.p;
+                f.Fv = Fv_.p ? Fv_.p + 4 * d * stride_ : nullptr;
                 f.law = law_;
             }
-            dev_->run(f, g_.cells + g_.beside[2 * d]);
+            dev_->run(f, faces_of(L, d));
+            speed += faces_of(L, d);
         }
-        if (run_.ns && ghosts_) side_fluxes(U);
-        size_t count = speeds_;
-        const Real* from = speed_;
-        for (Real* to : largest_[k]) {
+        if (run_.ns) side_fluxes(l);
+    }
+
+    // Starts the search for the largest speed of the fluxes just made, for speed(k, 1).
+    void largest(int l, size_t k) {
+        size_t count = speeds_of(t_.level[static_cast<size_t>(l)]);
+        const Real* from = speed_.p;
+        for (int part = 0; count > 1 || part == 0; ++part) {
             typename K::Largest r{};
             r.from = from;
-            r.to = to;
             r.count = static_cast<long long>(count);
             count = (count + kReduce - 1) / kReduce;
+            r.to = count == 1 ? largest_.p + k : part_[part].p;
             r.parts = static_cast<int>(count);
             dev_->run(r, r.parts);
-            from = to;
+            from = r.to;
         }
     }
-    // The velocity gradients and the viscous bound of the time step of every cell, from the state U and its primitives.
-    void gradients(const double* U) {
-        typename K::Gradient a{};
+    // The largest of the results first .. first + count - 1; waits for the device.
+    double speed(size_t first, size_t count) {
+        speeds_.resize(count);
+        dev_->download(speeds_.data(), largest_.p + first, count * sizeof(Real));
+        return count ? static_cast<double>(*std::max_element(speeds_.begin(), speeds_.end())) : 0.0;
+    }
+
+    // The fluxes of level l at its jumps, `weight` of them, into the sums of the coarser leaves.
+    void registers(int l, double weight) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        typename K::Register a{};
         a.cells = g_;
-        a.U = U;
-        a.Ughost = Uvisc_;
-        a.ghosts = ghosts_;
-        a.W = W_;
-        a.G = G_;
-        a.speed = speed_ + g_.dim * stride_;
+        a.around = around_.p;
+        a.slots = t_.slots;
+        a.first = L.first_slot * t_.per_slot;
+        a.F = F_.p;
+        a.Fv = Fv_.p;
+        a.sum = sum_.p;
+        a.sum_visc = sum_visc_.p;
         a.stride = stride_;
-        for (int d = 0; d < 3; ++d) a.two_h[d] = static_cast<Real>(2.0 * h_[d]);
-        a.gas = gas_;
-        a.mu = law_.mu;
-        a.heat = static_cast<Real>(k_cond_ * (run_.eos.gamma - 1.0));
-        const double length = g_.dim == 3 ? step_length_3d(h_[0], h_[1], h_[2]) : step_length_2d(h_[0], h_[1]);
-        a.reach = static_cast<Real>(2.0 * length * (g_.dim == 3 ? inv_h2_3d(h_[0], h_[1], h_[2]) : inv_h2_2d(h_[0], h_[1])));
-        dev_->run(a, g_.cells);
+        a.weight = weight;
+        a.fresh = fresh_[static_cast<size_t>(l)] != 0;
+        fresh_[static_cast<size_t>(l)] = 0;
+        dev_->run(a, L.slots * t_.per_slot);
     }
-    double speed(int k) {
-        Real s = 0;
-        dev_->download(&s, largest_[k].back(), sizeof s);
-        return static_cast<double>(s);
-    }
-    // out = v + dt R of the fluxes at hand, or with u0 a u0 + b (v + dt R)
-    void update(double* out, const double* u0, double a, const double* v, double b, double dt) {
+
+    // The end of stage st of level l.
+    void update(int l, int st, double dt) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        const Sizes& z = sizes_[static_cast<size_t>(l)];
         typename K::Update u{};
-        u.cells = g_;
-        u.F = F_;
-        u.Fv = Fv_;
-        u.u0 = u0;
-        u.v = v;
-        u.source = source_;
-        u.out = out;
-        u.W = W_;
+        u.cells = cells_of(l);
+        u.F = F_.p;
+        u.Fv = Fv_.p;
+        u.U = U_.p;
+        u.u0 = weights_.size() > 1 ? P_.p : nullptr;
+        u.source = run_.source ? source_.p : nullptr;
+        u.W = W_.p;
         u.gas = run_.eos.gas_law();
         u.shift = run_.pressure;
         u.stride = stride_;
-        u.a = a;
-        u.b = b;
+        u.combine = st > 0;
+        if (st > 0) {
+            u.a = run_.type == TimeSchemeType::SSPRK2 ? 0.5 : (st == 1 ? 0.75 : 1.0 / 3.0);
+            u.b = run_.type == TimeSchemeType::SSPRK2 ? 0.5 : (st == 1 ? 0.25 : 2.0 / 3.0);
+        }
         u.dt = dt;
-        for (int d = 0; d < 3; ++d) u.area[d] = area_[d];
-        u.inv_volume = 1.0 / (g_.dim == 3 ? h_[0] * h_[1] * h_[2] : h_[0] * h_[1]);
-        u.combine = u0 != nullptr;
+        for (int d = 0; d < 3; ++d) u.area[d] = z.area[d];
+        u.inv_volume = 1.0 / (g_.dim == 3 ? z.h[0] * z.h[1] * z.h[2] : z.h[0] * z.h[1]);
         if (run_.body) {
             u.body = true;
             u.g[0] = run_.body->gx;
             u.g[1] = run_.body->gy;
             u.g[2] = run_.body->gz;
         }
-        dev_->run(u, g_.cells);
+        if (static_cast<size_t>(l) + 1 < t_.level.size() && t_.level[static_cast<size_t>(l) + 1].slots > 0) {
+            u.finer = finer_.p;
+            u.slot_of = slot_of_.p;
+            u.sum = sum_.p;
+            u.sum_visc = sum_visc_.p;
+            for (int d = 0; d < 3; ++d) u.fine_area[d] = sizes_[static_cast<size_t>(l) + 1].area[d];
+        }
+        dev_->run(u, L.count);
     }
 
     std::unique_ptr<Device> dev_;
     const Run run_;
-    CellTable g_{};
-    long long stride_ = 0;   // leaves and ghost cells
-    double h_[3] = {}, area_[3] = {};
+    DeviceTables t_;
+    CellTable g_{};          // without the numbers of a level
+    long long stride_ = 0;   // of the arrays per cell: every cell of the tables
+    struct Sizes {           // of the cells of a level
+        double h[3] = {}, area[3] = {};
+    };
+    std::vector<Sizes> sizes_;
+    std::vector<double> weights_, offsets_;
+    struct Time {            // the time history of a level (CellAdvance::Extrap, LeafHistory)
+        bool have = false;   // P_ holds the state of its leaves at the time `kept`, the start of its last step
+        bool on = false;     // R_ holds the rates: its leaves follow the time of the finer levels
+        double kept = 0.0;
+    };
+    std::vector<Time> time_;
+    std::vector<char> fresh_;   // per level: its next fluxes begin the sums over its jumps
+    size_t pass_ = 0, passes_ = 0;
     typename K::Law law_{};
     typename K::Gas gas_;
     typename K::GasOfSides side_gas_;
-    int ghosts_ = 0;
-    struct Averaged {   // a side with an average: its cells in average_list_
-        int side;
-        size_t first, count;
-    };
-    std::vector<Averaged> averaged_;
-    Field beside_;
-    int* average_list_ = nullptr;
-    char* plain_ = nullptr;
     double k_cond_ = 0.0;
-    double *U_ = nullptr, *V_ = nullptr, *source_ = nullptr, *Uvisc_ = nullptr, *average_states_ = nullptr;
-    Real *W_ = nullptr, *F_ = nullptr, *speed_ = nullptr, *G_ = nullptr, *Fv_ = nullptr;
-    size_t speeds_ = 0;
-    std::vector<Real*> largest_[kMaxStages];   // the passes of the reduction, one number at the end
+    double u_target_[6] = {};
+    SideMotion motion_[6];
+    Field beside_;
+    Array<int> neighbour_, stands_for_, fine_, around_, child_, slot_of_, coarse_list_, band_list_, average_list_;
+    Array<unsigned char> ghost_kind_, finer_;
+    Array<char> plain_;
+    Array<double> U_, P_, R_, source_, Uvisc_, average_states_, sum_, sum_visc_;   // P_: the state at the start of a level's step
+    long long rates_ = 0;    // of R_: the leaves coarser than the finest ones
+    Array<Real> W_, F_, speed_, G_, Fv_, side_, part_[3], largest_;
+    std::vector<Real> speeds_;
     std::vector<double> staging_;
 };
 

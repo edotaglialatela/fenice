@@ -1,5 +1,6 @@
 #include "Device.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -26,6 +27,9 @@ public:
         blocks_.emplace_back(new double[(bytes + 7) / 8]);
         return blocks_.back().get();
     }
+    void release(void* p) override {
+        blocks_.erase(std::remove_if(blocks_.begin(), blocks_.end(), [&](const std::unique_ptr<double[]>& b) { return b.get() == p; }), blocks_.end());
+    }
     void upload(void* to, const void* from, size_t bytes) override { std::memcpy(to, from, bytes); }
     void download(void* to, const void* from, size_t bytes) override { std::memcpy(to, from, bytes); }
     void wait() override {}
@@ -38,12 +42,17 @@ protected:
                                         {loop<d::RiemannArgs>, loop<s::RiemannArgs>},
                                         {loop<d::MusclArgs>, loop<s::MusclArgs>},
                                         {loop<d::BesideArgs>, loop<s::BesideArgs>},
+                                        {loop<d::MeanArgs>, loop<s::MeanArgs>},
+                                        {loop<d::JumpArgs>, loop<s::JumpArgs>},
                                         {loop<d::GhostArgs>, loop<s::GhostArgs>},
                                         {loop<d::FluxArgs>, loop<s::FluxArgs>},
                                         {loop<d::GradientArgs>, loop<s::GradientArgs>},
                                         {loop<d::SideFluxArgs>, loop<s::SideFluxArgs>},
                                         {loop<d::LargestArgs>, loop<s::LargestArgs>},
-                                        {loop<d::UpdateArgs>, loop<s::UpdateArgs>}};
+                                        {loop<d::RegisterArgs>, loop<s::RegisterArgs>},
+                                        {loop<d::UpdateArgs>, loop<s::UpdateArgs>},
+                                        {loop<d::KeepArgs>, loop<s::KeepArgs>},
+                                        {loop<d::ExtrapolateArgs>, loop<s::ExtrapolateArgs>}};
         static_assert(sizeof(loops) / sizeof(loops[0]) == static_cast<size_t>(DeviceKernel::Count), "a loop per kernel");
         loops[static_cast<int>(kernel)][single ? 1 : 0](args, count);
     }

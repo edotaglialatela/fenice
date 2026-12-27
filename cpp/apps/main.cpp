@@ -410,6 +410,7 @@ int main(int argc, char** argv) {
         if (size > 1) MPI_Abort(MPI_COMM_WORLD, 1);
 #endif
     }
+    std::fflush(stdout);   // (after a run on a graphics card what is still in the buffer at the end of the process is sometimes lost)
 #ifdef FV_USE_MPI
     MPI_Finalize();
 #endif

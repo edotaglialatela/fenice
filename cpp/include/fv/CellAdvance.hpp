@@ -131,6 +131,8 @@ public:
     bool time_history(int l, double& tp, const Field*& P);
     // A resume: the history of level l (P: one state per owned leaf of level l, in leaf order, at time tp).
     void set_time_history(int l, double tp, Field P);
+    // Level l has none (its next step starts without a rate).
+    void forget_time_history(int l);
 
 private:
     long long repairs_ = 0, flagged_ = 0;

@@ -146,6 +146,15 @@ public:
     bool six_cell_stencil() const { return muscl_ && muscl_->scheme() == Reconstruction::Weno5; }
     // Per leaf and side the code of its neighbour: a leaf, or -1 beyond a side of the domain (refined meshes: also virtual cells).
     const std::vector<int>& neighbour_codes() const { return nbr_; }
+    // The same with the coarser neighbour itself in the place of the interpolated cell (what the quadratic of a coarse leaf reads).
+    const std::vector<int>& raw_codes() const { return nbr_raw_; }
+    // The means of finer leaves that codes from the number of leaves on stand for: the tree of each, and the nodes of the trees (the code of
+    // node k is -1 - k), a node's children before it.
+    const std::vector<int>& mean_roots() const { return vroot_; }
+    const std::vector<std::array<int, 8>>& mean_nodes() const { return vnode_; }
+    // The boundary faces of a side with an average in the order of its sum, and the weight of each.
+    const std::vector<int>& averaged_faces(int s) const { return avg_face_[s]; }
+    const std::vector<double>& averaged_weights(int s) const { return avg_weight_[s]; }
     // The steady source terms per leaf (empty: none).
     const Field& source() const { return src_; }
     // The faces of level l this rank computes.

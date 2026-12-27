@@ -279,8 +279,10 @@ inline V weno5z_of(V c0, V c1, V c2, V c3, V c4, V eps) {
 
 inline V weno5z_v(V c0, V c1, V c2, V c3, V c4, V eps_rel) { return weno5z_of(c0, c1, c2, c3, c4, weno5z_eps(c0, c1, c2, c3, c4, eps_rel)); }
 
-inline V weno3z_v(V c0, V c1, V c2, V eps_rel) {
-    const V eps = add(mul(mul(eps_rel, add(add(mul(c0, c0), mul(c1, c1)), mul(c2, c2))), set1(1.0 / 3.0)), tiny());
+inline V weno3z_eps(V c0, V c1, V c2, V eps_rel) {
+    return add(mul(mul(eps_rel, add(add(mul(c0, c0), mul(c1, c1)), mul(c2, c2))), set1(1.0 / 3.0)), tiny());
+}
+inline V weno3z_of(V c0, V c1, V c2, V eps) {
     const V v0 = add(mul(set1(-0.5), c0), mul(set1(1.5), c1)), v1 = add(mul(set1(0.5), c1), mul(set1(0.5), c2));
     const V d0 = sub(c1, c0), d1 = sub(c2, c1);
     const V b0 = mul(d0, d0), b1 = mul(d1, d1);
@@ -290,6 +292,7 @@ inline V weno3z_v(V c0, V c1, V c2, V eps_rel) {
     const V a1 = mul(set1(2.0 / 3.0), add(one, dv(tau, add(b1, eps))));
     return dv(add(mul(a0, v0), mul(a1, v1)), add(a0, a1));
 }
+inline V weno3z_v(V c0, V c1, V c2, V eps_rel) { return weno3z_of(c0, c1, c2, weno3z_eps(c0, c1, c2, eps_rel)); }
 
 // The twin of keep_positive (Schemes.hpp) on four faces: a face state below the floor of its cell takes the cell's primitive state.
 inline void keep_positive_v(const VEos& E, Vec5& w, const V* own) {

@@ -20,8 +20,9 @@ public:
     static std::unique_ptr<Device> card(std::string& why);
 
     virtual std::string name() const = 0;
-    // Memory of the device, uninitialised, freed with the Device.
+    // Memory of the device, uninitialised, freed with the Device or before it by release (null: nothing), after the kernels started before.
     virtual void* allocate(size_t bytes) = 0;
+    virtual void release(void* p) = 0;
     virtual void upload(void* to, const void* from, size_t bytes) = 0;
     // Waits for the kernels started before it.
     virtual void download(void* to, const void* from, size_t bytes) = 0;

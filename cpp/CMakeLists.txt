@@ -34,6 +34,7 @@ add_library(fenice_core STATIC
   src/Device.cpp
   src/DeviceCard.cpp
   src/DeviceFlow.cpp
+  src/DeviceTables.cpp
   src/SimulationDevice.cpp
   src/Physics.cpp
   src/DynamicLES.cpp

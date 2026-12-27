@@ -1,7 +1,8 @@
 // The kernels of the graphics card (DeviceKernels.hpp) against the solver's: on the CPU always, on the card where there is one.
 #include "../src/Device.hpp"
+#include "../src/DeviceTables.hpp"
 #include "fv/Simulation.hpp"
-#include "test_common.hpp"
+#include "test_amr_common.hpp"
 
 namespace {
 
@@ -250,11 +251,100 @@ TEST(device_weno_values_equal_the_solver_and_stay_finite_in_single) {
 TEST(device_refusal_knows_every_parameter) {
     const Params defaults = baseline_defaults();
     CHECK(device_refusal(SimParams::from(defaults)).empty());
-    for (const char* key : {"use_ibm", "use_amr", "use_les", "use_mpi"}) {
+    for (const char* key : {"use_ibm", "use_les", "use_mpi"}) {
         Params p = defaults;
         p.set("use_viscous", "true");   // (what use_les asks for)
         p.set("nz", "4");
         p.set(key, "true");
         CHECK(device_refusal(SimParams::from(p)) == std::string(key) + " = true");
     }
+}
+
+// The tables of a refined mesh, by the places and sizes of the cells alone (in halves of a finest cell), whatever the codes of the engine say.
+TEST(device_tables_of_a_refined_mesh_name_the_cells_where_they_lie) {
+    for (const int dim : {2, 3})
+        for (const bool layers : {false, true})
+            for (unsigned seed = 1; seed <= 3; ++seed) {
+                // x periodic, a wall below and an open side above in y (3-D: z closed by walls)
+                Simulation sim;
+                setup_3d(sim, {"periodic", "periodic", "wall", "transmissive", dim == 3 ? "no_slip" : "periodic", dim == 3 ? "wall" : "periodic"},
+                         {{"nx", "4"}, {"ny", "5"}, {"nz", dim == 3 ? "3" : "1"}, {"reconstruction", "muscl"}, {"boundary_order", layers ? "2" : "1"}});
+                CellMesh m = dim == 3 ? octree_of(sim, 2) : CellMesh(1.5, 1.0, 6, 5, 3, true, false);
+                random_adapt(m, seed, dim == 3 ? 2 : 5);
+                CellFluxEngine engine(sim.fluid, sim.riemann, sim.muscl.get(), sim.boundaries);
+                engine.build(m);
+                DeviceTables t;
+                t.build(m, engine, sim.boundaries, layers, 0);
+                const int N = m.num_leaves(), M = m.max_level;
+                CHECK(t.slots > 0 && t.means > 0 && t.ghosts > 0);
+                const long long E[3] = {2ll * m.nx << M, 2ll * m.ny << M, dim == 3 ? 2ll * m.nz << M : 2};
+                struct Cell {
+                    long long at[3] = {0, 0, 0}, size = 0;   // its centre and its size
+                };
+                std::vector<Cell> cell(static_cast<size_t>(t.cells()));
+                for (int c = 0; c < N; ++c) {
+                    const long long s = 2ll << (M - m.level[c]);
+                    cell[c] = {{m.ci[c] * s + s / 2, m.cj[c] * s + s / 2, dim == 3 ? m.ck[c] * s + s / 2 : 1}, s};
+                }
+                int bad = 0;
+                const auto moved = [&](Cell c, int s, long long by) {
+                    long long& x = c.at[s / 2];
+                    x += s & 1 ? by : -by;
+                    if (s / 2 == 0) x = (x + E[0]) % E[0];
+                    return c;
+                };
+                const auto same = [](const Cell& a, const Cell& b) { return a.size == b.size && a.at[0] == b.at[0] && a.at[1] == b.at[1] && a.at[2] == b.at[2]; };
+                // a mean cell: the middle of its children, which fill it; finer blocks stand on their own children
+                for (int l = M; l >= 0; --l)
+                    for (int v = t.level[l].first_mean; v < t.level[l].first_mean + t.level[l].means; ++v) {
+                        Cell& c = cell[static_cast<size_t>(t.first_mean() + v)];
+                        const Cell& a = cell[static_cast<size_t>(t.child[static_cast<size_t>(v)])];
+                        c.size = 2 * a.size;
+                        bad += c.size != 2ll << (M - l);
+                        for (int d = 0; d < dim; ++d) c.at[d] = a.at[d] + a.size / 2;
+                        if (dim == 2) c.at[2] = 1;
+                        for (int q = 0; q < m.children(); ++q) {
+                            int o[3];
+                            child_offset(q, o);
+                            Cell want = a;
+                            for (int d = 0; d < dim; ++d) want.at[d] += o[d] * a.size;
+                            bad += !same(want, cell[static_cast<size_t>(t.child[static_cast<size_t>(q) * static_cast<size_t>(t.means) + static_cast<size_t>(v)])]);
+                        }
+                    }
+                // a jump cell: beside its fine leaf, as large, inside the coarse leaf it stands for
+                for (int j = 0; j < t.jumps; ++j) {
+                    const int f = t.fine[static_cast<size_t>(j)], side = t.around[static_cast<size_t>(DeviceTables::around_count(dim)) * t.slots + j / t.per_slot];
+                    Cell& c = cell[static_cast<size_t>(t.first_jump() + j)];
+                    c = moved(cell[static_cast<size_t>(f)], side, cell[static_cast<size_t>(f)].size);
+                    const Cell& coarse = cell[static_cast<size_t>(t.stands_for[static_cast<size_t>(j)])];
+                    bad += coarse.size != 2 * c.size || t.neighbour[static_cast<size_t>(side) * N + f] != t.first_jump() + j;
+                    for (int d = 0; d < dim; ++d) bad += std::abs(coarse.at[d] - c.at[d]) != c.size / 2;
+                }
+                // a ghost cell: the mirror image of the cell it stands for (a leaf, or what a leaf sees)
+                for (int g = 0; g < t.ghosts; ++g) {
+                    const int s = t.ghost_kind[static_cast<size_t>(g)] & 7, layer = t.ghost_kind[static_cast<size_t>(g)] >> 3;
+                    Cell c = cell[static_cast<size_t>(t.stands_for[static_cast<size_t>(t.first_ghost() - N + g)])];
+                    const long long wall = s & 1 ? E[s / 2] : 0;
+                    if (layer == 0) bad += std::abs(c.at[s / 2] - wall) != c.size / 2;
+                    c.at[s / 2] = 2 * wall - c.at[s / 2];
+                    cell[static_cast<size_t>(t.first_ghost() + g)] = c;
+                }
+                // every leaf sees a cell of its size beside it on every side
+                for (int c = 0; c < N; ++c)
+                    for (int s = 0; s < t.sides; ++s) {
+                        const Cell &me = cell[static_cast<size_t>(c)], &other = cell[static_cast<size_t>(t.neighbour[static_cast<size_t>(s) * N + c])];
+                        Cell want = me;
+                        want.at[s / 2] += s & 1 ? me.size : -me.size;
+                        bad += !same(other, want) && !same(other, moved(me, s, me.size));
+                        bad += (t.finer[static_cast<size_t>(c)] >> s & 1) != (t.neighbour[static_cast<size_t>(s) * N + c] >= t.first_mean() && t.neighbour[static_cast<size_t>(s) * N + c] < t.first_ghost());
+                    }
+                // the slot of a side with finer leaves is the one that stands for this leaf across it
+                for (int c = 0; c < N; ++c)
+                    for (int s = 0; s < t.sides; ++s)
+                        if (t.finer[static_cast<size_t>(c)] >> s & 1) {
+                            const int k = t.slot_of[static_cast<size_t>(6 * (t.neighbour[static_cast<size_t>(s) * N + c] - t.first_mean()) + s)];
+                            bad += k < 0 || t.stands_for[static_cast<size_t>(k) * t.per_slot] != c || t.around[static_cast<size_t>(DeviceTables::around_count(dim)) * t.slots + k] != (s ^ 1);
+                        }
+                CHECK(bad == 0);
+            }
 }

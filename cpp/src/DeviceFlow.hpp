@@ -1,5 +1,5 @@
-// Internal: the time steps of a uniform mesh on the graphics card, or on the CPU in its place (Device.hpp). The state lives there between the
-// steps; whoever reads it on the CPU downloads it first. In double the result has the bits of CellAdvance::step_cfl.
+// Internal: the time steps of a Cartesian mesh, uniform or refined, on the graphics card or on the CPU in its place (Device.hpp). The state lives
+// there between the steps; whoever reads it on the CPU downloads it first. In double the result has the bits of CellAdvance.
 #pragma once
 
 #include <functional>
@@ -14,7 +14,7 @@ namespace fv {
 
 class DeviceFlow {
 public:
-    // What a run is made of. The referenced objects must outlive the DeviceFlow; the mesh keeps its leaves.
+    // What a run is made of. The referenced objects must outlive the DeviceFlow; follow_mesh after a change of the leaves.
     struct Run {
         const CellMesh& mesh;
         const CellFluxEngine& engine;       // its neighbour codes
@@ -36,9 +36,19 @@ public:
 
     virtual void upload(const Field& U) = 0;
     virtual void download(Field& U) = 0;
-    // One step of the scheme from time t (TimeScheme::step).
+    // One step of the scheme from time t on a mesh of one level (TimeScheme::step).
     virtual StepResult step(double min_delta, double t, double t_max, double dt_max) = 0;
-    // Called before each stage with its time: the values given at the sides may depend on it.
+    // One step of length dt with subcycled levels (CellAdvance::step): the largest wave speed.
+    virtual double advance(double dt, double t) = 0;
+    // The largest wave speed of the state as it is (CellFluxEngine::wave_speed).
+    virtual double wave_speed() = 0;
+    // The mesh has other leaves and its engine is built for them: upload the state and the time history after it.
+    virtual void follow_mesh() = 0;
+    // The time history of level l (CellAdvance::time_history, set_time_history): the state of its leaves at the start of the step before, and
+    // that time. False: the level has none.
+    virtual bool history(int l, double& t, Field& P) = 0;
+    virtual void set_history(int l, double t, const Field& P) = 0;
+    // Called before each stage of each level with its time: the values given at the sides may depend on it.
     std::function<void(double stage_time)> before_stage;
 };
 
