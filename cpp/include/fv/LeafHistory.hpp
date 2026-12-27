@@ -23,6 +23,7 @@ struct LeafHistory {
     };
     std::vector<Level> level;
 
+    static constexpr size_t kRun = 512;   // leaves a thread aligns at a time
     static constexpr size_t kRecord = 4 + static_cast<size_t>(kNVar);   // a message record: level, i, j, k, state
 
     bool any() const {
@@ -37,21 +38,20 @@ struct LeafHistory {
         h.version = m.version;
         h.b = b;
         h.e = e;
-        std::vector<uint64_t> now(n);
-        for (size_t c = 0; c < n; ++c) {
-            const size_t q = static_cast<size_t>(b) + c;
-            now[c] = m.key_of(m.ci[q], m.cj[q], m.dim == 3 ? m.ck[q] : 0);
-        }
+        std::vector<uint64_t> now(m.leaf_keys().begin() + b, m.leaf_keys().begin() + e);
         if (now == h.key && h.P.size() == n) return;   // the remesh left the level as it was
-        if (now == h.key && h.P.size() == n) return;
         if (!std::is_sorted(h.key.begin(), h.key.end())) sort(h);   // records from several ranks
-        // the leaves of a level are in key order, so one pass over the old keys finds them all (a key out of order is searched for)
+        // the leaves of a level are in key order, so one pass over the old keys finds them all (each run of leaves from its first key on)
         Field P(n, State{});
-        size_t o = 0;
-        for (size_t c = 0; c < n; ++c) {
-            if (c > 0 && now[c] < now[c - 1]) o = 0;
-            while (o < h.key.size() && h.key[o] < now[c]) ++o;
-            if (o < h.key.size() && h.key[o] == now[c]) P[c] = h.P[o];
+        const int runs = static_cast<int>((n + kRun - 1) / kRun);
+#pragma omp parallel for schedule(static) if (runs > 1)
+        for (int r = 0; r < runs; ++r) {
+            const size_t c0 = static_cast<size_t>(r) * kRun, c1 = std::min(n, c0 + kRun);
+            size_t o = static_cast<size_t>(std::lower_bound(h.key.begin(), h.key.end(), now[c0]) - h.key.begin());
+            for (size_t c = c0; c < c1; ++c) {
+                while (o < h.key.size() && h.key[o] < now[c]) ++o;
+                if (o < h.key.size() && h.key[o] == now[c]) P[c] = h.P[o];
+            }
         }
         h.key.swap(now);
         h.P.swap(P);

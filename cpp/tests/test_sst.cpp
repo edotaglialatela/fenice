@@ -529,10 +529,18 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
                 adv.step(dt, (step - 1) * dt);
                 s.e.solid_reset(m, m.U);   // (once per step, as a run does)
                 if (par && sp.moving()) par->exchange_solid();
-                s.e.sst_follow_body();
+                if (sp.moving()) s.e.sst_follow_body();
                 if (par) par->remesh(ad);
                 else adapt();
                 adv.follow_mesh();
+                if (!par && !sp.moving()) {   // the distances kept through the remeshes are those of an engine that has seen no other mesh
+                    CellFluxEngine anew(s.rig.sim.fluid, s.rig.sim.riemann, s.rig.sim.muscl.get(), s.rig.sim.boundaries);
+                    anew.set_physics(s.rig.ph);
+                    anew.build(m);
+                    CellMesh copy = m;
+                    for (int l = 0; l <= m.max_level; ++l) anew.sst_limit(copy, copy.U, l);
+                    CHECK(s.e.same_wall_distances(anew));
+                }
             }
             const std::lock_guard<std::mutex> hold(lock);
             if (area_total) area_total[3] = -s.e.cut_work();

@@ -1183,7 +1183,7 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
     };
     for (int l = 0; l < nlev; ++l) {
         std::array<int, 3>* bl = &before[static_cast<size_t>(l) * (kScanBlocks + 1)];
-#pragma omp parallel for schedule(static) if (level_begin[l + 1] - level_begin[l] >= 4 * kOmpMinWork)
+#pragma omp parallel for schedule(static) if (level_begin[l + 1] - level_begin[l] >= kOmpMinWork)
         for (int b = 0; b < kScanBlocks; ++b) {
             int lo, hi;
             block(l, b, lo, hi);
@@ -1216,7 +1216,7 @@ bool CellMesh::adapt(const std::vector<char>& refine_in, const std::vector<char>
         NewLeaf* parents = l > 0 ? streams.get() + nb[static_cast<size_t>(l) - 1] + nk[static_cast<size_t>(l) - 1] +
                                        nc[static_cast<size_t>(l) - 1]
                                  : nullptr;
-#pragma omp parallel for schedule(static) if (level_begin[l + 1] - level_begin[l] >= 4 * kOmpMinWork)
+#pragma omp parallel for schedule(static) if (level_begin[l + 1] - level_begin[l] >= kOmpMinWork)
         for (int b = 0; b < kScanBlocks; ++b) {
             int lo, hi;
             block(l, b, lo, hi);

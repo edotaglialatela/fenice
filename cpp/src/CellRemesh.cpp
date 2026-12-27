@@ -147,7 +147,7 @@ void CellIndicator::diffuse_cells(std::vector<double>& xi, const int* nbr, int s
     const int n = static_cast<int>(xi.size());
     std::vector<double> add(xi.size());
     for (int it = 0; it < diffusion; ++it) {
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
         for (int c = 0; c < n; ++c) {
             double a = 0.0;
             for (int s = 0; s < sides; ++s) {
@@ -198,7 +198,7 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
             pj.resize(static_cast<size_t>(np));
             if (d3) pk.resize(static_cast<size_t>(np));
             pval.resize(static_cast<size_t>(np));
-#pragma omp parallel for schedule(static) if (np >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (np >= kOmpMinCellWork)
             for (int q = 0; q < np; ++q) {   // 2^D consecutive children share a parent
                 const int c = whole ? nch * q : first[static_cast<size_t>(q)];
                 pkey[q] = D.key[c] >> shift;
@@ -247,7 +247,7 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
             if (d3) L.own_k.resize(static_cast<size_t>(n));
             L.own_val.resize(static_cast<size_t>(n));
             L.leaf.resize(static_cast<size_t>(n));
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
             for (int k = 0; k < n; ++k) {
                 const int x = src[k];
                 L.own_key[k] = key_of(x);
@@ -271,7 +271,7 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
         L.rho.resize(static_cast<size_t>(n));
         L.p.resize(static_cast<size_t>(n));
         L.speed.resize(static_cast<size_t>(n));
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
         for (int c = 0; c < n; ++c) {
             L.rho[c] = L.val[c][0];
             if (use_pressure || use_velocity) {
@@ -344,7 +344,7 @@ CellIndicator::Result CellIndicator::evaluate(const CellMesh& m, const Field& U,
             if (use_pressure) test(A.p[ia], B.p[ib], value_floor, refine, keep);
             if (use_velocity) test(A.speed[ia], B.speed[ib], velocity_floor, refine, keep);
         };
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
         for (int c = 0; c < n; ++c) {
             bool refine = false, keep = !joins;   // (keep: against joining the children of a parent; not asked for at the finest level)
             for (int s = 0; s < ns; ++s) {

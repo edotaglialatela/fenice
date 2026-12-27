@@ -73,6 +73,7 @@ void CellMesh::find_blocks() {
     if (!block_rule.on()) return;
     if (partial && block_span.empty()) throw std::logic_error("CellMesh: the regular blocks of a partial mesh need the leaves they may take (block_span)");
     if (!block_span.empty() && block_span.size() != static_cast<size_t>(max_level) + 1) throw std::logic_error("CellMesh: block_span is not one run per level");
+    if (block_rule.reach >= kMinBlock) throw std::logic_error("CellMesh: the reach of the block rule is larger than the smallest block");
     const int reach = block_rule.reach, least = dim == 3 ? kMinBlock * kMinBlock * kMinBlock : kMinBlock * kMinBlock;
     inner.resize(static_cast<size_t>(num_leaves()));
     std::vector<BlockMark> marks;
@@ -92,7 +93,7 @@ void CellMesh::find_blocks() {
         whole.assign(static_cast<size_t>(n), 0);
         plain.assign(static_cast<size_t>(n), 0);
         regular.assign(static_cast<size_t>(oe - ob), 0);
-#pragma omp parallel for schedule(static) if (n >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (n >= kOmpMinCellWork)
         for (int c = b; c < e; ++c) {
             if (!whole_block(c, e, kMinBlock)) continue;
             whole[static_cast<size_t>(c - b)] = 1;
@@ -130,7 +131,7 @@ void CellMesh::find_blocks() {
                 }
             return true;
         };
-#pragma omp parallel for schedule(static) if (oe - ob >= kOmpMinWork)
+#pragma omp parallel for schedule(static) if (oe - ob >= kOmpMinCellWork)
         for (int c = ob; c < oe; ++c) {
             if (!whole[static_cast<size_t>(c - b)] || c + least > oe) continue;
             const int x[3] = {ci[c], cj[c], ck[c]};
@@ -139,6 +140,13 @@ void CellMesh::find_blocks() {
                 std::fill(r, r + least, char(1));
                 continue;
             }
+            // a step ends in this block or in one of those round it (reach < kMinBlock): where that block is plain it ends in a leaf without a mark
+            char plain_at[27] = {};
+            for (int g = 0; g < (dim == 3 ? 27 : 9); ++g) plain_at[g] = block_at(x, g % 3 - 1, g / 3 % 3 - 1, dim == 3 ? g / 9 - 1 : 0);
+            const auto ends_plain = [&](const int* y, int di, int dj, int dk) {
+                const int gi = (y[0] + di - x[0] + kMinBlock) / kMinBlock, gj = (y[1] + dj - x[1] + kMinBlock) / kMinBlock, gk = dim == 3 ? (y[2] + dk - x[2] + kMinBlock) / kMinBlock : 0;
+                return plain_at[(gk * 3 + gj) * 3 + gi] != 0;
+            };
             for (int q = 0; q < least; ++q) {
                 const int y[3] = {ci[c + q], cj[c + q], ck[c + q]};
                 r[q] = mark(c + q) == BlockMark::None && around([&](const int(&d)[3]) {
@@ -146,6 +154,7 @@ void CellMesh::find_blocks() {
                     int side = 0;   // (of a step across a side)
                     while (d[side / 2] != (side % 2 ? 1 : -1)) ++side;
                     for (int t = 1; t <= (across ? reach : 1); ++t) {
+                        if (ends_plain(y, t * d[0], t * d[1], t * d[2])) continue;
                         const int o = leaf_at(y, t * d[0], t * d[1], t * d[2]);
                         // the ghost layers of a side of the domain (across an edge: the steps across its two sides decide)
                         if (o < 0 && (!across || (!(block_rule.apart >> side & 1) && t > ((block_rule.sides >> side & 1) ? 0 : 1))) && outside(y, t * d[0], t * d[1], t * d[2])) break;

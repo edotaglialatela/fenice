@@ -142,6 +142,7 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
         sst_body_.clear();
         sst_bface_.clear();
     }
+    sst_wall_of_.reset();
     if (!cut_ready_) return;
     // the distance to the body, from the centroid of the fluid of a cut cell
     const bool three = cut_wall3_ != nullptr;
@@ -156,11 +157,12 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
     };
     const auto length = [&](double x, double y, double z) { return three ? std::sqrt(x * x + y * y + z * z) : std::hypot(x, y); };
     const int first[3] = {three ? cut_wall3_->geometry().i0 : cut_geo_->i0, three ? cut_wall3_->geometry().j0 : cut_geo_->j0, three ? cut_wall3_->geometry().k0 : 0};
-    std::vector<int> mine = cut_bface_;
-    std::sort(mine.begin(), mine.end());
+    std::vector<char> mine(finest ? m.faces.size() : 0, 0);
+    if (finest)
+        for (const int f : cut_bface_) mine[static_cast<size_t>(f)] = 1;
     const auto take = [&](int wall_face, int index) {
         const int f = cut_wface_[static_cast<size_t>(wall_face)];
-        if (f >= 0 && std::binary_search(mine.begin(), mine.end(), f)) sst_bface_.push_back({f, index});
+        if (f >= 0 && mine[static_cast<size_t>(f)]) sst_bface_.push_back({f, index});
     };
     for (const int c : !finest ? std::vector<int>{} : three ? cut_wall3_->band_cells() : cut_wall_->band_cells()) {
         const int i = c % wm.nx, j = (c / wm.nx) % wm.ny, k = c / (wm.nx * wm.ny);
@@ -197,10 +199,17 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
         }
     }
     std::vector<int> near(static_cast<size_t>(nleaf_), -1);
+    const double clear = 1.01 * kSample * std::max({wm.dx, wm.dy, three ? wm.dz : 0.0});   // (farther than this is not beside the wall: the test below)
 #pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinHeavyWork)
     for (int c = 0; c < nleaf_; ++c) {
         if (skip(c) || sst_solid(c)) continue;
         const int wc = leaf_cut_[static_cast<size_t>(c)];
+        // a leaf that was there before, with a body at rest: the distance it had, unless it may be one of those beside the wall
+        const double was = sst_kept_.empty() ? -1.0 : sst_kept_[static_cast<size_t>(c)];
+        if (was >= 0.0 && wc < 0 && (m.level[static_cast<size_t>(c)] != m.max_level || was > clear)) {
+            sst_d_[static_cast<size_t>(c)] = was;
+            continue;
+        }
         const std::array<double, 3> at = sst_position(m, c), on = sst_wall_point(at);
         const double d = length(at[0] - on[0], at[1] - on[1], at[2] - on[2]);
         if (!phys_.sst->distance) sst_d_[static_cast<size_t>(c)] = std::min(sst_d_[static_cast<size_t>(c)], d);
@@ -231,6 +240,15 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
             sst_body_.push_back({c, near[static_cast<size_t>(c)], length(at[0] - on[0], at[1] - on[1], at[2] - on[2])});
         }
     }
+    sst_kept_.clear();
+    sst_wall_of_ = phys_.sst->distance ? nullptr : cut_body_;   // (whose distances these are)
+}
+
+bool CellFluxEngine::same_wall_distances(const CellFluxEngine& o) const {
+    const auto same = [](const auto& a, const auto& b, const auto& equal) { return std::equal(a.begin(), a.end(), b.begin(), b.end(), equal); };
+    return !sst_d_.empty() && sst_d_ == o.sst_d_ && sst_bface_ == o.sst_bface_ && sst_bgeom_ == o.sst_bgeom_ &&
+           same(sst_near_, o.sst_near_, [](const SstNear& a, const SstNear& b) { return a.leaf == b.leaf && a.side == b.side && a.from == b.from; }) &&
+           same(sst_body_, o.sst_body_, [](const SstBody& a, const SstBody& b) { return a.leaf == b.leaf && a.kc == b.kc && a.d == b.d; });
 }
 
 std::array<double, 3> CellFluxEngine::sst_position(const CellMesh& m, int c) const {

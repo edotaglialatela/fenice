@@ -480,6 +480,7 @@ struct Moving3 {
     const char* rec = "muscl";
     int steps = 8;
     int body = 0;   // 1: a sphere, 2: a plate at 15 degrees extruded along z, 3: a box from a file
+    bool corner = false;   // the refined ball goes along an edge of the box, clear of a body's own leaves
 };
 using Leaves3 = std::map<std::array<int, 4>, std::array<State, 3>>;   // (the third: the part of the leaf that is fluid and what the output shows of the wall)
 
@@ -518,7 +519,7 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
             };
             int step = 0;
             const auto want = [&](const CellMesh& mm, int c, char& refine, char& join) {
-                const double x = mm.xc(c) - 0.35 - 0.012 * step, y = mm.yc(c) - 0.5, z = mm.zc(c) - 0.45, r = std::sqrt(x * x + y * y + z * z);
+                const double x = mm.xc(c) - (sp.corner ? 0.05 + 0.03 * step : 0.35 + 0.012 * step), y = mm.yc(c) - (sp.corner ? 0.05 : 0.5), z = mm.zc(c) - (sp.corner ? 0.05 : 0.45), r = std::sqrt(x * x + y * y + z * z);
                 const int l = mm.level[c];
                 if (sp.block) {
                     refine = step == 0 && l == 0;
@@ -583,6 +584,14 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
                 if (par) par->remesh(ad);
                 else adapt();
                 adv.follow_mesh();
+                if (!par && sp.body) {   // the distances kept through the remeshes are those of an engine that has seen no other mesh
+                    CellFluxEngine anew(s.sim.fluid, s.sim.riemann, s.sim.muscl.get(), s.sim.boundaries);
+                    anew.set_physics(s.ph);
+                    anew.build(m);
+                    CellMesh copy = m;
+                    for (int l = 0; l <= m.max_level; ++l) anew.sst_limit(copy, copy.U, l);
+                    CHECK(s.e.same_wall_distances(anew));
+                }
             }
             std::map<int, State> wall;   // (every rank asks: the samples are exchanged)
             for (const auto& [leaf, w] : s.e.sst_wall_samples(m, m.U)) wall[leaf] = {0.0, w.tau, w.rho, w.h, w.tx};
@@ -661,6 +670,22 @@ TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
                 if (!same) std::printf("    %s, kind %d: %d ranks differ\n", rec, kind, ranks);
             }
         }
+}
+
+TEST(sst3d_wall_distances_kept_through_remeshes) {
+    // (run_moving3 compares them with those of a new engine after every step)
+    for (const int body : {1, 2, 3}) {
+        Moving3 sp;
+        sp.body = body;
+        sp.corner = true;
+        sp.steps = 3;
+        const Leaves3 early = run_moving3(sp, 0);
+        sp.steps = 9;
+        const Leaves3 late = run_moving3(sp, 0);
+        bool other = early.size() != late.size();
+        for (const auto& [key, v] : late) other = other || !early.count(key);
+        CHECK(other);   // the leaves did change
+    }
 }
 
 TEST(sst3d_leaves_that_join_across_ranks) {

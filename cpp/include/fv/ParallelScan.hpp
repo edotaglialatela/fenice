@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 #include "fv/Core.hpp"
@@ -44,7 +45,7 @@ inline void inclusive_scan_inplace(int* a, int n) {
 template <class T, class Less>
 void parallel_merge(const T* a, int na, const T* b, int nb, T* out, Less less) {
     const int n = na + nb;
-    if (n < 4 * kOmpMinWork) {
+    if (n < kOmpMinWork) {
         std::merge(a, a + na, b, b + nb, out, less);
         return;
     }
@@ -65,6 +66,25 @@ void parallel_merge(const T* a, int na, const T* b, int nb, T* out, Less less) {
         if (k0 == k1) continue;
         const int i0 = corank(k0), i1 = corank(k1);
         std::merge(a + i0, a + i1, b + (k0 - i0), b + (k1 - i1), out + k0, less);
+    }
+}
+
+// std::sort(v) for values of which equal ones cannot be told apart: runs sorted by the threads, then merged two by two.
+template <class T>
+void parallel_sort(std::vector<T>& v) {
+    const int n = static_cast<int>(v.size());
+    if (n < kOmpMinWork) {
+        std::sort(v.begin(), v.end());
+        return;
+    }
+    constexpr int kRuns = 8;
+    const auto at = [&](int r) { return static_cast<int>(static_cast<long long>(n) * std::min(r, kRuns) / kRuns); };
+#pragma omp parallel for schedule(static)
+    for (int r = 0; r < kRuns; ++r) std::sort(v.begin() + at(r), v.begin() + at(r + 1));
+    std::vector<T> to(v.size());
+    for (int w = 1; w < kRuns; w *= 2) {
+        for (int r = 0; r < kRuns; r += 2 * w) parallel_merge(v.data() + at(r), at(r + w) - at(r), v.data() + at(r + w), at(r + 2 * w) - at(r + w), to.data() + at(r), std::less<T>());
+        v.swap(to);
     }
 }
 

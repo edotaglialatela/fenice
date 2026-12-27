@@ -220,6 +220,9 @@ public:
     void sst_combine(CellMesh& mesh, int l, double a, double b);
     // ... and, U being the new state of the flow, its halo included: k and omega limited, omega set beside the no-slip sides.
     void sst_limit(CellMesh& mesh, const Field& U, int l);
+    // True if the distances to the walls and the lists of the leaves and faces beside them equal those of `other`, bit for bit (tests: kept through
+    // remeshes against made at once; both after sst_limit).
+    bool same_wall_distances(const CellFluxEngine& other) const;
     // The model at leaf c as of the last pass.
     SstModel::Point sst_point(int c) const {
         const std::array<double, 4>&e = sst_eddy_[static_cast<size_t>(c)], &r = sst_rate_[static_cast<size_t>(c)];
@@ -816,6 +819,8 @@ private:
         int leaf, side, from;
     };
     std::vector<double> sst_d_;                       // the distance to the wall
+    std::vector<double> sst_kept_;                    // after a build: that of the leaves that were there before (-1: a new leaf), with a body at rest; else empty
+    std::shared_ptr<ImmersedBoundary> sst_wall_of_;   // the body sst_d_ holds the distances to (null: none)
     std::vector<std::array<double, 4>> sst_eddy_;    // mu_t, the diffusivities of k and omega (what the faces of the leaf read) and F1
     std::vector<std::array<double, 4>> sst_rate_;    // the sources of rho k and rho omega and their destruction rates (what the update reads)
     std::vector<SstNear> sst_near_;

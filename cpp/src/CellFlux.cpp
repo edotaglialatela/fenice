@@ -126,6 +126,12 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
         old_special.swap(special_);
     }
     nleaf_ = m.num_leaves();
+    sst_kept_.clear();
+    if (inc && !m.partial && sst_wall_of_ && sst_wall_of_ == cut_body_ && !cut_moving() && sst_version_ == m.version - 1 && !sst_moved_ && !sst_coarse_ && static_cast<int>(sst_d_.size()) == old_n) {
+        sst_kept_.resize(static_cast<size_t>(nleaf_));
+#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
+        for (int c = 0; c < nleaf_; ++c) sst_kept_[static_cast<size_t>(c)] = m.prev_leaf[static_cast<size_t>(c)] >= 0 ? sst_d_[static_cast<size_t>(m.prev_leaf[static_cast<size_t>(c)])] : -1.0;
+    }
     sst_d_.clear();   // (made again at the first use)
     // A rank's share built over the one before (CellMesh::build_from with reuse): the old tables are those of a partial mesh, where
     // kOutside stands for what that share did not hold. Such a leaf or face is computed, not copied.
@@ -171,9 +177,9 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
                 ikey_.push_back({m.level[c], m.ci[c], m.cj[c], m.ck[c], s});
         }
     }
-    std::sort(vkey_.begin(), vkey_.end());
+    parallel_sort(vkey_);
     vkey_.erase(std::unique(vkey_.begin(), vkey_.end()), vkey_.end());
-    std::sort(ikey_.begin(), ikey_.end());
+    parallel_sort(ikey_);
     make_virtual_cells(m);
     // 2) injecting neighbour codes of every leaf (slopes of the coarse leaves), stencils, neighbour codes with the interpolated
     // virtual cells where enabled (gradients, non-reflecting tangential differences). A clean leaf, and a face between two clean
@@ -601,18 +607,27 @@ void sort_unique(std::vector<int>& v, std::vector<char>& seen) {
 void CellFluxEngine::level_need(const CellMesh& m, const std::vector<int>& faces, std::vector<int>& v, std::vector<char>& seen) {
     if (!muscl_) return;
     v.clear();
-    const auto need_face = [&](int f) {
+    const auto read_by = [&](int f, const auto& put) {
         if (m.faces[f].kind == CellFaceKind::Boundary) return;
-        v.insert(v.end(), stencil_[f].begin(), stencil_[f].end());
+        for (const int code : stencil_[f]) put(code);
         if (wide_face(f))
             for (const int code : far_[static_cast<size_t>(f)])
-                if (code >= 0) v.push_back(code);
+                if (code >= 0) put(code);
         if (coarse_side_second_order && m.faces[f].kind == CellFaceKind::CoarseFine) {
             const int C = m.level[m.faces[f].left] > m.level[m.faces[f].right] ? stencil_[f][3] : stencil_[f][0];
             for (int s = 0; s < ns_; ++s)
-                if (nbr_raw_[static_cast<size_t>(ns_) * C + s] >= 0) v.push_back(nbr_raw_[static_cast<size_t>(ns_) * C + s]);
+                if (nbr_raw_[static_cast<size_t>(ns_) * C + s] >= 0) put(nbr_raw_[static_cast<size_t>(ns_) * C + s]);
         }
     };
+    const auto need_face = [&](int f) { read_by(f, [&](int code) { v.push_back(code); }); };
+    const int n = static_cast<int>(faces.size());
+    if (tnb_.empty() && n >= kOmpMinWork) {   // many: marked by the threads, then collected
+        MarkArray mark(seen.size());
+#pragma omp parallel for schedule(static)
+        for (int k = 0; k < n; ++k) read_by(faces[static_cast<size_t>(k)], [&](int code) { mark[static_cast<size_t>(code)].store(1, std::memory_order_relaxed); });
+        take_marked(mark, 0, static_cast<int>(mark.size()), v);
+        return;
+    }
     if (tnb_.empty()) {
         for (const int f : faces) need_face(f);
     } else {
@@ -947,6 +962,7 @@ void CellFluxEngine::localize(const CellMesh& m, const std::vector<int>& leaf_ma
     // commit
     nleaf_ = new_n;
     sst_d_.clear();
+    sst_kept_.clear();
     nbr_raw_.swap(nraw);
     nbr_.swap(nnbr);
     stencil_.swap(nst);
