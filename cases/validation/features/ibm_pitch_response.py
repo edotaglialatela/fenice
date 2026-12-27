@@ -121,7 +121,7 @@ def main():
     ax.set_xlabel("$t\\,u_{\\rm in}/c$")
     ax.set_ylabel("pitch angle [deg]")
     ax.legend(loc="center right", ncol=1)
-    ax.set_title("Released at 0° with $\\dot\\theta = 0.1$; dashed: the finer mesh (twice the cells per chord at the body)")
+    ax.set_title("Released at $0^\\circ$ with $\\dot\\theta = 0.1$; dashed: the finer mesh (twice the cells per chord at the body)")
     study.save(fig, STUDY, "airfoil_pitch_response.png", docs=args.docs)
     print("ALL IN BAND" if ok else "OUT OF BAND")
 
