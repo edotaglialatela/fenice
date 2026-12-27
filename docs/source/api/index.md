@@ -19,6 +19,7 @@ declaration. Each page starts with a link to the Methods page that explains what
 |---|---|---|
 | `Core.hpp` | [Core]({{root}}api/Core.html) | mesh, equations of state, state layout |
 | `Boundaries.hpp` | [Boundaries]({{root}}api/Boundaries.html) | boundary conditions and ghost cells |
+| `KernelTypes.hpp` | [KernelTypes]({{root}}api/KernelTypes.html) | the choices and constants of the flux kernels |
 | `Schemes.hpp` | [Schemes]({{root}}api/Schemes.html) | Riemann solvers, limiters, reconstruction |
 | `Physics.hpp` | [Physics]({{root}}api/Physics.html) | viscous fluxes, body forces, immersed boundary |
 | `TimeScheme.hpp` | [TimeScheme]({{root}}api/TimeScheme.html) | Runge-Kutta integrators |

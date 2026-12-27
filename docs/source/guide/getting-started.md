@@ -193,6 +193,7 @@ reproduced bit for bit on all three, serial and on 4 MPI ranks.
 | `FV_USE_OPENMP` | `ON` | Multi-threaded kernels |
 | `FV_USE_MPI` | `ON` | MPI domain decomposition (if an MPI SDK is found) |
 | `FV_BUILD_TESTS` | `ON` | Build `fenice_tests` |
+| `FV_GPU` | `OFF` | Compile the kernels of the graphics card too (`build.ps1 -Gpu`); needs the CUDA toolkit, found through `CUDA_PATH`. So far only the tests use them: a run stays on the CPU |
 
 The code is compiled with `/fp:precise` (`-fno-fast-math -ffp-contract=off` on
 GCC/Clang). This keeps the floating-point results bit-reproducible against the

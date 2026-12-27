@@ -137,12 +137,11 @@ TEST(device_kernels_in_double_equal_the_solver_bit_for_bit) {
         }
 }
 
-// Fluxes in single precision: close to those in double, also for a fast cold flow (Mach 1000: the pressure is 1e-6 of the energy, too little for the way
-// over the conservative states), and the weights of the kernels stay finite where a variable is zero everywhere.
+// Fluxes in single precision: within 2e-5 of those in double, in the scale of the flow (its speed and that of sound).
 TEST(device_kernels_in_single_stay_close_to_double) {
     const EOS eos = EOS::ideal(1.4);
     for (const auto& d : devices())
-        for (const double speed : {0.01, 1.0, 1000.0}) {
+        for (const double speed : {0.01, 1.0, 10.0}) {
             const Faces f(eos, speed);
             const size_t n = static_cast<size_t>(f.n), m = f.U.size();
             const double* const U = put(*d, f.U);
@@ -176,4 +175,72 @@ TEST(device_kernels_in_single_stay_close_to_double) {
             CHECK(worst < 2e-5);   // (false for a value that is not a number)
             for (const double x : b) CHECK(std::isfinite(x));
         }
+}
+
+// Cold flows along the faces, 1000 to 3000 times the unit of velocity: the pressure is about 1e-6 of the energy, which single precision holds with 7 digits.
+// The momentum flux across the faces is the pressure itself, so the kernel must not take the pressure from the energy there. (A different speed at every
+// face: with round numbers the energy can be exact.)
+TEST(device_muscl_in_single_keeps_the_pressure_of_a_fast_cold_flow) {
+    namespace one = detail::one_single;
+    const int n = 300;
+    const size_t m = 4 * n;
+    for (const auto& d : devices()) {
+        std::vector<float> W(5 * m, 0.0f);
+        std::vector<int> cells, axis(n, 0);
+        for (size_t c = 0; c < m; ++c) {
+            W[c] = 1.1f;
+            W[2 * m + c] = 1000.0f + 6.73f * static_cast<float>(c / 4);   // v, along an x-face
+            W[3 * m + c] = 1.0f + 0.001f * static_cast<float>(c % 4);
+            cells.push_back(static_cast<int>(c));
+        }
+        float* const w = d->array<float>(W.size());
+        d->upload(w, W.data(), W.size() * sizeof(float));
+        one::MusclArgs a{};
+        a.W = w;
+        a.cell_stride = static_cast<long long>(m);
+        a.cells = put(*d, cells);
+        a.axis = put(*d, axis);
+        a.F = d->array<float>(5 * n);
+        a.stride = n;
+        a.gas = EOS::ideal(1.4).gas_law();
+        a.limiter = Limiter::VanLeer;
+        d->run(a, n);
+        const std::vector<double> F = get(*d, a.F, 5 * n);
+        for (int k = 0; k < n; ++k) CHECK_NEAR(F[static_cast<size_t>(n + k)], 1.0015, 1e-5);   // (rho u u + p, between the second cell and the third)
+    }
+}
+
+// The WENO values and the face floor that the card's kernels will use: in double those of the solver, in single close to them, and finite where a variable is
+// zero in every cell (the third velocity of a planar flow: what keeps the weights' denominators from zero must not round to zero).
+TEST(device_weno_values_equal_the_solver_and_stay_finite_in_single) {
+    const EOS eos = EOS::ideal(1.4);
+    const MusclReconstruction mr(eos, Limiter::VanLeer, Reconstruction::Weno5, 1e-6);
+    const double e = 1e-6;
+    std::mt19937_64 gen(3);
+    std::uniform_real_distribution<double> r(-1.0, 1.0);
+    namespace d = detail::one_double;
+    namespace s = detail::one_single;
+    for (int k = 0; k < 2000; ++k) {
+        const double jump = k % 4 ? 0.01 : 1.0, mean = k % 7 ? 1.0 : 0.0;
+        double c[5];
+        for (double& x : c) x = k ? mean + jump * r(gen) : 0.0;
+        const double v5 = d::weno5z_v(d::set1(c[0]), d::set1(c[1]), d::set1(c[2]), d::set1(c[3]), d::set1(c[4]), d::set1(e)).x;
+        const double v3 = d::weno3z_v(d::set1(c[0]), d::set1(c[1]), d::set1(c[2]), d::set1(e)).x;
+        CHECK(v5 == mr.weno5_value(c[0], c[1], c[2], c[3], c[4]));
+        CHECK(v3 == mr.weno3_value(c[0], c[1], c[2]));
+        CHECK_NEAR(static_cast<double>(s::weno5z_v(s::set1(c[0]), s::set1(c[1]), s::set1(c[2]), s::set1(c[3]), s::set1(c[4]), s::set1(e)).x), v5, 1e-4);
+        CHECK_NEAR(static_cast<double>(s::weno3z_v(s::set1(c[0]), s::set1(c[1]), s::set1(c[2]), s::set1(e)).x), v3, 1e-4);
+
+        State w = {c[0], c[1], c[2], c[3], c[4]};
+        const State own = {1.0, 0.1, 0.2, 1.0, 0.3};
+        d::Vec5 wv;
+        d::V ov[5];
+        for (size_t q = 0; q < 5; ++q) {
+            wv.q[q] = d::set1(w[q]);
+            ov[q] = d::set1(own[q]);
+        }
+        d::keep_positive_v(d::VEos(eos.gas_law()), wv, ov);
+        keep_positive(w, own, eos.p_inf);
+        for (size_t q = 0; q < 5; ++q) CHECK(wv.q[q].x == w[q]);
+    }
 }

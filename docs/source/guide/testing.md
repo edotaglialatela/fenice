@@ -47,6 +47,10 @@ cmake --preset sanitize && cmake --build --preset sanitize --target fenice_tests
 
 These checks see what a comparison of bits cannot: a read past a halo that happens to hold the right value.
 
+One more Linux job compiles the kernels of the graphics card (`-DFV_GPU=ON`) and runs them on the CPU: in double precision they must give the bits of
+the solver. The hosted machines have no card, so the card itself is checked by hand, on a machine that has one: `.\cpp\build.ps1 -Gpu`, then
+`build\release\fenice_tests.exe device`.
+
 ## Unit tests (`fenice_tests`)
 
 The tests in `cpp/tests/` use a self-contained harness (`test_common.hpp`), so no test framework is needed, and the runner

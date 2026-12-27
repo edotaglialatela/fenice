@@ -50,6 +50,9 @@ namespace {
 #include "FluxKernels.inl"   // the equation of state, HLLC, the limiters and the WENO values, on V
 #undef FV_FLUX_KERNEL
 
+// (EOS::gas_law would be compiled here with AVX2, and the linker might keep this copy for the code that must run without)
+GasLaw law(const EOS& e) { return {e.type == EOS::Type::IdealGas, e.gamma, e.p_inf}; }
+
 Vec5 load4(const State* base) {
     Vec5 U;
     for (int q = 0; q < 5; ++q) U.q[q] = set4(base[0][q], base[1][q], base[2][q], base[3][q]);
@@ -99,7 +102,7 @@ inline V gather_q(const State* W, const int* st, int k, int point, int q) {
 
 void riemann_batch_simd(const EOS& eos, RiemannType type, double sb, const State* UL, const State* UR, const int* axis, int n,
                         State* F, double* smax) {
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     Face4 fb[kBlock];
     for (int k0 = 0; k0 < n; k0 += 4 * kBlock) {
         const int nb = (n - k0) / 4 < kBlock ? (n - k0) / 4 : kBlock;
@@ -127,7 +130,7 @@ namespace {
 template <class Load, class Axes>
 void muscl_riemann_body(const EOS& eos, RiemannType type, double sb, Limiter lim, int n, State* F, double* smax, bool planar,
                         const Load& load, const Axes& axes) {
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     const V half = set1(0.5);
     Face4 fb[kBlock];
     for (int k0 = 0; k0 < n; k0 += 4 * kBlock) {
@@ -184,7 +187,7 @@ void muscl_riemann_line_simd(const EOS& eos, RiemannType type, double sb, Limite
 // WENO5-Z reconstruction of the faces of one line (scalar twin: weno5z in Schemes.cpp, same operations in the same order).
 
 void cons_to_prim_planes_simd(const EOS& eos, const State* U, int n, double* const* out) {
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     for (int k = 0; k < n; k += 4) {
         const Vec5 W = E.cons_to_prim(load4(U + k));
         for (int q = 0; q < 5; ++q) store(out[q] + k, W.q[q]);
@@ -195,7 +198,7 @@ void cons_to_prim_planes_simd(const EOS& eos, const State* U, int n, double* con
 void weno5_line_simd(const EOS& eos, double eps_rel, const double* const* planes, size_t base, size_t stride, int n, State* UL,
                      State* UR) {
     const V we = set1(eps_rel);
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     for (int k = 0; k < n; k += 4) {
         Vec5 wl, wr;
         V ol[5], orr[5];
@@ -313,7 +316,7 @@ void fourth_correct_simd(const State* c_, const State* const up[2], const State*
 
 void weno_gather_simd(const EOS& eos, double eps_rel, bool five, const State* W, const int* st, int n, State* UL, State* UR, bool conserved) {
     const V we = set1(eps_rel);
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     const int ns = five ? 6 : 4;
     for (int k = 0; k < n; k += 4) {
         const int *s0 = st + ns * k, *s1 = s0 + ns, *s2 = s1 + ns, *s3 = s2 + ns;
@@ -365,7 +368,7 @@ inline V level_size(const double* h, const int* level, int c) {
 
 void viscous_cells_simd(const EOS& eos, const State* U, const int* nbr, const int* level, const double* dxl, const double* dyl,
                         int c0, int n, double* const* out) {
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     const V two = set1(2.0);
     for (int k = 0; k < n; k += 4) {
         const int c = c0 + k;
@@ -522,7 +525,7 @@ void sst_points_simd(const SstConstants& s, const double* const* in, const doubl
 
 double viscous_speed_simd(const EOS& eos, double mu, double k_cond, const State* U, const int* level, const double* dxl,
                           const double* dyl, int c0, int n, const double* mu_t, double k_turb) {
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     const V one = set1(1.0), two = set1(2.0), mu0 = set1(mu), k0 = set1(k_cond), vkt = set1(k_turb), gm1 = set1(eos.gamma - 1.0), c43 = set1(4.0 / 3.0),
             tiny = set1(1e-12);
     V local = set1(0.0);
@@ -565,7 +568,7 @@ inline Coefficients with_eddy(V mu, V k, V k_turb, const double* left, const dou
 
 double viscous_speed3d_simd(const EOS& eos, double mu, double k_cond, double L, double inv_h2, const State* W, int n, const double* mu_t, double k_turb,
                             const char* counted) {
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     const V vmu = set1(mu), vk = set1(k_cond), gm1 = set1(eos.gamma - 1.0), c43 = set1(4.0 / 3.0), tiny = set1(1e-12), scale = mul(mul(set1(2.0), set1(L)), set1(inv_h2));
     V local = set1(0.0);
     for (int i = 0; i < n; i += 4) {
@@ -592,7 +595,7 @@ double viscous_speed3d_simd(const EOS& eos, double mu, double k_cond, double L, 
 
 double viscous_row_cells_simd(const EOS& eos, double mu, double k_cond, double L, double inv_h2, double dx, double dy, const State* cur,
                               const State* north, const State* south, int i0, int n, double* const* out, const double* mu_t, double k_turb, const char* counted) {
-    const VEos E(eos.gas_law());
+    const VEos E(law(eos));
     const V two = set1(2.0), tdx = set1(2.0 * dx), tdy = set1(2.0 * dy);
     const V vmu = set1(mu), vk = set1(k_cond), gm1 = set1(eos.gamma - 1.0), c43 = set1(4.0 / 3.0), tiny = set1(1e-12);
     const V two_l = mul(two, set1(L)), vinv_h2 = set1(inv_h2);
