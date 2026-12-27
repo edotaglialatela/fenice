@@ -623,6 +623,7 @@ void CellFluxEngine::map_cut_cells(const CellMesh& m, const CellMesh* whole, int
     cut_wface_.clear();
     sst_version_ = -1;   // (the leaves beside the wall)
     if (!tiles_.empty()) tiles_.back().wall_moved = true;
+    drop_outside();
     if (cut_wall3_) {
         map_cut_cells3(m, whole, known);
         return;

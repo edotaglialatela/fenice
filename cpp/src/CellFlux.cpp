@@ -634,6 +634,47 @@ void CellFluxEngine::refresh_need(const CellMesh& m) {
     for (size_t l = 0; l < need_.size(); ++l) level_need(m, l, seen);
 }
 
+void CellFluxEngine::find_outside(const CellMesh& m, int l, const PassLists& whole, Outside& out) {
+    out.found = out.all = true;
+    if (!has_body() || !ghost_ready_ || !cut_ready_) return;
+    for (int c = m.level_begin[l]; c < m.level_begin[l + 1] && out.all; ++c) out.all = !inside_body(c);
+    if (out.all) return;
+    const auto inside = [&](int c) { return c < 0 || inside_body(c); };   // (c < 0: beyond a side of the domain)
+    const auto outer_faces = [&](const std::vector<int>& from, std::vector<int>& to) {
+        to.clear();
+        collect_indices(0, static_cast<int>(from.size()), [&](int k) {
+            const CellFace& face = m.faces[static_cast<size_t>(from[static_cast<size_t>(k)])];
+            return !(inside(face.left) && inside(face.right));
+        }, to);
+        for (int& k : to) k = from[static_cast<size_t>(k)];
+    };
+    outer_faces(whole.faces, out.faces);
+    if (whole.wall_faces) outer_faces(*whole.wall_faces, out.wall_faces);
+    std::vector<char>& mark = tile_read_;
+    if (phys_.ns) {   // the inside cells that no face left reads
+        mark.assign(static_cast<size_t>(nleaf_), 0);
+        for (const int f : out.faces) {
+            const CellFace& face = m.faces[static_cast<size_t>(f)];
+            if (face.left >= 0) mark[static_cast<size_t>(face.left)] = 1;
+            if (face.right >= 0) mark[static_cast<size_t>(face.right)] = 1;
+        }
+        out.cells.clear();
+        for (const int c : whole.cells)
+            if (mark[static_cast<size_t>(c)] || !inside_body(c)) out.cells.push_back(c);
+    }
+    mark.assign(static_cast<size_t>(nleaf_) + vroot_.size() + interp_.size() + 1, 0);
+    level_need(m, out.faces, out.need, mark);
+}
+
+CellFluxEngine::PassLists CellFluxEngine::pass_lists(const CellMesh& m, int l, LevelTiles* T) {
+    const size_t sl = static_cast<size_t>(l);
+    if (outside_.size() != lface_.size()) outside_.assign(lface_.size(), {});
+    const PassLists whole = T ? PassLists{T->faces, T->cells, T->need, &T->wall_faces, true} : PassLists{lface_[sl], vcells_[sl], need_[sl], nullptr, true};
+    Outside& out = T ? T->outside : outside_[sl];
+    if (!out.found) find_outside(m, l, whole, out);
+    return out.all ? whole : PassLists{out.faces, out.cells, out.need, T ? &out.wall_faces : nullptr, false};
+}
+
 void CellFluxEngine::rebuild_lists(const CellMesh& m, const Partition* part) {
     drop_tiles();
     if (!part) {
@@ -1076,7 +1117,9 @@ void CellFluxEngine::memory_bytes(double& per_leaf, double& uniform) const {
                container_bytes(dwdy_) + container_bytes(dwdz_) + container_bytes(solid_) + container_bytes(fine_leaf_) + container_bytes(ghost_reads_leaf_) +
                container_bytes(ghost_leaf_mask_) + container_bytes(held_mask_) + container_bytes(src_);
     for (const LevelTiles& t : tiles_)
-        per_leaf += container_bytes(t.tiles) + container_bytes(t.ghosts) + container_bytes(t.in) + container_bytes(t.rest) + container_bytes(t.faces) + container_bytes(t.need) + container_bytes(t.cells);
+        per_leaf += container_bytes(t.tiles) + container_bytes(t.ghosts) + container_bytes(t.in) + container_bytes(t.rest) + container_bytes(t.faces) + container_bytes(t.need) + container_bytes(t.cells) +
+                    container_bytes(t.outside.faces) + container_bytes(t.outside.cells) + container_bytes(t.outside.need);
+    for (const Outside& o : outside_) per_leaf += container_bytes(o.faces) + container_bytes(o.cells) + container_bytes(o.need);
     for (int s = 0; s < 6; ++s) per_leaf += container_bytes(avg_face_[s]) + container_bytes(avg_weight_[s]);
     uniform = container_bytes(level_mask_) + (ghost_ib_ ? ghost_ib_->memory_bytes() : 0.0) + (ibm_geo_ ? ibm_geo_->memory_bytes() : 0.0);
 }

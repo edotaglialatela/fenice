@@ -417,6 +417,13 @@ public:
     const State& interpolated_state(int k) const { return Wint_[static_cast<size_t>(k)]; }
 
 private:
+    // What a pass evaluates one by one, without the inside of the body (inside_body): of the faces, the viscous cells and the W entries of a
+    // level, or of those its tiles leave, the ones that a leaf outside the body needs.
+    struct Outside {
+        std::vector<int> faces, cells, need;
+        std::vector<int> wall_faces;   // the same of LevelTiles::wall_faces
+        bool found = false, all = true;   // all: no leaf of the level lies inside, the whole lists serve
+    };
     // The tiles of a level (CellTiles.cpp), found at the first pass after a change of the lists.
     struct LevelTiles {
         struct Tile {
@@ -441,7 +448,24 @@ private:
         int level = 0, begin = 0, leaves = 0;
         long long cost = 0;             // of all tiles
         bool found = false, wall_moved = false;
+        Outside outside;
     };
+    // The lists of a pass over level l, T: over what its tiles leave.
+    struct PassLists {
+        const std::vector<int>&faces, &cells, &need;
+        const std::vector<int>* wall_faces;
+        bool all;
+    };
+    std::vector<Outside> outside_;   // per level, without tiles
+    PassLists pass_lists(const CellMesh& m, int l, LevelTiles* T);
+    void find_outside(const CellMesh& m, int l, const PassLists& whole, Outside& out);
+    void drop_outside() {   // to be found again: the leaves, the solid ones or the wall changed
+        for (Outside& o : outside_) o.found = false;
+        for (LevelTiles& t : tiles_) t.outside.found = false;
+    }
+    // Leaf c lies inside the body: it holds no fluid and is no cell of the wall's band. Its state is made again from the fluid beside the wall
+    // (ghost values) or reset after the step, so it has no fluxes of its own, a zero residual and no say in the time step.
+    bool inside_body(int c) const { return ghost_ready_ && cut_ready_ && solid_[static_cast<size_t>(c)] && leaf_cut_[static_cast<size_t>(c)] < 0; }
     State eval(const Field& U, int code) const;
     State cell_state(int code) const;   // conservative state of a leaf or virtual cell (of the forced state)
     // level < 0: everything; `need`: the primitive states to evaluate instead of the level's list
@@ -598,12 +622,14 @@ private:
     std::vector<char> tile_read_;          // work array of find_tiles
     void drop_tiles() {   // to be found again; the arrays are kept
         for (LevelTiles& t : tiles_) t.found = false;
+        drop_outside();
     }
     std::vector<char> tiled_pass_;           // per level: the last flux pass had tiles
     std::vector<const State*> tiled_out_;   // and the residual it wrote (null: none)
     bool tiles_allowed() const;
     LevelTiles& level_tiles(const CellMesh& m, int l);
     void find_tiles(const CellMesh& m, int l, LevelTiles& T);
+    int outside_body(const LevelTiles& T, int first, int count) const;
     int swept_sides() const { return fourth_flux && !tnb_.empty() ? 0 : swept_sides(bc_, muscl_); }
     double tile_fluxes(const CellMesh& m, const LevelTiles& T, int first, int last, const double* u_target, Field* R);   // the tiles first .. last - 1
     double tiles_of_thread(const CellMesh& m, const LevelTiles& T, const double* u_target, Field* R);   // in a parallel region: this thread's share of them

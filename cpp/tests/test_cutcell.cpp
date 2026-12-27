@@ -1628,6 +1628,60 @@ TEST(cutcell3d_tiles_round_the_wall_equal_the_face_list_bit_for_bit) {
     }
 }
 
+TEST(cutcell_the_inside_of_a_body_does_not_count) {
+    // A leaf without fluid has a zero residual, and what the leaves deep inside a body hold (here a gas 1000 times hotter than the flow's, which
+    // would set the time step) changes no bit of the other leaves' residual nor the speed bound: on a uniform mesh with and without tiles, and on
+    // an adaptive one, level by level and as a whole; inviscid and viscous, MUSCL and WENO5-Z.
+    for (const char* recon : {"muscl", "weno5"})
+        for (const char* visc : {"false", "true"})
+            for (const int levels : {0, 1}) {
+                Simulation s;
+                s.setup(params_for("IBM Flow over Cylinder", {{"nx", levels ? "80" : "160"}, {"ny", levels ? "40" : "80"}, {"ibm_radius", "0.3"}, {"use_mpi", "false"}, {"use_viscous", visc},
+                                                               {"reconstruction", recon}, {"time_scheme", "SSP Runge-Kutta 3"}, {"use_amr", levels ? "true" : "false"}, {"amr_max_level", levels ? "1" : "0"}}),
+                        false);
+                s.initialize_field();
+                const CellMesh& m = *s.cells;
+                CellFluxEngine& eng = *s.cell_engine;
+                CHECK(eng.cut_ready());
+                const double h = m.dx(m.max_level), cx = s.p.ibm_cx, cy = s.p.ibm_cy;
+                Field U[2];
+                int deep = 0;
+                for (int hot = 0; hot < 2; ++hot)
+                    for (int c = 0; c < m.num_leaves(); ++c) {
+                        const bool in = std::hypot(m.xc(c) - cx, m.yc(c) - cy) < 0.3 - 6.0 * h;   // (the ghost values reach less deep)
+                        deep += hot && in;
+                        U[hot].push_back(hot && in ? s.fluid.prim_to_cons({0.01, 0.0, 0.0, 100.0, 0.0}) : test_state(s.fluid, 3.0 * m.xc(c), 3.0 * m.yc(c)));
+                    }
+                const auto passes = [&](const Field& W, bool tiles, std::vector<Field>& R) {   // per level, and with all faces the whole residual
+                    eng.use_tiles = tiles;
+                    double speed = 0.0;
+                    eng.force_state(m, W);
+                    R.resize(static_cast<size_t>(m.max_level) + 1);
+                    for (int l = 0; l <= m.max_level; ++l) speed = std::max(speed, eng.compute_level_fluxes(m, W, l, &R[static_cast<size_t>(l)]));
+                    for (int l = 0; l <= m.max_level; ++l) eng.gather_level(m, l, false, R[static_cast<size_t>(l)]);   // (a coarse leaf reads the fluxes of the finer level)
+                    eng.use_tiles = true;
+                    return speed;
+                };
+                bool same = true, zero = true;
+                for (const bool tiles : {true, false}) {
+                    if (!tiles && m.block_rule.on()) continue;   // (such a mesh has no faces inside its blocks)
+                    std::vector<Field> R[2];
+                    const double a = passes(U[0], tiles, R[0]), b = passes(U[1], tiles, R[1]);
+                    same = same && a == b && R[0] == R[1];
+                    for (int l = 0; l <= m.max_level; ++l)
+                        for (int c = m.level_begin[l]; c < m.level_begin[l + 1]; ++c)
+                            if (eng.solid()[static_cast<size_t>(c)]) zero = zero && R[0][static_cast<size_t>(l)][static_cast<size_t>(c - m.level_begin[l])] == State{};
+                }
+                Field R[2];
+                const double a = eng.residual(m, U[0], R[0]), b = eng.residual(m, U[1], R[1]);
+                same = same && a == b && R[0] == R[1];
+                std::printf("    %s, %s, %d levels: %d of %d leaves deep inside, the others do not see them: %s\n", recon, visc[0] == 't' ? "viscous" : "inviscid", levels + 1, deep, m.num_leaves(), same ? "yes" : "NO");
+                CHECK(deep > 20);
+                CHECK(same);
+                CHECK(zero);
+            }
+}
+
 TEST(cutcell_positivity_fallback_with_every_cell_flagged_is_the_first_order_scheme) {
     // positivity_fallback on the cut wall: with every cell flagged, WENO5-Z gives the residual of the first-order scheme bit for bit (the
     // regular faces and the band's sides of its faces take the cell values, the wall state is the cell's own), round a cylinder and a sphere

@@ -274,6 +274,9 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
 Viscous terms, the body force, the immersed-boundary forcing, manufactured-solution sources
 (steady and time dependent) and every boundary condition run on the
 face list. The immersed boundary forcing acts in every residual, the solid reset once per complete step.
+A leaf inside a body (it holds no fluid and is no cell of the wall's band) has no fluxes of its own: a pass leaves out the faces between two of them and the tiles that lie
+inside, their residual is zero, and they have no say in the time step (`CellFluxEngine::inside_body`, `cutcell_the_inside_of_a_body_does_not_count`). The lists of the faces and
+leaves that remain are kept per level and made again when the leaves change or the wall moves.
 In 3-D the [Smagorinsky and WALE closures]({{root}}modules/Physics.html#compressible-les) run on it too, each leaf with the filter width of its own
 size and a coarse-fine face with the finer one's, so its flux is replaced and conserved like the molecular one
 (`cases/validation/amr/les_octree.py`).
