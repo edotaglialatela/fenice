@@ -122,6 +122,13 @@ CHECK_CASES = {   # name: (case, overrides)
                                                              "nx=64", "ny=32", "nz=16", "Lz=0.5", "bc_zmin=wall", "bc_zmax=wall", "max_steps=20"]),
     "cut3_amr_symmetry_surface": ("IBM Flow over Cylinder", [*BLOCK[:2], "ibm_cz=0", "nx=32", "ny=16", "nz=8", "Lz=1.0", "bc_zmin=wall", "bc_zmax=wall", "use_amr=true",
                                                              "amr_max_level=1", "amr_refine_every=4", "max_steps=12"]),
+    # a body that stands on the road (a y side of type wall), and one cut by both planes, uniform and octree
+    "cut3_road_sphere": ("IBM Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cy=0", "ibm_cz=0.5", "ibm_radius=0.3", "nx=64", "ny=16", "nz=32", "Ly=0.5", "Lz=1.0",
+                                                    "bc_zmin=wall", "bc_zmax=wall", "max_steps=20"]),
+    "cut3_road_corner_sst": ("IBM Flow over Cylinder", ["ibm_shape=Surface", f"ibm_file={BLOCK_FILE}", "ibm_cy=0", "ibm_cz=0", "turbulence_model=sst", "reynolds=0", "mu=1e-4",
+                                                        "nx=64", "ny=16", "nz=16", "Ly=0.5", "Lz=0.5", "bc_zmin=wall", "bc_zmax=wall", "max_steps=20"]),
+    "cut3_amr_road_surface": ("IBM Flow over Cylinder", ["ibm_shape=Surface", f"ibm_file={BLOCK_FILE}", "ibm_cy=0", "ibm_cz=0", "nx=32", "ny=8", "nz=8", "Ly=1.0", "Lz=1.0", "bc_zmin=wall",
+                                                         "bc_zmax=wall", "use_amr=true", "amr_max_level=1", "amr_refine_every=4", "max_steps=12"]),
     "cut3_sphere_slip": ("IBM Supersonic Flow over Cylinder", ["ibm_shape=Sphere", "ibm_cz=2.0", "ibm_radius=0.8", "nx=48", "ny=72",
                                                                "nz=16", "Lz=4.0", "bc_zmin=wall", "bc_zmax=wall", "max_steps=15"]),
     # the cut-cell wall on the adaptive mesh (2-D, the finest level): every rank runs the whole wall from the states of its zone, gathered from

@@ -52,7 +52,7 @@ M_z = -\oint_\Gamma (\mathbf x-\mathbf x_{\rm ref})\times\bigl(p\,\mathbf n - \b
 * **Surface.** In 3-D, `ibm_shape = "Surface"` reads any closed triangulated surface from an STL file (`Surface.hpp`): scaled by `ibm_scale`, turned nose up by `ibm_aoa`
   about the z axis through the file's origin, and moved so that this origin sits at (`ibm_cx`, `ibm_cy`, `ibm_cz`). It may be concave, hollow or in several separate parts.
   The run stops, naming the place, if the surface has a hole, an edge shared by more than two triangles or neighbours of opposite orientation, or if it leaves the domain
-  (one z side may cut it: [half a body](#half-a-symmetric-body)); a part that is inside out is turned. Crossings of the surface with itself are not searched for. The body may [move and turn]({{root}}ibm/moving-bodies.html) in any direction, and it must stay three cells away from
+  (one y side and one z side may cut it: [half a body](#half-a-symmetric-body)); a part that is inside out is turned. Crossings of the surface with itself are not searched for. The body may [move and turn]({{root}}ibm/moving-bodies.html) in any direction, and it must stay three cells away from
   every other side of the domain with `use_viscous`. Triangles larger than a cell are clipped exactly; a curved wall needs edges no longer than about a cell, or the flow sees its facets.
   A part thinner than about two cells is not resolved.
 
@@ -324,20 +324,32 @@ them. The states and the loads are those of the serial run bit for bit for any n
 ## Half a symmetric body
 
 A flow that is its own mirror image about a plane z = constant needs only one half of the domain: put the plane on a z side, with `bc_zmin` (or `bc_zmax`) `= "wall"`, the
-slip wall. A sphere or a surface at rest may reach that side or be cut by it; the domain does the cutting.
+slip wall. A sphere or a surface at rest may reach that side or be cut by it; the domain does the cutting. A y side works the same way, and one y side and one z side may be
+used together: a quarter of a body with two planes of symmetry, or half a car [on the road](#a-body-that-stands-on-the-road).
 
 * **Surface.** Place the file so that its plane of symmetry lies on the side. It may hold the whole body, one half open at the plane, or one half closed there by a flat cap: the
   solver keeps the part inside the domain and completes it with its mirror image, so the cap goes and the wall runs on across the plane without a false edge. Points
-  closer to the plane than a millionth of the body's size count as lying on it; a cap that ends farther short of the plane is a wall of its own, with a slit of air behind it. One side only: a body that crosses both z sides is an error.
-* **Sphere.** With `use_viscous` its centre lies on the side (`ibm_cz`).
+  closer to the plane than a millionth of the body's size count as lying on it; a cap that ends farther short of the plane is a wall of its own, with a slit of air behind it. One side per direction: a body that crosses both z sides, or both y sides, is an error.
+* **Sphere.** With `use_viscous` its centre lies on the side (`ibm_cy`, `ibm_cz`).
+* **Body force.** None across the plane (gravity along y with a plane normal to y): the flow would not be its own mirror image, and a body cut there is refused.
 
-The wall treats the plane as the inside of a whole body: the fits of the cells beside it read the mirror images of the cells (z velocity reversed), the viscous stress on the
+The wall treats the plane as the inside of a whole body: the fits of the cells beside it read the mirror images of the cells (the velocity across the plane reversed), the viscous stress on the
 plane is that between a cell and its own image, the neighbourhoods of the small cells reach across it, and so do the points where a wall model reads the flow. A residual of
 the half is that of the whole body to roundoff (unit tests `symmetry_*`), and so are the loads: those of the monitor are of the half inside the domain. **Double Fx and Fy for the whole body.**
 Cd and Cl of a surface are those of the whole body if `ibm_area` is the area of the half; those of a sphere are divided by the whole $\pi r^2$: double them. In a viscous run the two part by some $10^{-5}$ of the drag: the implicit viscous terms of a
 small cell on the plane hold its image too, and on a side of the domain the viscous flux takes the derivatives along the side from the velocities, between two cells from the conserved
 variables, which is the same only where the density is uniform. On adaptive meshes the level jumps and new leaves
 read the mirror image beyond the plane too (see [AMR]({{root}}modules/AMR.html)).
+
+### A body that stands on the road
+
+A slip wall under a body is a road without friction, and to the flow it is a plane of symmetry: the body and its image below the road. Put the road on the lower y side, `bc_ymin = "wall"`, and place the
+file so that the tyres reach it. A flat contact patch on the road goes, like a cap, and the wall of the tyre runs on into its image; a body just above the road needs nothing special. A
+`no_slip` or `moving_wall` side is no plane of symmetry: with `use_viscous` the body stays three cells away from it.
+
+There is no gas under the contact patch, so the wetted surface is open there. **The loads of a body cut by a y side are those of the pressure above `p_out`**: gas at rest at `p_out` gives none, and
+Fy is the lift the flow makes (the whole pressure would add `p_out` times the area of the patch, downwards on the wheel). For a closed surface the two are the same. Half a car on the road
+(cut by a z side too) gives half of the drag and half of the lift.
 
 A plane of symmetry forbids what crosses it: vortex shedding from side to side, a cross wind, a yawed or rolling body. The body is at rest and the run is on the CPU (`device = gpu` refuses it).
 
@@ -346,7 +358,7 @@ A plane of symmetry forbids what crosses it: vortex shedding from side to side, 
 A fixed body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving one (a cylinder or polygon in 2-D or extruded along z, moving in x and y and
 turning about z; a sphere in 3-D; prescribed or driven by the flow; a surface from an STL file, fixed, on a prescribed path or free to move and turn), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
 SSP Runge-Kutta; any reconstruction (`weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six);
-`flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere or a surface from every side, but for [half a body](#half-a-symmetric-body) at rest). `positivity_fallback` works with
+`flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere or a surface from every side, but for a plane of symmetry of [half a body](#half-a-symmetric-body) at rest). `positivity_fallback` works with
 a fixed or prescribed body. Not available (the run stops with a message): `flux_quadrature = fourth`, and an octree whose finest level would have more than $2^{31}$ cells.
 
 The keys `ibm_method`, `ibm_wall` and `ibm_curvature` are retired: `ibm_method = auto`, `ibm_wall = cut` and `ibm_curvature = true` are still read (they describe
