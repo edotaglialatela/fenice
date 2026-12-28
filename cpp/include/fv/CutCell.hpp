@@ -156,8 +156,8 @@ double tri_mesh_slice_area(const TriMesh& b, int d, double X);
 // The cut-cell geometry of the closed triangulated body on the uniform 3-D mesh `m`: each triangle clipped exactly to the cell boxes and
 // the body sliced by the grid planes (a point on a plane counts as above it, everywhere), the fluid fraction and moments by the divergence
 // theorem, the wall vector by closure; crossed cells with less than kCutMinFraction fluid are solid, and a face of a solid cell is closed
-// (its wetted part is the wall of the cell beyond). Throws if the surface is not closed or a small cut cell has no route to one that is
-// not small.
+// (its wetted part is the wall of the cell beyond). A body that reaches beyond a side of the mesh is cut there. Throws if the surface is not
+// closed or a small cut cell has no route to one that is not small.
 // With `window` (first cell and cell counts along x, y, z: a box of `m` holding the body's cells and their neighbours) the cells are numbered in
 // the window and `solid` covers it only; every number is that of the whole mesh.
 // `gather` (several ranks, this one `part` of `parts`): the ranks share the sums of the triangle pieces per cell, every parts-th cell

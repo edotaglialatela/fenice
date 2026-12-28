@@ -338,6 +338,12 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
             lo[d] = std::min(lo[d], p[static_cast<size_t>(d)]);
             hi[d] = std::max(hi[d], p[static_cast<size_t>(d)]);
         }
+    // a body that reaches beyond a side of the mesh is cut there, as by any grid plane
+    bool beyond[3][2];
+    for (int d = 0; d < 3; ++d) {
+        beyond[d][0] = lo[d] < o3[d];
+        beyond[d][1] = hi[d] > o3[d] + n3[d] * h3[d];
+    }
     int r0[3], r1[3];
     for (int d = 0; d < 3; ++d) {
         r0[d] = std::max(0, index(d, lo[d]) - 1);
@@ -554,11 +560,11 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
                 // (both planes as the neighbour across them computes them: a side of the body on a grid plane belongs to one cell)
                 const double X0 = o3[d] + ijk[d] * h3[d], X1 = o3[d] + (ijk[d] + 1) * h3[d];
                 xc[static_cast<size_t>(d)] = X0 + 0.5 * h3[d];
-                if (ijk[d] > 0) {
+                if (ijk[d] > 0 || beyond[d][0]) {
                     clip3(*poly, d, X0, true, *spare);
                     std::swap(poly, spare);
                 }
-                if (ijk[d] < n3[d] - 1) {
+                if (ijk[d] < n3[d] - 1 || beyond[d][1]) {
                     clip3(*poly, d, X1, false, *spare);
                     std::swap(poly, spare);
                 }

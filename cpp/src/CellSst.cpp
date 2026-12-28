@@ -274,6 +274,7 @@ double CellFluxEngine::sst_fraction(int c) const {
 CellFluxEngine::SstCut CellFluxEngine::sst_cut_law(int kc, const State& sampled) const {
     State W = eos_.cons_to_prim(sampled);
     if (cut_wall3_) {   // (a body at rest)
+        if (cut_wall3_->sample_mirrored(kc)) W[4] = -W[4];
         const std::array<double, 3>& a = cut_wall3_->geometry().wall_vec[static_cast<size_t>(kc)];
         const double area = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), n[3] = {a[0] / area, a[1] / area, a[2] / area};
         const double un = W[1] * n[0] + W[2] * n[1] + W[4] * n[2], t[3] = {W[1] - un * n[0], W[2] - un * n[1], W[4] - un * n[2]}, h = cut_samples()[static_cast<size_t>(kc)].second;

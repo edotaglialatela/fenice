@@ -19,6 +19,12 @@ TriMesh load_stl(const std::string& path);
 // place_airfoil) and moved so that the origin sits at `at`.
 TriMesh place_surface(const TriMesh& b, double scale, double aoa_deg, const std::array<double, 3>& at);
 
+// The part of `b` on one side of the plane x_axis = at (above: x_axis > at) completed with its mirror image in that plane: the symmetric body of which a
+// domain that ends at the plane holds one half. A flat cap lying on the plane goes, and so does a hole there: the wall runs on into its image. Vertices
+// closer to the plane than kMirrorSnap of the body's size (the roundings of an STL file) are put on it. Empty if nothing of `b` lies on that side.
+constexpr double kMirrorSnap = 1e-6;
+TriMesh mirrored_body(const TriMesh& b, int axis, double at, bool above);
+
 // The volume of a body, its centre of mass and its inertia tensor about that centre (axes of space), for the density 1.
 struct MassProperties {
     double volume = 0.0;

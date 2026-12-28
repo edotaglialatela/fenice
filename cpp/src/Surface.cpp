@@ -110,6 +110,67 @@ TriMesh place_surface(const TriMesh& b, double scale, double aoa_deg, const std:
     return r;
 }
 
+TriMesh mirrored_body(const TriMesh& b, int axis, double at, bool above) {
+    const size_t ax = static_cast<size_t>(axis);
+    V3 lo = {1e300, 1e300, 1e300}, hi = {-1e300, -1e300, -1e300};
+    for (const V3& v : b.v)
+        for (size_t d = 0; d < 3; ++d) {
+            lo[d] = std::min(lo[d], v[d]);
+            hi[d] = std::max(hi[d], v[d]);
+        }
+    const V3 size = sub(hi, lo);
+    const double snap = kMirrorSnap * std::sqrt(dot(size, size));
+    const int n = static_cast<int>(b.v.size());
+    std::vector<V3> v = b.v;
+    std::vector<int> side(b.v.size());   // 1: kept, 0: on the plane, -1: beyond it
+    for (size_t k = 0; k < v.size(); ++k) {
+        const double x = above ? v[k][ax] - at : at - v[k][ax];
+        side[k] = x > snap ? 1 : (x < -snap ? -1 : 0);
+        if (side[k] == 0) v[k][ax] = at;
+    }
+    std::map<std::pair<int, int>, int> crossing;   // the edges the plane cuts, each once: the triangles of an edge share its point
+    const auto cut = [&](int p, int q) {
+        const std::pair<int, int> e = {std::min(p, q), std::max(p, q)};
+        const auto it = crossing.find(e);
+        if (it != crossing.end()) return it->second;
+        const V3 &x = b.v[static_cast<size_t>(e.first)], &y = b.v[static_cast<size_t>(e.second)];
+        V3 at_plane = along(x, (at - x[ax]) / (y[ax] - x[ax]), sub(y, x));
+        at_plane[ax] = at;
+        v.push_back(at_plane);
+        return crossing[e] = static_cast<int>(v.size()) - 1;
+    };
+    std::vector<std::array<int, 3>> kept;
+    for (const auto& t : b.t) {
+        const int s[3] = {side[static_cast<size_t>(t[0])], side[static_cast<size_t>(t[1])], side[static_cast<size_t>(t[2])]};
+        if (std::max({s[0], s[1], s[2]}) <= 0) continue;   // beyond the plane, or a cap on it
+        int poly[4], m = 0;
+        for (size_t q = 0; q < 3; ++q) {
+            const size_t r = (q + 1) % 3;
+            if (s[q] >= 0) poly[m++] = t[q];
+            if (s[q] * s[r] < 0) poly[m++] = cut(t[q], t[r]);
+        }
+        for (int q = 2; q < m; ++q) kept.push_back({poly[0], poly[q - 1], poly[q]});
+    }
+    // the vertices in use, the points on the plane shared by the two halves
+    TriMesh r;
+    std::vector<int> here(v.size(), -1), image(v.size(), -1);
+    const auto name = [&](int k, bool mirror) {
+        const size_t q = static_cast<size_t>(k);
+        const bool on = k >= n || side[q] == 0;
+        int& id = mirror && !on ? image[q] : here[q];
+        if (id < 0) {
+            V3 p = v[q];
+            if (mirror && !on) p[ax] = at - (p[ax] - at);
+            r.v.push_back(p);
+            id = static_cast<int>(r.v.size()) - 1;
+        }
+        return id;
+    };
+    for (const auto& t : kept) r.t.push_back({name(t[0], false), name(t[1], false), name(t[2], false)});
+    for (const auto& t : kept) r.t.push_back({name(t[0], true), name(t[2], true), name(t[1], true)});
+    return r;
+}
+
 MassProperties mass_properties(const TriMesh& b) {
     // from the middle of the vertices' box: a body is small next to its position
     V3 lo = {1e300, 1e300, 1e300}, hi = {-1e300, -1e300, -1e300}, o;

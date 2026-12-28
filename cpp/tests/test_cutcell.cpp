@@ -3350,7 +3350,8 @@ TEST(cutcell_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) {
 
 TEST(cutcell3d_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) {
     // As the 2-D test, on the 3-D wall: a square extruded over 8 layers with a periodic z (three does not divide eight: the colours of z
-    // follow the period), and a sphere; the three momentum components, at the gas at rest and at another density.
+    // follow the period), a sphere, and half a sphere on a plane of symmetry (its first small cells touch the plane: a cell and its mirror image move
+    // together); the three momentum components, at the gas at rest and at another density.
     const fs::path file = tmp_dir() / "cut_square_unit3.dat";
     std::ofstream(file) << "square\n0 0\n1 0\n1 1\n0 1\n";
     const double eps = 1e-6;
@@ -3360,17 +3361,17 @@ TEST(cutcell3d_implicit_diagonal_equals_the_derivative_of_the_viscous_residual) 
         const char* name;
         double f;
     };
-    for (const Row row : {Row{"extruded", 0.05}, Row{"extruded", 0.2}, Row{"sphere", 0.0}}) {
-        const bool sphere = row.f == 0.0;
+    for (const Row row : {Row{"extruded", 0.05}, Row{"extruded", 0.2}, Row{"sphere", 0.0}, Row{"half sphere", -1.0}}) {
+        const bool sphere = row.f <= 0.0, half = row.f < 0.0;
         const auto make = [&](double mu) {
             if (!sphere) return square_in_box_params(row.f, mu, 8, file);
             char smu[64];
             std::snprintf(smu, sizeof smu, "%.17g", mu);
             return params_for("IBM Flow over Cylinder",
-                              {{"ibm_wall", "cut"}, {"ibm_shape", "Sphere"}, {"ibm_cx", "0.5"}, {"ibm_cy", "0.5"}, {"ibm_cz", "0.5"}, {"ibm_radius", "0.2237"},
+                              {{"ibm_wall", "cut"}, {"ibm_shape", "Sphere"}, {"ibm_cx", "0.5"}, {"ibm_cy", "0.5"}, {"ibm_cz", half ? "0" : "0.5"}, {"ibm_radius", "0.2237"},
                                {"nx", "16"}, {"ny", "16"}, {"nz", "16"}, {"Lx", "1.0"}, {"Ly", "1.0"}, {"Lz", "1.0"}, {"use_mpi", "false"},
                                {"use_viscous", "true"}, {"mu", smu}, {"bc_xmin", "no_slip"}, {"bc_xmax", "no_slip"}, {"bc_ymin", "no_slip"},
-                               {"bc_ymax", "no_slip"}, {"bc_zmin", "no_slip"}, {"bc_zmax", "no_slip"}, {"reconstruction", "muscl"},
+                               {"bc_ymax", "no_slip"}, {"bc_zmin", half ? "wall" : "no_slip"}, {"bc_zmax", "no_slip"}, {"reconstruction", "muscl"},
                                {"time_scheme", "SSP Runge-Kutta 2"}});
         };
         for (const double rho : {1.0, 1.7}) {

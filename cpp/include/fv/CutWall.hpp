@@ -384,6 +384,9 @@ public:
         int domain[3] = {0, 0, 0};   // the cell counts of the mesh the window is cut from (its sides are the domain's)
         bool zper = false;           // periodic along z
         bool wall_lo = false, wall_hi = false;   // the z sides are walls (a mirror image's z velocity reversed)
+        // the z side is a slip wall and the body a sphere or a surface at rest: the side is a plane of symmetry the body may reach or be cut by, and
+        // the wall computes the viscous fluxes of its band's faces there, against the mirror image of the cell's own fit
+        bool mirror_lo = false, mirror_hi = false;
         // a moving body (as CutWall2::Options::moving, round): the wall's velocity is the rigid velocity of the body's pose. `round` (a sphere,
         // or a circle extruded along z): its spin moves the wall along itself, only the translation along its normal; otherwise (a section
         // extruded along z that turns about z) the wall moves with the rigid velocity at the wall point. cz: the z of the point the moments
@@ -449,7 +452,7 @@ public:
     bool implicit_ready() const { return imp_ready_; }
     const std::vector<ImplicitCell>& implicit_cells() const { return imp_; }
     // The window faces the host's viscous pass leaves out (the wall computes them): the faces between two band cells and the closed faces,
-    // with periodic z the two faces of the seam where the cell across it is a band cell too (with repetitions).
+    // with periodic z the two faces of the seam where the cell across it is a band cell too (with repetitions), and the faces on a plane of symmetry.
     std::vector<int> skipped_faces() const;
     // The band's viscous residual: the band's residual before the viscous term, plus `sweep` (the host's viscous residual of the cell over
     // the faces it keeps, per unit volume of the whole cell) over the fluid fraction, plus the fits' faces and the wall shear over the fluid
@@ -466,6 +469,8 @@ public:
     void set_shear(std::function<Shear(int kc)> shear, std::function<double(int cell)> eddy, double heat_factor);
     // Options::slide: per cut cell the fluid cell its wall law reads and that cell's distance from the wall along the normal (as CutWall2::samples).
     const std::vector<std::pair<int, double>>& samples() const { return samples_; }
+    // True where that is the cell's mirror image in a plane of symmetry: its z velocity reversed.
+    bool sample_mirrored(int kc) const { return sample_flip_[static_cast<size_t>(kc)] != 0; }
     // The gradient of the band fit (primitive variables, per axis) of a band cell after fit(), without limiter.
     std::array<State, 3> band_gradient(int cell) const;
     // True for a band cell whose fit this rank makes.
@@ -498,6 +503,8 @@ public:
     size_t num_band() const;
     int num_fallback() const;
     int num_linear() const;
+    // True if the wall takes part in a plane of symmetry (Options::mirror_lo, mirror_hi): viscous fluxes on it, or neighbourhoods and samples across it.
+    bool reaches_symmetry() const;
     long long num_first_order() const { return first_order_; }   // positivity_fallback: as CutWall2::num_first_order
 
     struct Cut3;
@@ -514,6 +521,7 @@ private:
     std::unique_ptr<Cut3> c_;
     bool no_slip() const { return opt_.viscous && !opt_.slide; }   // the fits hold the gas at the wall
     std::vector<std::pair<int, double>> samples_;
+    std::vector<char> sample_flip_;
     std::function<Shear(int kc)> shear_;
     std::function<double(int cell)> eddy_;
     double eddy_heat_ = 0.0;
@@ -533,6 +541,7 @@ private:
     mutable std::vector<int> all_kb_;     // share_band() without: 0 .. band size - 1
     void check_share(const Held& held) const;   // FENICE_CHECK_HALO: throws if `held` holds a band cell outside the share
     const std::vector<int>* pass_cut_ = nullptr;   // implicit_setup's passes: the cut cells (index in cut) viscous() takes; null: all
+    bool mirrored(const Band3& b, int side) const;   // the face of the band cell on side `side` lies on a plane of symmetry (Options::mirror_lo, mirror_hi)
     int pair_above(int ka, int d) const;   // the band cell across band cell ka's open upper face of axis d (the periodic seam too), or -1
     long long share_epoch_ = cut_next_share_epoch();
     // post_stage's work for `keep` (null: all): the touched cells (index in touched), the neighbourhoods whose gradients it takes and

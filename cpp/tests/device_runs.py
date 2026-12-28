@@ -29,7 +29,7 @@ import regression
 
 # What a refusal may name: anything else is a gap of the kernels nobody decided on
 NOT_COVERED = ("mesh_file", "a moving body", "use_les", "use_channel_wall_model", "turbulence_model", "flux_quadrature", "positivity_fallback",
-               "a mesh with fewer than three cells", "a source that depends on time")
+               "a mesh with fewer than three cells", "a source that depends on time", "a body cut by the domain")
 # mixed against double, of the largest value of the variable (of the momentum for its components)
 CLOSE = 1e-4
 # the same on a refined mesh, of the means over the cells of the base mesh, averaged over them: at a shock a rounding decides which leaves are refined and

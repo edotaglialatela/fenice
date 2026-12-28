@@ -38,6 +38,7 @@ struct Band3 {
     double fb[6] = {}, fd[6][3] = {};
     int fg[6] = {}, fn[6] = {}, fk[6] = {};
     int wall_sample = -1;
+    bool wall_sample_flip = false;   // the sample is the cell's mirror image in a plane of symmetry: its z velocity reversed
     double wall_sample_h = 0.0, wall_sample_offset[3] = {};
     double wdo[3] = {0.0, 0.0, 0.0};   // a cut cell: the offset of its own wall's midpoint
 };
@@ -48,6 +49,7 @@ struct Srd3 {
     int slot = 0;
     int nm = 0;
     int mem[26] = {};
+    signed char mf[26] = {};   // 0, or the member is the mirror image of mem beyond the lower (-1) or upper (1) plane of symmetry: its z momentum reversed
     double beta = 0.0, vhat = 0.0;
     double xr[3] = {0.0, 0.0, 0.0};   // the weighted centroid, from the centre of the small cell
     double d0[3] = {0.0, 0.0, 0.0}, dm[26][3] = {};   // the offsets of the cell and of its members from that centroid

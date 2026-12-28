@@ -106,7 +106,7 @@ build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set nx=128 --set ny=1
 
 **What it covers.** Uniform and refined meshes in 2-D and 3-D, with at least three cells of the base mesh along each axis, in one process: first order, MUSCL and WENO5-Z, every limiter, both Riemann solvers, the three time schemes, the
 viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas, and immersed bodies at rest of every shape, with slip and no-slip walls.
-Bodies that move, wall models, mesh files, turbulence models, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
+Bodies that move or are cut by a side of the domain, wall models, mesh files, turbulence models, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
 start with an error that names the setting.
 
 **Precision.** Cards made for graphics compute in double precision at a small part of their speed.

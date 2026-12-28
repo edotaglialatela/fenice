@@ -183,6 +183,8 @@ void CutWall3::setup() {
         for (int a = 0; a < 3; ++a) out[a] = (r[a] - rel_a[a]) + dI[a] * hd[a];
     };
     const Img here;   // a point of a cell inside the mesh (no image)
+    // layer kk beyond a z side holds the mirror images of a plane of symmetry: the wall models read them too
+    const auto symmetric = [&](int kk) { return (kk < 0 && opt_.mirror_lo) || (kk >= nz && opt_.mirror_hi); };
     // the zone: every cell within three of a cut cell
     {
         std::vector<char> in_zone(static_cast<size_t>(n), 0);
@@ -280,8 +282,9 @@ void CutWall3::setup() {
         int i, j, k;
         ijk(c, i, j, k);
         if (opt_.viscous && (i + off[0] < 2 || i + off[0] > opt_.domain[0] - 3 || j + off[1] < 2 || j + off[1] > opt_.domain[1] - 3 ||
-                             (closed && (k + off[2] < 2 || k + off[2] > opt_.domain[2] - 3))))
-            throw std::invalid_argument(closed ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides"
+                             (closed && ((k + off[2] < 2 && !opt_.mirror_lo) || (k + off[2] > opt_.domain[2] - 3 && !opt_.mirror_hi)))))
+            throw std::invalid_argument(closed ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides "
+                                                 "(a body at rest may reach a z side of type wall, its plane of symmetry)"
                                                : "the cut-cell wall with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];
@@ -351,6 +354,10 @@ void CutWall3::setup() {
                         b.wk[b.nw][0] = b.wk[b.nw][3] = b.wk[b.nw][5] = 1.0 / opt_.radius;
                     } else if (opt_.surface) {
                         if (!no_slip()) std::copy(bend[static_cast<size_t>(kn)].begin(), bend[static_cast<size_t>(kn)].end(), b.wk[b.nw]);
+                        if (im.kind == 2) {   // (the xz and yz parts of the mirror image's curvature are reversed)
+                            b.wk[b.nw][2] = -b.wk[b.nw][2];
+                            b.wk[b.nw][4] = -b.wk[b.nw][4];
+                        }
                     } else {   // the curvature of an extruded wall: in the layer, along its tangent (none along z)
                         double wx, wy, bnx, bny;
                         const auto& wm = g.wall_mid[static_cast<size_t>(kn)];
@@ -545,7 +552,7 @@ void CutWall3::setup() {
                         for (int di = -reach; di <= reach; ++di)
                             for (int dk = -reach; dk <= reach; ++dk) {
                                 const Img im = image(i + di, j + dj, k + dk);
-                                if (im.cell < 0 || im.kind == 2) continue;
+                                if (im.cell < 0 || (im.kind == 2 && !symmetric(k + dk))) continue;
                                 const int slot = C.s(im.cell);
                                 if (C.alpha[slot] < 0.5 || C.link[slot] >= 0) continue;
                                 double r[3];
@@ -558,6 +565,7 @@ void CutWall3::setup() {
                                 if (error >= best) continue;
                                 best = error;
                                 b.wall_sample = slot;
+                                b.wall_sample_flip = im.kind == 2;
                                 b.wall_sample_h = r[0]*normal[0] + r[1]*normal[1] + r[2]*normal[2];
                                 for (int a = 0; a < 3; ++a) b.wall_sample_offset[a] = r[a];
                             }
@@ -601,6 +609,11 @@ void CutWall3::setup() {
     {
         const double vt = kCutMergeFraction * V;
         const auto fluid_at = [&](int ii, int jj, int kk) {
+            if (symmetric(kk)) {   // the mirror image in a plane of symmetry: its slot + the number of slots
+                const Img im = image(ii, jj, kk);
+                const int sn = im.cell < 0 ? -1 : C.s(im.cell);
+                return sn >= 0 && C.alpha[static_cast<size_t>(sn)] > 0.0 && C.link[static_cast<size_t>(sn)] < 0 ? sn + static_cast<int>(nzone) : -1;
+            }
             if (!inside(ii, jj, kk)) return -1;
             const int sn = C.s(m.cell(ii, jj, kk));
             return C.alpha[static_cast<size_t>(sn)] > 0.0 && C.link[static_cast<size_t>(sn)] < 0 ? sn : -1;
@@ -633,8 +646,14 @@ void CutWall3::setup() {
                 if (a2) o[order[2]] += sg[order[2]];
                 return fluid_at(o[0], o[1], o[2]);
             };
-            const auto add = [&](int sn) {
-                e.mem[e.nm++] = sn;
+            const auto put = [&](int code) {
+                const bool mirrored_member = code >= static_cast<int>(nzone);
+                e.mem[e.nm] = mirrored_member ? code - static_cast<int>(nzone) : code;
+                e.mf[e.nm] = static_cast<signed char>(!mirrored_member ? 0 : (2 * k < nz ? -1 : 1));
+                return e.mem[e.nm++];
+            };
+            const auto add = [&](int code) {
+                const int sn = put(code);
                 vol += C.lalpha[static_cast<size_t>(sn)] * V;
             };
             // along the normal: the nearer direction, then the second (and the diagonal of the two), then the third (closing the 2 x 2 x 2 block)
@@ -660,7 +679,7 @@ void CutWall3::setup() {
                         for (int di = -r3[0]; di <= r3[0]; ++di) {
                             if (di == 0 && dj == 0 && dk == 0) continue;
                             const int sn = fluid_at(i + di, j + dj, k + dk);
-                            if (sn >= 0) e.mem[e.nm++] = sn;
+                            if (sn >= 0) put(sn);
                         }
             }
             C.srd_of[static_cast<size_t>(sc)] = static_cast<int>(C.srd.size());
@@ -688,7 +707,8 @@ void CutWall3::setup() {
                 e.vhat += v;
                 int mi, mj, mk;
                 ijk(C.zone[static_cast<size_t>(e.mem[t])], mi, mj, mk);
-                offset(C.rel[static_cast<size_t>(e.mem[t])].data(), here, mi, mj, mk, i, j, k, zero, om[t]);
+                if (e.mf[t]) mk = e.mf[t] < 0 ? -1 - mk : 2 * nz - 1 - mk;   // (the mirror image's place)
+                offset(C.rel[static_cast<size_t>(e.mem[t])].data(), e.mf[t] ? image(mi, mj, mk) : here, mi, mj, mk, i, j, k, zero, om[t]);
                 for (int a = 0; a < 3; ++a) sx[a] += v * om[t][a];
             }
             for (int a = 0; a < 3; ++a) {
@@ -762,6 +782,7 @@ void CutWall3::setup() {
     C.zper = zper;
     (void)n;
     samples_.assign(opt_.slide ? g.cut.size() : 0, {-1, 0.0});
+    sample_flip_.assign(samples_.size(), 0);
     for (size_t kc = 0; kc < samples_.size(); ++kc) {   // the fluid cell each wall law reads: as CutWall2::sample_setup
         const auto& wv = g.wall_vec[kc];
         const double area = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
@@ -777,7 +798,7 @@ void CutWall3::setup() {
             for (int dj = -3; dj <= 3; ++dj)
                 for (int di = -3; di <= 3; ++di) {
                     const Img im = image(i + di, j + dj, k + dk);
-                    if (im.cell < 0 || im.kind == 2) continue;
+                    if (im.cell < 0 || (im.kind == 2 && !symmetric(k + dk))) continue;
                     const size_t sn = static_cast<size_t>(C.s(im.cell));
                     if (C.cutk[sn] >= 0 || !(C.alpha[sn] > 0.0)) continue;   // whole fluid cells
                     double r[3], d2 = 0.0;
@@ -787,6 +808,7 @@ void CutWall3::setup() {
                     if (!(hn > 0.0) || d2 >= best) continue;
                     best = d2;
                     samples_[kc] = {im.cell, hn};
+                    sample_flip_[kc] = im.kind == 2;
                 }
         if (samples_[kc].first < 0) throw std::invalid_argument("the wall model finds no fluid cell to read within three cells of the body's wall");
     }
@@ -1400,7 +1422,9 @@ void CutWall3::post_stage(const Held& keep, Field* scalars) {
             for (int q = 0; q < kNVar; ++q) sum[q] = vc * C.Uz[static_cast<size_t>(e.slot)][q];
             for (int t = 0; t < e.nm; ++t) {
                 const double v = e.beta * C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])];
-                for (int q = 0; q < kNVar; ++q) sum[q] += v * C.Uz[static_cast<size_t>(e.mem[t])][q];
+                State Um = C.Uz[static_cast<size_t>(e.mem[t])];
+                if (e.mf[t]) Um[4] = -Um[4];
+                for (int q = 0; q < kNVar; ++q) sum[q] += v * Um[q];
             }
             for (size_t q = 0; q < ncarried; ++q) {
                 double a = vc * (*scalars)[static_cast<size_t>(e.slot)][q];
@@ -1501,7 +1525,7 @@ void CutWall3::post_stage(const Held& keep, Field* scalars) {
                 if (!cell_on[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])]) continue;
                 const double wgt = e.beta / C.srd_count[static_cast<size_t>(sn)];
                 State& a = C.acc[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])];
-                for (int q = 0; q < kNVar; ++q) a[q] += wgt * at(si, e.dm[t], q);
+                for (int q = 0; q < kNVar; ++q) a[q] += e.mf[t] && q == 4 ? -wgt * at(si, e.dm[t], q) : wgt * at(si, e.dm[t], q);
                 for (size_t q = 0; q < ncarried; ++q)
                     carried[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])][q] += wgt * at(si, e.dm[t], 0) * mean[static_cast<size_t>(si)][q];
             }
@@ -1530,7 +1554,7 @@ void CutWall3::keep_residuals(const Held& held, const CellRead& R_of) {
 
 std::vector<int> CutWall3::skipped_faces() const {
     // the faces between two band cells and the closed faces (the wall computes them), with periodic z also the two faces of the seam
-    // when the cell across it is a band cell too
+    // when the cell across it is a band cell too, and the faces on a plane of symmetry (the cell across it is the band cell's mirror image)
     const Cut3& C = *c_;
     std::vector<int> out;
     for (const Band3& b : C.band) {
@@ -1543,6 +1567,8 @@ std::vector<int> CutWall3::skipped_faces() const {
                 if (st < 0 || C.band_of[static_cast<size_t>(st)] < 0) continue;
                 out.push_back(b.fg[sd]);
                 out.push_back(m_.zface(i, j, sd == 4 ? m_.nz : 0));
+            } else if (mirrored(b, sd)) {
+                out.push_back(b.fg[sd]);
             }
         }
     }
@@ -1759,6 +1785,34 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         }
         return v;
     };
+    // the flux of the gradients G (du_a/dx_b) and dT and of the velocity vf at a face between band cells ka and kb normal to axis d
+    const auto closing = [&](int ka, int kb, int d, const double (*G)[3], const double* dT, const double* vf, double& bound) -> State {
+        const Cut3::ViscousPoint &pa = C.vp[static_cast<size_t>(ka)], &pb = C.vp[static_cast<size_t>(kb)];
+        double tau[3];
+        const double mu_t = opt_.slide ? 0.5 * (pa.mu_t + pb.mu_t) : 0.0;
+        stress(G, d, mu + mu_t, tau);
+        State flux{0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (k_cond + eddy_heat_ * mu_t) * dT[d], tau[2]};
+        if (les) {
+            double dev[3];
+            stress(G, d, 1.0, dev);
+            const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
+            const auto sq = [](double x) { return x * x; };
+            const double s2 = 2.0 * (sq(G[d][d]) + sq(G[b][b]) + sq(G[c][c]))
+                            + sq(dev[b]) + sq(dev[c]) + sq(G[c][b] + G[b][c]);
+            const double rho = 0.5 * (C.W[ka][0] + C.W[kb][0]);
+            const double mut = ns.add_closure_flux(flux, d, 1.0, rho, delta * delta, heat, s2, G, dev, vf, dT[d]);
+            for (int side : {ka, kb}) {
+                const State& w = C.W[side];
+                const int slot = C.band[side].slot;
+                const double fraction = C.srd_of[slot] < 0 && C.link[slot] < 0 ? C.lalpha[slot] : 1.0;
+                const double nu = viscous_nu_eff(mu + mut, k_cond + mut * heat, fluid_.gamma, w[0]);
+                const double speed = viscous_speed_bound(largest_speed(w, fraction < 1.0 ? C.cutk[slot] : -1), fluid_.sound_speed(w[3], w[0]), L,
+                                                         inv_h2, nu);
+                bound = std::max(bound, speed / fraction);
+            }
+        }
+        return flux;
+    };
     // a face between band cells ka (lower) and kb (upper) normal to axis d, per unit area: the face point is at offset oa from ka's position
     // and ob from kb's; the values are the mean of the two fits there, the gradient the mean of the two fits' at the midpoint of the segment
     // between the positions, its part along the segment replaced by the difference of the values at the positions, carried to the face
@@ -1793,35 +1847,29 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
                 for (int a = 0; a < 3; ++a) out[a] += Hp[a];
             }
         }
-        double tau[3];
-        const double mu_t = opt_.slide ? 0.5 * (pa.mu_t + pb.mu_t) : 0.0;
-        stress(G, d, mu + mu_t, tau);
-        State flux{0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (k_cond + eddy_heat_ * mu_t) * dT[d], tau[2]};
-        if (les) {
-            double dev[3];
-            stress(G, d, 1.0, dev);
-            const int b = d == 0 ? 1 : 0, c = d == 2 ? 1 : 2;
-            const auto sq = [](double x) { return x * x; };
-            const double s2 = 2.0 * (sq(G[d][d]) + sq(G[b][b]) + sq(G[c][c]))
-                            + sq(dev[b]) + sq(dev[c]) + sq(G[c][b] + G[b][c]);
-            const double rho = 0.5 * (C.W[ka][0] + C.W[kb][0]);
-            const double mut = ns.add_closure_flux(flux, d, 1.0, rho, delta * delta, heat, s2, G, dev, vf, dT[d]);
-            for (int side : {ka, kb}) {
-                const State& w = C.W[side];
-                const int slot = C.band[side].slot;
-                const double fraction = C.srd_of[slot] < 0 && C.link[slot] < 0 ? C.lalpha[slot] : 1.0;
-                const double nu = viscous_nu_eff(mu + mut, k_cond + mut * heat, fluid_.gamma, w[0]);
-                const double speed = viscous_speed_bound(largest_speed(w, fraction < 1.0 ? C.cutk[slot] : -1), fluid_.sound_speed(w[3], w[0]), L,
-                                                         inv_h2, nu);
-                bound = std::max(bound, speed / fraction);
-            }
+        return closing(ka, kb, d, G, dT, vf, bound);
+    };
+    // a face of band cell k on a plane of symmetry normal to z, at offset o from its position: band_flux between the cell and its mirror image. The even
+    // quantities (u, v, T) have no difference along z and keep their gradients in the plane, w is odd: of its gradient only dw/dz is left
+    const auto mirror_flux = [&](int k, const double* o, double& bound) -> State {
+        const double mid[3] = {0.0, 0.0, o[2]};
+        const double* const H = C.H[static_cast<size_t>(k)].data();
+        double G[3][3] = {}, vf[3] = {value(k, 0, o), value(k, 1, o), 0.0};
+        for (int q = 0; q < 2; ++q) {
+            const double* const Hq = H + 6 * q;
+            double g[3];
+            gradient(k, q, mid, g);
+            G[q][0] = g[0] + (Hq[0] * o[0] + Hq[1] * o[1]);
+            G[q][1] = g[1] + (Hq[1] * o[0] + Hq[3] * o[1]);
         }
-        return flux;
+        G[2][2] = -C.vp[static_cast<size_t>(k)].u[2] / o[2] + (H[14] * o[0] + H[16] * o[1]);
+        const double dT[3] = {};   // (along z; nothing else is read)
+        return closing(k, k, 2, G, dT, vf, bound);
     };
     // the left-out faces, once each (from the band cell below / left of it): two band cells, not inside a sliver's control volume
     // (listed in order, their fluxes in parallel, then added in the listed order: the same bits)
     struct VFace {
-        int ka, kb, d, sd;
+        int ka, kb, d, sd;   // (ka or kb -1: the mirror image of the other)
     };
     std::vector<VFace> vfaces;
     if (snapshot) snapshot->assign(g.cut.size(), WallSample{});
@@ -1838,6 +1886,8 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             if (!active_.empty() && !held(b.cell) && !held(bb.cell)) continue;   // a rank's share: faces of its cells only (the order kept)
             vfaces.push_back({ka, kb, d, sd});
         }
+        for (int sd = 4; sd < 6; ++sd)   // on a plane of symmetry: the cell alone
+            if (mirrored(b, sd) && b.fb[sd] > 0.0 && (active_.empty() || held(b.cell))) vfaces.push_back({sd == 4 ? -1 : ka, sd == 4 ? ka : -1, 2, 5});
     }
     const int nvf = static_cast<int>(vfaces.size());
     std::vector<State> vflux(vfaces.size());
@@ -1845,16 +1895,21 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
 #pragma omp parallel for schedule(dynamic, 16)
     for (int t = 0; t < nvf; ++t) {
         const VFace& vf = vfaces[static_cast<size_t>(t)];
+        if (vf.ka < 0 || vf.kb < 0) {
+            const int k = std::max(vf.ka, vf.kb);
+            vflux[static_cast<size_t>(t)] = mirror_flux(k, C.band[static_cast<size_t>(k)].fd[vf.ka < 0 ? 4 : 5], bounds[t]);
+            continue;
+        }
         vflux[static_cast<size_t>(t)] =
             band_flux(vf.ka, vf.kb, vf.d, C.band[static_cast<size_t>(vf.ka)].fd[vf.sd], C.band[static_cast<size_t>(vf.kb)].fd[vf.sd - 1], bounds[t]);
     }
     for (int t = 0; t < nvf; ++t) {
         const VFace& vf = vfaces[static_cast<size_t>(t)];
         const State& F = vflux[static_cast<size_t>(t)];
-        const double ar = C.band[static_cast<size_t>(vf.ka)].fb[vf.sd] * A[vf.d];
+        const double ar = (vf.ka < 0 ? C.band[static_cast<size_t>(vf.kb)].fb[4] : C.band[static_cast<size_t>(vf.ka)].fb[vf.sd]) * A[vf.d];
         for (int q = 0; q < kNVar; ++q) {
-            C.Rvx[static_cast<size_t>(vf.ka)][q] += F[q] * ar;
-            C.Rvx[static_cast<size_t>(vf.kb)][q] -= F[q] * ar;
+            if (vf.ka >= 0) C.Rvx[static_cast<size_t>(vf.ka)][q] += F[q] * ar;
+            if (vf.kb >= 0) C.Rvx[static_cast<size_t>(vf.kb)][q] -= F[q] * ar;
         }
     }
     // the wall of each cut cell: the stress of its no-slip fit at the wall midpoint on the wall vector; no work and no heat (static, adiabatic)
@@ -1900,7 +1955,8 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             const double area = std::sqrt(dot(wv, wv));
             const double n[3] = {wv[0]/area, wv[1]/area, wv[2]/area};
             const double h = band.wall_sample_h;
-            const State w = fluid_.cons_to_prim(C.Uz[band.wall_sample]);
+            State w = fluid_.cons_to_prim(C.Uz[band.wall_sample]);
+            if (band.wall_sample_flip) w[4] = -w[4];
             double uw[3] = {}, v[3];
             if (opt_.moving) {
                 double point[3];
@@ -2197,6 +2253,19 @@ std::vector<int> CutWall3::band_cells() const {
     std::vector<int> out;
     for (const Band3& b : c_->band) out.push_back(b.cell);
     return out;
+}
+
+bool CutWall3::reaches_symmetry() const {
+    for (const Band3& b : c_->band)
+        if (b.wall_sample_flip || (opt_.viscous && (mirrored(b, 4) || mirrored(b, 5)))) return true;
+    for (const Srd3& e : c_->srd)
+        for (int t = 0; t < e.nm; ++t)
+            if (e.mf[t]) return true;
+    return std::any_of(sample_flip_.begin(), sample_flip_.end(), [](char f) { return f != 0; });
+}
+
+bool CutWall3::mirrored(const Band3& b, int side) const {
+    return b.fn[side] < 0 && ((side == 4 && opt_.mirror_lo) || (side == 5 && opt_.mirror_hi));
 }
 
 int CutWall3::pair_above(int ka, int d) const {
