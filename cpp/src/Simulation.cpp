@@ -975,8 +975,8 @@ void Simulation::fill_body_physics(CellPhysics& ph) const {
         o3.wall_lo = is_wall(parse_bc(p.bc_zmin));
         o3.wall_hi = is_wall(parse_bc(p.bc_zmax));
         const bool symmetric = (o3.sphere || o3.surface) && !p.ibm_moving();   // (a body at rest that is not extruded: a slip side is a plane of symmetry)
-        o3.mirror_lo = symmetric && parse_bc(p.bc_zmin) == BCType::Wall;
-        o3.mirror_hi = symmetric && parse_bc(p.bc_zmax) == BCType::Wall;
+        o3.mirror[4] = symmetric && parse_bc(p.bc_zmin) == BCType::Wall;
+        o3.mirror[5] = symmetric && parse_bc(p.bc_zmax) == BCType::Wall;
         ph.cut_cz = p.ibm_cz;
     }
 }

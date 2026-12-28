@@ -10,6 +10,21 @@
 
 namespace fv {
 
+// The axes along which a cell is seen as its mirror image: bit a for axis a. The momentum (or velocity) along them is reversed.
+constexpr unsigned char kMirrorY = 2, kMirrorZ = 4;
+inline void mirror_state(State& u, unsigned char axes) {
+    if (axes & kMirrorY) u[2] = -u[2];
+    if (axes & kMirrorZ) u[4] = -u[4];
+}
+inline bool mirror_odd(int q, unsigned char axes) { return (q == 2 && (axes & kMirrorY)) || (q == 4 && (axes & kMirrorZ)); }
+// The same for a symmetric tensor xx, xy, xz, yy, yz, zz (second moments, curvature): the parts with one index along a mirrored axis.
+inline void mirror_moments(double* m, unsigned char axes) {
+    const bool y = (axes & kMirrorY) != 0, z = (axes & kMirrorZ) != 0;
+    if (y) m[1] = -m[1];
+    if (z) m[2] = -m[2];
+    if (y != z) m[4] = -m[4];
+}
+
 // A cell of the band (a cut cell or a fluid neighbour of one across a face): its position, its fluid neighbours in the 3 x 3 x 3 block and
 // the inverse of their least-squares matrix; the wall rows of the cut cells of the block; its six faces; with use_viscous its quadratic
 // velocity fit. Neighbours and cells are zone slots.
@@ -20,8 +35,8 @@ struct Band3 {
     int n = 0;
     int nb[26] = {};
     double d[26][3] = {}, w[26] = {};
-    bool nf[26] = {};   // the neighbour is a mirror image beyond a z wall: its z velocity reversed
-    bool nm[26] = {};   // the neighbour is a mirror image (its xz and yz moments reversed)
+    unsigned char nf[26] = {};   // the neighbour is a mirror image beyond a wall: the axes whose velocity is reversed (kMirrorY, kMirrorZ)
+    unsigned char nm[26] = {};   // the axes the neighbour is mirrored along (its moments reversed as mirror_moments does)
     bool pr[26] = {};   // neighbours e and e + 1 are the -dz / +dz pair of one offset (summed together first)
     double inv[6] = {};
     bool walled = false;
@@ -38,7 +53,7 @@ struct Band3 {
     double fb[6] = {}, fd[6][3] = {};
     int fg[6] = {}, fn[6] = {}, fk[6] = {};
     int wall_sample = -1;
-    bool wall_sample_flip = false;   // the sample is the cell's mirror image in a plane of symmetry: its z velocity reversed
+    unsigned char wall_sample_flip = 0;   // the axes the sample is mirrored along, in planes of symmetry
     double wall_sample_h = 0.0, wall_sample_offset[3] = {};
     double wdo[3] = {0.0, 0.0, 0.0};   // a cut cell: the offset of its own wall's midpoint
 };
@@ -49,14 +64,14 @@ struct Srd3 {
     int slot = 0;
     int nm = 0;
     int mem[26] = {};
-    signed char mf[26] = {};   // 0, or the member is the mirror image of mem beyond the lower (-1) or upper (1) plane of symmetry: its z momentum reversed
+    unsigned char mf[26] = {};   // the axes the member is mirrored along (0: the cell mem itself), in planes of symmetry: their momentum reversed
     double beta = 0.0, vhat = 0.0;
     double xr[3] = {0.0, 0.0, 0.0};   // the weighted centroid, from the centre of the small cell
     double d0[3] = {0.0, 0.0, 0.0}, dm[26][3] = {};   // the offsets of the cell and of its members from that centroid
     int nk = 0;
     int k[124] = {};
     double d[124][3] = {}, w[124] = {};
-    bool kf[124] = {};
+    unsigned char kf[124] = {};   // as Band3::nf
     bool kpr[124] = {};
     double inv[6] = {};
     bool grad = false;

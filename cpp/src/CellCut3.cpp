@@ -520,8 +520,8 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
             const CellFace& face = m.faces[static_cast<size_t>(f)];
             if (face.kind == CellFaceKind::CoarseFine) throw std::logic_error("cut-cell wall: a face of its band is a coarse-fine face");
             cut_wface_[static_cast<size_t>(wf[s])] = f;
-            // recomputed from the fits: the faces between two leaves, and those on a z side (the uniform wall's rule)
-            if (face.kind == CellFaceKind::Interior || (face.kind == CellFaceKind::Boundary && s >= 4)) cut_bface_all_.push_back(f);
+            // recomputed from the fits: the faces between two leaves, and those on a side whose states the wall gives
+            if (face.kind == CellFaceKind::Interior || (face.kind == CellFaceKind::Boundary && wl.gives_side(s))) cut_bface_all_.push_back(f);
         }
     }
     std::sort(cut_bface_all_.begin(), cut_bface_all_.end());
