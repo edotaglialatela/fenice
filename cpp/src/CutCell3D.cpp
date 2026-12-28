@@ -692,7 +692,8 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
         for (int j = r0[1]; j <= r1[1]; ++j)
             for (int i = r0[0]; i <= r1[0]; ++i)
                 if (alpha[rc(i, j, k)] == 0.0) g.solid[static_cast<size_t>(wcell(i, j, k))] = 1;
-    // the cut cells: fluid with a face that is not wholly open, or a piece of the wall
+    // the cut cells: fluid with a face that is not wholly open, or a piece of the wall. The clipped loops of a hollow slice cancel to a few
+    // roundings only on the faces of the air in the hollow: without a piece of the wall a cell needs a face closed by more than that
     for (int k = r0[2]; k <= r1[2]; ++k)
         for (int j = r0[1]; j <= r1[1]; ++j)
             for (int i = r0[0]; i <= r1[0]; ++i) {
@@ -702,6 +703,7 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
                 std::array<double, 12> fmid{};
                 double wa = cs[q].wa, wm[3] = {cs[q].wm[0], cs[q].wm[1], cs[q].wm[2]};
                 bool partial = false;
+                const double open = cs[q].pieces ? 1.0 : 1.0 - min_fraction;
                 for (int sd = 0; sd < 6; ++sd) {
                     const int d = sd / 2, up = sd % 2, du = (d + 1) % 3, dv = (d + 2) % 3;
                     int f3[3] = {i, j, k}, n3c[3] = {i, j, k};
@@ -728,7 +730,7 @@ CutGeometry3 build_cut_geometry3(const Mesh& m, const TriMesh& body, const std::
                         b = 0.0;
                     }
                     beta[static_cast<size_t>(sd)] = b;
-                    if (b < 1.0) partial = true;
+                    if (b < open) partial = true;
                     // fractions along the face's two other axes in ascending order
                     const double fu = 0.5 + cu / h3[du], fv = 0.5 + cv / h3[dv];
                     fmid[static_cast<size_t>(2 * sd)] = du < dv ? fu : fv;

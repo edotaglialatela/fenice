@@ -201,6 +201,71 @@ TEST(surface_curvature_of_a_sphere_and_a_flat_face) {
     for (const double v : K) CHECK(std::abs(v) < 1e-12);
 }
 
+// A hollow body leaves only roundings on the faces of the air inside its pocket: no cell there may count as cut. (A cell without a piece of
+// the wall is cut only by a face that is closed, whole or in part, by more than roundings: a solid neighbour, a side on the grid plane.)
+TEST(surface_hollow_body_makes_no_cut_cells_in_its_pocket) {
+    // a block of 5 x 4 x 4 with a pocket of 3 x 3 x 2 open at the top, made of cubes a sixth of that: many small triangles, whose slices
+    // are loops of many points (with a few large triangles the areas cancel exactly)
+    const int fine = 6, n[3] = {5 * fine, 4 * fine, 4 * fine};
+    const auto in = [&](int i, int j, int k) {
+        if (i < 0 || j < 0 || k < 0 || i >= n[0] || j >= n[1] || k >= n[2]) return false;
+        return !(i >= fine && i < 4 * fine && j >= fine && k >= fine && k < 3 * fine);
+    };
+    TriMesh block;
+    std::map<std::array<int, 3>, int> number;
+    const auto vertex = [&](const std::array<int, 3>& q) {
+        const auto it = number.emplace(q, static_cast<int>(block.v.size()));
+        if (it.second) block.v.push_back({double(q[0]), double(q[1]), double(q[2])});
+        return it.first->second;
+    };
+    for (int k = 0; k < n[2]; ++k)
+        for (int j = 0; j < n[1]; ++j)
+            for (int i = 0; i < n[0]; ++i)
+                for (int sd = 0; sd < 6 && in(i, j, k); ++sd) {
+                    const size_t d = static_cast<size_t>(sd / 2), u = (d + 1) % 3, w = (d + 2) % 3;
+                    std::array<int, 3> nb = {i, j, k};
+                    nb[d] += sd % 2 ? 1 : -1;
+                    if (in(nb[0], nb[1], nb[2])) continue;
+                    std::array<int, 3> c[4];
+                    for (size_t q = 0; q < 4; ++q) {
+                        c[q] = {i, j, k};
+                        c[q][d] += sd % 2;
+                        c[q][u] += q == 1 || q == 2;
+                        c[q][w] += q >= 2;
+                    }
+                    int id[4];
+                    for (size_t q = 0; q < 4; ++q) id[q] = vertex(c[sd % 2 ? q : 3 - q]);
+                    block.t.push_back({id[0], id[1], id[2]});
+                    block.t.push_back({id[0], id[2], id[3]});
+                }
+    const Mesh m = generate_cartesian_mesh_3d(2.0, 2.0, 2.0, 40, 40, 40, 0.0, 0.0, 0.0);
+    long long cut = 0, fake = 0;
+    for (int pose = 0; pose < 6; ++pose) {
+        const double a = 0.31 * pose + 0.1, b = 0.23 * pose + 0.2, ca = std::cos(a), sa = std::sin(a), cb = std::cos(b), sb = std::sin(b);
+        TriMesh body = block;
+        for (V3& q : body.v) {
+            const double x = 0.21 * (q[0] / fine - 2.5), y = 0.21 * (q[1] / fine - 2.0), z = 0.21 * (q[2] / fine - 2.0), x1 = ca * x - sa * y, y1 = sa * x + ca * y;
+            q = {1.0 + x1, 1.0 + cb * y1 - sb * z, 1.0 + sb * y1 + cb * z};
+        }
+        const Surface surface(body);
+        const CutGeometry3 g = build_cut_geometry3(m, surface.mesh());
+        cut += static_cast<long long>(g.cut.size());
+        for (size_t k = 0; k < g.cut.size(); ++k) {
+            const int c = g.cut[k];
+            const std::array<double, 3> x = {m.xc(c % m.nx), m.yc(c / m.nx % m.ny), m.zc(c / (m.nx * m.ny))};
+            std::array<double, 3> w{}, normal{};
+            surface.closest(x, w, normal);
+            const double far = std::max({std::abs(x[0] - w[0]) / m.dx, std::abs(x[1] - w[1]) / m.dy, std::abs(x[2] - w[2]) / m.dz});
+            double closed = 0.0;
+            for (const double open : g.beta[k]) closed = std::max(closed, 1.0 - open);
+            if (far > 0.5 + 1e-9 && closed < cut_min_fraction(m)) ++fake;   // the nearest wall is outside the cell
+        }
+    }
+    std::printf("    %lld cut cells, %lld of them closed by roundings only\n", cut, fake);
+    CHECK(cut > 10000);
+    CHECK(fake == 0);
+}
+
 TEST(surface_thin_parts_are_counted) {
     // a plate of a third of a cell inside one layer of cells: every cell it crosses holds both faces; a thick box has none but at its edges
     const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 20, 20, 20);
