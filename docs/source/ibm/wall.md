@@ -336,8 +336,8 @@ plane is that between a cell and its own image, the neighbourhoods of the small 
 the half is that of the whole body to roundoff (unit tests `symmetry_*`), and so are the loads: those of the monitor are of the half inside the domain. **Double Fx and Fy for the whole body.**
 Cd and Cl of a surface are those of the whole body if `ibm_area` is the area of the half; those of a sphere are divided by the whole $\pi r^2$: double them. In a viscous run the two part by some $10^{-5}$ of the drag: the implicit viscous terms of a
 small cell on the plane hold its image too, and on a side of the domain the viscous flux takes the derivatives along the side from the velocities, between two cells from the conserved
-variables, which is the same only where the density is uniform. On adaptive meshes a coarse cell beside a side of the domain hands the finer cells its limited linear
-values instead of its quadratic (with or without a body), so where a level jump meets the plane the half differs from the whole by the size of the jump's own error.
+variables, which is the same only where the density is uniform. On adaptive meshes the level jumps and new leaves
+read the mirror image beyond the plane too (see [AMR]({{root}}modules/AMR.html)).
 
 A plane of symmetry forbids what crosses it: vortex shedding from side to side, a cross wind, a yawed or rolling body. The body is at rest and the run is on the CPU (`device = gpu` refuses it).
 

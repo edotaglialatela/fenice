@@ -811,6 +811,7 @@ TEST(topology_free_adapt_equals_whole_mesh_adapt_on_random_flags) {
             CellMesh ref = m;   // the whole-mesh adapt, and the ripple closure to count what the test meets
             ref.record_sources = true;
             ref.fill.quadratic = true;   // the ranks' engine reconstructs: their remesh fills the children so
+            for (int side = 0; side < 4; ++side) ref.fill.mirror[side] = !(side < 2 ? px : py);   // (and its sides that are not periodic are slip walls)
             ref.adapt(rf, cf);
             std::vector<char> closure = rf;
             for (bool again = true; again;) {

@@ -214,13 +214,14 @@ public:
     struct ChildFill {
         bool quadratic = false;
         double gm1 = 0.4, gp = 0.0;
+        bool mirror[6] = {};   // sides of the domain (Face) beyond which lies the mirror image of the flow (CellFluxEngine::mirror_side)
     };
     ChildFill fill;
     // The states of the children() children of a leaf, in child order (child_offset), from the state U: the averages of the
     // quadratic of the parent and its neighbours of the same size (a subdivided one: its mean; a coarser one: its own children,
     // by the same rule). The curvature terms average out over a child, so a child is u + central slopes at +-1/4 + cross terms:
-    // exact for a quadratic, and the children's mean is the parent's state. One side missing (a physical boundary): the
-    // one-sided difference. A child not positive or outside the range of the states read: limited linear slopes, else
+    // exact for a quadratic, and the children's mean is the parent's state. Beyond a side of `fill.mirror` lies the
+    // mirror image of the cells inside; beyond any other side of the domain nothing: the one-sided difference. A child not positive or outside the range of the states read: limited linear slopes, else
     // the parent's state. check: a partial mesh, a needed cell that is not there throws std::logic_error.
     void child_states(int leaf, State* kids, bool check = false) const;
     // Split the leaves with refine[c] != 0 (not at max_level) into children() children (states: see fill), then
@@ -353,7 +354,7 @@ private:
     // Wrap (i, j, k) of level l into the domain on periodic axes; false if it falls outside a non-periodic edge.
     bool wrap(int l, int& i, int& j, int& k) const;
     // The state of the cell (l, i, j, k) from the leaves (a leaf, the mean of its finer leaves, or a child of a coarser leaf as
-    // child_states makes it); false outside the domain.
+    // child_states makes it), beyond a side of fill.mirror of its mirror image; false elsewhere outside the domain.
     bool cell_value(int l, int i, int j, int k, State& v, bool check) const;
     // The children of the cell (l, i, j, k) with state u0 (child_states).
     void children_of(int l, int i, int j, int k, const State& u0, State* kids, bool check) const;

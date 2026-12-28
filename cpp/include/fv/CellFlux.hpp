@@ -148,6 +148,9 @@ public:
     const std::vector<int>& neighbour_codes() const { return nbr_; }
     // The same with the coarser neighbour itself in the place of the interpolated cell (what the quadratic of a coarse leaf reads).
     const std::vector<int>& raw_codes() const { return nbr_raw_; }
+    // Whether the flow beyond a side of the domain is taken as the mirror image of the flow inside, where a level jump or the children of a new
+    // leaf read cells there: a slip wall, without a body force across it (the pressure is not even then).
+    bool mirror_side(int side) const;
     // The means of finer leaves that codes from the number of leaves on stand for: the tree of each, and the nodes of the trees (the code of
     // node k is -1 - k), a node's children before it.
     const std::vector<int>& mean_roots() const { return vroot_; }
@@ -610,7 +613,8 @@ private:
     void eval_interp(const CellMesh& m, const double* u_target, int first, int last);
     // The quadratic level jump (with a reconstruction): the quadratic of a coarse leaf in conserved variables, in coarse widths about its
     // centre, from its own average, its neighbours along every axis (leaves of its level or means of finer leaves) and its diagonal
-    // neighbours (reached through a neighbour leaf of its level); false where one of them is missing. lo / hi: the range of the cells
+    // neighbours (reached through a neighbour leaf of its level); false where one of them is missing. Beyond a mirror_side the neighbour is the
+    // mirror image of the leaf, and a diagonal one that of the neighbour along the side. lo / hi: the range of the cells
     // read, widened by its own width, and the same for the pressure; a value of the quadratic outside them, or without density or
     // pressure, is not used (the limited linear value stays), as the fourth-order flux does with its point values.
     struct JumpQuad {

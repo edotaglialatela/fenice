@@ -161,8 +161,10 @@ every axis and its diagonal neighbours (leaves of its level, or means of the fin
 interpolated cell a fine leaf sees is that quadratic averaged over the fine cell that would sit
 across the face. The coarse side of each fine face is the fine side's own formula applied to two
 virtual fine cells of the coarse leaf on the normal through that face (the quadratic averaged over
-them) and the fine leaf. The slope version above stays wherever a neighbour is missing (a physical
-side, an injected coarser leaf) or a value of the quadratic leaves the range of the cells it reads
+them) and the fine leaf. Beyond a slip wall the neighbour is the mirror image of the coarse
+leaf (its velocity across the wall reversed), so a flow that is its own mirror image in that side gives the same values in half
+of the domain as in the whole. The slope version above stays wherever a neighbour is missing (another
+physical side, a slip wall with a body force across it, an injected coarser leaf) or a value of the quadratic leaves the range of the cells it reads
 widened by that range. A quadratic field is then exact across the jump, and the seam error of WENO5-Z
 falls from first to second order.
 
@@ -252,7 +254,8 @@ wake, where the density barely varies, and add `pressure` for shocks in a flow w
 * **New leaves.** A joined cell takes the mean of its children. With a reconstruction, the children of a refined leaf take the
   averages of the parent's quadratic, built from the leaves of the parent's size round it: $u_P$ plus its central slopes at
   $\pm\tfrac14$ and its cross terms (the curvature averages out over a child), so it is exact for a quadratic and the children's
-  mean is $u_P$. If a child is not positive or leaves the range of the cells read, limited linear slopes are used, and if
+  mean is $u_P$. Beyond a slip wall it reads the mirror image of the leaves inside, as the level jumps do; at another physical side
+  the slope is one-sided. If a child is not positive or leaves the range of the cells read, limited linear slopes are used, and if
   those leave it too, every child copies the parent. A first-order run always copies.
 * **Remeshing** happens every `amr_refine_every` coarse steps. A remesh that changes no leaf costs only the
   indicator. After one that does, the face list, neighbour codes, stencils and virtual cells are updated, not rebuilt: a leaf

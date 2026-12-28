@@ -1409,6 +1409,76 @@ TEST(cellmesh_quadratic_fill_of_children_is_exact_for_a_quadratic_and_conservati
     }
 }
 
+TEST(cellflux_level_jump_and_new_children_are_exact_at_slip_sides_for_a_mirrored_quadratic) {
+    // A quadratic that is its own mirror image in the slip side y = 0 (3-D: and z = 0; the momentum across a side is odd, the rest even), exact cell
+    // averages, a refined box in the corner of these sides: the cells the fine leaves see across the jump and the children of newly refined leaves
+    // are its exact averages up to the sides. The control: with an open side instead of the slip wall they are not.
+    const EOS eos = EOS::ideal(1.4);
+    RiemannSolver rs(eos, RiemannType::HLLC);
+    const MusclReconstruction mu(eos, Limiter::VanLeer, Reconstruction::Muscl);
+    for (int dim : {2, 3})
+        for (const bool slip : {true, false}) {
+            const auto avg = [&](const double* x, const double* h) {
+                const auto sq = [&](int a) { return x[a] * x[a] + h[a] * h[a] / 12.0; };
+                State u{};
+                for (int q : {0, 1, 3}) u[static_cast<size_t>(q)] = (q == 0 ? 1.0 : q == 1 ? 0.3 : 2.5) + (1.0 + 0.5 * q) * (0.05 * x[0] + 0.1 * sq(0) - 0.15 * sq(1) + (dim == 3 ? 0.12 * sq(2) : 0.0));
+                u[2] = x[1] * (0.2 - 0.1 * x[0]);
+                if (dim == 3) u[4] = x[2] * (-0.15 + 0.08 * x[0]);
+                return u;
+            };
+            CellMesh m = dim == 2 ? CellMesh(1.0, 1.0, 16, 16, 1) : CellMesh::make_3d(1.0, 1.0, 1.0, 12, 12, 12, 1);
+            const auto exact = [&](int c, int side) {   // of the leaf, or of the cell of its size across a side
+                const int l = m.level[static_cast<size_t>(c)];
+                double x[3] = {m.xc(c), m.yc(c), dim == 3 ? m.zc(c) : 0.0};
+                const double h[3] = {m.dx(l), m.dy(l), dim == 3 ? m.dz(l) : 0.0};
+                if (side >= 0) x[side / 2] += (side % 2 ? 1.0 : -1.0) * h[side / 2];
+                return avg(x, h);
+            };
+            const auto flags = [&](double from, double to) {
+                std::vector<char> r(static_cast<size_t>(m.num_leaves()));
+                for (int c = 0; c < m.num_leaves(); ++c) r[static_cast<size_t>(c)] = m.level[static_cast<size_t>(c)] == 0 && m.xc(c) > from && m.xc(c) < to && m.yc(c) < 0.3 && (dim == 2 || m.zc(c) < 0.3);
+                return r;
+            };
+            const auto fill = [&] {
+                m.U.resize(static_cast<size_t>(m.num_leaves()));
+                for (int c = 0; c < m.num_leaves(); ++c) m.U[static_cast<size_t>(c)] = exact(c, -1);
+            };
+            const auto error = [](const State& a, const State& b) {
+                double e = 0.0;
+                for (size_t q = 0; q < kNVar; ++q) e = std::max(e, std::abs(a[q] - b[q]));
+                return e;
+            };
+            BoundaryManager bm(dim == 2 ? generate_cartesian_mesh(1.0, 1.0, 16, 16) : generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 12, 12, 12), eos);
+            for (Face f : {Face::Left, Face::Right, Face::Bottom, Face::Top, Face::Front, Face::Back}) bm.set_type(f, BCType::Transmissive);
+            if (slip) {
+                bm.set_type(Face::Bottom, BCType::Wall);
+                bm.set_type(Face::Front, BCType::Wall);
+            }
+            m.adapt(flags(0.35, 0.65), {});
+            fill();
+            CellFluxEngine eng(eos, rs, &mu, bm);
+            eng.build(m);
+            Field R;
+            eng.residual(m, m.U, R);
+            double jump = 0.0;
+            int beside = 0;
+            const std::vector<CellFluxEngine::InterpVirtual>& iv = eng.interpolated();
+            for (size_t k = 0; k < iv.size(); ++k) {
+                jump = std::max(jump, error(eos.prim_to_cons(eng.interpolated_state(static_cast<int>(k))), exact(iv[k].fine, static_cast<int>(iv[k].side))));
+                beside += m.cj[static_cast<size_t>(iv[k].coarse)] == 0;
+            }
+            m.fill = {true, 0.4, 0.0, {}};
+            for (int s = 0; s < 2 * dim; ++s) m.fill.mirror[s] = eng.mirror_side(s);
+            const int before = m.num_leaves();
+            CHECK(m.adapt(flags(0.2, 0.8), {}));
+            double kids = 0.0;
+            for (int c = 0; c < m.num_leaves(); ++c) kids = std::max(kids, error(m.U[static_cast<size_t>(c)], exact(c, -1)));
+            std::printf("    %d-D, %s: %d cells across the jump beside the side, worst %.1e; %d new leaves, worst %.1e\n", dim, slip ? "slip wall" : "open side", beside, jump, m.num_leaves() - before, kids);
+            CHECK(beside > 0);
+            CHECK(slip ? jump < 1e-13 && kids < 1e-13 : jump > 1e-5 && kids > 1e-5);
+        }
+}
+
 TEST(cellmesh_quadratic_fill_of_children_makes_no_new_extrema_at_a_step) {
     // Sod's two states across an oblique step: the children stay within [right, left] in density and pressure (the fill's
     // guard: the range of the cells read, nothing wider) and the totals do not change.

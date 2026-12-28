@@ -304,14 +304,15 @@ TEST(symmetry_only_a_slip_z_side_may_cut_a_body_at_rest) {
 }
 
 TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
-    // the octree round the whole body and round its half: the same leaves, and the same residual at every leaf that is not beside a level jump. (Beside
-    // a side of the domain the states carried across a level jump come from limited slopes, not from the quadratic, with or without a body.)
+    // the octree round the whole body and round its half: the same leaves, and the same residual at every leaf, also where a level jump
+    // meets the plane (the viscous rows at a constant density: see mirror_state)
     const std::string file = write_stl("symmetry_waisted.stl", turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.5, 40, 48));
     const Keys tree = {{"use_amr", "true"}, {"amr_max_level", "1"}, {"Lx", "4"}, {"nx", "32"}, {"ibm_shape", "Surface"}, {"ibm_file", file}};
-    for (const char* model : {"none", "sst"}) {
-        const bool sst = std::string(model) == "sst";
+    for (const char* model : {"inviscid", "viscous", "sst"}) {
+        const bool sst = std::string(model) == "sst", viscous = std::string(model) != "inviscid";
         Keys more = tree;
-        more.push_back({"turbulence_model", model});
+        more.push_back({"use_viscous", viscous ? "true" : "false"});
+        more.push_back({"turbulence_model", sst ? "sst" : "none"});
         struct Leaves {
             std::map<std::array<int, 4>, std::array<double, 7>> R;   // per leaf (level, i, j, k from the plane)
             std::set<std::array<int, 4>> jump;                       // those within two cells of a level jump
@@ -325,7 +326,7 @@ TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
             const double plane = whole ? 1.0 : 0.0;
             for (int c = 0; c < m.num_leaves(); ++c) {
                 const double x = m.xc(c), y = m.yc(c), z = m.zc(c) - plane, f = std::cos(1.3 * z);
-                m.U[static_cast<size_t>(c)] = s.fluid.prim_to_cons({1.0 + 0.1 * std::sin(1.3 * x) * std::cos(0.9 * y) * f, 1.0 + 0.2 * std::sin(0.7 * y) * f, 0.15 * std::cos(1.1 * x) * f,
+                m.U[static_cast<size_t>(c)] = s.fluid.prim_to_cons({viscous ? 1.0 : 1.0 + 0.1 * std::sin(1.3 * x) * std::cos(0.9 * y) * f, 1.0 + 0.2 * std::sin(0.7 * y + 0.5 * x) * f, 0.15 * std::cos(1.1 * x) * f,
                                                                     17.0 + 0.5 * std::cos(0.6 * x + 0.4 * y) * f, 0.3 * std::sin(1.1 * z) * std::cos(0.8 * x)});
                 if (sst) m.T[static_cast<size_t>(c)] = {0.02 * (1.0 + 0.4 * std::sin(1.7 * x) * std::cos(1.9 * z)), 40.0 * (1.0 + 0.3 * std::cos(1.2 * y) * std::cos(1.1 * z)), 0.0, 0.0, 0.0};
             }
@@ -380,7 +381,7 @@ TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
         const double off = std::abs(2.0 * h.loads[0] - w.loads[0]) / std::abs(w.loads[0]);
         std::printf("    %s: %zu leaves above the plane, %zu clear of the level jumps differ by %.1e, the others by %.1e; loads %.1e\n", model, w.R.size(), compared, clear, beside, off);
         CHECK(missing == 0 && w.R.size() == h.R.size() && compared > 2000);
-        CHECK(clear < 1e-8);
+        CHECK(clear < 1e-8 && beside < 1e-8);
         CHECK(off < 1e-9);
     }
 }

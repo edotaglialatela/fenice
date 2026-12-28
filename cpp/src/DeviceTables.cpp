@@ -196,16 +196,21 @@ void DeviceTables::build(const CellMesh& m, const CellFluxEngine& engine, const 
         const auto across = [&](int c, int s) { return raw[ns * static_cast<size_t>(c) + static_cast<size_t>(s)]; };
         const auto of_level = [&](int code) { return code >= 0 && code < N && m.level[static_cast<size_t>(code)] == lc; };
         const auto valid = [&](int code) { return of_level(code) || is_mean(code); };
-        bool whole = true;
+        bool whole = true, image[6] = {};   // image: beyond this side lies the mirror image of the leaf (its entry stays -1)
         for (int s = 0; s < S; ++s) {
             put(s, cell_of(across(C, s)));
-            whole = whole && valid(across(C, s));
+            image[s] = across(C, s) == -1 && engine.mirror_side(s);
+            whole = whole && (image[s] || valid(across(C, s)));
         }
         const int pairs[3][2] = {{0, 1}, {0, 2}, {1, 2}};
         int corner[12];
         for (int p = 0; whole && p < (dim == 3 ? 3 : 1); ++p)
             for (int e = 0; whole && e < 4; ++e) {
                 const int a = 2 * pairs[p][0] + (e >> 1), b = 2 * pairs[p][1] + (e & 1), via_b = across(C, b), via_a = across(C, a);
+                if (image[a] || image[b]) {   // the image of the neighbour along the side, or of the leaf in a corner: the kernel turns its velocity
+                    corner[4 * p + e] = image[a] && image[b] ? C : (image[a] ? via_b : via_a);
+                    continue;
+                }
                 int d = of_level(via_b) ? across(via_b, a) : -1;
                 if (!valid(d)) d = of_level(via_a) ? across(via_a, b) : -1;
                 whole = valid(d);

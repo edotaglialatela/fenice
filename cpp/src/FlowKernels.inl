@@ -404,7 +404,11 @@ inline void jump_item(const JumpArgs& a, int i, int side) {
     // the quadratic of the coarse leaf, in its widths about its centre (jump_quadratic)
     const double g1 = a.gas.law.gm1.x, gp = a.gas.law.ideal ? 0.0 : a.gas.law.gpinf.x;
     const auto pressure = [&](const CellState& u) { return g1 * (u.q[3] - 0.5 * (u.q[1] * u.q[1] + u.q[2] * u.q[2] + u.q[4] * u.q[4]) / u.q[0]) - gp; };
-    const bool whole = around(2 * dim) >= 0;
+    const bool whole = around(2 * dim) >= 0;   // (then a side without a cell is a mirror: CellFluxEngine::mirror_side)
+    const auto mirrored = [](CellState u, int d) {
+        u.q[momentum_slot(d)] = -u.q[momentum_slot(d)];
+        return u;
+    };
     CellState s1[3] = {}, s2[3] = {}, cr[3] = {}, least = u0, most = u0;
     double p_least = 0.0, p_most = 0.0;
     if (whole) {
@@ -421,7 +425,8 @@ inline void jump_item(const JumpArgs& a, int i, int side) {
         };
         FV_UNROLL
         for (int d = 0; d < dim; ++d) {
-            const CellState ub = read_state(a.U, a.stride, around(2 * d)), uf = read_state(a.U, a.stride, around(2 * d + 1));
+            const CellState ub = around(2 * d) < 0 ? mirrored(u0, d) : read_state(a.U, a.stride, around(2 * d)),
+                            uf = around(2 * d + 1) < 0 ? mirrored(u0, d) : read_state(a.U, a.stride, around(2 * d + 1));
             take(ub);
             take(uf);
             FV_UNROLL
@@ -432,9 +437,13 @@ inline void jump_item(const JumpArgs& a, int i, int side) {
         }
         FV_UNROLL
         for (int n = 0; n < pairs; ++n) {
-            const int e = 2 * dim + 4 * n;
-            const CellState d00 = read_state(a.U, a.stride, around(e)), d01 = read_state(a.U, a.stride, around(e + 1)), d10 = read_state(a.U, a.stride, around(e + 2)),
-                            d11 = read_state(a.U, a.stride, around(e + 3));
+            const int e = 2 * dim + 4 * n, da = n == 2 ? 1 : 0, db = n == 0 ? 1 : 2;
+            const auto corner = [&](int up, int vp) {
+                CellState v = read_state(a.U, a.stride, around(e + 2 * up + vp));
+                if (around(2 * da + up) < 0) v = mirrored(v, da);
+                return around(2 * db + vp) < 0 ? mirrored(v, db) : v;
+            };
+            const CellState d00 = corner(0, 0), d01 = corner(0, 1), d10 = corner(1, 0), d11 = corner(1, 1);
             take(d00);
             take(d01);
             take(d10);

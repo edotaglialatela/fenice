@@ -985,6 +985,16 @@ bool CellMesh::merge_ok(int a, const std::vector<char>& coarsen, const std::vect
 }
 
 bool CellMesh::cell_value(int l, int i, int j, int k, State& v, bool check) const {
+    const int size[3] = {nx_at(l), ny_at(l), nz_at(l)};
+    int at[3] = {i, j, k};
+    for (int a = 0; a < dim; ++a) {   // the mirror image of a cell inside, its velocity across the side reversed
+        const bool below = at[a] < 0 && fill.mirror[2 * a], above = at[a] >= size[a] && fill.mirror[2 * a + 1];
+        if (!below && !above) continue;
+        at[a] = below ? -1 - at[a] : 2 * size[a] - 1 - at[a];
+        if (!cell_value(l, at[0], at[1], at[2], v, check)) return false;
+        v[kMom[a]] = -v[kMom[a]];
+        return true;
+    }
     if (!wrap(l, i, j, k)) return false;
     const int a = find(l, i, j, k);
     if (a >= 0) {

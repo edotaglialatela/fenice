@@ -1591,6 +1591,12 @@ void CellFluxEngine::prepare(const CellMesh& m, const Field& U, int level, const
     }
 }
 
+bool CellFluxEngine::mirror_side(int side) const {
+    if (bc_.type(static_cast<Face>(side)) != BCType::Wall) return false;
+    const double g[3] = {phys_.body ? phys_.body->gx : 0.0, phys_.body ? phys_.body->gy : 0.0, phys_.body ? phys_.body->gz : 0.0};
+    return g[side / 2] == 0.0;
+}
+
 bool CellFluxEngine::jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const {
     const int lc = m.level[static_cast<size_t>(C)];
     const auto leaf_of_level = [&](int code) { return code >= 0 && code < nleaf_ && m.level[static_cast<size_t>(code)] == lc; };
@@ -1606,14 +1612,22 @@ bool CellFluxEngine::jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const
         q.plo = std::min(q.plo, pv);
         q.phi = std::max(q.phi, pv);
     };
+    const auto raw = [&](int c, int side) { return nbr_raw_[static_cast<size_t>(ns_) * static_cast<size_t>(c) + static_cast<size_t>(side)]; };
+    bool image[3][2] = {};   // beyond this side of C lies its mirror image
+    const auto mirrored = [](State u, int a) {
+        u[kMom[a]] = -u[kMom[a]];
+        return u;
+    };
     q.u0 = (*us_)[static_cast<size_t>(C)];
     q.lo = q.hi = q.u0;
     q.plo = q.phi = eos4.pressure(q.u0);
     for (int a = 0; a < 3; ++a) q.a1[a] = q.a2[a] = q.cr[a] = State{};
     for (int a = 0; a < dim_; ++a) {
-        const int cb = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a], cf = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a + 1];
-        if (!valid(cb) || !valid(cf)) return false;
-        const State ub = cell_state(cb), uf = cell_state(cf);
+        const int cb = raw(C, 2 * a), cf = raw(C, 2 * a + 1);
+        image[a][0] = cb == -1 && mirror_side(2 * a);
+        image[a][1] = cf == -1 && mirror_side(2 * a + 1);
+        if (!(image[a][0] || valid(cb)) || !(image[a][1] || valid(cf))) return false;
+        const State ub = image[a][0] ? mirrored(q.u0, a) : cell_state(cb), uf = image[a][1] ? mirrored(q.u0, a) : cell_state(cf);
         take(ub);
         take(uf);
         for (int k = 0; k < kNVar; ++k) {
@@ -1648,13 +1662,16 @@ bool CellFluxEngine::jump_quadratic(const CellMesh& m, int C, JumpQuad& q) const
         State d[2][2];
         for (int sa = 0; sa < 2; ++sa)
             for (int sb = 0; sb < 2; ++sb) {
-                int e = -1;
-                const int via_b = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * b + sb];
-                if (leaf_of_level(via_b)) e = nbr_raw_[static_cast<size_t>(ns_) * via_b + 2 * a + sa];
-                if (!valid(e)) {
-                    const int via_a = nbr_raw_[static_cast<size_t>(ns_) * C + 2 * a + sa];
-                    e = leaf_of_level(via_a) ? nbr_raw_[static_cast<size_t>(ns_) * via_a + 2 * b + sb] : -1;
+                const int via_a = raw(C, 2 * a + sa), via_b = raw(C, 2 * b + sb);
+                if (image[a][sa] || image[b][sb]) {
+                    State u = image[a][sa] && image[b][sb] ? q.u0 : cell_state(image[a][sa] ? via_b : via_a);
+                    if (image[a][sa]) u = mirrored(u, a);
+                    d[sa][sb] = image[b][sb] ? mirrored(u, b) : u;
+                    take(d[sa][sb]);
+                    continue;
                 }
+                int e = leaf_of_level(via_b) ? raw(via_b, 2 * a + sa) : -1;
+                if (!valid(e)) e = leaf_of_level(via_a) ? raw(via_a, 2 * b + sb) : -1;
                 if (!valid(e)) return false;
                 d[sa][sb] = cell_state(e);
                 take(d[sa][sb]);

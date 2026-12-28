@@ -789,7 +789,9 @@ bool CellAdaptor::follow_body() {
 }
 
 CellMesh::ChildFill CellAdaptor::child_fill() const {
-    return {engine_.reconstructs() && engine_.interpolate_jumps,eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf};
+    CellMesh::ChildFill fill{engine_.reconstructs() && engine_.interpolate_jumps, eos_.gamma - 1.0, eos_.type == EOS::Type::IdealGas ? 0.0 : eos_.gamma * eos_.p_inf, {}};
+    for (int s = 0; s < mesh_.sides(); ++s) fill.mirror[s] = engine_.mirror_side(s);
+    return fill;
 }
 
 int CellAdaptor::init_adapt(const std::function<void(CellMesh&)>& initial) {
