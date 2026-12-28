@@ -97,15 +97,16 @@ With `device = gpu` the time steps of a run are taken on an NVIDIA graphics card
 (`build.ps1 -Gpu`, see the [build options]({{root}}guide/getting-started.html#build-options)). The state stays on the card between the steps and
 comes back for snapshots, monitor rows, checkpoints and the scan of the state every 50 steps, so frequent output costs more there than on the CPU.
 On a refined mesh all levels are stepped on the card, with their subcycling. The leaves to refine are chosen on the CPU: the state comes back for every
-remesh, and goes up again with the new mesh when the leaves have changed.
+remesh, and goes up again with the new mesh when the leaves have changed. The geometry of a body is made on the CPU too; its wall is computed on the card. The loads
+in the monitor table are evaluated on the CPU, one residual for each row.
 
 ```powershell
 build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set nx=128 --set ny=128 --set nz=128 --set device=gpu
 ```
 
 **What it covers.** Uniform and refined meshes in 2-D and 3-D, with at least three cells of the base mesh along each axis, in one process: first order, MUSCL and WENO5-Z, every limiter, both Riemann solvers, the three time schemes, the
-viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas. Bodies,
-mesh files, turbulence models, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
+viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas, and immersed bodies at rest of every shape, with slip and no-slip walls.
+Bodies that move, wall models, mesh files, turbulence models, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
 start with an error that names the setting.
 
 **Precision.** Cards made for graphics compute in double precision at a small part of their speed.
@@ -113,7 +114,8 @@ start with an error that names the setting.
 * `gpu_precision = mixed` (the default) computes the fluxes in single precision and keeps the state, the balance of each cell and the update in double. Mass, momentum and energy
   are conserved as on the CPU. Small differences are kept apart from the large numbers they ride on: the pressure counts from the least pressure at the
   start of the run, which the checkpoint keeps, so a resumed run is the uninterrupted one.
-* `gpu_precision = double` gives the final state of the CPU, bit for bit. It suits a card with fast double precision, and a check of `mixed`.
+  The wall of a body is computed in double.
+* `gpu_precision = double` gives the final state of the CPU, bit for bit; only the slip wall of a curved 2-D body can differ, in the last digit. It suits a card with fast double precision, and a check of `mixed`.
 
 The rounding of `mixed` is best read against the error of the mesh (the difference to a run with half the cell size), here on $128^2$ and $256^2$ cells:
 
@@ -132,6 +134,7 @@ The rounding of `mixed` is best read against the error of the mesh (the differen
 * Where a shock crosses a refined mesh with a reconstruction, a rounding can decide which leaves are refined and where a level jump falls back to limited slopes. Single leaves
   then differ by about 1 % between `mixed` and `double`, and by as much between two runs in double precision whose initial states differ by one part in $10^{13}$. The error against the
   exact shock tube is the same within 0.1 %.
+* With a body the rounding of the drag was at most 0.05 % of the error of the mesh (cylinder up to $160\times80$ cells at low speed and $160^2$ at Mach 2, airfoil, sphere), that of the airfoil's lift 0.1 %.
 * In a gas like water ($p_\infty = 6\cdot10^8$ Pa) the largest difference in pressure is 0.02 to 0.04 % of its range for a pulse of 1 MPa, and about 1 % for a vortex of 1 m/s (Mach 0.0006), where it is 1.6 % of the error of the mesh.
 
 For flows slower than Mach 0.03, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
@@ -140,6 +143,18 @@ A `mixed` run whose largest Mach number at the start (of the initial flow, a mov
 **Speed.** On a GeForce RTX 4060 the viscous Taylor-Green vortex on $128^3$ (MUSCL, SSP-RK2) takes 9.4 ms per step in `mixed`, against 87 ms on 8 threads of the desktop processor
 beside it (Ryzen 7 7800X3D); in `double` this card is as fast as the 8 threads.
 The same flow on $64^3$ cells refined once in a box (1.87 million leaves) takes 44 ms per step of the base level in `mixed`, against 270 ms, the remesh every three steps included.
+
+With a body, on the same two machines, the remesh included and without monitor rows (ms per step):
+
+| Flow | cells or leaves | 8 threads | card, `mixed` | gain |
+|---|---:|---:|---:|---:|
+| sphere, `ibm_sphere`, refined | 42 000 | 30.9 | 14.2 | 2.2 |
+| blunt cone in a wind tunnel, `example_stl_wind_tunnel`, refined | 236 000 | 83.3 | 31.3 | 2.7 |
+| airfoil, `ibm_airfoil`, uniform $1440\times720$ | 1 037 000 | 26.6 | 5.4 | 4.9 |
+| airfoil, `ibm_airfoil`, uniform $2880\times1440$ | 4 147 000 | 108 | 19.1 | 5.7 |
+| airfoil, `ibm_airfoil_amr`, refined | 21 000 | 2.9 | 4.8 | 0.6 |
+
+A step costs the card some milliseconds however small the mesh, so the last case, a small 2-D mesh, is faster on the CPU.
 
 ## Cost of the reconstructions
 
