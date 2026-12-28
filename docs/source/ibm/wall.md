@@ -328,15 +328,16 @@ slip wall. A sphere or a surface at rest may reach that side or be cut by it; th
 
 * **Surface.** Place the file so that its plane of symmetry lies on the side. It may hold the whole body, one half open at the plane, or one half closed there by a flat cap: the
   solver keeps the part inside the domain and completes it with its mirror image, so the cap goes and the wall runs on across the plane without a false edge. Points
-  closer to the plane than a millionth of the body's size count as lying on it. One side only: a body that crosses both z sides is an error.
+  closer to the plane than a millionth of the body's size count as lying on it; a cap that ends farther short of the plane is a wall of its own, with a slit of air behind it. One side only: a body that crosses both z sides is an error.
 * **Sphere.** With `use_viscous` its centre lies on the side (`ibm_cz`).
 
 The wall treats the plane as the inside of a whole body: the fits of the cells beside it read the mirror images of the cells (z velocity reversed), the viscous stress on the
 plane is that between a cell and its own image, the neighbourhoods of the small cells reach across it, and so do the points where a wall model reads the flow. A residual of
 the half is that of the whole body to roundoff (unit tests `symmetry_*`), and so are the loads: those of the monitor are of the half inside the domain. **Double Fx and Fy for the whole body.**
-Cd and Cl of a surface are those of the whole body if `ibm_area` is the area of the half; those of a sphere are divided by the whole $\pi r^2$: double them. In a viscous run the two part by some $10^{-5}$ of the drag, because the implicit viscous terms of a
-small cell on the plane hold its image too. On adaptive meshes a level jump that meets a side of the domain is interpolated without a slope towards the side, which adds
-differences of the size of the jump's own error.
+Cd and Cl of a surface are those of the whole body if `ibm_area` is the area of the half; those of a sphere are divided by the whole $\pi r^2$: double them. In a viscous run the two part by some $10^{-5}$ of the drag: the implicit viscous terms of a
+small cell on the plane hold its image too, and on a side of the domain the viscous flux takes the derivatives along the side from the velocities, between two cells from the conserved
+variables, which is the same only where the density is uniform. On adaptive meshes a coarse cell beside a side of the domain hands the finer cells its limited linear
+values instead of its quadratic (with or without a body), so where a level jump meets the plane the half differs from the whole by the size of the jump's own error.
 
 A plane of symmetry forbids what crosses it: vortex shedding from side to side, a cross wind, a yawed or rolling body. The body is at rest and the run is on the CPU (`device = gpu` refuses it).
 

@@ -73,23 +73,29 @@ SimParams box_params(bool whole, int n, const Keys& more) {
     return SimParams::from(p);
 }
 
-// A smooth state that is its own mirror image in the plane z = 0 (w odd, the rest even).
-Field mirror_state(const Simulation& s, double plane) {
+// A smooth state that is its own mirror image in the plane z = 0 (w odd, the rest even). `diverging`: with du/dx and dv/dy, and of constant density (on a
+// side of the domain the viscous flux takes these two from the velocities, between cells from the conserved variables: the same for a constant density only).
+Field mirror_state(const Simulation& s, double plane, bool diverging = false) {
     Field U(static_cast<size_t>(s.mesh.num_cells()));
     for (int k = 0; k < s.mesh.nz; ++k)
         for (int j = 0; j < s.mesh.ny; ++j)
             for (int i = 0; i < s.mesh.nx; ++i) {
                 const double x = s.mesh.xc(i), y = s.mesh.yc(j), z = s.mesh.zc(k) - plane, c = std::cos(1.3 * z);
-                U[static_cast<size_t>(s.mesh.cell(i, j, k))] =
-                    s.fluid.prim_to_cons({1.0 + 0.1 * std::sin(1.3 * x) * std::cos(0.9 * y) * c, 1.0 + 0.2 * std::sin(0.7 * y) * c, 0.15 * std::cos(1.1 * x) * c,
-                                          17.0 + 0.5 * std::cos(0.6 * x + 0.4 * y) * c, 0.3 * std::sin(1.1 * z) * std::cos(0.8 * x)});
+                State W = {1.0 + 0.1 * std::sin(1.3 * x) * std::cos(0.9 * y) * c, 1.0 + 0.2 * std::sin(0.7 * y) * c, 0.15 * std::cos(1.1 * x) * c,
+                           17.0 + 0.5 * std::cos(0.6 * x + 0.4 * y) * c, 0.3 * std::sin(1.1 * z) * std::cos(0.8 * x)};
+                if (diverging) {
+                    W[0] = 1.0;
+                    W[1] += 0.2 * std::sin(1.2 * x) * c;
+                    W[2] += 0.1 * std::sin(1.4 * y) * c;
+                }
+                U[static_cast<size_t>(s.mesh.cell(i, j, k))] = s.fluid.prim_to_cons(W);
             }
     return U;
 }
 
 // The largest difference of two fields between the cells of the half (the `upper` one: those above the plane) and the same cells of the whole, relative to
-// the largest entry of each quantity in the whole. With `skip` the cells beside the x sides are left out: the viscous terms along the edge where the plane
-// meets an open side take their cross derivatives from the side's ghost states, with or without a body.
+// the largest entry of each quantity in the whole. With `skip` the cells on the edges where the plane meets the x sides are left out: the
+// ghost cells there have another density (see mirror_state).
 double half_difference(Simulation& w, const Field& W, const Field& H, bool upper = true, bool skip = false) {
     const std::vector<double> alpha = flat_alpha(w);
     const size_t shift = upper ? W.size() - H.size() : 0;
@@ -98,8 +104,9 @@ double half_difference(Simulation& w, const Field& W, const Field& H, bool upper
         if (alpha[c] > 0.0)
             for (size_t q = 0; q < kNVar; ++q) size[q] = std::max(size[q], std::abs(W[c][q]));
     for (size_t c = 0; c < H.size(); ++c) {
-        const int i = static_cast<int>(c) % w.mesh.nx;
-        if (!(alpha[c + shift] > 0.0) || (skip && (i == 0 || i == w.mesh.nx - 1))) continue;
+        const int i = static_cast<int>(c) % w.mesh.nx, k = static_cast<int>(c) / (w.mesh.nx * w.mesh.ny);
+        const bool edge = k == (upper ? 0 : w.mesh.nz / 2 - 1) && (i == 0 || i == w.mesh.nx - 1);
+        if (!(alpha[c + shift] > 0.0) || (skip && edge)) continue;
         for (size_t q = 0; q < kNVar; ++q)
             if (const double d = std::abs(W[c + shift][q] - H[c][q]); size[q] > 0.0 && !(d <= worst * size[q])) worst = d / size[q];
     }
@@ -174,19 +181,23 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
                       narrow = write_stl("symmetry_grooved.stl", turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.6, 80, 48, 60.0));
     const Keys sphere = {}, surface = {{"ibm_shape", "Surface"}, {"ibm_file", file}}, groove = {{"ibm_shape", "Surface"}, {"ibm_file", narrow}};
     const Keys slip = {{"use_viscous", "false"}}, stick = {{"use_viscous", "true"}}, les = {{"use_viscous", "true"}, {"use_les", "true"}},
-               wall_law = {{"use_viscous", "true"}, {"use_les", "true"}, {"ibm_wall_model", "equilibrium"}}, sst = {{"use_viscous", "true"}, {"turbulence_model", "sst"}},
+               wale = {{"use_viscous", "true"}, {"use_les", "true"}, {"les_model", "wale"}},
+               wall_law = {{"use_viscous", "true"}, {"use_les", "true"}, {"ibm_wall_model", "equilibrium"}},
+               sst = {{"use_viscous", "true"}, {"turbulence_model", "sst"}},
                fine = {{"use_viscous", "true"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}};
     struct Row {
         const char* name;
         Keys body, flow;
-        bool upper = true;
+        bool upper = true, diverging = false;
     };
     const std::vector<Row> rows = {{"sphere, slip", sphere, slip},          {"sphere, no slip", sphere, stick},        {"sphere, eddy viscosity", sphere, les},
                                    {"sphere, wall law", sphere, wall_law},  {"sphere, SST", sphere, sst},              {"waisted body, slip", surface, slip},
                                    {"waisted body, no slip", surface, stick}, {"waisted body, eddy viscosity", surface, les}, {"waisted body, wall law", surface, wall_law},
                                    {"waisted body, SST", surface, sst},     {"waisted body, WENO5-Z", surface, fine},  {"grooved body, slip", groove, slip},
                                    {"grooved body, no slip", groove, stick}, {"grooved body, SST", groove, sst},
-                                   {"sphere, no slip, lower", sphere, stick, false}, {"waisted body, no slip, lower", surface, stick, false}};
+                                   {"sphere, no slip, lower", sphere, stick, false}, {"waisted body, no slip, lower", surface, stick, false},
+                                   {"sphere, no slip, diverging", sphere, stick, true, true}, {"waisted body, WALE, diverging", surface, wale, true, true},
+                                   {"waisted body, SST, diverging", surface, sst, true, true}, {"waisted body, diverging, lower", surface, stick, false, true}};
     for (const Row& row : rows) {
         Keys more = row.body;
         more.insert(more.end(), row.flow.begin(), row.flow.end());
@@ -200,7 +211,7 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
             put_eddies(w, 1.0);
             put_eddies(h, plane);
         }
-        Field R, r, U = mirror_state(w, 1.0), u = mirror_state(h, plane);
+        Field R, r, U = mirror_state(w, 1.0, row.diverging), u = mirror_state(h, plane, row.diverging);
         const double S = flat_residual(w, U, R), s = flat_residual(h, u, r);
         const std::array<double, 3> L = w.cell_engine->cut_loads(), l = h.cell_engine->cut_loads();
         const double diff = half_difference(w, R, r, row.upper, viscous), eddies = model ? half_difference(w, eddy_residual(w), eddy_residual(h), row.upper, true) : 0.0;
@@ -294,7 +305,7 @@ TEST(symmetry_only_a_slip_z_side_may_cut_a_body_at_rest) {
 
 TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
     // the octree round the whole body and round its half: the same leaves, and the same residual at every leaf that is not beside a level jump. (Beside
-    // a side of the domain the states carried across a level jump have no slope towards the side, with or without a body.)
+    // a side of the domain the states carried across a level jump come from limited slopes, not from the quadratic, with or without a body.)
     const std::string file = write_stl("symmetry_waisted.stl", turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.5, 40, 48));
     const Keys tree = {{"use_amr", "true"}, {"amr_max_level", "1"}, {"Lx", "4"}, {"nx", "32"}, {"ibm_shape", "Surface"}, {"ibm_file", file}};
     for (const char* model : {"none", "sst"}) {
