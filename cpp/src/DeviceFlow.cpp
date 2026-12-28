@@ -694,6 +694,7 @@ private:
         // the wall: its own tables as long as it is the same, then the leaves of its cells
         const std::shared_ptr<const CutWall3> wall3 = engine.shared_wall3();
         const std::shared_ptr<const CutWall2> wall2 = engine.shared_wall2();
+        if (!wall3 && !wall2) throw std::logic_error("DeviceFlow: the body has no wall on this mesh");
         if (const std::shared_ptr<const void> wall = wall3 ? std::shared_ptr<const void>(wall3) : wall2; wall != wall_made_of_) {
             wall_made_of_ = wall;
             arrays_ = wall3 ? std::make_unique<WallArrays>(*wall3) : std::make_unique<WallArrays>(*wall2);
