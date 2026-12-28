@@ -36,6 +36,9 @@ CLOSE = 1e-4
 CLOSE_REFINED = 1e-3
 # where a stiffened gas is in tension
 CLOSE_IN_TENSION = 1e-1
+# on the card, where a kernel calls pow (the ghost values of a curved slip wall in 2-D): the last digit is not the CPU's
+ROUNDING = 1e-12
+ROUNDING_MIXED = 1e-6
 SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
 
 
@@ -103,6 +106,17 @@ def in_tension(a, values):
     return "p_inf" in values and ((g - 1) * (U[:, 3] - 0.5 * (U[:, momentum] ** 2).sum(axis=1) / U[:, 0]) - g * float(values["p_inf"])).min() < 0
 
 
+def calls_pow(case, values):
+    """A 2-D body whose wall the gas slides along."""
+    return case == "IBM Supersonic Flow over Cylinder" or "ibm_shape" in values and str(values.get("nz", 1)) == "1" and str(values.get("use_viscous", "true")).lower() == "false"
+
+
+def nearly(a, b, limit):
+    """The same leaves, and states that differ by a rounding."""
+    leaves = [None if x.leaves is None else x.leaves.tobytes() for x in (a, b)]
+    return leaves[0] == leaves[1] and a.U.shape == b.U.shape and distance(a.U, b.U) < limit
+
+
 def outputs(folder):
     """The snapshots and tables of a run."""
     files = [f for f in glob.glob(folder + "/**/*", recursive=True) if f.endswith((".vtr", ".vtu", ".csv"))]
@@ -126,15 +140,16 @@ def against_cpu(case, values, card):
                 if "device = gpu does not cover" in why and any(k in why for k in NOT_COVERED):
                     return "not covered: " + why.split("does not cover ")[1].split(":")[0], ""
                 return "", f"{name}: {why}"
-            if U.tobytes() != ref.tobytes():
+            rounded = name == "card" and calls_pow(case, values) and U.tobytes() != ref.tobytes()
+            if U.tobytes() != ref.tobytes() and not (rounded and nearly(ref, U, ROUNDING)):
                 return "", f"{name}: differs from the CPU" + (f" by {distance(ref.U, U.U):.1e}" if ref.U.shape == U.U.shape else ": other leaves")
-            if outputs(os.path.join(tmp, name)) != outputs(os.path.join(tmp, "cpu")):
+            if not rounded and outputs(os.path.join(tmp, name)) != outputs(os.path.join(tmp, "cpu")):
                 return "", f"{name}: the snapshots or tables differ from the CPU's"
             U, why = go(name + "_mixed", {"device": "gpu", "gpu_precision": "mixed"}, on_cpu)
             if U is None or not (close(ref, U)[1] or (in_tension(ref, values) and close(ref, U)[0] < CLOSE_IN_TENSION)):
                 return "", f"{name}, mixed: {why or format(close(ref, U)[0], '.1e') + ' from double'}"
             mixed[name] = U
-        if card and mixed["path"].tobytes() != mixed["card"].tobytes():
+        if card and mixed["path"].tobytes() != mixed["card"].tobytes() and not (calls_pow(case, values) and nearly(mixed["path"], mixed["card"], ROUNDING_MIXED)):
             return "", "mixed: the card and its code on the CPU differ"
         return f"same bits, mixed {close(ref, mixed['path'])[0]:.0e}", ""
 
@@ -213,11 +228,12 @@ def body_runs(n, seed):
     """Bodies at rest: shapes, places, sizes, up to two levels of refinement, schemes, gases, sides. A body the solver refuses there is passed over."""
     r = random.Random(f"body {seed}")
     for i in range(n):
-        top = r.choice([0, 0, 1, 2])
-        cells = r.randint(16, 30)              # of the finest level along y, on a domain 2 x 1 x 1
+        flat = r.random() < 0.5                # 2-D
+        top = r.choice([0, 0, 1, 2, 3] if flat else [0, 0, 1, 2])
+        cells = r.randint(24, 72) if flat else r.randint(16, 30)   # of the finest level along y, on a domain 2 x 1 (x 1)
         ny = max(4, cells >> top)
         h = 1.0 / (ny << top)
-        shape = r.choice(["Sphere", "Sphere", "Cylinder", "NACA 0012", "Surface"])
+        shape = r.choice(["Cylinder", "Cylinder", "NACA 0012", "NACA 4415"] if flat else ["Sphere", "Sphere", "Cylinder", "NACA 0012", "Surface"])
         nz = ny if shape in ("Sphere", "Surface") else max(3, ny // r.choice([1, 2]))
         radius = r.uniform(3 * h, 0.3)
         place = lambda size: r.choice([0.5 * size, r.uniform(min(radius + 5 * h, 0.5 * size), max(size - radius - 5 * h, 0.5 * size))])
@@ -228,9 +244,11 @@ def body_runs(n, seed):
         if shape == "Surface":
             v.update(ibm_file="{REF}/brick.stl", ibm_chord=round(r.uniform(0.3, 0.5), 3), ibm_aoa=r.choice([0, 10]))
         v["bc_xmin"], v["bc_xmax"] = r.choice([("vel_inlet", "transmissive"), ("vel_inlet", "nonreflecting"), ("massflow_inlet", "outlet"), ("periodic", "periodic")])
+        if flat:
+            v.update(nz=1, Lz=1.0)
         viscous = r.random() < 0.6
         walls = ["periodic", "wall", "no_slip"] if viscous else ["periodic", "wall", "transmissive"]
-        for a in "yz":
+        for a in "y" if flat else "yz":
             v[f"bc_{a}min"], v[f"bc_{a}max"] = ("periodic", "periodic") if r.random() < 0.3 else (r.choice(walls[1:]), r.choice(walls[1:]))
         rec = r.choice(["none", "muscl", "muscl", "weno5"])
         schemes = ["Explicit Euler", "SSP Runge-Kutta 2", "SSP Runge-Kutta 3"]
@@ -240,12 +258,12 @@ def body_runs(n, seed):
         if r.random() < 0.25:
             v.update(eos_type="Stiffened Gas", gamma=2.5, p_inf=1.0)
         if r.random() < 0.3:
-            v.update(use_bodyforce="true", gx=0.2, gy=-0.3, gz=0.1)
+            v.update(use_bodyforce="true", gx=0.2, gy=-0.3, gz=0 if flat else 0.1)
         if r.random() < 0.2:
             v.update(source_mx="0.3*sin(3*x)", source_E="0.2")
         if top:
             v.update(use_amr="true", amr_max_level=top, amr_refine_every=r.choice([1, 2, 3]), amr_refine_threshold=0.1, amr_derefine_threshold=0.06)
-        yield f"body {i} ({shape}, {top} levels)", "IBM Flow over Cylinder", v
+        yield f"body {i} ({'2-D' if flat else '3-D'} {shape}, {top} levels)", "IBM Flow over Cylinder", v
 
 
 def body_against_cpu(case, values, card):
@@ -321,7 +339,14 @@ def main():
                  "shock, refined": ("Sod Shock Tube", dict(nx=24, ny=10, Ly=0.4, t_end=0.15, save_interval=5, monitor_interval=4, reconstruction="muscl", boundary_order=2,
                                                            time_scheme="SSP Runge-Kutta 3", use_amr="true", amr_max_level=2)),
                  "3-D vortex, refined": ("Taylor-Green Vortex 3D", dict(nx=8, ny=8, nz=8, t_end=1.5, save_interval=6, monitor_interval=5, use_amr="true", amr_max_level=2,
-                                                                        amr_refine_threshold=5, amr_derefine_threshold=3, amr_force_box="0,2,1,3,4,6.28"))}
+                                                                        amr_refine_threshold=5, amr_derefine_threshold=3, amr_force_box="0,2,1,3,4,6.28")),
+                 # (with the table of the loads)
+                 "cylinder": ("IBM Flow over Cylinder", dict(nx=64, ny=32, t_end=0.05, save_interval=6, monitor_interval=3)),
+                 "airfoil, refined": ("IBM Airfoil", dict(nx=48, ny=24, t_end=0.25, save_interval=9, monitor_interval=2, use_amr="true", amr_max_level=2, amr_refine_every=2)),
+                 "slip cylinder in a fast flow, refined": ("IBM Supersonic Flow over Cylinder", dict(nx=30, ny=30, Lx=4.0, Ly=4.0, ibm_cx=1.0, ibm_cy=2.0, t_end=0.35,
+                                                                                                     save_interval=9, monitor_interval=4, use_amr="true", amr_max_level=1)),
+                 "sphere, refined": ("IBM Flow over Cylinder", dict(nx=24, ny=12, nz=12, Lz=2.0, ibm_shape="Sphere", ibm_cz=1.0, ibm_radius=0.3, t_end=0.03, save_interval=9,
+                                                                    monitor_interval=4, use_amr="true", amr_max_level=1, amr_refine_every=3))}
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for n, c, v in body_runs(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
