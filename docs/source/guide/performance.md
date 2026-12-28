@@ -105,8 +105,9 @@ build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set nx=128 --set ny=1
 ```
 
 **What it covers.** Uniform and refined meshes in 2-D and 3-D, with at least three cells of the base mesh along each axis, in one process: first order, MUSCL and WENO5-Z, every limiter, both Riemann solvers, the three time schemes, the
-viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas, and immersed bodies at rest of every shape, with slip and no-slip walls.
-Bodies that move or are cut by a side of the domain, wall models, mesh files, turbulence models, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
+viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas, and immersed bodies at rest of every shape, with slip and no-slip walls, also cut by planes of symmetry or standing on a road.
+The [SST model]({{root}}turbulence/sst.html) runs there too, without a body and with bodies in 3-D and their wall law, but not with `no_slip` sides or with a body in 2-D.
+Bodies that move, the other wall models, LES, mesh files, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
 start with an error that names the setting.
 
 **Precision.** Cards made for graphics compute in double precision at a small part of their speed.
@@ -115,7 +116,7 @@ start with an error that names the setting.
   are conserved as on the CPU, with a body and between solid sides too. Small differences are kept apart from the large numbers they ride on: the pressure counts from the least pressure at the
   start of the run, which the checkpoint keeps, so a resumed run is the uninterrupted one.
   The wall of a body is computed in double.
-* `gpu_precision = double` gives the final state of the CPU, bit for bit; only the slip wall of a curved 2-D body can differ, in the last digit. It suits a card with fast double precision, and a check of `mixed`.
+* `gpu_precision = double` gives the final state of the CPU, bit for bit; only the slip wall of a curved 2-D body and runs with the SST model can differ, in the last digits (by less than $10^{-13}$ in the runs of `device_runs.py`). It suits a card with fast double precision, and a check of `mixed`.
 
 The rounding of `mixed` is best read against the error of the mesh (the difference to a run with half the cell size), here on $128^2$ and $256^2$ cells:
 

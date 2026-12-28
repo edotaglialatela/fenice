@@ -306,6 +306,9 @@ struct WallBalanceArgs {
     double mu, heat, reach;      // heat: k_cond (gamma - 1); reach: 2 L sum(1/h^2)
     bool body, reconstructed, lowmach;
     double blend;
+    // with the SST model (null: without): the wall law of the cut cells (SstWallLawArgs::law), the eddy viscosity of the band cells
+    const double *law, *eddy;
+    double k_cond, turbulent_heat, gm1, length;   // turbulent_heat: the conductivity of a unit eddy viscosity; length: L
 };
 template <int dim>
 inline void wall_balance_item(const WallBalanceArgs& a, int k) {
@@ -443,13 +446,27 @@ inline void wall_balance_item(const WallBalanceArgs& a, int k) {
                 FV_UNROLL
                 for (int u = 0; u < 3; ++u) traction[u] += tau[u] * wall.q[x];
             }
+            double drag = 0.0, mu = a.mu, heat = a.heat;
+            if (a.law) {   // the wall law's shear on the wall's area, against the velocity it was read from
+                const d::Numbers<5> law = d::numbers<5>(a.law, n, k);
+                const double along = sqrt(law.q[2] * law.q[2] + law.q[3] * law.q[3] + law.q[4] * law.q[4]);
+                const double area = sqrt(wall.q[0] * wall.q[0] + wall.q[1] * wall.q[1] + wall.q[2] * wall.q[2]);
+                drag = along > 0.0 ? law.q[0] / along * area : 0.0;
+                FV_UNROLL
+                for (int u = 0; u < 3; ++u) traction[u] = -drag * law.q[2 + u];
+                if (law.q[0] >= kNoWallLaw) speed = kNoWallSpeed;
+                mu = a.mu + a.eddy[k];
+                heat = (a.k_cond + a.turbulent_heat * a.eddy[k]) * a.gm1;
+            }
             FV_UNROLL
             for (int u = 0; u < 3; ++u) own[kSlot[u]] += traction[u];
             if (t.bound_viscous[k] > 0.0) {
                 const d::Numbers<5> x = d::numbers<5>(a.f.W, n, k);
-                const double rho = x.q[0], nu = larger_of((4.0 / 3.0) * (a.mu / rho), a.heat / rho) + 1e-12;
+                const double rho = x.q[0], nu = larger_of((4.0 / 3.0) * (mu / rho), heat / rho) + 1e-12;
                 const double v = larger_of(larger_of(fabs(x.q[1]), fabs(x.q[2])), fabs(x.q[4]));
-                speed = larger_of(speed, (v + sound(x) + a.reach * nu) / t.bound_viscous[k]);
+                double fast = (v + sound(x) + a.reach * nu) / t.bound_viscous[k];
+                if (a.law) fast += 2.0 * a.length * drag / (rho * t.bound_viscous[k] * t.volume);
+                speed = larger_of(speed, fast);
             }
         }
         FV_UNROLL
@@ -515,6 +532,26 @@ struct FlowKernels {
     using WallBalance = WallBalanceArgs;
     using Keep = KeepArgs;
     using Extrapolate = ExtrapolateArgs;
+    using TurbulentFlux = TurbulentFluxArgs;
+    using SstLimit = SstLimitArgs;
+    using SstWallLaw = SstWallLawArgs;
+    using SstNearWall = SstNearWallArgs;
+    using SstValue = SstValueArgs;
+    using SstMean = SstMeanArgs;
+    using SstJump = SstJumpArgs;
+    using SstBandSlope = SstBandSlopeArgs;
+    using SstBandEddy = SstBandEddyArgs;
+    using SstCell = SstCellArgs;
+    using SstFlux = SstFluxArgs;
+    using SstBandFlux = SstBandFluxArgs;
+    using SstRegister = SstRegisterArgs;
+    using SstUpdate = SstUpdateArgs;
+    using SstBeside = SstBesideArgs;
+    using SstBandRate = SstBandRateArgs;
+    using SstWallStep = SstWallStepArgs;
+    using SstWallAverage = SstWallAverageArgs;
+    using SstWallWrite = SstWallWriteArgs;
+    using SstExtrapolate = SstExtrapolateArgs;
     using Law = Viscosity;
     using Gas = VEos;
 };

@@ -24,7 +24,7 @@ const char* const kFollowed[] = {
     "rho_in", "p_out", "u_in_table", "v_in_table", "rho_in_table", "p_out_table", "nrbc_sigma", "nrbc_beta", "riemann_solver", "reconstruction",
     "muscl_limiter", "weno_epsilon", "boundary_order", "time_scheme", "cfl", "shock_blend", "use_muscl", "t_end", "save_interval", "write_interval_time",
     "dt_max", "monitor_interval", "max_steps", "resume", "output_root", "dump_state", "vtk_format", "device", "gpu_precision", "use_hot_start",
-    "use_amr", "hot_start_file", "hot_start_src_nx", "hot_start_src_ny", "n_cpus", "les_model", "turbulence_intensity", "turbulence_viscosity_ratio",
+    "use_amr", "hot_start_file", "hot_start_src_nx", "hot_start_src_ny", "n_cpus", "les_model", "turbulence_model", "turbulence_intensity", "turbulence_viscosity_ratio",
     // (the shape and the place of a body)
     "use_ibm", "ibm_shape", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz", "ibm_file", "ibm_chord", "ibm_aoa", "ibm_scale", "ibm_area", "ibm_method", "ibm_curvature",
     "ibm_wall",
@@ -32,7 +32,7 @@ const char* const kFollowed[] = {
     "p0_in", "T0_in", "viscous_gradient"};
 // The only value covered.
 const std::pair<const char*, const char*> kFixed[] = {
-    {"mesh_file", ""}, {"use_les", "false"}, {"use_channel_wall_model", "false"}, {"ibm_wall_model", "resolved"}, {"turbulence_model", "none"},
+    {"mesh_file", ""}, {"use_les", "false"}, {"use_channel_wall_model", "false"}, {"ibm_wall_model", "resolved"},
     {"flux_quadrature", "midpoint"}, {"positivity_fallback", "false"}, {"use_mpi", "false"}};
 // Numbers that have to be zero, or not given: a body moves.
 const char* const kZero[] = {"ibm_vx", "ibm_vy", "ibm_vz", "ibm_omega", "ibm_omega_x", "ibm_omega_y", "ibm_omega_from", "ibm_omega_until", "ibm_mass", "ibm_inertia",
@@ -88,6 +88,14 @@ std::string device_refusal(const SimParams& p) {
             if (std::any_of(table.begin(), table.end(), [&](const ParamSpec& s) { return key == s.key; })) return key;
         }
     }
+    if (p.sst()) {
+        const std::string model = "turbulence_model = " + p.turbulence_model;
+        if (p.use_ibm && p.nz == 1) return model + " with a body in 2-D";
+        const std::pair<const char*, const std::string*> sides[] = {{"bc_xmin", &p.bc_xmin}, {"bc_xmax", &p.bc_xmax}, {"bc_ymin", &p.bc_ymin},
+                                                                    {"bc_ymax", &p.bc_ymax}, {"bc_zmin", &p.bc_zmin}, {"bc_zmax", &p.bc_zmax}};
+        for (int s = 0; s < (p.nz > 1 ? 6 : 4); ++s)
+            if (parse_bc(*sides[s].second) == BCType::NoSlip) return model + " with a no_slip side (" + sides[s].first + ")";
+    }
     if (p.source_unsteady) return "a source that depends on time";
     if (std::min(p.nx, p.ny) < 3 || (p.nz > 1 && p.nz < 3)) return "a mesh with fewer than three cells along an axis";
     return "";
@@ -115,10 +123,12 @@ std::unique_ptr<DeviceFlow> Simulation::device_flow() {
         std::printf("[WARNING] A slow flow: its largest Mach number at the start is %.2g. Below %g the rounding of the fluxes in single precision (gpu_precision = mixed)\n"
                     "          can come near the error of the mesh. Recommended: gpu_precision = double, or one run with it to compare.\n", mach, kSlowMach);
     const DeviceFlow::Run run{*cells, *cell_engine, fluid, riemann, muscl.get(), boundaries, ns.get(), body_force.get(),
-                              p.use_source ? &cell_engine->source() : nullptr, *scheme, parse_time_scheme(p.time_scheme), mixed ? *gpu_pressure_ : 0.0};
+                              p.use_source ? &cell_engine->source() : nullptr, *scheme, parse_time_scheme(p.time_scheme), mixed ? *gpu_pressure_ : 0.0, p.sst() ? &sst : nullptr};
+    if (p.sst()) cell_engine->sst_prepare(*cells);
     auto flow = DeviceFlow::make(std::move(device), run, mixed);
     flow->before_stage = [this](double stage_time) { update_boundary_values(stage_time, boundaries); };
     flow->upload(cells->U);
+    if (p.sst()) flow->upload_turbulence(cells->T);
     return flow;
 }
 

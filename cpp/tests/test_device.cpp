@@ -267,6 +267,90 @@ TEST(device_refusal_knows_every_parameter) {
     CHECK(device_refusal(SimParams::from(body)).empty());
     body.set("ibm_vx", "0.5");
     CHECK(device_refusal(SimParams::from(body)) == "ibm_vx = 0.5 (a moving body)");
+    // the SST model: without a no-slip side, and with a body in 3-D
+    Params sst = defaults;
+    for (const auto& [key, value] : {std::pair<const char*, const char*>{"use_viscous", "true"}, {"mu", "1e-4"}, {"u_in", "1"}, {"rho_in", "1"}, {"nx", "16"}, {"ny", "16"},
+                                     {"turbulence_model", "sst"}, {"bc_xmin", "vel_inlet"}, {"bc_xmax", "outlet"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}})
+        sst.set(key, value);
+    CHECK(device_refusal(SimParams::from(sst)).empty());
+    sst.set("bc_ymax", "no_slip");
+    CHECK(device_refusal(SimParams::from(sst)) == "turbulence_model = sst with a no_slip side (bc_ymax)");
+    sst.set("bc_ymax", "wall");
+    sst.set("use_ibm", "true");
+    CHECK(device_refusal(SimParams::from(sst)) == "turbulence_model = sst with a body in 2-D");
+}
+
+// The wall law of the SST model against CutWall3's, over its table, below it and beyond it, where the kernel must say that it has none.
+TEST(device_wall_law_equals_the_wall_and_knows_its_range) {
+    const EOS eos;
+    const int n = 4000;
+    const double mu = 1e-4, cp = eos.transport_law().thermal_conductivity(1.0, 1.0), pr = 0.72;
+    std::mt19937_64 gen(5);
+    std::uniform_real_distribution<double> r(0.0, 1.0);
+    Field U;
+    std::vector<int> sample, is_cut(static_cast<size_t>(n), 1);
+    std::vector<double> wall(3 * static_cast<size_t>(n)), height;
+    std::vector<unsigned char> mark(static_cast<size_t>(n), 0);
+    std::vector<State> W;
+    for (int k = 0; k < n; ++k) {
+        const size_t i = static_cast<size_t>(k), m = static_cast<size_t>(n);
+        const double speed = k % 50 == 0 ? 0.0 : std::pow(10.0, 14.0 * r(gen) - 12.0);   // (up to a wall far hotter than twice the gas)
+        W.push_back({0.5 + r(gen), speed * (r(gen) - 0.5), speed * (r(gen) - 0.5), 0.5 + r(gen), speed * (r(gen) - 0.5)});
+        U.push_back(eos.prim_to_cons(W.back()));
+        sample.push_back(k % 97 == 0 ? -1 : k);
+        height.push_back(0.01 + r(gen));
+        for (size_t a = 0; a < 3; ++a) wall[a * m + i] = r(gen) - 0.5;
+    }
+    for (auto& d : devices()) {
+        detail::one_double::SstWallLawArgs a{};
+        const auto up = [&](const auto& v) {
+            using T = typename std::decay_t<decltype(v)>::value_type;
+            T* const p = d->array<T>(v.size());
+            d->upload(p, v.data(), v.size() * sizeof(T));
+            return p;
+        };
+        a.t.bands = n;
+        a.t.wall_vector = up(wall);
+        a.t.sample_height = up(height);
+        a.t.sample_mark = up(mark);
+        a.sample = up(sample);
+        a.U = put(*d, U);
+        a.stride = n;
+        a.gas = eos.gas_law();
+        a.mu = mu;
+        a.cp = cp;
+        a.prandtl = pr;
+        a.ratios = up(CutWall3::wall_ratios());
+        double* const law = d->array<double>(5 * static_cast<size_t>(n));
+        a.law = law;
+        d->run(a, n);
+        const std::vector<double> got = get(*d, law, 5 * static_cast<size_t>(n));
+        const double tolerance = d->name() == devices().front()->name() ? 0.0 : 1e-13;
+        int within = 0, beyond = 0, wrong = 0;
+        for (int k = 0; k < n; ++k) {
+            const size_t i = static_cast<size_t>(k), m = static_cast<size_t>(n);
+            if (sample[i] < 0) {
+                wrong += got[i] != 0.0;
+                continue;
+            }
+            const State w = eos.cons_to_prim(U[i]);
+            const double b[3] = {wall[i], wall[m + i], wall[2 * m + i]}, area = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]), e[3] = {b[0] / area, b[1] / area, b[2] / area};
+            const double un = w[1] * e[0] + w[2] * e[1] + w[4] * e[2], t[3] = {w[1] - un * e[0], w[2] - un * e[1], w[4] - un * e[2]};
+            const double u = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]), rise = std::cbrt(pr) * u * u / (2.0 * cp), T = w[3] / w[0];
+            const double beta = rise / (T + rise), re = w[0] * T / (T + rise) * u * height[i] / mu;
+            if (re > kWallReMax || beta > kWallBetaMax) {
+                ++beyond;
+                wrong += got[i] != kNoWallLaw;
+                continue;
+            }
+            ++within;
+            const CutWall3::WallSample s = CutWall3::channel_sample({w[0], u, 0.0, w[3], 0.0}, height[i], mu, cp, pr);
+            wrong += !(std::abs(got[i] - s.tau) <= tolerance * std::abs(s.tau)) || !(std::abs(got[m + i] - s.rho) <= tolerance * s.rho);
+        }
+        CHECK(wrong == 0);
+        CHECK(within > 1000);
+        CHECK(beyond > 100);
+    }
 }
 
 // The tables of a refined mesh, by the places and sizes of the cells alone (in halves of a finest cell), whatever the codes of the engine say.

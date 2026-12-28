@@ -1512,6 +1512,7 @@ double CellFluxEngine::residual(const CellMesh& m, const Field& U, Field& R) {
 
 double CellFluxEngine::wave_speed(const CellMesh& m, const Field& U) {
     double s = 0.0;
+    for (int l = 0; l <= m.max_level; ++l) force_level(m, U, l);   // (with a body a pass reads the forced states of the other levels: after a remesh nobody has made them)
     for (int l = 0; l <= m.max_level; ++l)   // (several ranks with the cut-cell wall: its finest-level pass is collective, every rank runs it)
         if (m.level_begin[l + 1] > m.level_begin[l] || (l == m.max_level && cut_ready_ && cut_allgather)) s = std::max(s, level_fluxes(m, U, l, true, nullptr));
     return s;

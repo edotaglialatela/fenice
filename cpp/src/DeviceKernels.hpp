@@ -16,6 +16,8 @@ namespace fv {
 // The kernels of the card, in the order of the names of kDeviceKernels (DeviceCard.cpp). From WallZone on they exist in double alone.
 enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, RefinedFlux, Gradient, SideFlux, Largest, Register, Update, RefinedUpdate, Keep, Extrapolate,
                           WalledFlux, WalledRefinedFlux, WalledUpdate, BesideWall, Force, GhostLeaf, Reset, WallFace, WallBalance,
+                          TurbulentFlux, SstLimit, SstWallLaw, SstNearWall, SstValue, SstMean, SstJump, SstBandSlope, SstBandEddy, SstCell,
+                          SstFlux, SstBandFlux, SstRegister, SstUpdate, SstBeside, SstBandRate, SstWallStep, SstWallAverage, SstWallWrite, SstExtrapolate,
                           WallZone, WallFit, WallViscous, WallMirror, WallStep, WallAverage, WallIncline, WallWrite, Count };
 
 // The cells on the card (DeviceTables.hpp) and those a pass over the leaves of one level works on: the leaves, then the cells that stand for what
@@ -36,16 +38,26 @@ struct CellTable {
     int low_jump[3], low_jumps[3];   // per axis the first jump cell across the lower side of its leaves, and how many
 };
 
+// The constants of the SST model (SstModel), and its free stream.
+struct SstNumbers {
+    double mu, k_in, omega_in, beta_star, a1, limit, max_ratio, kappa;   // limit: SstModel::kProductionLimit
+    double sigma_k[2], sigma_w[2], beta[2], gamma[2];
+};
+
 // The states on the two sides of a face: those of the cells, or reconstructed (WENO5-Z where the six cells are there, else WENO3-Z).
 enum class FaceStates { Cells, Muscl, Weno5 };
 
 namespace detail {
 
 #ifndef __CUDACC__
+using std::cbrt;
 using std::copysign;
+using std::exp;
 using std::fabs;
+using std::log;
 using std::pow;
 using std::sqrt;
+using std::tanh;
 #endif
 
 #define FV_FLUX_KERNEL inline
@@ -57,6 +69,7 @@ using Real = double;
 #include "DeviceLoops.inl"
 #include "FlowKernels.inl"
 #include "WallKernels.inl"
+#include "SstKernels.inl"
 #include "WallFlow.inl"
 }   // namespace one_double
 
@@ -66,6 +79,7 @@ using Real = float;
 #include "FluxKernels.inl"
 #include "DeviceLoops.inl"
 #include "FlowKernels.inl"
+#include "SstKernels.inl"
 #include "WallFlow.inl"
 }   // namespace one_single
 

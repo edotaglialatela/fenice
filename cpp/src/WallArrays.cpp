@@ -97,7 +97,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
     const CutWall3::Options& opt = wall.options();
     const CutGeometry3& g = C.g;
     const Mesh& m = wall.mesh();
-    if (opt.moving || opt.slide || opt.equilibrium) throw std::invalid_argument("the wall of a moving body and wall models do not run on the graphics card");
+    if (opt.moving || opt.equilibrium) throw std::invalid_argument("the wall of a moving body and the wall model of the resolved scales do not run on the graphics card");
     for (int s = 0; s < 6; ++s) given[s] = wall.gives_side(s);
     for (int s = 0; s < 2; ++s) table.road[s] = opt.road[2 + s];
     const size_t n = C.band.size(), nz = C.zone.size(), ns = C.srd.size();
@@ -109,6 +109,8 @@ WallArrays::WallArrays(const CutWall3& wall) {
     t.bands = static_cast<int>(n);
     t.smalls = static_cast<int>(ns);
     t.viscous = opt.viscous;
+    t.wall_law = opt.slide;
+    t.no_slip = opt.viscous && !opt.slide;
     t.h = std::min({m.dx, m.dy, m.dz});
     t.volume = m.cell_volume();
     t.blend = opt.shock_blend;
@@ -132,7 +134,12 @@ WallArrays::WallArrays(const CutWall3& wall) {
                       *const M = make(t.moment, 6 * n), *const wet = make(t.wet, 6 * n), *const fd = make(t.face_offset, 18 * n), *const wdo = make(t.wall_point, 3 * n),
                       *const wall_vector = make(t.wall_vector, 3 * n), *const fluid = make(t.fluid, n), *const fluid_cut = make(t.fluid_cut, n), *const bound = make(t.bound, n),
                       *const bound_viscous = make(t.bound_viscous, n);
+        const size_t laws = opt.slide ? n : 0;
+        double* const sample_height = make(t.sample_height, laws);
+        unsigned char* const sample_mark = make(t.sample_mark, laws);
+        sample.assign(laws, -1);
         double* const beyond = make(t.quad_road, t.road[0] || t.road[1] ? 9 * n : 0);
+        band_of_cut.assign(g.alpha.size(), -1);
         for (size_t k = 0; k < n; ++k) {
             const Band3& b = C.band[k];
             const size_t slot = static_cast<size_t>(b.slot);
@@ -179,6 +186,13 @@ WallArrays::WallArrays(const CutWall3& wall) {
                 wall_vector[at(a, n, k)] = g.wall_vec[kc][a];
             }
             fluid_cut[k] = g.alpha[kc];
+            band_of_cut[kc] = static_cast<int>(k);
+            if (laws > 0) {
+                const std::pair<int, double>& s = wall.samples()[kc];
+                sample[k] = s.first;
+                sample_height[k] = s.second;
+                sample_mark[k] = wall.sample_mirror(b.cutk);
+            }
             bound[k] = g.root[kc] == b.cell && g.alpha[kc] < 1.0 ? g.alpha[kc] : 0.0;
             bound_viscous[k] = C.srd_of[slot] < 0 && master < 0 && C.lalpha[slot] < 1.0 ? C.lalpha[slot] : 0.0;
         }
@@ -339,7 +353,7 @@ WallArrays::WallArrays(const CutWall2& wall) {
     t.zone = static_cast<int>(nz);
     t.bands = static_cast<int>(n);
     t.smalls = static_cast<int>(ns);
-    t.viscous = opt.viscous;
+    t.viscous = t.no_slip = opt.viscous;
     t.h = std::min(m.dx, m.dy);
     t.volume = area;
     t.blend = opt.shock_blend;

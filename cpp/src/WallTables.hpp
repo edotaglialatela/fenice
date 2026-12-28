@@ -10,12 +10,22 @@ constexpr unsigned char kMirrorY = 2, kMirrorZ = 4;
 // the side less u, and the axes above are those reversed in all.
 constexpr unsigned char kRoad = 1;
 
+// The table of the equilibrium wall law (CutWall3::wall_ratios): ln(u_tau / U) at kWallReNodes values of ln re between the two limits (the fastest) by kWallBetaNodes values of beta
+// from 0 to kWallBetaMax, re = rho_w U h / mu and beta = 1 - T / T_w at the sample. Below kWallReMin the shear is the laminar mu U / h.
+// (Still fluid beside a wall is at low re: it must not fall to the solve, 1000 times the cost.)
+constexpr double kWallReMin = 1.e-5, kWallReMax = 1.e7, kWallBetaMax = 0.5;
+constexpr int kWallReNodes = 440, kWallBetaNodes = 21;
+// The card has the table alone. The shear beyond it, where the CPU solves the equation, and the speed that stops the run then.
+constexpr double kNoWallLaw = 1e300, kNoWallSpeed = 1e30;
+
 // Cells are places in the wall's zone (`zone` of them), band cells and small cells' neighbourhoods are counted from 0. Entry x of item k of n items
 // stands at [x n + k]. Lists of an item end with their number, or with -1.
 struct WallTable {
     int dim, zone, bands, faces, smalls, writes;   // faces: the viscous ones, first those between two band cells (`pairs`), then those on a plane of symmetry
     int pairs;
-    bool viscous;                    // no-slip, else the gas slides
+    bool viscous;                    // the run has viscous terms
+    bool no_slip;                    // the fits hold the gas at the wall, else it slides
+    bool wall_law;                   // the shear of a cut cell is that of the wall law
     bool road[2];                    // the lower, the upper y side moves along x
     double h, volume, blend;         // the smallest side of a cell; its volume; the shock sensor of the wall pressure
     double area[3];
@@ -32,6 +42,8 @@ struct WallTable {
     const int *is_cut;               // 1: a cut cell
     const double *wall_vector, *fluid, *fluid_cut;   // fluid: the fluid fraction; fluid_cut: of the geometry's list
     const double *bound, *bound_viscous;             // what the cell's speed is divided by for the time step (0: it does not count)
+    const double* sample_height;     // with a wall law: of the cell a cut cell reads it in (WallArrays::sample) the distance from the wall and the axes it is mirrored along
+    const unsigned char* sample_mark;
 
     // viscous faces, and of a band cell its faces (2 face + 1 where it is the upper cell). On a plane of symmetry the lower or the upper cell is -1: the image
     // In 2-D the six places of a band cell are the terms of its sum in their order: -1 none, -2 - s the flux of the flow through side s. And the
@@ -63,7 +75,7 @@ struct WallTable {
         f(inv, 6 * b); f(inv_scalar, 6 * b); f(inv_velocity, 81 * b); f(wall_normal, 3 * wide_walls * b); f(wall_offset, 3 * wide_walls * b);
         f(wall_weight, wide_walls * b); f(wall_bend, 6 * wide_walls * b); f(quad, viscous ? 9 * wide * b : 0); f(quad_self, 9 * b); f(quad_road, road[0] || road[1] ? 9 * b : 0); f(moment, 6 * b);
         f(across, 6 * b); f(wet, 6 * b); f(face_offset, 18 * b); f(wall_point, 3 * b); f(is_cut, b); f(wall_vector, 3 * b); f(fluid, b); f(fluid_cut, b);
-        f(bound, b); f(bound_viscous, b);
+        f(bound, b); f(bound_viscous, b); f(sample_height, wall_law ? b : 0); f(sample_mark, wall_law ? b : 0);
         f(lower, v); f(upper, v); f(face_axis, v); f(band_faces, 6 * b); f(face_area, v); f(wall_length, dim == 2 ? b : 0); f(between, dim == 2 ? 9 * v : 0);
         f(group, group_size * b); f(group_volume, group_size * b); f(implicit, 3 * b);
         f(small_cell, s); f(members, s); f(member, wide_members * s); f(around, s); f(nearby, wide_nearby * s); f(nearby_mark, wide_nearby * s); f(sloped, s); f(member_mark, wide_members * s);

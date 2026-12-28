@@ -999,3 +999,30 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(refused({{"turbulence_intensity", "0"}}));
     CHECK(refused({{"turbulence_model", "sst2"}}));
 }
+
+// A body's forced states of every level are made before the speed is asked for, so that the answer after a change of the state is the one of the second try.
+TEST(sst_model_after_a_new_state_does_not_remember_the_old_one) {
+    Simulation sim;
+    SimParams sp = params_for("IBM Flow over Cylinder", {{"ibm_shape", "Sphere"}, {"ibm_radius", "0.25"}, {"ibm_cy", "0.5"}, {"ibm_cz", "0.5"}, {"ibm_cx", "0.7"}, {"nx", "20"}, {"ny", "10"}, {"nz", "10"},
+                                                         {"Lx", "2.0"}, {"Ly", "1.0"}, {"Lz", "1.0"}, {"use_mpi", "false"}, {"use_viscous", "true"}, {"reynolds", "0"}, {"mu", "1e-4"}, {"reconstruction", "muscl"},
+                                                         {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"}, {"use_amr", "true"}, {"amr_max_level", "1"},
+                                                         {"turbulence_model", "sst"}, {"turbulence_intensity", "0.05"}, {"turbulence_viscosity_ratio", "5"}});
+    sim.setup(sp, false);
+    sim.initialize_field();
+    CellMesh& m = *sim.cells;
+    CellFluxEngine& engine = *sim.cell_engine;
+    engine.wave_speed(m, m.U);
+    for (int c = 0; c < m.num_leaves(); ++c) {
+        const double rho = m.U[static_cast<size_t>(c)][0];
+        m.U[static_cast<size_t>(c)] = test_state3(sim.fluid, m.xc(c), m.yc(c), m.zc(c));
+        for (double& v : m.T[static_cast<size_t>(c)]) v *= m.U[static_cast<size_t>(c)][0] / rho;
+    }
+    std::vector<double> eddy[2], speed;
+    for (std::vector<double>& e : eddy) {
+        speed.push_back(engine.wave_speed(m, m.U));
+        for (int c = 0; c < m.num_leaves(); ++c) e.push_back(engine.sst_point(c).mu_t);
+    }
+    CHECK(speed[0] == speed[1]);
+    CHECK(eddy[0] == eddy[1]);
+    CHECK(m.level_begin[2] > m.level_begin[1] && m.level_begin[1] > 0);
+}

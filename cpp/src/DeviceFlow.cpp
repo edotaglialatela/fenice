@@ -8,6 +8,7 @@
 #include "DeviceTables.hpp"
 #include "WallArrays.hpp"
 #include "fv/CutCell.hpp"
+#include "fv/Sst.hpp"
 #include "fv/ViscousBound.hpp"
 
 namespace fv {
@@ -30,6 +31,19 @@ public:
             k_cond_ = run.eos.transport_law().thermal_conductivity(run.ns->mu(), run.ns->prandtl());
             law_.mu = static_cast<Real>(run.ns->mu());
             law_.k_cond = static_cast<Real>(k_cond_);
+        }
+        if (run.sst) {
+            const SstModel& m = *run.sst;
+            const auto law = run.eos.transport_law();
+            turbulent_heat_ = law.thermal_conductivity(1.0, SstModel::kPrandtl);
+            cp_ = law.thermal_conductivity(1.0, 1.0);
+            sst_ = {m.mu, m.k_in, m.omega_in, SstModel::kBetaStar, SstModel::kA1, SstModel::kProductionLimit, SstModel::kMaxRatio, SstModel::kKappa, {}, {}, {}, {}};
+            for (int q = 0; q < 2; ++q) {
+                sst_.sigma_k[q] = SstModel::kSigmaK[q];
+                sst_.sigma_w[q] = SstModel::kSigmaW[q];
+                sst_.beta[q] = SstModel::kBeta[q];
+                sst_.gamma[q] = SstModel::gamma(q);
+            }
         }
         weights_ = run.scheme.stage_weights();
         offsets_ = run.scheme.stage_offsets();
@@ -99,6 +113,7 @@ public:
         need(side_, run_.muscl ? 5 * jumps : 0);
         need(sum_, 5 * jumps);
         if (body_) follow_body();
+        if (run_.sst) follow_turbulence();
         size_t speeds = 0;
         for (int l = 0; l <= m.max_level; ++l) speeds = std::max(speeds, speeds_of(l));
         need(speed_, speeds);
@@ -131,6 +146,8 @@ public:
         dev_->run(w, t_.leaves);
     }
     void download(Field& U) override { copy_out(U_.p, U.data(), 0, t_.leaves); }
+    void upload_turbulence(const Field& T) override { copy_in(T.data(), T_.p, 0, t_.leaves, 2); }
+    void download_turbulence(Field& T) override { copy_out(T_.p, T.data(), 0, t_.leaves, 2); }
 
     bool history(int l, double& t, Field& P) override {
         const Time& x = time_[static_cast<size_t>(l)];
@@ -223,23 +240,24 @@ private:
         return a.p;
     }
     // The states of the leaves first .. first + count - 1, one after the other on the CPU, by variable on the device.
-    void copy_in(const State* from, double* to, int first, int count) {
+    // `variables`: the first ones of a state.
+    void copy_in(const State* from, double* to, int first, int count, size_t variables = 5) {
         const size_t n = static_cast<size_t>(count);
         staging_.resize(std::max(staging_.size(), 5 * n));
         double* const s = staging_.data();
 #pragma omp parallel for schedule(static) if (count >= kOmpMinWork)
         for (int c = 0; c < count; ++c)
-            for (size_t q = 0; q < 5; ++q) s[q * n + static_cast<size_t>(c)] = from[c][q];
-        for (int q = 0; q < 5; ++q) dev_->upload(to + q * stride_ + first, s + static_cast<size_t>(q) * n, n * sizeof(double));
+            for (size_t q = 0; q < variables; ++q) s[q * n + static_cast<size_t>(c)] = from[c][q];
+        for (int q = 0; q < static_cast<int>(variables); ++q) dev_->upload(to + q * stride_ + first, s + static_cast<size_t>(q) * n, n * sizeof(double));
     }
-    void copy_out(const double* from, State* to, int first, int count) {
+    void copy_out(const double* from, State* to, int first, int count, size_t variables = 5) {
         const size_t n = static_cast<size_t>(count);
         staging_.resize(std::max(staging_.size(), 5 * n));
         double* const s = staging_.data();
-        for (int q = 0; q < 5; ++q) dev_->download(s + static_cast<size_t>(q) * n, from + q * stride_ + first, n * sizeof(double));
+        for (int q = 0; q < static_cast<int>(variables); ++q) dev_->download(s + static_cast<size_t>(q) * n, from + q * stride_ + first, n * sizeof(double));
 #pragma omp parallel for schedule(static) if (count >= kOmpMinWork)
         for (int c = 0; c < count; ++c)
-            for (size_t q = 0; q < 5; ++q) to[c][q] = s[q * n + static_cast<size_t>(c)];
+            for (size_t q = 0; q < variables; ++q) to[c][q] = s[q * n + static_cast<size_t>(c)];
     }
 
     // The cells as a pass over level l sees them.
@@ -292,6 +310,7 @@ private:
                     a.per_time = 1.0 / (t - x.kept);
                 }
                 dev_->run(a, L.count);
+                if (run_.sst && x.on) turbulence_in_time(l, true);
                 x.have = true;
                 x.kept = t;
             } else {
@@ -348,6 +367,7 @@ private:
         a.gas = run_.eos.gas_law();
         a.shift = run_.pressure;
         dev_->run(a, L.band);
+        if (run_.sst) turbulence_in_time(l, false);
     }
 
     // The averages of the sides that need one, over the leaves of every level (CellFluxEngine::side_averages).
@@ -394,6 +414,18 @@ private:
         a.shift = run_.pressure;
         a.dim = g_.dim;
         dev_->run(a, L.means);
+        if (!run_.sst) return;
+        typename K::SstMean s{};
+        s.child = child_.p;
+        s.count = t_.means;
+        s.means = g_.means;
+        s.first = L.first_mean;
+        s.U = seen();
+        s.T = T_.p;
+        s.values = values_.p;
+        s.stride = stride_;
+        s.dim = g_.dim;
+        dev_->run(s, L.means);
     }
 
     // The jump cells of the leaves of level l, and with viscous terms of the coarser ones, for the gradients of the leaves across a jump.
@@ -493,6 +525,8 @@ private:
         }
         a.mu = run_.ns->mu();
         a.k_cond = k_cond_;
+        a.eddy = run_.sst ? eddy_.p : nullptr;
+        a.turbulent_heat = turbulent_heat_;
         dev_->run(a, L.ghosts);
     }
 
@@ -506,13 +540,19 @@ private:
         f.cells = cells_of(l);
         Real* speed = speed_.p;
         if (run_.ns) {
-            gradients(l, false, speed);
-            speed += L.count;
+            gradients(l, false, run_.sst ? nullptr : speed);
             if (L.coarse > 0) gradients(l, true, nullptr);
+            if (body_ && l == t_.top) wall_fits();
+            if (run_.sst) turbulence(l, speed);
+            speed += L.count;
+        } else if (body_ && l == t_.top) {
+            wall_fits();
         }
         f.U = seen();
         f.W = W_.p;
-        f.body = body_ ? marks_.p : nullptr;
+        f.body = body_ || run_.sst ? marks_.p : nullptr;
+        f.eddy = eddy_.p;
+        f.turbulent_heat = static_cast<Real>(turbulent_heat_);
         f.coarse_side = side_.p;
         f.stride = stride_;
         f.gas = gas_;
@@ -539,7 +579,8 @@ private:
                 f.Fv = Fv_.p ? Fv_.p + 4 * d * stride_ : nullptr;
                 f.law = law_;
             }
-            if (body_ && g_.refined) dev_->run(typename K::WalledRefinedFlux{f}, faces_of(L, d));
+            if (run_.sst) dev_->run(typename K::TurbulentFlux{f}, faces_of(L, d));
+            else if (body_ && g_.refined) dev_->run(typename K::WalledRefinedFlux{f}, faces_of(L, d));
             else if (body_) dev_->run(typename K::WalledFlux{f}, faces_of(L, d));
             else if (g_.refined) dev_->run(typename K::RefinedFlux{f}, faces_of(L, d));
             else dev_->run(f, faces_of(L, d));
@@ -547,6 +588,7 @@ private:
         }
         if (run_.ns) side_fluxes(l);
         if (body_ && l == t_.top) wall_fluxes(l, speed);
+        if (run_.sst) turbulent_fluxes(l);
     }
 
     // Starts the search for the largest speed of the fluxes just made, for speed(k, 1).
@@ -568,6 +610,9 @@ private:
     double speed(size_t first, size_t count) {
         speeds_.resize(count);
         dev_->download(speeds_.data(), largest_.p + first, count * sizeof(Real));
+        if (run_.sst && body_ && std::find(speeds_.begin(), speeds_.end(), static_cast<Real>(kNoWallSpeed)) != speeds_.end())
+            throw std::runtime_error("device = gpu: the flow at the body has left the range of the wall law's table (Reynolds number of the sample below 1e7, recovery "
+                                     "temperature at most twice its own): run it with device = cpu");
         return count ? static_cast<double>(*std::max_element(speeds_.begin(), speeds_.end())) : 0.0;
     }
 
@@ -588,6 +633,18 @@ private:
         a.fresh = fresh_[static_cast<size_t>(l)] != 0;
         fresh_[static_cast<size_t>(l)] = 0;
         dev_->run(a, L.slots * t_.per_slot);
+        if (!run_.sst) return;
+        typename K::SstRegister s{};
+        s.cells = g_;
+        s.around = around_.p;
+        s.slots = t_.slots;
+        s.first = a.first;
+        s.flux = sst_flux_.p;
+        s.sum = sst_sum_.p;
+        s.stride = stride_;
+        s.weight = weight;
+        s.fresh = a.fresh;
+        dev_->run(s, L.slots * t_.per_slot);
     }
 
     // The end of stage st of level l: its new state, at the finest level round a body with the redistribution of the wall's small cells.
@@ -596,6 +653,7 @@ private:
         // one level alone: its first stage leaves the start of the step where it is and the new state goes to the other array
         const bool swap = weights_.size() > 1 && st == 0 && t_.level.size() == 1;
         const typename K::Update u = update(l, st, dt, swap);
+        if (run_.sst) advance_turbulence(l, u);
         if (!body_) {
             if (u.finer) dev_->run(typename K::RefinedUpdate{u}, L.count);
             else dev_->run(u, L.count);
@@ -620,7 +678,9 @@ private:
                 dev_->run(x, wall_.writes);
             }
         }
+        if (run_.sst && body_ && l == t_.top) redistribute_turbulence(u);
         if (swap) std::swap(U_, P_);
+        if (run_.sst) limit_turbulence(l);
     }
     typename K::Update update(int l, int st, double dt, bool swap) const {
         const Sizes& z = sizes_[static_cast<size_t>(l)];
@@ -658,6 +718,334 @@ private:
             for (int d = 0; d < 3; ++d) u.fine_area[d] = sizes_[static_cast<size_t>(l) + 1].area[d];
         }
         return u;
+    }
+
+    // ---- the k-omega SST model (CellSst.cpp) ----
+
+    // Its arrays and tables for the leaves of the mesh.
+    void follow_turbulence() {
+        const size_t n = static_cast<size_t>(t_.leaves), cells = static_cast<size_t>(t_.cells()), dim = static_cast<size_t>(g_.dim), jumps = static_cast<size_t>(t_.jumps);
+        need(T_, 2 * cells);
+        need(T0_, 2 * cells);
+        need(values_, 2 * cells);
+        need(eddy_, 3 * cells);
+        need(rate_, 4 * n);
+        need(sst_flux_, 2 * dim * cells);
+        need(sst_side_, 2 * jumps);
+        need(sst_sum_, 2 * jumps);
+        const CellFluxEngine::SstTables tables = run_.engine.sst_tables(run_.mesh);
+        std::vector<Real> away_from_walls(tables.distance->size());
+        std::transform(tables.distance->begin(), tables.distance->end(), away_from_walls.begin(), [](double d) { return static_cast<Real>(d); });
+        put(distance_, away_from_walls);
+        if (!body_) {
+            put(marks_, std::vector<unsigned char>(n, 0));
+            return;
+        }
+        const WallTable& t = arrays_->table;
+        if (!t.wall_law) throw std::logic_error("DeviceFlow: the SST model needs a wall with the option slide");
+        const size_t bands = static_cast<size_t>(t.bands);
+        if (!ratios_.p) put(ratios_, CutWall3::wall_ratios());
+        need(law_of_wall_, 5 * bands);
+        need(band_eddy_, bands);
+        need(band_rate_, 3 * bands);
+        need(sst_moved_, 2 * static_cast<size_t>(t.zone));
+        need(sst_average_, 2 * static_cast<size_t>(t.smalls));
+        std::vector<int> leaf, cut, left, right, face;
+        std::vector<double> away, wet, across;
+        std::vector<unsigned char> axis;
+        for (const auto& w : tables.beside) {
+            const int k = arrays_->band_of_cut[static_cast<size_t>(w.cut)];
+            if (k < 0) throw std::logic_error("DeviceFlow: a cut cell outside the wall's band");
+            leaf.push_back(w.leaf);
+            cut.push_back(k);
+            away.push_back(w.distance);
+        }
+        const std::vector<int>& leaf_of = run_.engine.wall_leaves();
+        std::vector<int> band_at(leaf_of.size(), -1);   // of a cell of the wall's window
+        for (size_t k = 0; k < bands; ++k) band_at[static_cast<size_t>(arrays_->cells[static_cast<size_t>(t.cell[k])])] = static_cast<int>(k);
+        for (const auto& f : tables.faces) {
+            const size_t cell = static_cast<size_t>(f.index / 6), s = static_cast<size_t>(f.index % 6);
+            const int k = band_at[cell], c = leaf_of[cell], other = t_.neighbour[s * n + static_cast<size_t>(c)];
+            if (k < 0) throw std::logic_error("DeviceFlow: a face of the wall's band without a cell of it");
+            left.push_back(s & 1 ? c : other);
+            right.push_back(s & 1 ? other : c);
+            face.push_back(std::max(wall_of_host_[s * bands + static_cast<size_t>(k)], -1));
+            axis.push_back(static_cast<unsigned char>(s / 2));
+            wet.push_back(f.wet);
+            across.push_back(f.h);
+        }
+        std::vector<int> sample(bands, -1);
+        for (size_t k = 0; k < bands; ++k) {
+            if (!t.is_cut[k] || arrays_->sample[k] < 0) continue;   // (a wall without area: no shear)
+            sample[k] = leaf_of[static_cast<size_t>(arrays_->sample[k])];
+            if (sample[k] < 0) throw std::logic_error("DeviceFlow: the wall law of a cut cell reads no leaf");
+        }
+        put(sample_leaf_, sample);
+        near_ = static_cast<int>(leaf.size());
+        put(near_leaf_, leaf);
+        put(near_cut_, cut);
+        put(near_distance_, away);
+        band_faces_ = static_cast<int>(left.size());
+        put(band_left_, left);
+        put(band_right_, right);
+        put(band_face_, face);
+        put(band_axis_, axis);
+        put(band_wet_, wet);
+        put(band_across_, across);
+    }
+
+    // k and omega of level l in their range, and omega beside the body, for the state as it is (CellFluxEngine::sst_limit).
+    void limit_turbulence(int l) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        typename K::SstLimit a{};
+        a.U = U_.p;
+        a.T = T_.p;
+        a.stride = stride_;
+        a.first = L.first;
+        a.law = sst_;
+        dev_->run(a, L.count);
+        if (!body_ || l != t_.top) return;
+        wall_law(U_.p);
+        typename K::SstNearWall w{};
+        w.leaf = near_leaf_.p;
+        w.cut = near_cut_.p;
+        w.distance = near_distance_.p;
+        w.U = U_.p;
+        w.shear = law_of_wall_.p;
+        w.T = T_.p;
+        w.stride = stride_;
+        w.bands = wall_.bands;
+        w.law = sst_;
+        dev_->run(w, near_);
+    }
+    // The wall law of the cut cells from the states U.
+    void wall_law(const double* U) {
+        typename K::SstWallLaw a{};
+        a.t = wall_;
+        a.sample = sample_leaf_.p;
+        a.U = U;
+        a.stride = stride_;
+        a.gas = run_.eos.gas_law();
+        a.mu = run_.ns->mu();
+        a.cp = cp_;
+        a.prandtl = run_.ns->prandtl();
+        a.ratios = ratios_.p;
+        a.law = law_of_wall_.p;
+        dev_->run(a, wall_.bands);
+    }
+
+    // T of the leaves of level l as finer levels read it: their state at the start of the step kept (`keep`), or following the density since then.
+    void turbulence_in_time(int l, bool keep) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        typename K::SstExtrapolate a{};
+        a.list = band_list_.p + L.first_band;
+        a.U = U_.p;
+        a.P = P_.p;
+        a.T = T_.p;
+        a.T0 = T0_.p;
+        a.stride = stride_;
+        a.first = L.first;
+        a.keep = keep;
+        dev_->run(a, keep ? L.count : L.band);
+    }
+
+    // The model for a pass over level l: k and omega of every cell its leaves see, the eddy viscosity, the sources, the speeds of the leaves.
+    void turbulence(int l, Real* speed) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        for (int k = l; k >= std::max(l - 1, 0); --k) {
+            typename K::SstValue a{};
+            a.U = seen();
+            a.T = T_.p;
+            a.values = values_.p;
+            a.body = marks_.p;
+            a.stride = stride_;
+            a.first = t_.level[static_cast<size_t>(k)].first;
+            a.law = sst_;
+            dev_->run(a, t_.level[static_cast<size_t>(k)].count);
+        }
+        const DeviceTables::Level& from = l > 0 && L.slots > 0 ? t_.level[static_cast<size_t>(l) - 1] : L;
+        if (const int count = L.first_slot + L.slots - from.first_slot; count > 0) {
+            typename K::SstJump a{};
+            a.cells = g_;
+            a.around = around_.p;
+            a.slots = t_.slots;
+            a.first = from.first_slot;
+            a.U = seen();
+            a.T = T_.p;
+            a.values = values_.p;
+            a.coarse_side = sst_side_.p;
+            a.stride = stride_;
+            a.reconstruct = run_.muscl != nullptr;
+            if (run_.muscl) a.limiter = run_.muscl->limiter();
+            dev_->run(a, count);
+        }
+        const bool wall = body_ && l == t_.top;
+        if (wall) {
+            typename K::SstBandSlope a{};
+            a.t = wall_;
+            a.slope = fields_.slope;
+            a.leaf = wall_leaves_.p;
+            a.G = G_.p;
+            a.stride = stride_;
+            dev_->run(a, wall_.bands);
+        }
+        typename K::SstCell a{};
+        a.cells = cells_of(l);
+        a.values = values_.p;
+        a.W = W_.p;
+        a.G = G_.p;
+        a.distance = distance_.p;
+        a.eddy = eddy_.p;
+        a.stride = stride_;
+        a.gas = gas_;
+        a.k_cond = static_cast<Real>(k_cond_);
+        a.turbulent_heat = static_cast<Real>(turbulent_heat_);
+        a.gm1 = static_cast<Real>(run_.eos.gamma - 1.0);
+        for (int s = 0; s < 2 * g_.dim; ++s) a.types[s] = run_.sides.type(static_cast<Face>(s));
+        a.body = marks_.p;
+        a.law = sst_;
+        for (const bool across : {true, false}) {
+            if (across && L.coarse == 0) continue;
+            const double* const h = sizes_[static_cast<size_t>(across ? l - 1 : l)].h;
+            for (int d = 0; d < 3; ++d) a.two_h[d] = static_cast<Real>(2.0 * h[d]);
+            a.reach = static_cast<Real>(reach(h));
+            a.list = across ? coarse_list_.p + L.first_coarse : nullptr;
+            a.rate = across ? nullptr : rate_.p;
+            a.speed = across ? nullptr : speed;
+            dev_->run(a, across ? L.coarse : L.count);
+        }
+        if (wall) {
+            typename K::SstBandEddy e{};
+            e.t = wall_;
+            e.leaf = wall_leaves_.p;
+            e.eddy = eddy_.p;
+            e.to = band_eddy_.p;
+            dev_->run(e, wall_.bands);
+        }
+    }
+    // 2 L sum(1/h^2) of a cell (viscous_speed_bound).
+    double reach(const double* h) const {
+        return g_.dim == 3 ? 2.0 * step_length_3d(h[0], h[1], h[2]) * inv_h2_3d(h[0], h[1], h[2]) : 2.0 * step_length_2d(h[0], h[1]) * inv_h2_2d(h[0], h[1]);
+    }
+
+    // The fluxes of rho k and rho omega of level l, after those of the flow.
+    void turbulent_fluxes(int l) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        const Sizes& z = sizes_[static_cast<size_t>(l)];
+        typename K::SstFlux a{};
+        a.cells = cells_of(l);
+        a.values = values_.p;
+        a.coarse_side = sst_side_.p;
+        a.eddy = eddy_.p;
+        a.stride = stride_;
+        a.reconstruct = run_.muscl != nullptr;
+        if (run_.muscl) a.limiter = run_.muscl->limiter();
+        a.body = marks_.p;
+        a.k_in = static_cast<Real>(sst_.k_in);
+        a.omega_in = static_cast<Real>(sst_.omega_in);
+        for (int d = 0; d < g_.dim; ++d) {
+            a.axis = d;
+            a.mass = F_.p + 5 * d * stride_;
+            a.to = sst_flux_.p + 2 * d * stride_;
+            a.h = static_cast<Real>(z.h[d]);
+            a.area = static_cast<Real>(z.area[d]);
+            for (int s = 0; s < 2; ++s) a.types[s] = run_.sides.type(static_cast<Face>(2 * d + s));
+            dev_->run(a, faces_of(L, d));
+        }
+        if (!body_ || l != t_.top) return;
+        typename K::SstBandFlux b{};
+        b.cells = a.cells;
+        b.left = band_left_.p;
+        b.right = band_right_.p;
+        b.face = band_face_.p;
+        b.axis = band_axis_.p;
+        b.wet = band_wet_.p;
+        b.across = band_across_.p;
+        b.values = values_.p;
+        b.eddy = eddy_.p;
+        b.F = F_.p;
+        b.made = wall_made_.p;
+        b.made_count = wall_faces_.count;
+        b.to = sst_flux_.p;
+        b.stride = stride_;
+        for (int d = 0; d < 3; ++d) b.area[d] = z.area[d];
+        b.limiter = a.limiter;
+        b.reconstruct = a.reconstruct;
+        b.body = marks_.p;
+        dev_->run(b, band_faces_);
+        typename K::SstBandRate r{};
+        r.t = wall_;
+        r.leaf = wall_leaves_.p;
+        r.neighbour = neighbour_.p;
+        r.flux = sst_flux_.p;
+        r.density = fields_.rate;
+        r.to = band_rate_.p;
+        r.stride = stride_;
+        r.leaves = t_.leaves;
+        r.volume = z.h[0] * z.h[1] * z.h[2];
+        dev_->run(r, wall_.bands);
+    }
+
+    // The end of a stage of level l, `u` that of the flow, which comes after it.
+    void advance_turbulence(int l, const typename K::Update& u) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        typename K::SstUpdate a{};
+        static_cast<typename K::Update&>(a) = u;
+        if (!u.combine) {
+            a.a = 0.0;
+            a.b = 1.0;
+        }
+        a.finer = finer_.p;
+        a.leaf_in_body = marks_.p;
+        a.seen = seen();
+        a.flux = sst_flux_.p;
+        a.rate = rate_.p;
+        a.sum_flux = sst_sum_.p;
+        a.T = T_.p;
+        a.T0 = T0_.p;
+        if (body_ && l == t_.top) {
+            typename K::SstWallStep s{};
+            s.t = wall_;
+            s.leaf = wall_leaves_.p;
+            s.balance = band_rate_.p;
+            s.T = T_.p;
+            s.seen = V_.p;
+            s.rate = rate_.p;
+            s.moved = sst_moved_.p;
+            s.stride = stride_;
+            s.leaves = t_.leaves;
+            s.dt = u.dt;
+            dev_->run(s, wall_.bands);
+            typename K::SstBeside o{};
+            static_cast<typename K::SstUpdate&>(o) = a;
+            o.list = outer_.p;
+            o.leaf = wall_leaves_.p;
+            o.moved = sst_moved_.p;
+            o.zone = wall_.zone;
+            dev_->run(o, static_cast<int>(arrays_->outer.size()));
+        }
+        dev_->run(a, L.count);
+    }
+    // The cells of the wall after redistribution() of the flow.
+    void redistribute_turbulence(const typename K::Update& u) {
+        typename K::SstWallAverage a{};
+        a.t = wall_;
+        a.density = fields_.moved;
+        a.moved = sst_moved_.p;
+        a.average = sst_average_.p;
+        dev_->run(a, wall_.smalls);
+        typename K::SstWallWrite w{};
+        w.t = wall_;
+        w.f = fields_;
+        w.leaf = wall_leaves_.p;
+        w.moved = sst_moved_.p;
+        w.average = sst_average_.p;
+        w.T0 = T0_.p;
+        w.T = T_.p;
+        w.stride = stride_;
+        w.a = u.combine ? u.a : 0.0;
+        w.b = u.combine ? u.b : 1.0;
+        dev_->run(w, wall_.writes);
     }
 
     // ---- a body at rest ----
@@ -767,6 +1155,7 @@ private:
                     axis.push_back(static_cast<unsigned char>(s / 2));
                     parted.push_back(arrays_->parted[s * n + k] ? 1 : ghost ? 2 : 0);
                 }
+        wall_of_host_ = of;
         wall_faces_.count = static_cast<int>(left.size());
         wall_faces_.left = put(wall_left_, left);
         wall_faces_.right = put(wall_right_, right);
@@ -823,8 +1212,7 @@ private:
     }
 
     // The wall's part of a pass over the finest level (CellFluxEngine::cut_pass): the fits, the fluxes through the faces of the band, its balances.
-    void wall_fluxes(int l, Real* speed) {
-        const Sizes& z = sizes_[static_cast<size_t>(l)];
+    void wall_fits() {
         one::WallZoneArgs v{};
         v.leaf = wall_leaves_.p;
         v.U = V_.p;
@@ -842,6 +1230,9 @@ private:
             a.road = run_.sides.params().u_in;
             dev_->run(a, wall_.bands);
         }
+    }
+    void wall_fluxes(int l, Real* speed) {
+        const Sizes& z = sizes_[static_cast<size_t>(l)];
         typename K::WallFace f{};
         f.cells = cells_of(l);
         f.faces = wall_faces_;
@@ -856,7 +1247,7 @@ private:
         f.body = marks_.p;
         f.rules = run_.sides.rules();
         f.side_gas = side_gas_;
-        f.gas = v.gas;
+        f.gas = run_.eos.gas_law();
         f.shift = run_.pressure;
         f.blend = run_.riemann.shock_blend();
         f.lowmach = run_.riemann.type() == RiemannType::LowMachHLLC;
@@ -874,6 +1265,8 @@ private:
             a.f = fields_;
             a.mu = run_.ns->mu();
             a.k_cond = k_cond_;
+            a.eddy = run_.sst ? band_eddy_.p : nullptr;
+            a.turbulent_heat = turbulent_heat_;
             dev_->run(a, wall_.pairs);
             if (wall_.faces > wall_.pairs) {
                 one::WallMirrorArgs m{};
@@ -882,6 +1275,8 @@ private:
                 m.mu = a.mu;
                 m.k_cond = a.k_cond;
                 m.road = run_.sides.params().u_in;
+                m.eddy = a.eddy;
+                m.turbulent_heat = a.turbulent_heat;
                 dev_->run(m, wall_.faces - wall_.pairs);
             }
         }
@@ -907,11 +1302,20 @@ private:
             b.g[1] = run_.body->gy;
             b.g[2] = run_.body->gz;
         }
-        b.gas = v.gas;
+        b.gas = f.gas;
         if (run_.ns) {
             b.mu = run_.ns->mu();
             b.heat = k_cond_ * (run_.eos.gamma - 1.0);
-            b.reach = g_.dim == 3 ? 2.0 * step_length_3d(z.h[0], z.h[1], z.h[2]) * inv_h2_3d(z.h[0], z.h[1], z.h[2]) : 2.0 * step_length_2d(z.h[0], z.h[1]) * inv_h2_2d(z.h[0], z.h[1]);
+            b.reach = reach(z.h);
+        }
+        if (run_.sst) {
+            wall_law(V_.p);
+            b.law = law_of_wall_.p;
+            b.eddy = band_eddy_.p;
+            b.k_cond = k_cond_;
+            b.turbulent_heat = turbulent_heat_;
+            b.gm1 = run_.eos.gamma - 1.0;
+            b.length = step_length_3d(z.h[0], z.h[1], z.h[2]);
         }
         b.reconstructed = run_.muscl != nullptr;
         b.lowmach = f.lowmach;
@@ -981,6 +1385,15 @@ private:
     long long rates_ = 0;    // of R_: the leaves coarser than the finest ones
     Array<Real> W_, F_, speed_, G_, Fv_, side_, part_[3], largest_;
     std::vector<Real> speeds_;
+    // the SST model
+    SstNumbers sst_{};
+    double turbulent_heat_ = 0.0, cp_ = 0.0;   // turbulent_heat_: the conductivity of a unit eddy viscosity
+    Array<double> T_, T0_, sst_sum_, ratios_, law_of_wall_, band_eddy_, band_rate_, sst_moved_, sst_average_, near_distance_, band_wet_, band_across_;
+    Array<Real> values_, eddy_, rate_, sst_flux_, sst_side_, distance_;   // values_: k and omega
+    int near_ = 0, band_faces_ = 0;
+    Array<int> sample_leaf_, near_leaf_, near_cut_, band_left_, band_right_, band_face_;
+    Array<unsigned char> band_axis_;
+    std::vector<int> wall_of_host_;   // WallFaceTable::of
     std::vector<double> staging_;
     // a body at rest
     const bool body_;

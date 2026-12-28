@@ -136,7 +136,7 @@ inline void item(const WallFitArgs& a, int k) {
             for (int e = 0; e < nw; ++e) {
                 const double weight = t.wall_weight[e * n + b];
                 const double off[2] = {t.wall_offset[3 * e * n + b], t.wall_offset[(3 * e + 1) * n + b]};
-                if (t.viscous) {
+                if (t.no_slip) {
                     FV_UNROLL
                     for (int u = 0; u < 2; ++u)
                         FV_UNROLL
@@ -160,7 +160,7 @@ inline void item(const WallFitArgs& a, int k) {
                     g.sum[5 * d] += nf[d] * dpdn / (cs * cs);
                 }
             }
-        } else if (!quad || !t.viscous) {
+        } else if (!quad || !t.no_slip) {
             PairSum<15> rows;   // (velocity rows 0-8, the balance of the curvature for p 9-11 and for rho 12-14)
             const int nw = t.walls[b];
             for (int e = 0; e < nw; ++e) {
@@ -168,7 +168,7 @@ inline void item(const WallFitArgs& a, int k) {
                 double o[15] = {}, off[3];
                 FV_UNROLL
                 for (int d = 0; d < 3; ++d) off[d] = t.wall_offset[(3 * e + d) * n + b];
-                if (t.viscous) {
+                if (t.no_slip) {
                     FV_UNROLL
                     for (int u = 0; u < 3; ++u)
                         FV_UNROLL
@@ -366,8 +366,11 @@ struct WallViscousArgs {
     WallTable t;
     WallFields f;
     double mu, k_cond;
+    const double* eddy;      // with the SST model (null: without): the eddy viscosity of each band cell and the conductivity of a unit of it
+    double turbulent_heat;
 };
 inline void item(const WallViscousArgs& a, int i) {
+    const double mu_t = a.eddy ? 0.5 * (a.eddy[a.t.lower[i]] + a.eddy[a.t.upper[i]]) : 0.0;
     const WallTable& t = a.t;
     const long long n = t.bands;
     const int ka = t.lower[i], kb = t.upper[i], d = t.face_axis[i];
@@ -430,9 +433,9 @@ inline void item(const WallViscousArgs& a, int i) {
         for (int c = 0; c < 3; ++c) dT[c] = gm[c] + corr * ex[c];
     }
     double tau[3] = {};
-    wall_stress(G, d, a.mu + 0.0, tau);
+    wall_stress(G, d, a.mu + mu_t, tau);
     const double dTd = d == 0 ? dT[0] : (d == 1 ? dT[1] : dT[2]);
-    const double F[5] = {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (a.k_cond + 0.0) * dTd, tau[2]};
+    const double F[5] = {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (a.k_cond + a.turbulent_heat * mu_t) * dTd, tau[2]};
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.f.visc[q * static_cast<long long>(t.faces) + i] = F[q];
 }
@@ -447,6 +450,8 @@ struct WallMirrorArgs {
     WallFields f;
     double mu, k_cond;
     double road;             // as in WallFitArgs
+    const double* eddy;      // as in WallViscousArgs
+    double turbulent_heat;
 };
 template <int d>
 inline void wall_mirror_item(const WallMirrorArgs& a, int face) {
@@ -455,6 +460,7 @@ inline void wall_mirror_item(const WallMirrorArgs& a, int face) {
     constexpr int e0 = d == 0 ? 1 : 0, e1 = d == 2 ? 1 : 2;   // the axes in the plane
     const bool below = t.lower[face] >= 0;
     const int k = below ? t.lower[face] : t.upper[face];
+    const double mu_t = a.eddy ? 0.5 * (a.eddy[k] + a.eddy[k]) : 0.0;
     const Numbers<3> o = numbers<3>(t.face_offset + 3 * (2 * d + (below ? 1 : 0)) * n, n, k);
     const Numbers<6> M = numbers<6>(t.moment, n, k);
     double mid[3] = {0.0, 0.0, 0.0}, G[9] = {}, vf[3] = {0.0, 0.0, 0.0};
@@ -482,8 +488,8 @@ inline void wall_mirror_item(const WallMirrorArgs& a, int face) {
         G[3 * u + e1] = g[e1] + (h[3 * e1 + e0] * o.q[e0] + h[3 * e1 + e1] * o.q[e1]);
     }
     double tau[3] = {};
-    wall_stress(G, d, a.mu + 0.0, tau);
-    const double F[5] = {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (a.k_cond + 0.0) * 0.0, tau[2]};
+    wall_stress(G, d, a.mu + mu_t, tau);
+    const double F[5] = {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (a.k_cond + a.turbulent_heat * mu_t) * 0.0, tau[2]};
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.f.visc[q * static_cast<long long>(t.faces) + face] = F[q];
 }
@@ -579,7 +585,7 @@ inline void item(const WallInclineArgs& a, int i) {
     if (t.sloped[i]) {
         const Numbers<5> Q = numbers<5>(a.f.average, s, i);
         Numbers<5> lo = Q, hi = Q;
-        if (t.viscous)       // the momentum of the gas at a no-slip wall
+        if (t.viscous)       // the momentum of the gas at a no-slip wall (with a wall law its layer slows down towards it)
             FV_UNROLL
             for (int d = 0; d < 3; ++d) {
                 const double at_wall = Q.q[0] * 0.0;

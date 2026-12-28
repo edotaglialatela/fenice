@@ -3,6 +3,7 @@
 // each residual and each stage, every operation runs on the whole wall in one order, and the host writes only its own cells and faces, so any
 // partition gives the serial bits.
 #include "CutWall3Data.hpp"
+#include "WallTables.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1651,18 +1652,16 @@ WallRatio shoot_wall_ratio(double re, double beta) {
     return {(lo + hi) / 2, false};
 }
 
-// ln f at fixed nodes in (ln re, beta), built once from the shooting solve and read with four-point Lagrange weights in each direction.
-// The shear differs from the solve's by less than 2e-5 anywhere in the range.
-// Below kWallReMin the shear is the laminar mu U / h. (Still fluid beside a wall is at low re: it must not fall to the solve, 1000 times the cost.)
-constexpr double kWallReMin = 1.e-5, kWallReMax = 1.e7, kWallBetaMax = 0.5;
-constexpr int kWallReNodes = 440, kWallBetaNodes = 21;
-
 double lagrange4(const double* p, double t) {   // the nodes -1, 0, 1, 2
     return p[0] * (-t * (t - 1) * (t - 2) / 6) + p[1] * ((t + 1) * (t - 1) * (t - 2) / 2)
          + p[2] * (-(t + 1) * t * (t - 2) / 2) + p[3] * ((t + 1) * t * (t - 1) / 6);
 }
 
-double tabulated_wall_ratio(double re, double beta) {
+}  // namespace
+
+// ln f at fixed nodes in (ln re, beta), built once from the shooting solve and read with four-point Lagrange weights in each direction.
+// The shear differs from the solve's by less than 2e-5 anywhere in the range.
+const std::vector<double>& CutWall3::wall_ratios() {
     static const double span = std::log(kWallReMax / kWallReMin);
     static const std::vector<double> table = [] {
         std::vector<double> v(static_cast<size_t>(kWallReNodes) * kWallBetaNodes);
@@ -1673,6 +1672,14 @@ double tabulated_wall_ratio(double re, double beta) {
                                               kWallBetaMax * j / (kWallBetaNodes - 1)).f);
         return v;
     }();
+    return table;
+}
+
+namespace {
+
+double tabulated_wall_ratio(double re, double beta) {
+    static const double span = std::log(kWallReMax / kWallReMin);
+    static const std::vector<double>& table = CutWall3::wall_ratios();
     const double a = std::log(re / kWallReMin) / span * (kWallReNodes - 1), b = beta / kWallBetaMax * (kWallBetaNodes - 1);
     const int i = std::min(std::max(static_cast<int>(a), 1), kWallReNodes - 3);
     const int j = std::min(std::max(static_cast<int>(b), 1), kWallBetaNodes - 3);

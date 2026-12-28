@@ -251,6 +251,15 @@ bool CellFluxEngine::same_wall_distances(const CellFluxEngine& o) const {
            same(sst_body_, o.sst_body_, [](const SstBody& a, const SstBody& b) { return a.leaf == b.leaf && a.kc == b.kc && a.d == b.d; });
 }
 
+CellFluxEngine::SstTables CellFluxEngine::sst_tables(const CellMesh& m) const {
+    if (sst_d_.size() != static_cast<size_t>(nleaf_) || sst_version_ != m.version) throw std::logic_error("CellFluxEngine::sst_tables: sst_prepare has not run on this mesh");
+    SstTables t;
+    t.distance = &sst_d_;
+    for (const SstBody& b : sst_body_) t.beside.push_back({b.leaf, b.kc, b.d});
+    for (size_t k = 0; k < sst_bface_.size(); ++k) t.faces.push_back({sst_bface_[k][1], sst_bgeom_[k][0], sst_bgeom_[k][1]});
+    return t;
+}
+
 std::array<double, 3> CellFluxEngine::sst_position(const CellMesh& m, int c) const {
     const int wc = leaf_cut_[static_cast<size_t>(c)];
     if (wc < 0) return {m.xc(c), m.yc(c), height(m, c)};

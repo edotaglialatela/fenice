@@ -113,10 +113,12 @@ struct FluxArgs {
     const Real* G;
     Real* Fv;             // of this axis, momentum along x, y, z and energy (double only)
     Viscosity law;
+    const Real* eddy;     // with the SST model (TurbulentFluxArgs): SstCellArgs::eddy, and the conductivity of a unit eddy viscosity
+    Real turbulent_heat;
     Real h, area, jump_h; // jump_h: the distance of the velocities on the two sides of a face to a coarser leaf
     const unsigned char* body;   // as in ForceArgs (WalledFluxArgs, WalledRefinedFluxArgs)
 };
-template <int dim, int axis, bool refined, bool walled>
+template <int dim, int axis, bool refined, bool walled, bool turbulent>
 inline void flux_item(const FluxArgs& a, int i) {
     const VEos E = a.gas;
     const FaceCells f = face_cells<axis, refined>(a.cells, i);
@@ -234,7 +236,13 @@ inline void flux_item(const FluxArgs& a, int i) {
             Gc[axis][u] = mean(axis, u);
         }
         const auto temperature = [&](const Vec5& c) { return (kSingle ? c.q[3].x + E.shift.x : c.q[3].x) / c.q[0].x; };
-        viscous_flux<dim, axis>(vL, vR, temperature(w1), temperature(w2), Gc, refined && f.jump != 0 ? a.jump_h : a.h, a.area, a.law, out);
+        Viscosity law = a.law;
+        if (turbulent) {
+            const Real mu_t = Real(0.5) * (a.eddy[leaf_l] + a.eddy[leaf_r]);
+            law.mu += mu_t;
+            law.k_cond += mu_t * a.turbulent_heat;
+        }
+        viscous_flux<dim, axis>(vL, vR, temperature(w1), temperature(w2), Gc, refined && f.jump != 0 ? a.jump_h : a.h, a.area, law, out);
     }
     Real total[5];
     FV_UNROLL
@@ -254,15 +262,15 @@ inline void flux_item(const FluxArgs& a, int i) {
         for (int k = 0; k < 4; ++k) a.Fv[k * a.stride + f.owner] = out[k];
 }
 
-template <bool refined, bool walled>
+template <bool refined, bool walled, bool turbulent = false>
 inline void flux_item(const FluxArgs& a, int i) {
     if (a.cells.dim == 2) {
-        if (a.axis == 0) flux_item<2, 0, refined, walled>(a, i);
-        else flux_item<2, 1, refined, walled>(a, i);
+        if (a.axis == 0) flux_item<2, 0, refined, walled, turbulent>(a, i);
+        else flux_item<2, 1, refined, walled, turbulent>(a, i);
     } else {
-        if (a.axis == 0) flux_item<3, 0, refined, walled>(a, i);
-        else if (a.axis == 1) flux_item<3, 1, refined, walled>(a, i);
-        else flux_item<3, 2, refined, walled>(a, i);
+        if (a.axis == 0) flux_item<3, 0, refined, walled, turbulent>(a, i);
+        else if (a.axis == 1) flux_item<3, 1, refined, walled, turbulent>(a, i);
+        else flux_item<3, 2, refined, walled, turbulent>(a, i);
     }
 }
 inline void item(const FluxArgs& a, int i) { flux_item<false, false>(a, i); }
@@ -279,6 +287,11 @@ struct WalledRefinedFluxArgs : FluxArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WalledRefinedFlux;
 };
 inline void item(const WalledRefinedFluxArgs& a, int i) { flux_item<true, true>(a, i); }
+// Any mesh, with the eddy viscosity of the SST model (body: all zero without one).
+struct TurbulentFluxArgs : FluxArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::TurbulentFlux;
+};
+inline void item(const TurbulentFluxArgs& a, int i) { flux_item<true, true, true>(a, i); }
 
 // The rules of the sides on the card: a state with [q] and the gas, always in double.
 struct CellState {
@@ -652,6 +665,8 @@ struct SideFluxArgs {
     long long stride;
     int first;
     double h[3], area[3], mu, k_cond;
+    const Real* eddy;     // as in FluxArgs (null: none)
+    double turbulent_heat;
 };
 template <int dim, int d>
 inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
@@ -699,6 +714,11 @@ inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
     one_double::Viscosity law;
     law.mu = a.mu;
     law.k_cond = a.k_cond;
+    if (a.eddy) {
+        const double mu_t = static_cast<double>(a.eddy[c]);
+        law.mu += mu_t;
+        law.k_cond += mu_t * a.turbulent_heat;
+    }
     one_double::viscous_flux<dim, d>(vL, vR, ghost_left ? Tg : Tc, ghost_left ? Tc : Tg, Gc, a.h[d], a.area[d], law, out);
     const int owner = ghost_left ? a.cells.ghosts + i : c;
     FV_UNROLL
@@ -847,6 +867,47 @@ struct UpdateArgs {
     const unsigned char* leaf_in_body;
     const double* seen;
 };
+// The sum over the faces of the finer leaves across side s of leaf i, of component q of `sum` (RegisterArgs).
+template <int dim>
+inline double from_finer(const UpdateArgs& a, int i, const double* sum, int q, int s, double area) {
+    const long long all = a.cells.means - a.cells.jumps;
+    const int v = a.cells.neighbour[static_cast<long long>(s) * a.cells.cells + i] - a.cells.means;
+    const double* const f = sum + q * all + static_cast<long long>(a.slot_of[6 * v + s]) * (dim == 2 ? 2 : 4);
+    const double two = f[0] * area + f[1] * area;
+    return dim == 2 ? two : two + (f[2] * area + f[3] * area);
+}
+// What the fluxes of FluxArgs change of variable q of leaf i; `finer`: its sides with finer leaves, `low`: the cells below it.
+template <int dim, bool refined>
+inline double flux_rate(const UpdateArgs& a, int i, int q, int finer, const int* low) {
+    double s = 0.0;
+    Real sum = Real(0), lost = Real(0);
+    FV_UNROLL
+    for (int d = 0; d < dim; ++d) {
+        const Real* const f = a.F + (5 * d + q) * a.stride;
+        const bool finer_low = refined && (finer >> (2 * d) & 1), finer_high = refined && (finer >> (2 * d + 1) & 1);
+        if (kSingle) {   // (times the measure already) without rounding: what leaves a cell enters the next one
+            if (finer_low) s += from_finer<dim>(a, i, a.sum, q, 2 * d, 1.0);
+            else add_exactly(sum, lost, f[low[d]]);
+            if (finer_high) s -= from_finer<dim>(a, i, a.sum, q, 2 * d + 1, 1.0);
+            else add_exactly(sum, lost, -f[i]);
+        } else {
+            const double upper = finer_high ? from_finer<dim>(a, i, a.sum, q, 2 * d + 1, a.fine_area[d]) : f[i] * a.area[d];
+            const double lower = finer_low ? from_finer<dim>(a, i, a.sum, q, 2 * d, a.fine_area[d]) : f[low[d]] * a.area[d];
+            s = s - (upper - lower);
+        }
+    }
+    if (kSingle) s = s + (static_cast<double>(sum) + static_cast<double>(lost));
+    return s * a.inv_volume;
+}
+// The rate of change of the density of leaf i.
+template <int dim>
+inline double density_rate(const UpdateArgs& a, int i) {
+    int low[3];
+    FV_UNROLL
+    for (int d = 0; d < dim; ++d) low[d] = a.cells.neighbour[2ll * d * a.cells.cells + i];
+    const double r = flux_rate<dim, true>(a, i, 0, a.finer[i], low);
+    return a.source ? r + a.source[i] : r;
+}
 // The state u of leaf i and its rate of change r.
 template <int dim, bool refined>
 inline void leaf_rate(const UpdateArgs& a, int i, double* r, double* u) {
@@ -855,35 +916,9 @@ inline void leaf_rate(const UpdateArgs& a, int i, double* r, double* u) {
     int low[3];
     FV_UNROLL
     for (int d = 0; d < dim; ++d) low[d] = a.cells.neighbour[2 * d * n + i];
-    // the sum over the faces of the finer leaves across side s, of component q of `sum`
-    const long long all = a.cells.means - a.cells.jumps;
-    const auto from_finer = [&](const double* sum, int q, int s, double area) {
-        const int v = a.cells.neighbour[s * n + i] - a.cells.means;
-        const double* const f = sum + q * all + static_cast<long long>(a.slot_of[6 * v + s]) * (dim == 2 ? 2 : 4);
-        const double two = f[0] * area + f[1] * area;
-        return dim == 2 ? two : two + (f[2] * area + f[3] * area);
-    };
     FV_UNROLL
     for (int q = 0; q < 5; ++q) {
-        double s = 0.0;
-        Real sum = Real(0), lost = Real(0);
-        FV_UNROLL
-        for (int d = 0; d < dim; ++d) {
-            const Real* const f = a.F + (5 * d + q) * a.stride;
-            const bool finer_low = refined && (finer >> (2 * d) & 1), finer_high = refined && (finer >> (2 * d + 1) & 1);
-            if (kSingle) {   // (times the measure already) without rounding: what leaves a cell enters the next one
-                if (finer_low) s += from_finer(a.sum, q, 2 * d, 1.0);
-                else add_exactly(sum, lost, f[low[d]]);
-                if (finer_high) s -= from_finer(a.sum, q, 2 * d + 1, 1.0);
-                else add_exactly(sum, lost, -f[i]);
-            } else {
-                const double upper = finer_high ? from_finer(a.sum, q, 2 * d + 1, a.fine_area[d]) : f[i] * a.area[d];
-                const double lower = finer_low ? from_finer(a.sum, q, 2 * d, a.fine_area[d]) : f[low[d]] * a.area[d];
-                s = s - (upper - lower);
-            }
-        }
-        if (kSingle) s = s + (static_cast<double>(sum) + static_cast<double>(lost));
-        r[q] = s * a.inv_volume;
+        r[q] = flux_rate<dim, refined>(a, i, q, finer, low);
         u[q] = a.U[q * a.stride + i];
     }
     if (!kSingle && a.Fv) {
@@ -893,8 +928,8 @@ inline void leaf_rate(const UpdateArgs& a, int i, double* r, double* u) {
             FV_UNROLL
             for (int d = 0; d < dim; ++d) {
                 const Real* const f = a.Fv + (4 * d + k) * a.stride;
-                const double upper = refined && (finer >> (2 * d + 1) & 1) ? from_finer(a.sum_visc, k, 2 * d + 1, 1.0) : f[i];
-                const double lower = refined && (finer >> (2 * d) & 1) ? from_finer(a.sum_visc, k, 2 * d, 1.0) : f[low[d]];
+                const double upper = refined && (finer >> (2 * d + 1) & 1) ? from_finer<dim>(a, i, a.sum_visc, k, 2 * d + 1, 1.0) : f[i];
+                const double lower = refined && (finer >> (2 * d) & 1) ? from_finer<dim>(a, i, a.sum_visc, k, 2 * d, 1.0) : f[low[d]];
                 s = s + (upper - lower);
             }
             r[kSlot[k]] += s * a.inv_volume;

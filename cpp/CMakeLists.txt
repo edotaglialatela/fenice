@@ -115,7 +115,7 @@ if(FV_GPU)
   add_custom_command(OUTPUT "${FV_DEVICE_CODE}"
     COMMAND compile_kernels "${FV_NVRTC}" "${CMAKE_CURRENT_SOURCE_DIR}/src/DeviceKernels.cu" "${FV_DEVICE_CODE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    DEPENDS compile_kernels src/DeviceKernels.cu src/DeviceKernels.hpp src/DeviceLoops.inl src/FlowKernels.inl src/WallKernels.inl src/WallFlow.inl src/WallTables.hpp src/FluxKernels.inl src/LaneOps.inl include/fv/KernelTypes.hpp include/fv/GhostStates.hpp
+    DEPENDS compile_kernels src/DeviceKernels.cu src/DeviceKernels.hpp src/DeviceLoops.inl src/FlowKernels.inl src/WallKernels.inl src/SstKernels.inl src/WallFlow.inl src/WallTables.hpp src/FluxKernels.inl src/LaneOps.inl include/fv/KernelTypes.hpp include/fv/GhostStates.hpp
     COMMENT "Kernels of the graphics card" VERBATIM)
   target_sources(fenice_core PRIVATE "${FV_DEVICE_CODE}")
   target_compile_definitions(fenice_core PRIVATE FV_GPU)

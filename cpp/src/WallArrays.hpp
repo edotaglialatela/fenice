@@ -18,6 +18,8 @@ struct WallArrays {
     std::vector<int> cells;       // the zone: cells of the wall's window
     std::vector<int> outer;       // the places in the zone outside the band whose states the redistribution reads
     std::vector<int> band_of;     // of a place in the zone: its band cell, -1
+    std::vector<int> band_of_cut; // of a cut cell of the geometry's list (3-D): its band cell, -1
+    std::vector<int> sample;      // with a wall law: the cell of the wall's window a band cell reads it in, -1 (it may lie outside the zone)
     bool implicit = false;        // some small cell has implicit viscous terms
     bool given[6] = {false, false, false, false, true, true};   // the wall gives the states of its faces on this side of the domain (CutWall3::gives_side)
     std::vector<char> parted;     // of band cell k, side s at [s bands + k]: 1, its viscous flux is not the flow's (CutWall3::skipped_faces)

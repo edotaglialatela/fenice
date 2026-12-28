@@ -246,6 +246,25 @@ public:
     }
     // The residual of rho k and rho omega (slots 0 and 1, one entry per leaf; slot 2: the density's) without their sources, as of the last pass and gather.
     const std::vector<std::array<double, 3>>& sst_residual() const { return sst_R_; }
+    // The distances to the walls and the tables beside them, made for the leaves of the mesh where they are not yet.
+    void sst_prepare(const CellMesh& mesh) { sst_setup(mesh); }
+    // What the graphics card needs of the model besides the wall (DeviceFlow), after sst_prepare: the distances to the walls per leaf; the leaves
+    // near a body whose omega the wall law sets, with the cut cell (index in the geometry's list) and the distance it is made with; the faces of the
+    // wall's band by the wall's index of them (3-D: 6 cell + side), with their wetted fraction and the distance across them.
+    struct SstTables {
+        struct Near {
+            int leaf, cut;
+            double distance;
+        };
+        struct BandFace {
+            int index;
+            double wet, h;
+        };
+        const std::vector<double>* distance;
+        std::vector<Near> beside;
+        std::vector<BandFace> faces;
+    };
+    SstTables sst_tables(const CellMesh& mesh) const;
     // The wall model at the no-slip sides for the states U: one sample per leaf beside them that this rank owns.
     std::vector<std::pair<int, CutWall3::WallSample>> sst_wall_samples(const CellMesh& mesh, const Field& U);
 

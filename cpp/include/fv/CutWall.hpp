@@ -479,6 +479,10 @@ public:
     void set_road_speed(double u) { road_speed_ = u; }
     // Reverses the velocity components of W that change sign where that is the cell's mirror image in a plane of symmetry.
     void mirror_sample(int kc, State& W) const;
+    // The axes along which the sample of a cut cell's wall law is mirrored (bit a: axis a).
+    unsigned char sample_mirror(int kc) const { return sample_flip_[static_cast<size_t>(kc)]; }
+    // The table equilibrium_shear reads (WallTables.hpp), made at the first call.
+    static const std::vector<double>& wall_ratios();
     // The gradient of the band fit (primitive variables, per axis) of a band cell after fit(), without limiter.
     std::array<State, 3> band_gradient(int cell) const;
     // True for a band cell whose fit this rank makes.

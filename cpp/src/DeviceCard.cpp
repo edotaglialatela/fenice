@@ -31,6 +31,8 @@ namespace {
 // (the kernels in the order of DeviceKernel)
 const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside", "mean", "jump", "ghost", "flux", "refined_flux", "gradient", "side_flux", "largest", "register", "update", "refined_update", "keep", "extrapolate",
                                       "walled_flux", "walled_refined_flux", "walled_update", "beside_wall", "force", "ghost_leaf", "reset", "wall_face", "wall_balance",
+                                      "turbulent_flux", "sst_limit", "sst_wall_law", "sst_near_wall", "sst_value", "sst_mean", "sst_jump", "sst_band_slope", "sst_band_eddy", "sst_cell",
+                                      "sst_flux", "sst_band_flux", "sst_register", "sst_update", "sst_beside", "sst_band_rate", "sst_wall_step", "sst_wall_average", "sst_wall_write", "sst_extrapolate",
                                       "wall_zone", "wall_fit", "wall_viscous", "wall_mirror", "wall_step", "wall_average", "wall_incline", "wall_write"};
 static_assert(sizeof(kDeviceKernels) / sizeof(kDeviceKernels[0]) == static_cast<size_t>(DeviceKernel::Count), "a name per kernel");
 

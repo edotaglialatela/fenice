@@ -28,6 +28,7 @@ public:
         const TimeScheme& scheme;
         TimeSchemeType type;
         double pressure = 0.0;
+        const SstModel* sst = nullptr;      // with ns; the engine's tables are made (CellFluxEngine::sst_prepare)
     };
     // `mixed`: the fluxes in single precision (the state, the differences of the fluxes and the update stay in double). They count the pressure
     // from Run::pressure, any number not above the pressures of the flow; the bits of a run depend on it.
@@ -36,6 +37,9 @@ public:
 
     virtual void upload(const Field& U) = 0;
     virtual void download(Field& U) = 0;
+    // rho k and rho omega (CellMesh::T), with the SST model.
+    virtual void upload_turbulence(const Field& T) = 0;
+    virtual void download_turbulence(Field& T) = 0;
     // One step of the scheme from time t on a mesh of one level (TimeScheme::step).
     virtual StepResult step(double min_delta, double t, double t_max, double dt_max) = 0;
     // One step of length dt with subcycled levels (CellAdvance::step): the largest wave speed.

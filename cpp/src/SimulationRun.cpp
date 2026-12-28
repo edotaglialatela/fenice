@@ -475,7 +475,10 @@ void Simulation::solve_amr() {
     const bool spoil = p.device == "gpu" && switch_on("FENICE_GPU_ON_CPU");   // (a read of the mesh's copy without to_host shows)
     bool card_ahead = false;   // the card has made steps since the mesh got its copy
     const auto to_host = [&] {
-        if (card_ahead) card->download(cm.U);
+        if (card_ahead) {
+            card->download(cm.U);
+            if (p.sst()) card->download_turbulence(cm.T);
+        }
         card_ahead = false;
     };
     bool history_ahead = false;   // the same of the time history at the level jumps, which only a checkpoint and a change of the leaves read
@@ -840,6 +843,7 @@ void Simulation::solve_amr() {
         card_ahead = card != nullptr;
         if (spoil) {
             std::fill(cm.U.begin(), cm.U.end(), State{NAN, NAN, NAN, NAN, NAN});
+            std::fill(cm.T.begin(), cm.T.end(), State{NAN, NAN, NAN, NAN, NAN});
             for (int l = 0; l <= cm.max_level; ++l) adv.forget_time_history(l);
         }
         if (cut_moving && dynamic && cut_sub != cut_nsub) throw std::logic_error("the moving cut-cell wall missed a finest substep");
@@ -889,8 +893,10 @@ void Simulation::solve_amr() {
                 adv.follow_mesh();
                 if (card) {
                     const auto r2 = Clock::now();
+                    if (p.sst()) eng.sst_prepare(cm);
                     card->follow_mesh();
                     card->upload(cm.U);
+                    if (p.sst()) card->upload_turbulence(cm.T);
                     history_to_card();
                     t_partition += seconds_since(r2);
                 }

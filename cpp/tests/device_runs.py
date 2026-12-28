@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regression
 
 # What a refusal may name: anything else is a gap of the kernels nobody decided on
-NOT_COVERED = ("mesh_file", "a moving body", "use_les", "use_channel_wall_model", "turbulence_model", "flux_quadrature", "positivity_fallback",
+NOT_COVERED = ("mesh_file", "a moving body", "use_les", "use_channel_wall_model", "with a no_slip side", "sst with a body in 2-D", "flux_quadrature", "positivity_fallback",
                "a mesh with fewer than three cells", "a source that depends on time", "a body cut by the domain")
 # mixed against double, of the largest value of the variable (of the momentum for its components)
 CLOSE = 1e-4
@@ -40,6 +40,9 @@ CLOSE_IN_TENSION = 1e-1
 # on the card, where a kernel calls pow (the ghost values of a curved slip wall in 2-D): the last digit is not the CPU's
 ROUNDING = 1e-12
 ROUNDING_MIXED = 1e-6
+# the same with the SST model, whose tanh, exp, log and cbrt are the card's own (k and omega among the variables)
+ROUNDING_SST = 1e-8
+ROUNDING_SST_MIXED = 1e-3
 # mass and energy in a closed box, mixed: of their value, over a run (in double the weights of a time scheme round to 2e-14)
 CONSERVED = 5e-14
 SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
@@ -59,7 +62,8 @@ def run(case, values, folder, on_cpu=False):
     if res.returncode != 0 or not os.path.exists(dump):
         return None, ((res.stdout + res.stderr).strip().splitlines() or ["no output"])[-1]
     with np.load(dump) as d:
-        return Final(d["U"].copy(), d["leaf_meta"].copy() if "leaf_meta" in d else None), ""
+        U = np.concatenate([d["U"], d["turbulence"]], axis=1) if "turbulence" in d else d["U"].copy()
+        return Final(U, d["leaf_meta"].copy() if "leaf_meta" in d else None), ""
 
 
 class Final:
@@ -96,7 +100,7 @@ def close(a, b):
 
 def distance(a, b, over=np.max):
     scale = np.abs(a).max(axis=0)
-    momentum = [1, 2] + ([4] if a.shape[1] > 4 else [])
+    momentum = [1, 2] + ([4] if a.shape[1] in (5, 7) else [])   # (6, 7: with rho k and rho omega)
     # (a fluid at rest: its momentum is a rounding of the pressure)
     scale[momentum] = max(scale[momentum].max(), 1e-6 * np.sqrt(scale[0] * scale[3]))
     return float((over(np.abs(a - b), axis=0) / np.maximum(scale, 1e-30)).max())
@@ -112,6 +116,10 @@ def in_tension(a, values):
 def calls_pow(case, values):
     """A 2-D body whose wall the gas slides along."""
     return case == "IBM Supersonic Flow over Cylinder" or "ibm_shape" in values and str(values.get("nz", 1)) == "1" and str(values.get("use_viscous", "true")).lower() == "false"
+
+
+def is_sst(values):
+    return values.get("turbulence_model") == "sst"
 
 
 def nearly(a, b, limit):
@@ -136,25 +144,31 @@ def against_cpu(case, values, card):
         ref, why = go("cpu", {})
         if ref is None:
             return "", f"the CPU run failed: {why}"
-        mixed = {}
+        if is_sst(values) and ref.U.shape[1] < 6:
+            return "", "the final state has no k and omega"
+        mixed, rounding = {}, 0.0
         for name, on_cpu in [("path", True)] + ([("card", False)] if card else []):
             U, why = go(name, {"device": "gpu", "gpu_precision": "double"}, on_cpu)
             if U is None:
                 if "device = gpu does not cover" in why and any(k in why for k in NOT_COVERED):
                     return "not covered: " + why.split("does not cover ")[1].split(":")[0], ""
                 return "", f"{name}: {why}"
-            rounded = name == "card" and calls_pow(case, values) and U.tobytes() != ref.tobytes()
-            if U.tobytes() != ref.tobytes() and not (rounded and nearly(ref, U, ROUNDING)):
+            own_functions = calls_pow(case, values) or is_sst(values)
+            rounded = name == "card" and own_functions and U.tobytes() != ref.tobytes()
+            if U.tobytes() != ref.tobytes() and not (rounded and nearly(ref, U, ROUNDING_SST if is_sst(values) else ROUNDING)):
                 return "", f"{name}: differs from the CPU" + (f" by {distance(ref.U, U.U):.1e}" if ref.U.shape == U.U.shape else ": other leaves")
+            if rounded:
+                rounding = distance(ref.U, U.U)
             if not rounded and outputs(os.path.join(tmp, name)) != outputs(os.path.join(tmp, "cpu")):
                 return "", f"{name}: the snapshots or tables differ from the CPU's"
             U, why = go(name + "_mixed", {"device": "gpu", "gpu_precision": "mixed"}, on_cpu)
             if U is None or not (close(ref, U)[1] or (in_tension(ref, values) and close(ref, U)[0] < CLOSE_IN_TENSION)):
                 return "", f"{name}, mixed: {why or format(close(ref, U)[0], '.1e') + ' from double'}"
             mixed[name] = U
-        if card and mixed["path"].tobytes() != mixed["card"].tobytes() and not (calls_pow(case, values) and nearly(mixed["path"], mixed["card"], ROUNDING_MIXED)):
+        if card and mixed["path"].tobytes() != mixed["card"].tobytes() and not (own_functions and nearly(mixed["path"], mixed["card"], ROUNDING_SST_MIXED if is_sst(values) else ROUNDING_MIXED)):
             return "", "mixed: the card and its code on the CPU differ"
-        return f"same bits, mixed {close(ref, mixed['path'])[0]:.0e}", ""
+        on_card = f" (on the card {rounding:.0e})" if rounding else ""
+        return f"same bits{on_card}, mixed {close(ref, mixed['path'])[0]:.0e}", ""
 
 
 # A stream that carries a spot of gas past a steady source of heat and momentum
@@ -295,6 +309,27 @@ def cut_body_runs(n, seed):
             return
 
 
+def sst_runs(n, seed):
+    """The k-omega SST model on the meshes of the generators above, uniform and refined, without and with bodies in 3-D, where the solver takes it."""
+    r = random.Random(f"sst {seed}")
+    makers = (random_runs, refined_runs, body_runs, cut_body_runs)
+    for i in range(n):
+        for name, case, v in makers[i % 4](40, seed + 2000 + i):
+            if "ibm_shape" in v and v["nz"] == 1 or r.random() < 0.7:
+                continue
+            for a in "xyz":
+                for k in (f"bc_{a}min", f"bc_{a}max"):
+                    if v.get(k) in ("no_slip", "moving_wall"):
+                        v[k] = "wall"
+            for k in ("eos_type", "gamma", "p_inf"):
+                v.pop(k, None)
+            v.update(use_viscous="true", turbulence_model="sst", mu=r.choice([1e-5, 1e-4, 1e-3]), reynolds=0, turbulence_intensity=r.choice([0.01, 0.1]), turbulence_viscosity_ratio=r.choice([1, 20]))
+            if v["bc_xmin"] == "vel_inlet" and r.random() < 0.3:
+                v["bc_xmin"] = "massflow_inlet"
+            yield f"SST {i}, {name}", case, v
+            break
+
+
 def body_against_cpu(case, values, card):
     verdict, wrong = against_cpu(case, values, card)
     return ("the CPU does not run it: " + wrong[-90:], "") if "the CPU run failed" in wrong else (verdict, wrong)
@@ -409,8 +444,24 @@ def main():
             if "road" in n:   # the road moves with the stream
                 whole[n + ", moving"] = ("IBM Flow over Cylinder", {**cut, **v, "bc_ymin": "moving_wall", "v_in": 0, "mu": 0.01, "reynolds": 0})
                 whole[n + ", moving, refined"] = ("IBM Flow over Cylinder", {**cut, **v, **tree, "nx": 20, "ny": 10, "nz": 10, "bc_ymin": "moving_wall", "v_in": 0, "mu": 0.01, "reynolds": 0})
+        # the k-omega SST model: without a body in 2-D and 3-D, then with bodies in 3-D
+        sst = dict(use_viscous="true", turbulence_model="sst", mu=1e-4, reynolds=0, turbulence_intensity=0.05, turbulence_viscosity_ratio=5, reconstruction="muscl", boundary_order=1)
+        eddies = dict(sst, u_in=0.5, rho_in=1, save_interval=7, monitor_interval=4, muscl_limiter="Van Leer")
+        for n, c, v in (("vortices", "Taylor-Green Vortex", dict(nx=24, ny=20, t_end=0.6)), ("3-D vortices", "Taylor-Green Vortex 3D", dict(nx=12, ny=10, nz=14, t_end=1.0)),
+                        ("shock", "Sod Shock Tube", dict(nx=40, ny=6, t_end=0.1, time_scheme="SSP Runge-Kutta 3")),
+                        ("inlet", "Lid Driven Cavity", dict(nx=20, ny=16, t_end=0.4, bc_xmin="vel_inlet", bc_xmax="outlet", bc_ymin="wall", bc_ymax="wall", p_out=1)),
+                        ("first order", "Taylor-Green Vortex", dict(nx=16, ny=16, t_end=0.4, reconstruction="none")), ("WENO5-Z", "Taylor-Green Vortex", dict(nx=16, ny=16, t_end=0.4, reconstruction="weno5", time_scheme="SSP Runge-Kutta 3"))):
+            whole["SST, " + n] = (c, {**eddies, **v})
+            levels = 1 if "3-D" in n else 2
+            whole["SST, " + n + ", refined"] = (c, {**eddies, **v, "nx": max(v["nx"] // 2, 6), "ny": max(v["ny"] // 2, 6), **({"nz": 6} if "3-D" in n else {}), "use_amr": "true", "amr_max_level": levels,
+                                                    "amr_refine_every": 2, "amr_refine_threshold": 0.08, "amr_derefine_threshold": 0.05})
+        for n, v in (("a sphere", dict(ibm_shape="Sphere", ibm_radius=0.25, ibm_cy=0.5, ibm_cz=0.5)), ("a brick", dict(brick, ibm_chord=0.4, ibm_cy=0.5, ibm_cz=0.5)),
+                     ("half a sphere", dict(ibm_shape="Sphere", ibm_radius=0.4, ibm_cy=0.5, ibm_cz=0)), ("half a brick on the road", dict(brick, ibm_cy=0, ibm_cz=0))):
+            whole["SST, " + n] = ("IBM Flow over Cylinder", {**cut, **sst, **v})
+            whole["SST, " + n + ", refined"] = ("IBM Flow over Cylinder", {**cut, **sst, **v, **tree, "nx": 20, "ny": 10, "nz": 10})
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for make in (body_runs, cut_body_runs) for n, c, v in make(args.random, args.seed)]
+        jobs += [(n, body_against_cpu, c, v) for n, c, v in sst_runs(max(args.random // 3, 4), args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
         box = dict({f"bc_{a}{end}": "wall" for a in "xyz" for end in ("min", "max")}, nx=32, ny=32, reconstruction="muscl", boundary_order=2, max_steps=300, t_end=1000, monitor_interval=50)
         no_slip = {k: "no_slip" for k in box if k.startswith("bc_")}
