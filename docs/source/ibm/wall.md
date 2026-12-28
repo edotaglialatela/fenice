@@ -331,12 +331,21 @@ used together: a quarter of a body with two planes of symmetry, or half a car [o
   solver keeps the part inside the domain and completes it with its mirror image, so the cap goes and the wall runs on across the plane without a false edge. Points
   closer to the plane than a millionth of the body's size count as lying on it; a cap that ends farther short of the plane is a wall of its own, with a slit of air behind it. One side per direction: a body that crosses both z sides, or both y sides, is an error.
 * **Sphere.** With `use_viscous` its centre lies on the side (`ibm_cy`, `ibm_cz`).
-* **Body force.** None across the plane (gravity along y with a plane normal to y): the flow would not be its own mirror image, and a body cut there is refused.
+* **Body force.** None across the plane (gravity along y with a plane normal to y): the flow would not be its own mirror image. A surface cut there is refused, and a sphere with `use_viscous`; an inviscid sphere runs, without the images across that side.
 
 The wall treats the plane as the inside of a whole body: the fits of the cells beside it read the mirror images of the cells (the velocity across the plane reversed), the viscous stress on the
 plane is that between a cell and its own image, the neighbourhoods of the small cells reach across it, and so do the points where a wall model reads the flow. A residual of
-the half is that of the whole body to roundoff (unit tests `symmetry_*`), and so are the loads: those of the monitor are of the half inside the domain. **Double Fx and Fy for the whole body.**
-Cd and Cl of a surface are those of the whole body if `ibm_area` is the area of the half; those of a sphere are divided by the whole $\pi r^2$: double them. In a viscous run the two part by some $10^{-5}$ of the drag: the implicit viscous terms of a
+the half is that of the whole body to roundoff (unit tests `symmetry_*`), and so are the loads: those of the monitor are of the part inside the domain. For the whole body:
+
+| The body is cut by | Fx | Fy |
+|---|---|---|
+| a z side: half a body | double it | double it |
+| a y side and a z side: half a car on the road | double it | double it |
+| a y side: a whole car on the road | as it is | as it is |
+| a y side that stands for the body's own second half | double it | zero: the two halves cancel |
+| a y side and a z side: a quarter of a body | four times | zero |
+
+Cd and Cl of a surface follow without a factor where `ibm_area` is the area of the part inside the domain; those of a sphere are divided by the whole $\pi r^2$. In a viscous run the two part by some $10^{-5}$ of the drag: the implicit viscous terms of a
 small cell on the plane hold its image too, and on a side of the domain the viscous flux takes the derivatives along the side from the velocities, between two cells from the conserved
 variables, which is the same only where the density is uniform. On adaptive meshes the level jumps and new leaves
 read the mirror image beyond the plane too (see [AMR]({{root}}modules/AMR.html)).
