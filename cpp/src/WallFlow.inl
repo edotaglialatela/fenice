@@ -129,7 +129,7 @@ struct WallFaceArgs {
     static constexpr bool kInSingle = kSingle;
     CellTable cells;
     WallFaceTable faces;
-    WallTable3 t;
+    WallTable t;
     one_double::WallFields f;
     const double* U;             // as the stencils see it
     const Real* W;
@@ -223,7 +223,7 @@ inline void wall_face_item(const WallFaceArgs& a, int i) {
     const bool difference = kSingle && a.faces.parted[i] != 1, ghost = left >= a.cells.ghosts || right >= a.cells.ghosts;
     if (difference || ((kl < 0 || kr < 0) && !(ghost && (kl >= 0 || kr >= 0)))) plain_sides<axis>(a, left, right, plain.UL, plain.UR);
     const auto fitted = [&](int k, int side) {
-        const d::Numbers<5> w = d::wall_value(a.t, a.f, k, d::numbers<3>(a.t.face_offset + 3 * side * n, n, k));
+        const d::Numbers<5> w = d::wall_value(a.t, a.f, k, d::numbers<3>(a.t.face_offset + 3 * side * n, n, k), a.t.dim == 2);
         d::Vec5 v;
         FV_UNROLL
         for (int q = 0; q < 5; ++q) v.q[q] = d::number(w.q[q]);
@@ -287,13 +287,13 @@ inline void item(const WallFaceArgs& a, int i) {
     else wall_face_item<2>(a, i);
 }
 
-// The balance of a band cell: CutWall3::fluxes and viscous, for a cell the wall does not cross the plain sum of CellFluxEngine::leaf_balance; then body
+// The balance of a band cell: fluxes and viscous of CutWall3 and CutWall2, for a cell the wall does not cross the plain sum of CellFluxEngine::leaf_balance; then body
 // force and source.
 struct WallBalanceArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallBalance;
     static constexpr bool kInSingle = kSingle;
     WallFaceTable faces;
-    WallTable3 t;
+    WallTable t;
     one_double::WallFields f;
     const int* leaf;             // of the zone
     const double *U, *source;    // U: as the stencils see it; source: null, none
@@ -307,15 +307,16 @@ struct WallBalanceArgs {
     bool body, reconstructed, lowmach;
     double blend;
 };
-inline void item(const WallBalanceArgs& a, int k) {
+template <int dim>
+inline void wall_balance_item(const WallBalanceArgs& a, int k) {
     namespace d = one_double;
-    const WallTable3& t = a.t;
+    const WallTable& t = a.t;
     const long long n = t.bands, count = a.faces.count;
     const int slot = t.cell[k], c = a.leaf[slot];
     const bool cut = t.is_cut[k] != 0;
     double flux[6][5], kept[6][4] = {}, wet[6];   // kept: the viscous fluxes of the flow that count
     FV_UNROLL
-    for (int s = 0; s < 6; ++s) {
+    for (int s = 0; s < 2 * dim; ++s) {
         const int face = a.faces.of[s * n + k], owner = face >= 0 ? a.faces.left[face] : -1 - face, axis = s >> 1;
         FV_UNROLL
         for (int q = 0; q < 5; ++q) {
@@ -338,13 +339,13 @@ inline void item(const WallBalanceArgs& a, int k) {
     if (cut) {
         d::Numbers<5> at = w;
         if (a.reconstructed) at = d::wall_value(t, a.f, k, d::numbers<3>(t.wall_point, n, k));
-        const double L = sqrt(wall.q[0] * wall.q[0] + wall.q[1] * wall.q[1] + wall.q[2] * wall.q[2]);
+        const double L = dim == 2 ? t.wall_length[k] : sqrt(wall.q[0] * wall.q[0] + wall.q[1] * wall.q[1] + wall.q[2] * wall.q[2]);
         double pw = at.q[3];
         if (L > 0.0) {
             const double nf[3] = {wall.q[0] / L, wall.q[1] / L, wall.q[2] / L};
             const double un = at.q[1] * nf[0] + at.q[2] * nf[1] + at.q[4] * nf[2];
             const double v[3] = {at.q[1] - un * nf[0], at.q[2] - un * nf[1], at.q[4] - un * nf[2]};
-            const double ut = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            const double ut = dim == 2 ? -at.q[1] * nf[1] + at.q[2] * nf[0] : sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
             const auto state = [&](double normal) {
                 const double x[5] = {at.q[0], normal, ut, at.q[3], 0.0};
                 d::Vec5 y;
@@ -365,7 +366,7 @@ inline void item(const WallBalanceArgs& a, int k) {
                 const double pc = w.q[3] + p_inf;
                 double sv = fabs(pstar - at.q[3]) / smaller_of(pstar + p_inf, at.q[3] + p_inf);
                 FV_UNROLL
-                for (int s = 0; s < 6; ++s) {
+                for (int s = 0; s < 2 * dim; ++s) {
                     const int other = t.across[s * n + k];
                     if (other < 0 || !(wet[s] > 0.0)) continue;
                     const double pn = a.f.zone[3ll * t.zone + other] + p_inf;
@@ -377,7 +378,7 @@ inline void item(const WallBalanceArgs& a, int k) {
         }
         double out[5] = {};
         FV_UNROLL
-        for (int x = 0; x < 3; ++x) {
+        for (int x = 0; x < dim; ++x) {
             const double low = kSingle ? wet[2 * x] : wet[2 * x] * t.area[x], high = kSingle ? wet[2 * x + 1] : wet[2 * x + 1] * t.area[x];
             FV_UNROLL
             for (int q = 0; q < 5; ++q) out[q] += flux[2 * x + 1][q] * high - flux[2 * x][q] * low;
@@ -393,7 +394,7 @@ inline void item(const WallBalanceArgs& a, int k) {
         for (int q = 0; q < 5; ++q) {
             double s = 0.0;
             FV_UNROLL
-            for (int x = 0; x < 3; ++x) {
+            for (int x = 0; x < dim; ++x) {
                 const double measure = kSingle ? 1.0 : a.area[x];
                 s = s - (flux[2 * x + 1][q] * measure - flux[2 * x][q] * measure);
             }
@@ -405,7 +406,15 @@ inline void item(const WallBalanceArgs& a, int k) {
         FV_UNROLL
         for (int e = 0; e < 6; ++e) {
             const int code = t.band_faces[e * n + k];
-            if (code < 0) break;
+            if (dim == 2 && code < -1) {   // the flux of the flow, in its place
+                const int s = -2 - code;
+                FV_UNROLL
+                for (int q = 0; q < 4; ++q) own[kSlot[q]] = s & 1 ? own[kSlot[q]] + kept[s][q] : own[kSlot[q]] - kept[s][q];
+            }
+            if (code < 0) {
+                if (dim == 2) continue;
+                break;
+            }
             const int face = code >> 1;
             const double area = t.face_area[face];
             FV_UNROLL
@@ -420,10 +429,12 @@ inline void item(const WallBalanceArgs& a, int k) {
             FV_UNROLL
             for (int u = 0; u < 3; ++u) {
                 const d::Numbers<6> H = d::numbers<6>(a.f.H + 6 * u * n, n, k);
-                double Hr[3];
-                d::apply_sym(H.q, off.q, Hr);
+                double g[3];
                 FV_UNROLL
-                for (int x = 0; x < 3; ++x) G[3 * u + x] = a.f.slope[(5 * x + kSlot[u]) * n + k] + Hr[x];
+                for (int x = 0; x < 3; ++x) g[x] = a.f.slope[(5 * x + kSlot[u]) * n + k];
+                d::bend(t, H.q, off.q, g);
+                FV_UNROLL
+                for (int x = 0; x < 3; ++x) G[3 * u + x] = g[x];
             }
             FV_UNROLL
             for (int x = 0; x < 3; ++x) {
@@ -442,7 +453,7 @@ inline void item(const WallBalanceArgs& a, int k) {
             }
         }
         FV_UNROLL
-        for (int q = 0; q < 4; ++q) {
+        for (int q = 0; dim == 3 && q < 4; ++q) {
             double s = 0.0;
             FV_UNROLL
             for (int x = 0; x < 3; ++x) s = s + (kept[2 * x + 1][q] - kept[2 * x][q]);
@@ -450,7 +461,7 @@ inline void item(const WallBalanceArgs& a, int k) {
         }
         const double volume = t.fluid[k] * t.volume;
         FV_UNROLL
-        for (int q = 0; q < 5; ++q) r[q] = r[q] + sweep[q] / t.fluid[k] + own[q] / volume;
+        for (int q = 0; q < 5; ++q) r[q] = dim == 2 ? r[q] + own[q] / volume : r[q] + sweep[q] / t.fluid[k] + own[q] / volume;
     }
     if (a.body) {
         double u[5];
@@ -470,6 +481,10 @@ inline void item(const WallBalanceArgs& a, int k) {
     a.speed[k] = static_cast<Real>(speed);
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.f.rate[q * n + k] = r[q];
+}
+inline void item(const WallBalanceArgs& a, int k) {
+    if (a.t.dim == 2) wall_balance_item<2>(a, k);
+    else wall_balance_item<3>(a, k);
 }
 
 // The arguments of a precision, for DeviceFlow.

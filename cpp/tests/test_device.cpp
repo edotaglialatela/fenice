@@ -385,7 +385,7 @@ TEST(device_wall_kernels_in_three_dimensions_equal_the_wall_bit_for_bit) {
                 for (int i = 0; i < m.nx; ++i) U[static_cast<size_t>(m.cell(i, j, k))] = test_state3(sim.fluid, m.xc(i), m.yc(j), m.zc(k));
         flat_residual(sim, U, R);
         const CutWall3::Cut3& C = wall.data();
-        const WallArrays3 arrays(wall);
+        const WallArrays arrays(wall);
         const Field before = C.Uz;
         const size_t nz = C.zone.size(), n = C.band.size(), ns = C.srd.size();
         // the redistribution of a state far from smooth
@@ -406,7 +406,7 @@ TEST(device_wall_kernels_in_three_dimensions_equal_the_wall_bit_for_bit) {
         for (const auto& d : all_devices) {
             void* block = nullptr;
             size_t bytes = 0;
-            const WallTable3 t = arrays.on(*d, block, bytes);
+            const WallTable t = arrays.on(*d, block, bytes);
             one::WallFields f{};
             f.zone = d->array<double>(5 * nz);
             f.W = d->array<double>(5 * n);
@@ -455,7 +455,7 @@ TEST(device_wall_kernels_in_three_dimensions_equal_the_wall_bit_for_bit) {
                 v.k_cond = sim.fluid.transport_law().thermal_conductivity(sim.ns->mu(), sim.ns->prandtl());
                 d->run(v, t.faces);
                 const std::vector<double> H = get(*d, f.H, 18 * n), point = get(*d, f.point, 7 * n), F = get(*d, f.visc, 5 * static_cast<size_t>(t.faces));
-                const WallTable3& own = arrays.table;
+                const WallTable& own = arrays.table;
                 for (size_t k = 0; k < n; ++k) {
                     for (size_t q = 0; q < 18; ++q) bad_bend += differ(H[q * n + k], C.H[k][q]);
                     const CutWall3::Cut3::ViscousPoint& p = C.vp[k];

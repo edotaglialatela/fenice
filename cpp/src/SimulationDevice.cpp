@@ -88,7 +88,6 @@ std::string device_refusal(const SimParams& p) {
             if (std::any_of(table.begin(), table.end(), [&](const ParamSpec& s) { return key == s.key; })) return key;
         }
     }
-    if (p.use_ibm && p.nz == 1) return "use_ibm = true in 2-D";
     if (p.source_unsteady) return "a source that depends on time";
     if (std::min(p.nx, p.ny) < 3 || (p.nz > 1 && p.nz < 3)) return "a mesh with fewer than three cells along an axis";
     return "";

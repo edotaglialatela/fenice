@@ -340,6 +340,7 @@ public:
     // plus 2 for one inside the body (without fluxes), the entries of the ghost table as leaves (ImmersedBoundary::ghost_slots), the state of the
     // deeper solid leaves after a step.
     std::shared_ptr<const CutWall3> shared_wall3() const { return cut_wall3_; }
+    std::shared_ptr<const CutWall2> shared_wall2() const { return cut_wall_; }
     const std::vector<int>& wall_leaves() const { return cut_leaf_; }
     std::vector<unsigned char> body_marks() const;
     const std::vector<int>& ghost_leaves() const;

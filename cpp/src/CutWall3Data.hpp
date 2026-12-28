@@ -1,5 +1,5 @@
 // Internal: what the 3-D cut-cell wall holds (CutWall3::data): its tables, made once by its setup, and the fields of its last pass. Read by
-// CutWall3.cpp, by the graphics card's copy of the wall (DeviceWall.cpp) and by the tests.
+// CutWall3.cpp, by the graphics card's copy of the wall (WallArrays.cpp) and by the tests.
 #pragma once
 
 #include <array>

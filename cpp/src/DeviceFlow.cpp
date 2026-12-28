@@ -692,9 +692,11 @@ private:
         put(deep_leaves_, deep);
 
         // the wall: its own tables as long as it is the same, then the leaves of its cells
-        if (const std::shared_ptr<const CutWall3> wall = engine.shared_wall3(); wall != wall3_) {
-            wall3_ = wall;
-            arrays_ = std::make_unique<WallArrays3>(*wall);
+        const std::shared_ptr<const CutWall3> wall3 = engine.shared_wall3();
+        const std::shared_ptr<const CutWall2> wall2 = engine.shared_wall2();
+        if (const std::shared_ptr<const void> wall = wall3 ? std::shared_ptr<const void>(wall3) : wall2; wall != wall_made_of_) {
+            wall_made_of_ = wall;
+            arrays_ = wall3 ? std::make_unique<WallArrays>(*wall3) : std::make_unique<WallArrays>(*wall2);
             wall_ = arrays_->on(*dev_, wall_block_, wall_bytes_);
             put(outer_, arrays_->outer);
             const size_t zone = arrays_->cells.size(), bands = static_cast<size_t>(wall_.bands), smalls = static_cast<size_t>(wall_.smalls);
@@ -727,18 +729,19 @@ private:
         return a.p;
     }
 
-    // The faces of the band cells that the wall computes: between two leaves, or on a z side.
+    // The faces of the band cells that the wall computes: between two leaves, or on a z side of the domain.
     void faces_of_wall(const std::vector<int>& leaf) {
-        const WallTable3& t = arrays_->table;
+        const WallTable& t = arrays_->table;
         const size_t n = static_cast<size_t>(t.bands), leaves = static_cast<size_t>(t_.leaves);
         std::vector<int> band_at(leaves, -1), left, right, fit_left, fit_right, of(6 * n);
         std::vector<unsigned char> axis, parted;
         for (size_t k = 0; k < n; ++k) band_at[static_cast<size_t>(leaf[static_cast<size_t>(t.cell[k])])] = static_cast<int>(k);
         const auto across = [&](size_t k, size_t s) { return t_.neighbour[s * leaves + static_cast<size_t>(leaf[static_cast<size_t>(t.cell[k])])]; };
+        const size_t sides = 2 * static_cast<size_t>(g_.dim);
         const auto fit = [&](size_t k, size_t s) { return run_.muscl && t.wet[s * n + k] > 0.0 ? static_cast<int>(k) : -1; };
         for (int round = 0; round < 2; ++round)   // (a lower side takes the face of the band cell below it, where there is one)
             for (size_t k = 0; k < n; ++k)
-                for (size_t s = 0; s < 6; ++s) {
+                for (size_t s = 0; s < sides; ++s) {
                     const bool upper = s & 1;
                     const int c = leaf[static_cast<size_t>(t.cell[k])], other = across(k, s), owner = upper ? c : other;
                     const bool ghost = other >= t_.first_ghost();
@@ -817,7 +820,7 @@ private:
         dev_->run(a, ghost_leaves_);
     }
 
-    // The wall's part of a pass over the finest level (CellFluxEngine::cut3_pass): the fits, the fluxes through the faces of the band, its balances.
+    // The wall's part of a pass over the finest level (CellFluxEngine::cut_pass): the fits, the fluxes through the faces of the band, its balances.
     void wall_fluxes(int l, Real* speed) {
         const Sizes& z = sizes_[static_cast<size_t>(l)];
         one::WallZoneArgs v{};
@@ -885,7 +888,7 @@ private:
         b.leaves = t_.leaves;
         b.shift = run_.pressure;
         for (int d = 0; d < 3; ++d) b.area[d] = z.area[d];
-        b.inv_volume = 1.0 / (z.h[0] * z.h[1] * z.h[2]);
+        b.inv_volume = 1.0 / (g_.dim == 3 ? z.h[0] * z.h[1] * z.h[2] : z.h[0] * z.h[1]);
         if (run_.body) {
             b.body = true;
             b.g[0] = run_.body->gx;
@@ -896,7 +899,7 @@ private:
         if (run_.ns) {
             b.mu = run_.ns->mu();
             b.heat = k_cond_ * (run_.eos.gamma - 1.0);
-            b.reach = 2.0 * step_length_3d(z.h[0], z.h[1], z.h[2]) * inv_h2_3d(z.h[0], z.h[1], z.h[2]);
+            b.reach = g_.dim == 3 ? 2.0 * step_length_3d(z.h[0], z.h[1], z.h[2]) * inv_h2_3d(z.h[0], z.h[1], z.h[2]) : 2.0 * step_length_2d(z.h[0], z.h[1]) * inv_h2_2d(z.h[0], z.h[1]);
         }
         b.reconstructed = run_.muscl != nullptr;
         b.lowmach = f.lowmach;
@@ -975,9 +978,9 @@ private:
     Array<int> ghost_slots_, deep_leaves_, wall_leaves_, outer_, wall_left_, wall_right_, wall_fit_left_, wall_fit_right_, wall_of_;
     Array<unsigned char> wall_axis_, wall_parted_;
     Array<double> ghost_numbers_, wall_made_, field_[11];
-    std::shared_ptr<const CutWall3> wall3_;
-    std::unique_ptr<WallArrays3> arrays_;
-    WallTable3 wall_{};
+    std::shared_ptr<const void> wall_made_of_;
+    std::unique_ptr<WallArrays> arrays_;
+    WallTable wall_{};
     void* wall_block_ = nullptr;
     size_t wall_bytes_ = 0;
     one::WallFields fields_{};

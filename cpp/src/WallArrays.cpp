@@ -1,6 +1,7 @@
 #include "WallArrays.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
@@ -9,24 +10,98 @@
 
 namespace fv {
 
-WallArrays3::WallArrays3(const CutWall3& wall) {
+namespace {
+// Entry x of item k of `count` items.
+size_t at(size_t x, size_t count, size_t k) { return x * count + k; }
+}   // namespace
+
+// An array of zeros for a table's pointer.
+template <class P>
+auto WallArrays::make(P& p, size_t count) {
+    using T = std::remove_const_t<std::remove_pointer_t<P>>;
+    memory.emplace_back((count * sizeof(T) + 7) / 8 + 1, 0.0);
+    T* const a = reinterpret_cast<T*>(memory.back().data());
+    p = a;
+    return a;
+}
+
+void WallArrays::links(const std::vector<std::vector<std::pair<int, double>>>& groups, const std::vector<std::pair<int, std::array<double, 3>>>& terms) {
+    WallTable& t = table;
+    const size_t n = static_cast<size_t>(t.bands);
+    size_t longest = 0;
+    for (const auto& group : groups) longest = std::max(longest, group.size());
+    t.group_size = static_cast<int>(longest);
+    int* const of = make(t.group, longest * n);
+    double *const volume = make(t.group_volume, longest * n), *const implicit_terms = make(t.implicit, 3 * n);
+    std::fill(of, of + longest * n, -1);
+    const auto known = [](int band) {
+        if (band < 0) throw std::logic_error("WallArrays: a linked cell outside the band");
+        return static_cast<size_t>(band);
+    };
+    for (const auto& group : groups)
+        for (const auto& c : group)
+            for (size_t e = 0; e < group.size(); ++e) {
+                of[at(e, n, known(c.first))] = static_cast<int>(known(group[e].first));
+                volume[at(e, n, known(c.first))] = group[e].second;
+            }
+    for (const auto& cell : terms) {
+        implicit = true;
+        for (size_t a = 0; a < 3; ++a) implicit_terms[at(a, n, known(cell.first))] = cell.second[a];
+    }
+}
+
+void WallArrays::written(const std::vector<int>& link, const std::vector<int>& own_of, const std::vector<double>& keep_of, const std::vector<int>& count,
+                         const std::vector<char>& touched_of, const std::vector<Small>& small, std::vector<char> read) {
+    WallTable& t = table;
+    const size_t nz = cells.size();
+    std::vector<int> list;
+    for (size_t c = 0; c < nz; ++c)
+        if (band_of[c] >= 0 || touched_of[c]) list.push_back(static_cast<int>(c));
+    const size_t w = list.size();
+    t.writes = static_cast<int>(w);
+    std::vector<std::vector<std::pair<size_t, size_t>>> shares(nz);   // of the touched cells, in the order of the neighbourhoods
+    for (size_t i = 0; i < small.size(); ++i)
+        for (size_t j = 0; j < small[i].member.size(); ++j) shares[static_cast<size_t>(small[i].member[j])].push_back({i, j});
+    const auto source_of = [&](int c) { return static_cast<size_t>(link[static_cast<size_t>(c)] >= 0 ? link[static_cast<size_t>(c)] : c); };
+    size_t all = 0;
+    for (const int c : list) all += shares[source_of(c)].size();
+    t.shares = static_cast<int>(all);
+    std::copy(list.begin(), list.end(), make(t.write, w));
+    int *const source = make(t.source, w), *const own = make(t.own, w), *const begin = make(t.share_begin, w + 1), *const of = make(t.share_of, all);
+    double *const keep = make(t.keep, w), *const weight = make(t.share_weight, all), *const offset = make(t.share_offset, 3 * all);
+    unsigned char* const touched = make(t.touched, w);
+    size_t e = 0;
+    for (size_t i = 0; i < w; ++i) {
+        const size_t from = source_of(list[i]);
+        source[i] = static_cast<int>(from);
+        read[from] = 1;
+        own[i] = own_of[from];
+        keep[i] = keep_of[from];
+        touched[i] = touched_of[from] ? 1 : 0;
+        begin[i] = static_cast<int>(e);
+        for (const auto& s : shares[from]) {
+            of[e] = static_cast<int>(s.first);
+            weight[e] = small[s.first].beta / count[from];
+            for (size_t a = 0; a < 3; ++a) offset[at(a, all, e)] = small[s.first].offset[s.second][a];
+            ++e;
+        }
+    }
+    begin[w] = static_cast<int>(e);
+    for (size_t c = 0; c < nz; ++c)
+        if (read[c] && band_of[c] < 0) outer.push_back(static_cast<int>(c));
+}
+
+WallArrays::WallArrays(const CutWall3& wall) {
     const CutWall3::Cut3& C = wall.data();
     const CutWall3::Options& opt = wall.options();
     const CutGeometry3& g = C.g;
     const Mesh& m = wall.mesh();
     if (opt.moving || opt.slide || opt.equilibrium) throw std::invalid_argument("the wall of a moving body and wall models do not run on the graphics card");
     const size_t n = C.band.size(), nz = C.zone.size(), ns = C.srd.size();
-    WallTable3& t = table;
-    const auto make = [&](auto& p, size_t count) {   // an array of zeros
-        using T = std::remove_const_t<std::remove_pointer_t<std::remove_reference_t<decltype(p)>>>;
-        memory.emplace_back((count * sizeof(T) + 7) / 8 + 1, 0.0);
-        T* const a = reinterpret_cast<T*>(memory.back().data());
-        p = a;
-        return a;
-    };
-    const auto at = [](size_t x, size_t count, size_t k) { return x * count + k; };
+    WallTable& t = table;
     cells = C.zone;
     band_of = C.band_of;
+    t.dim = 3;
     t.zone = static_cast<int>(nz);
     t.bands = static_cast<int>(n);
     t.smalls = static_cast<int>(ns);
@@ -85,7 +160,7 @@ WallArrays3::WallArrays3(const CutWall3& wall) {
                 M[at(q, n, k)] = b.M[q];
                 wet[at(q, n, k)] = b.fb[q];
                 across[at(q, n, k)] = b.fn[q] >= 0 ? C.slot[static_cast<size_t>(b.fn[q])] : -1;
-                if (b.fn[q] >= 0 && b.fb[q] > 0.0 && C.slot[static_cast<size_t>(b.fn[q])] < 0) throw std::logic_error("WallArrays3: a cell beside the band lies outside the zone");
+                if (b.fn[q] >= 0 && b.fb[q] > 0.0 && C.slot[static_cast<size_t>(b.fn[q])] < 0) throw std::logic_error("WallArrays: a cell beside the band lies outside the zone");
                 for (size_t a = 0; a < 3; ++a) fd[at(3 * q + a, n, k)] = b.fd[q][a];
             }
             for (size_t q = 0; q < 81; ++q) invv[at(q, n, k)] = b.invv[q];
@@ -154,29 +229,16 @@ WallArrays3::WallArrays3(const CutWall3& wall) {
         }
     }
 
-    // the link groups and the implicit terms
     {
-        size_t longest = 0;
-        for (const std::vector<int>& group : C.groups) longest = std::max(longest, group.size());
-        t.group_size = static_cast<int>(longest);
-        int* const of = make(t.group, longest * n);
-        double *const volume = make(t.group_volume, longest * n), *const implicit_terms = make(t.implicit, 3 * n);
-        std::fill(of, of + longest * n, -1);
-        const auto band = [&](int c) {
-            const int k = C.band_of[static_cast<size_t>(C.s(c))];
-            if (k < 0) throw std::logic_error("WallArrays3: a linked cell outside the band");
-            return static_cast<size_t>(k);
-        };
-        for (const std::vector<int>& group : C.groups)
-            for (const int c : group)
-                for (size_t e = 0; e < group.size(); ++e) {
-                    of[at(e, n, band(c))] = static_cast<int>(band(group[e]));
-                    volume[at(e, n, band(c))] = C.alpha[static_cast<size_t>(C.s(group[e]))] * t.volume;
-                }
-        for (const CutWall3::ImplicitCell& cell : wall.implicit_cells()) {
-            implicit = true;
-            for (size_t a = 0; a < 3; ++a) implicit_terms[at(a, n, band(cell.cell))] = cell.d[a];
+        const auto band = [&](int c) { return C.band_of[static_cast<size_t>(C.s(c))]; };
+        std::vector<std::vector<std::pair<int, double>>> groups;
+        for (const std::vector<int>& group : C.groups) {
+            groups.emplace_back();
+            for (const int c : group) groups.back().push_back({band(c), C.alpha[static_cast<size_t>(C.s(c))] * t.volume});
         }
+        std::vector<std::pair<int, std::array<double, 3>>> terms;
+        for (const CutWall3::ImplicitCell& cell : wall.implicit_cells()) terms.push_back({band(cell.cell), {cell.d[0], cell.d[1], cell.d[2]}});
+        links(groups, terms);
     }
 
     // the redistribution
@@ -220,52 +282,276 @@ WallArrays3::WallArrays3(const CutWall3& wall) {
         }
     }
 
-    // the cells written after a stage
-    {
-        std::vector<int> list;
-        for (size_t c = 0; c < nz; ++c)
-            if (C.band_of[c] >= 0 || C.touched_slot[c] >= 0) list.push_back(static_cast<int>(c));
-        const size_t w = list.size();
-        t.writes = static_cast<int>(w);
-        struct Share {
-            int of, member;
-        };
-        std::vector<std::vector<Share>> shares(nz);   // of the touched cells, in the order of the neighbourhoods
-        for (size_t i = 0; i < ns; ++i)
-            for (int j = 0; j < C.srd[i].nm; ++j) shares[static_cast<size_t>(C.srd[i].mem[j])].push_back({static_cast<int>(i), j});
-        size_t all = 0;
-        for (const int c : list) all += shares[static_cast<size_t>(C.link[static_cast<size_t>(c)] >= 0 ? C.link[static_cast<size_t>(c)] : c)].size();
-        t.shares = static_cast<int>(all);
-        std::copy(list.begin(), list.end(), make(t.write, w));
-        int *const source = make(t.source, w), *const own = make(t.own, w), *const begin = make(t.share_begin, w + 1), *const of = make(t.share_of, all);
-        double *const keep = make(t.keep, w), *const weight = make(t.share_weight, all), *const offset = make(t.share_offset, 3 * all);
-        unsigned char* const touched = make(t.touched, w);
-        size_t e = 0;
-        for (size_t i = 0; i < w; ++i) {
-            const size_t c = static_cast<size_t>(list[i]);
-            const size_t from = static_cast<size_t>(C.link[c] >= 0 ? C.link[c] : list[i]);
-            source[i] = static_cast<int>(from);
-            read[from] = 1;
-            own[i] = C.srd_of[from];
-            keep[i] = C.srd_alpha[from];
-            touched[i] = C.touched_slot[from] >= 0 ? 1 : 0;
-            begin[i] = static_cast<int>(e);
-            for (const Share& s : shares[from]) {
-                const Srd3& x = C.srd[static_cast<size_t>(s.of)];
-                of[e] = s.of;
-                weight[e] = x.beta / C.srd_count[from];
-                for (size_t a = 0; a < 3; ++a) offset[at(a, all, e)] = x.dm[s.member][a];
-                ++e;
-            }
+    std::vector<Small> small(ns);
+    for (size_t i = 0; i < ns; ++i) {
+        const Srd3& e = C.srd[i];
+        small[i].beta = e.beta;
+        for (int j = 0; j < e.nm; ++j) {
+            small[i].member.push_back(e.mem[j]);
+            small[i].offset.push_back({e.dm[j][0], e.dm[j][1], e.dm[j][2]});
         }
-        begin[w] = static_cast<int>(e);
     }
-    for (size_t c = 0; c < nz; ++c)
-        if (read[c] && C.band_of[c] < 0) outer.push_back(static_cast<int>(c));
+    std::vector<char> touched(nz);
+    for (size_t c = 0; c < nz; ++c) touched[c] = C.touched_slot[c] >= 0 ? 1 : 0;
+    written(C.link, C.srd_of, C.srd_alpha, C.srd_count, touched, small, std::move(read));
 }
 
-WallTable3 WallArrays3::on(Device& d, void*& block, size_t& bytes) const {
-    WallTable3 t = table;
+WallArrays::WallArrays(const CutWall2& wall) {
+    const CutGeometry& g = *wall.g_;
+    const Mesh& m = wall.m_;
+    const CutWall2::Options& opt = wall.opt_;
+    if (opt.moving || opt.slide) throw std::invalid_argument("the wall of a moving body and wall models do not run on the graphics card");
+    cells = wall.zone_;
+    const size_t n = wall.band_.size(), nz = cells.size(), ns = wall.srd_.size(), window = static_cast<size_t>(m.num_cells());
+    WallTable& t = table;
+    const double area = m.cell_area();
+    const auto cell_of = [](int c) { return static_cast<size_t>(c); };
+    std::vector<int> place(window, -1);   // window cell -> place in the zone
+    for (size_t c = 0; c < nz; ++c) place[cell_of(cells[c])] = static_cast<int>(c);
+    const auto in_zone = [&](int c) {
+        const int p = place[cell_of(c)];
+        if (p < 0) throw std::logic_error("WallArrays: a cell the wall reads lies outside its zone");
+        return p;
+    };
+    const auto position = [&](int c) {   // where a cell's average sits
+        const int k = g.cut_index(c);
+        return k >= 0 ? g.centroid[cell_of(k)] : std::array<double, 2>{m.xc(c % m.nx + g.i0), m.yc(c / m.nx + g.j0)};
+    };
+    band_of.resize(nz);
+    for (size_t c = 0; c < nz; ++c) band_of[c] = wall.band_of_[cell_of(cells[c])];
+    t.dim = 2;
+    t.zone = static_cast<int>(nz);
+    t.bands = static_cast<int>(n);
+    t.smalls = static_cast<int>(ns);
+    t.viscous = opt.viscous;
+    t.h = std::min(m.dx, m.dy);
+    t.volume = area;
+    t.blend = opt.shock_blend;
+    t.area[0] = m.dy;
+    t.area[1] = m.dx;
+    for (const CutWall2::BandCell& b : wall.band_) {
+        t.wide = std::max(t.wide, b.n);
+        t.wide_walls = std::max(t.wide_walls, b.nw);
+    }
+    const size_t wide = static_cast<size_t>(t.wide), walls = static_cast<size_t>(t.wide_walls);
+    constexpr size_t kSix[3] = {0, 1, 3}, kNine[5] = {0, 1, 3, 4, 6}, kFour[4] = {0, 1, 3, 4};   // xx, xy, yy of the six; the unknowns of the quadratic and linear fits
+    const auto six = [&](double* to, size_t count, size_t k, const double* v) {
+        for (size_t q = 0; q < 3; ++q) to[at(kSix[q], count, k)] = v[q];
+    };
+    const auto faces_of = [&](int c) {
+        const int i = c % m.nx, j = c / m.nx;
+        return std::array<size_t, 4>{cell_of(m.xface(i, j)), cell_of(m.xface(i + 1, j)), cell_of(m.yface(i, j)), cell_of(m.yface(i, j + 1))};
+    };
+    const auto across_of = [&](int c) {
+        const int i = c % m.nx, j = c / m.nx;
+        return std::array<int, 4>{i > 0 ? c - 1 : -1, i < m.nx - 1 ? c + 1 : -1, j > 0 ? c - m.nx : -1, j < m.ny - 1 ? c + m.nx : -1};
+    };
+    const auto one_volume = [&](int a, int b) {   // a sliver and its master, or two slivers of one master
+        const int la = wall.link_[cell_of(a)], lb = wall.link_[cell_of(b)];
+        return la == b || lb == a || (la >= 0 && la == lb);
+    };
+    parted.assign(6 * n, 1);
+    {
+        int *const cell = make(t.cell, n), *const fit_of = make(t.fit_of, n), *const count = make(t.neighbours, n), *const nb = make(t.neighbour, wide * n),
+                   *const nw = make(t.walls, n), *const across = make(t.across, 6 * n), *const is_cut = make(t.is_cut, n);
+        make(t.mark, wide * n);
+        make(t.wall_mark, walls * n);
+        unsigned char* const kind = make(t.kind, n);
+        double *const pull = make(t.pull, 3 * wide * n), *const inv = make(t.inv, 6 * n), *const invs = make(t.inv_scalar, 6 * n), *const invv = make(t.inv_velocity, 81 * n),
+                      *const wn = make(t.wall_normal, 3 * walls * n), *const wd = make(t.wall_offset, 3 * walls * n), *const wv = make(t.wall_weight, walls * n),
+                      *const wk = make(t.wall_bend, 6 * walls * n), *const quad = make(t.quad, opt.viscous ? 9 * wide * n : 0), *const self = make(t.quad_self, 9 * n),
+                      *const M = make(t.moment, 6 * n), *const wet = make(t.wet, 6 * n), *const fd = make(t.face_offset, 18 * n), *const wdo = make(t.wall_point, 3 * n),
+                      *const wall_vector = make(t.wall_vector, 3 * n), *const wall_length = make(t.wall_length, n), *const fluid = make(t.fluid, n),
+                      *const fluid_cut = make(t.fluid_cut, n), *const bound = make(t.bound, n), *const bound_viscous = make(t.bound_viscous, n);
+        for (size_t k = 0; k < n; ++k) {
+            const CutWall2::BandCell& b = wall.band_[k];
+            const int c = b.cell, master = wall.link_[cell_of(c)];
+            cell[k] = in_zone(c);
+            fit_of[k] = master >= 0 ? wall.band_of_[cell_of(master)] : static_cast<int>(k);
+            count[k] = b.n;
+            nw[k] = b.nw;
+            kind[k] = static_cast<unsigned char>((b.walled ? 1 : 0) + (b.walled && b.quad ? 2 : 0));
+            for (size_t e = 0; e < static_cast<size_t>(b.n); ++e) {
+                nb[at(e, n, k)] = in_zone(b.nb[e]);
+                pull[at(3 * e, n, k)] = b.w[e] * b.dx[e];
+                pull[at(3 * e + 1, n, k)] = b.w[e] * b.dy[e];
+                if (opt.viscous)
+                    for (size_t p = 0; p < 5; ++p) quad[at(9 * e + kNine[p], n, k)] = b.qn[e][p];
+            }
+            for (size_t e = 0; e < static_cast<size_t>(b.nw); ++e) {
+                wv[at(e, n, k)] = b.wv[e];
+                wn[at(3 * e, n, k)] = b.wnx[e];
+                wn[at(3 * e + 1, n, k)] = b.wny[e];
+                wd[at(3 * e, n, k)] = b.wdx[e];
+                wd[at(3 * e + 1, n, k)] = b.wdy[e];
+                wk[at(6 * e, n, k)] = b.wk[e];
+            }
+            six(inv, n, k, b.inv);
+            six(invs, n, k, b.invs);
+            six(M, n, k, b.M);
+            for (size_t p = 0; p < 4; ++p)
+                for (size_t q = 0; q < 4; ++q) invv[at(9 * kFour[p] + kFour[q], n, k)] = b.invv[4 * p + q];
+            for (size_t p = 0; p < 5; ++p) self[at(kNine[p], n, k)] = b.qs[p];
+            const std::array<size_t, 4> f = faces_of(c);
+            const std::array<int, 4> beyond = across_of(c);
+            const int i = c % m.nx, j = c / m.nx;
+            for (size_t s = 0; s < 4; ++s) {
+                wet[at(s, n, k)] = g.beta[f[s]];
+                across[at(s, n, k)] = beyond[s] >= 0 ? place[cell_of(beyond[s])] : -1;
+                if (beyond[s] >= 0 && g.beta[f[s]] > 0.0) in_zone(beyond[s]);
+                const int upper = static_cast<int>(s & 1);
+                const double x = s < 2 ? m.x0 + (i + upper + g.i0) * m.dx : m.x0 + (i + g.i0 + g.face_mid[f[s]]) * m.dx;
+                const double y = s < 2 ? m.y0 + (j + g.j0 + g.face_mid[f[s]]) * m.dy : m.y0 + (j + upper + g.j0) * m.dy;
+                fd[at(3 * s, n, k)] = x - b.x;
+                fd[at(3 * s + 1, n, k)] = y - b.y;
+                if (opt.viscous && g.beta[f[s]] > 0.0 && beyond[s] >= 0 && wall.band_of_[cell_of(beyond[s])] < 0) parted[at(s, n, k)] = 0;
+            }
+            fluid[k] = g.alpha[cell_of(c)];
+            const int kc = g.cut_index(c);
+            if (kc < 0) continue;
+            is_cut[k] = 1;
+            const std::array<double, 2>&mid = g.wall_mid[cell_of(kc)], &v = g.wall_vec[cell_of(kc)];
+            wdo[at(0, n, k)] = mid[0] - b.x;
+            wdo[at(1, n, k)] = mid[1] - b.y;
+            wall_vector[at(0, n, k)] = v[0];
+            wall_vector[at(1, n, k)] = v[1];
+            wall_length[k] = std::hypot(v[0], v[1]);
+            fluid_cut[k] = g.alpha[cell_of(c)];
+            bound[k] = g.root[cell_of(c)] == c && g.alpha[cell_of(c)] < 1.0 ? g.alpha[cell_of(c)] : 0.0;
+            bound_viscous[k] = wall.srd_of_[cell_of(c)] < 0 && master < 0 && wall.link_alpha_[cell_of(c)] < 1.0 ? wall.link_alpha_[cell_of(c)] : 0.0;
+        }
+    }
+
+    // the viscous faces between two band cells, and the terms of a band cell's sum in the order of CutWall2::viscous: the faces below and on its left,
+    // then its four sides, those towards ordinary cells with the flux of the flow
+    {
+        std::vector<int> lower, upper, axis, face_at(4 * n, -1);
+        std::vector<double> length;
+        for (size_t k = 0; opt.viscous && k < n; ++k) {
+            const int c = wall.band_[k].cell;
+            const std::array<size_t, 4> f = faces_of(c);
+            const std::array<int, 4> beyond = across_of(c);
+            for (size_t s = 1; s < 4; s += 2) {
+                if (!(g.beta[f[s]] > 0.0)) continue;
+                const int other = wall.band_of_[cell_of(beyond[s])];
+                if (other < 0 || one_volume(c, beyond[s])) continue;
+                face_at[4 * k + s] = static_cast<int>(lower.size());
+                lower.push_back(static_cast<int>(k));
+                upper.push_back(other);
+                axis.push_back(static_cast<int>(s / 2));
+                length.push_back(g.beta[f[s]] * t.area[s / 2]);
+            }
+        }
+        const size_t nf = lower.size();
+        t.faces = static_cast<int>(nf);
+        std::copy(lower.begin(), lower.end(), make(t.lower, nf));
+        std::copy(upper.begin(), upper.end(), make(t.upper, nf));
+        std::copy(axis.begin(), axis.end(), make(t.face_axis, nf));
+        std::copy(length.begin(), length.end(), make(t.face_area, nf));
+        double* const between = make(t.between, 9 * nf);
+        for (size_t f = 0; f < nf; ++f) {
+            const CutWall2::BandCell &A = wall.band_[cell_of(lower[f])], &B = wall.band_[cell_of(upper[f])];
+            const std::array<size_t, 4> face = faces_of(A.cell);
+            const int i = A.cell % m.nx, j = A.cell / m.nx;
+            const double x = axis[f] == 0 ? m.x0 + (i + g.i0 + 1) * m.dx : m.x0 + (i + g.i0 + g.face_mid[face[3]]) * m.dx;
+            const double y = axis[f] == 0 ? m.y0 + (j + g.j0 + g.face_mid[face[1]]) * m.dy : m.y0 + (j + g.j0 + 1) * m.dy;
+            const double ex = B.x - A.x, ey = B.y - A.y, len = std::hypot(ex, ey), sx = 0.5 * (A.x + B.x), sy = 0.5 * (A.y + B.y);
+            const double v[9] = {sx - A.x, sy - A.y, sx - B.x, sy - B.y, x - sx, y - sy, ex / len, ey / len, len};
+            for (size_t q = 0; q < 9; ++q) between[at(q, nf, f)] = v[q];
+        }
+        int* const of = make(t.band_faces, 6 * n);
+        std::fill(of, of + 6 * n, -1);
+        for (size_t k = 0; opt.viscous && k < n; ++k) {
+            const std::array<int, 4> beyond = across_of(wall.band_[k].cell);
+            const auto from = [&](size_t place_in_sum, int other, size_t side) {   // the face a lower band cell made
+                const int b = other >= 0 ? wall.band_of_[cell_of(other)] : -1;
+                if (b >= 0 && face_at[4 * cell_of(b) + side] >= 0) of[at(place_in_sum, n, k)] = 2 * face_at[4 * cell_of(b) + side] + 1;
+            };
+            from(0, beyond[2], 3);
+            from(1, beyond[0], 1);
+            for (size_t s = 0; s < 4; ++s) {
+                if (!parted[at(s, n, k)]) of[at(2 + s, n, k)] = -2 - static_cast<int>(s);
+                else if (face_at[4 * k + s] >= 0) of[at(2 + s, n, k)] = 2 * face_at[4 * k + s];
+            }
+        }
+    }
+
+    {
+        std::vector<std::vector<std::pair<int, double>>> groups;
+        for (const std::vector<int>& group : wall.link_groups_) {
+            groups.emplace_back();
+            for (const int c : group) groups.back().push_back({wall.band_of_[cell_of(c)], g.alpha[cell_of(c)] * area});
+        }
+        std::vector<std::pair<int, std::array<double, 3>>> terms;
+        for (const CutWall2::ImplicitCell& cell : wall.imp_) terms.push_back({wall.band_of_[cell_of(cell.cell)], {cell.d[0], cell.d[1], cell.d[2]}});
+        links(groups, terms);
+    }
+
+    // the redistribution
+    std::vector<char> read(nz, 0);
+    std::vector<Small> small(ns);
+    {
+        for (const CutWall2::Srd& e : wall.srd_) {
+            t.wide_members = std::max(t.wide_members, e.nm);
+            t.wide_nearby = std::max(t.wide_nearby, e.nk);
+        }
+        const size_t wm = static_cast<size_t>(t.wide_members), wk = static_cast<size_t>(t.wide_nearby);
+        int *const slot = make(t.small_cell, ns), *const members = make(t.members, ns), *const member = make(t.member, wm * ns), *const around = make(t.around, ns),
+                   *const nearby = make(t.nearby, wk * ns);
+        make(t.nearby_mark, wk * ns);
+        unsigned char* const sloped = make(t.sloped, ns);
+        double *const share_self = make(t.share_self, ns), *const share = make(t.share, wm * ns), *const total = make(t.total, ns), *const d0 = make(t.self_offset, 3 * ns),
+                      *const dm = make(t.member_offset, 3 * wm * ns), *const pull = make(t.nearby_pull, 3 * wk * ns), *const inv = make(t.inv_small, 6 * ns);
+        for (size_t i = 0; i < ns; ++i) {
+            const CutWall2::Srd& e = wall.srd_[i];
+            slot[i] = in_zone(e.cell);
+            read[cell_of(slot[i])] = 1;
+            members[i] = e.nm;
+            around[i] = e.grad ? e.nk : 0;
+            sloped[i] = e.grad ? 1 : 0;
+            share_self[i] = wall.srd_alpha_[cell_of(e.cell)] * wall.link_alpha_[cell_of(e.cell)] * area;
+            total[i] = e.vhat;
+            const std::array<double, 2> own = position(e.cell);
+            d0[at(0, ns, i)] = own[0] - e.x;
+            d0[at(1, ns, i)] = own[1] - e.y;
+            six(inv, ns, i, e.inv);
+            small[i].beta = e.beta;
+            for (size_t j = 0; j < static_cast<size_t>(e.nm); ++j) {
+                const int c = e.mem[j], p = in_zone(c);
+                const std::array<double, 2> x = position(c);
+                read[cell_of(p)] = 1;
+                member[at(j, ns, i)] = p;
+                share[at(j, ns, i)] = e.beta * wall.link_alpha_[cell_of(c)] * area / wall.srd_count_[cell_of(c)];
+                dm[at(3 * j, ns, i)] = x[0] - e.x;
+                dm[at(3 * j + 1, ns, i)] = x[1] - e.y;
+                small[i].member.push_back(p);
+                small[i].offset.push_back({x[0] - e.x, x[1] - e.y, 0.0});
+            }
+            for (size_t j = 0; e.grad && j < static_cast<size_t>(e.nk); ++j) {
+                const int own_of = wall.srd_of_[cell_of(e.k[j])], p = in_zone(e.k[j]);
+                nearby[at(j, ns, i)] = own_of >= 0 ? -1 - own_of : p;
+                if (own_of < 0) read[cell_of(p)] = 1;
+                pull[at(3 * j, ns, i)] = e.w[j] * e.dx[j];
+                pull[at(3 * j + 1, ns, i)] = e.w[j] * e.dy[j];
+            }
+        }
+    }
+    std::vector<int> link(nz, -1), own(nz), count(nz);
+    std::vector<double> keep(nz);
+    std::vector<char> touched(nz);
+    for (size_t p = 0; p < nz; ++p) {
+        const size_t c = cell_of(cells[p]);
+        if (wall.link_[c] >= 0) link[p] = in_zone(wall.link_[c]);
+        own[p] = wall.srd_of_[c];
+        count[p] = wall.srd_count_[c];
+        keep[p] = wall.srd_alpha_[c];
+        touched[p] = wall.srd_slot_[c] >= 0 ? 1 : 0;
+    }
+    written(link, own, keep, count, touched, small, std::move(read));
+}
+
+WallTable WallArrays::on(Device& d, void*& block, size_t& bytes) const {
+    WallTable t = table;
     size_t need = 0;
     const auto size = [](auto* p, long long count) { return (static_cast<size_t>(count) * sizeof(*p) + 7) / 8 * 8; };
     t.each([&](auto& p, long long count) { need += size(p, count); });

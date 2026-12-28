@@ -1,6 +1,6 @@
-// The 3-D cut-cell wall on the graphics card: what each kernel does for one band cell, face or neighbourhood, always in double. A piece of text after
+// The cut-cell wall on the graphics card: what each kernel does for one band cell, face or neighbourhood, always in double. A piece of text after
 // FlowKernels.inl in the namespace one_double alone; the kernels that read or write the fluxes of the flow are in WallFlow.inl. The expressions and
-// their order are those of CutWall3.cpp for a body at rest, so the bits are the CPU's.
+// their order are those of CutWall3.cpp for a body at rest, and of CutWall.cpp where a table is 2-D, so the bits are the CPU's.
 
 // Sums of `len` numbers per entry of a list in which an entry with the mark 1 is added to the next one first (pair_sum).
 template <int len>
@@ -72,13 +72,13 @@ inline void item(const WallZoneArgs& a, int i) {
 struct WallFitArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallFit;
     static constexpr bool kInSingle = false;
-    WallTable3 t;
+    WallTable t;
     WallFields f;
     GasLaw gas;
     double bend_from;        // kCutCurvAlpha
 };
 inline void item(const WallFitArgs& a, int k) {
-    const WallTable3& t = a.t;
+    const WallTable& t = a.t;
     const long long n = t.bands, z = t.zone;
     const int b = t.fit_of[k];
     const bool walled = t.kind[b] & 1, quad = t.kind[b] & 2;
@@ -124,7 +124,36 @@ inline void item(const WallFitArgs& a, int k) {
         for (int u = 0; u < 3; ++u)
             FV_UNROLL
             for (int d = 0; d < 3; ++d) rv[3 * u + d] = g.sum[5 * d + kSlot[u]];
-        if (!quad || !t.viscous) {
+        if (t.dim == 2) {   // (row by row on the sums: CutWall2::fit)
+            const int nw = quad ? 0 : t.walls[b];
+            for (int e = 0; e < nw; ++e) {
+                const double weight = t.wall_weight[e * n + b];
+                const double off[2] = {t.wall_offset[3 * e * n + b], t.wall_offset[(3 * e + 1) * n + b]};
+                if (t.viscous) {
+                    FV_UNROLL
+                    for (int u = 0; u < 2; ++u)
+                        FV_UNROLL
+                        for (int d = 0; d < 2; ++d) rv[3 * u + d] -= weight * W.q[1 + u] * off[d];
+                    continue;
+                }
+                const double nf[2] = {t.wall_normal[3 * e * n + b], t.wall_normal[(3 * e + 1) * n + b]};
+                const double un = W.q[1] * nf[0] + W.q[2] * nf[1], tx = W.q[1] - un * nf[0], ty = W.q[2] - un * nf[1];
+                const double rhs = -weight * un;
+                FV_UNROLL
+                for (int u = 0; u < 2; ++u)
+                    FV_UNROLL
+                    for (int d = 0; d < 2; ++d) rv[3 * u + d] += rhs * nf[u] * off[d];
+                const double ut = sqrt(tx * tx + ty * ty);
+                const double wgt = larger_of(0.0, 1.0 - fabs(un) / (a.bend_from * ut + 1e-300));
+                const double dpdn = wgt * W.q[0] * t.wall_bend[6 * e * n + b] * (tx * tx + ty * ty);
+                const double cs = VEos(a.gas).sound_speed(number(W.q[3]), number(W.q[0])).x;
+                FV_UNROLL
+                for (int d = 0; d < 2; ++d) {
+                    g.sum[5 * d + 3] += nf[d] * dpdn;
+                    g.sum[5 * d] += nf[d] * dpdn / (cs * cs);
+                }
+            }
+        } else if (!quad || !t.viscous) {
             PairSum<15> rows;   // (velocity rows 0-8, the balance of the curvature for p 9-11 and for rho 12-14)
             const int nw = t.walls[b];
             for (int e = 0; e < nw; ++e) {
@@ -261,10 +290,17 @@ inline void item(const WallFitArgs& a, int k) {
     }
 }
 
-// The primitive state of band cell k's limited fit at an offset from its position (CutWall3::value).
-inline Numbers<5> wall_value(const WallTable3& t, const WallFields& f, long long k, const Numbers<3>& off) {
+// The primitive state of band cell k's limited fit at an offset from its position (CutWall3::value); `at_once`: the change is summed first, as
+// CutWall2::reconstruct does at a face.
+inline Numbers<5> wall_value(const WallTable& t, const WallFields& f, long long k, const Numbers<3>& off, bool at_once = false) {
     const Numbers<5> own = numbers<5>(f.W, t.bands, k);
     Numbers<5> w = own;
+    if (at_once) {
+        const long long n = t.bands;
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) w.q[q] += f.limited[q * n + k] * off.q[0] + f.limited[(5 + q) * n + k] * off.q[1];
+        return w.q[0] > 0.0 && w.q[3] > 0.0 ? w : own;
+    }
     FV_UNROLL
     for (int q = 0; q < 5; ++q)
         FV_UNROLL
@@ -287,30 +323,55 @@ inline void wall_stress(const double* G, int d, double mu, double* tau) {
     }
 }
 
+// The gradient g of a quadratic fit with its second derivatives H, at x from its position.
+inline void bend(const WallTable& t, const double* H, const double* x, double* g) {
+    if (t.dim == 2) {
+        g[0] = g[0] + H[0] * x[0] + H[1] * x[1];
+        g[1] = g[1] + H[1] * x[0] + H[3] * x[1];
+        return;
+    }
+    double Hx[3];
+    apply_sym(H, x, Hx);
+    FV_UNROLL
+    for (int c = 0; c < 3; ++c) g[c] = g[c] + Hx[c];
+}
+
 // The viscous flux of a face between two band cells (band_flux of CutWall3::viscous).
 struct WallViscousArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallViscous;
     static constexpr bool kInSingle = false;
-    WallTable3 t;
+    WallTable t;
     WallFields f;
     double mu, k_cond;
 };
 inline void item(const WallViscousArgs& a, int i) {
-    const WallTable3& t = a.t;
+    const WallTable& t = a.t;
     const long long n = t.bands;
     const int ka = t.lower[i], kb = t.upper[i], d = t.face_axis[i];
     const Numbers<3> oa = numbers<3>(t.face_offset + 3 * (2 * d + 1) * n, n, ka), ob = numbers<3>(t.face_offset + 3 * (2 * d) * n, n, kb);
-    double e0[3], sa[3], sb[3], ps[3], ex[3];
-    FV_UNROLL
-    for (int c = 0; c < 3; ++c) {
-        e0[c] = oa.q[c] - ob.q[c];
-        sa[c] = 0.5 * e0[c];
-        sb[c] = -0.5 * e0[c];
-        ps[c] = 0.5 * (oa.q[c] + ob.q[c]);
+    double e0[3], sa[3] = {}, sb[3] = {}, ps[3] = {}, ex[3] = {}, len;
+    if (t.dim == 2) {
+        const long long v = t.faces;
+        FV_UNROLL
+        for (int c = 0; c < 2; ++c) {
+            sa[c] = t.between[c * v + i];
+            sb[c] = t.between[(2 + c) * v + i];
+            ps[c] = t.between[(4 + c) * v + i];
+            ex[c] = t.between[(6 + c) * v + i];
+        }
+        len = t.between[8 * v + i];
+    } else {
+        FV_UNROLL
+        for (int c = 0; c < 3; ++c) {
+            e0[c] = oa.q[c] - ob.q[c];
+            sa[c] = 0.5 * e0[c];
+            sb[c] = -0.5 * e0[c];
+            ps[c] = 0.5 * (oa.q[c] + ob.q[c]);
+        }
+        len = sqrt(e0[0] * e0[0] + e0[1] * e0[1] + e0[2] * e0[2]);
+        FV_UNROLL
+        for (int c = 0; c < 3; ++c) ex[c] = e0[c] / len;
     }
-    const double len = sqrt(e0[0] * e0[0] + e0[1] * e0[1] + e0[2] * e0[2]);
-    FV_UNROLL
-    for (int c = 0; c < 3; ++c) ex[c] = e0[c] / len;
     const Numbers<6> Ma = numbers<6>(t.moment, n, ka), Mb = numbers<6>(t.moment, n, kb);
     double vf[3], G[9], dT[3];
     FV_UNROLL
@@ -331,12 +392,8 @@ inline void item(const WallViscousArgs& a, int i) {
                               H.q[3] * (r[1] * r[1] - M.q[3]) + 2.0 * H.q[4] * (r[1] * r[2] - M.q[4]) + H.q[5] * (r[2] * r[2] - M.q[5]));
         };
         vf[u] = 0.5 * (value(ka, ga, Ha, Ma, oa) + value(kb, gb, Hb, Mb, ob));
-        apply_sym(Ha.q, sa, Hr);
-        FV_UNROLL
-        for (int c = 0; c < 3; ++c) ga[c] = ga[c] + Hr[c];
-        apply_sym(Hb.q, sb, Hr);
-        FV_UNROLL
-        for (int c = 0; c < 3; ++c) gb[c] = gb[c] + Hr[c];
+        bend(t, Ha.q, sa, ga);
+        bend(t, Hb.q, sb, gb);
         FV_UNROLL
         for (int c = 0; c < 3; ++c) gm[c] = 0.5 * (ga[c] + gb[c]);
         const double corr = (a.f.point[(4 + u) * n + kb] - a.f.point[(4 + u) * n + ka]) / len - (gm[0] * ex[0] + gm[1] * ex[1] + gm[2] * ex[2]);
@@ -369,7 +426,7 @@ inline void item(const WallViscousArgs& a, int i) {
 struct WallStepArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallStep;
     static constexpr bool kInSingle = false;
-    WallTable3 t;
+    WallTable t;
     WallFields f;
     const int* leaf;         // of the zone
     const double* U;
@@ -378,7 +435,7 @@ struct WallStepArgs {
     bool implicit;
 };
 inline void item(const WallStepArgs& a, int k) {
-    const WallTable3& t = a.t;
+    const WallTable& t = a.t;
     const long long n = t.bands;
     Numbers<5> r = numbers<5>(a.f.rate, n, k);
     if (t.group_size > 0 && t.group[k] >= 0) {
@@ -414,11 +471,11 @@ inline void item(const WallStepArgs& a, int k) {
 struct WallAverageArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallAverage;
     static constexpr bool kInSingle = false;
-    WallTable3 t;
+    WallTable t;
     WallFields f;
 };
 inline void item(const WallAverageArgs& a, int i) {
-    const WallTable3& t = a.t;
+    const WallTable& t = a.t;
     const long long s = t.smalls, z = t.zone;
     Numbers<5> sum = numbers<5>(a.f.moved, z, t.small_cell[i]);
     FV_UNROLL
@@ -438,13 +495,13 @@ inline void item(const WallAverageArgs& a, int i) {
 struct WallInclineArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallIncline;
     static constexpr bool kInSingle = false;
-    WallTable3 t;
+    WallTable t;
     WallFields f;
     double margin;           // kCutPositiveMargin
     double p_inf;            // of a stiffened gas
 };
 inline void item(const WallInclineArgs& a, int i) {
-    const WallTable3& t = a.t;
+    const WallTable& t = a.t;
     const long long s = t.smalls, z = t.zone;
     double g[15] = {};
     if (t.sloped[i]) {
@@ -541,7 +598,7 @@ inline void item(const WallInclineArgs& a, int i) {
 struct WallWriteArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallWrite;
     static constexpr bool kInSingle = false;
-    WallTable3 t;
+    WallTable t;
     WallFields f;
     const int* leaf;         // of the zone
     double* U;
@@ -550,7 +607,7 @@ struct WallWriteArgs {
     double a, b;
 };
 inline void item(const WallWriteArgs& a, int i) {
-    const WallTable3& t = a.t;
+    const WallTable& t = a.t;
     const long long s = t.smalls;
     const int from = t.source[i], c = a.leaf[t.write[i]];
     Numbers<5> u = numbers<5>(a.f.moved, t.zone, from);

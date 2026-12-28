@@ -1,6 +1,8 @@
-// Internal: the cut-cell wall's own tables (CutWall3Data.hpp) as the arrays of WallTables.hpp, for the graphics card.
+// Internal: the cut-cell wall's own tables (CutWall2, CutWall3Data.hpp) as the arrays of WallTables.hpp, for the graphics card.
 #pragma once
 
+#include <array>
+#include <utility>
 #include <vector>
 
 #include "Device.hpp"
@@ -10,18 +12,34 @@
 namespace fv {
 
 // The tables of the wall of a body at rest, in the CPU's memory, which `memory` owns: one block per array. They hold for the life of the wall.
-struct WallArrays3 {
-    WallTable3 table{};
+struct WallArrays {
+    WallTable table{};
     std::vector<std::vector<double>> memory;
     std::vector<int> cells;       // the zone: cells of the wall's window
     std::vector<int> outer;       // the places in the zone outside the band whose states the redistribution reads
     std::vector<int> band_of;     // of a place in the zone: its band cell, -1
     bool implicit = false;        // some small cell has implicit viscous terms
     std::vector<char> parted;     // of band cell k, side s at [s bands + k]: 1, its viscous flux is not the flow's (CutWall3::skipped_faces)
-    // After CutWall3::implicit_setup, where the run has viscous terms.
-    explicit WallArrays3(const CutWall3& wall);
+    // After implicit_setup, where the run has viscous terms.
+    explicit WallArrays(const CutWall3& wall);
+    explicit WallArrays(const CutWall2& wall);
     // The table on a device, in one piece of its memory: `block`, of `bytes`, made larger where it is too small.
-    WallTable3 on(Device& d, void*& block, size_t& bytes) const;
+    WallTable on(Device& d, void*& block, size_t& bytes) const;
+
+private:
+    struct Small {   // a small cell's neighbourhood: the weight of its other members, their places in the zone and offsets
+        double beta = 0.0;
+        std::vector<int> member;
+        std::vector<std::array<double, 3>> offset;
+    };
+    template <class P>
+    auto make(P& p, size_t count);
+    // The link groups and the implicit terms: per group its band cells and their volumes; per implicit cell its band cell and terms.
+    void links(const std::vector<std::vector<std::pair<int, double>>>& groups, const std::vector<std::pair<int, std::array<double, 3>>>& terms);
+    // The cells written after a stage, and `outer`, from arrays over the zone: the master of a linked cell (-1), a cell's own neighbourhood (-1), its weight
+    // there, the neighbourhoods it is in, whether the redistribution changes it; `read` are the cells the averages and gradients read.
+    void written(const std::vector<int>& link, const std::vector<int>& own, const std::vector<double>& keep, const std::vector<int>& count, const std::vector<char>& touched,
+                 const std::vector<Small>& small, std::vector<char> read);
 };
 
 }   // namespace fv

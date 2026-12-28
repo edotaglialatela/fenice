@@ -50,8 +50,11 @@ Mesh cut_move_window(const Mesh& m, const Polygon2D& body, int& i0, int& j0);
 // A new number at every call (in the whole process): the walls' share epochs, so that no two shares of any walls have the same one.
 long long cut_next_share_epoch();
 
+struct WallArrays;
+
 // The 2-D cut-cell wall described in the file header.
 class CutWall2 {
+    friend struct WallArrays;   // (its tables for the graphics card)
 public:
     // The wall's options, fixed for the life of the wall.
     struct Options {
