@@ -527,6 +527,7 @@ private:
         f.lowmach = run_.riemann.type() == RiemannType::LowMachHLLC;
         for (int d = 0; d < g_.dim; ++d) {
             f.axis = d;
+            for (int s = 0; s < 2; ++s) f.closed[s] = closed_side(run_.sides.rules(), 2 * d + s);
             f.F = F_.p + 5 * d * stride_;
             f.smax = speed;
             f.h = static_cast<Real>(z.h[d]);

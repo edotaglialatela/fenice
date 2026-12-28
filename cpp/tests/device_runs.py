@@ -2,7 +2,8 @@
 
 In double precision the card gives the CPU's final state byte for byte; what its kernels do not cover is refused with a message that names it. Every
 configuration of regression.py, random combinations of sides, schemes and gases on uniform and refined meshes, and runs with tabulated sides, snapshots
-and a resume go through it. With the fluxes in single precision (gpu_precision = mixed) the state stays close, and a resumed run is the uninterrupted one.
+and a resume go through it. With the fluxes in single precision (gpu_precision = mixed) the state stays close, a resumed run is the uninterrupted one, and
+no mass and no energy is lost or gained in a box with solid sides.
 
     python cpp/tests/device_runs.py            # the card's code on the CPU (FENICE_GPU_ON_CPU=1): any machine, any build
     python cpp/tests/device_runs.py --card     # on the graphics card too (a build with FV_GPU=ON)
@@ -39,6 +40,8 @@ CLOSE_IN_TENSION = 1e-1
 # on the card, where a kernel calls pow (the ghost values of a curved slip wall in 2-D): the last digit is not the CPU's
 ROUNDING = 1e-12
 ROUNDING_MIXED = 1e-6
+# mass and energy in a closed box, mixed: of their value, over a run (in double the weights of a time scheme round to 2e-14)
+CONSERVED = 5e-14
 SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
 
 
@@ -290,6 +293,23 @@ def resumed(case, values, card):
     return "resumed run the same", ""
 
 
+def conserved(case, values, card):
+    """Mass and energy of a run in mixed precision in a closed box (a sliding side does work: the mass alone)."""
+    names = ("mass",) if "moving_wall" in values.values() else ("mass", "total_energy")
+    drift = 0.0
+    for on_cpu in ([True, False] if card else [True]):
+        with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as folder:
+            end, why = run(case, {**values, "device": "gpu", "gpu_precision": "mixed"}, folder, on_cpu)
+            if end is None:
+                return "", why
+            rows = np.genfromtxt(glob.glob(os.path.join(folder, "*", "*_monitor.csv"))[0], delimiter=",", names=True)
+            if rows["kinetic_energy"].max() == rows["kinetic_energy"].min():
+                return "", "nothing moves"
+            for name in names:
+                drift = max(drift, np.abs(rows[name] / rows[name][0] - 1.0).max())
+    return f"{' and '.join(names)} kept to {drift:.1e}", "" if drift <= CONSERVED else f"{' or '.join(names)} moves by {drift:.1e}"
+
+
 def slow_flow_warning(case, values, card):
     """A slow flow in mixed precision says so at the start; a faster one, one at rest and double precision do not."""
     base = {**values, "device": "gpu", "nx": 8, "ny": 8, "max_steps": 1, "use_mpi": "false", "save_interval": 1000000000}
@@ -350,6 +370,12 @@ def main():
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for n, c, v in body_runs(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
+        box = dict({f"bc_{a}{end}": "wall" for a in "xyz" for end in ("min", "max")}, nx=32, ny=32, reconstruction="muscl", boundary_order=2, max_steps=300, t_end=1000, monitor_interval=50)
+        no_slip = {k: "no_slip" for k in box if k.startswith("bc_")}
+        jobs += [(f"closed box, {n}", conserved, c, {**box, **v}) for n, c, v in (
+            ("slip", "Isentropic Vortex", {}), ("no slip, viscous", "Taylor-Green Vortex", no_slip), ("first order", "Isentropic Vortex", {"reconstruction": "none"}),
+            ("sliding side", "Lid Driven Cavity", {**no_slip, "bc_ymax": "moving_wall"}), ("refined", "Isentropic Vortex", {"use_amr": "true", "amr_max_level": 1}),
+            ("cylinder", "IBM Flow over Cylinder", {"nx": 48, "ny": 24}), ("3-D", "Taylor-Green Vortex 3D", {"nx": 12, "ny": 12, "nz": 12}))]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]
         failures = same = 0

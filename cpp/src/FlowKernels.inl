@@ -108,6 +108,7 @@ struct FluxArgs {
     int axis;
     bool lowmach;
     const char* plain;    // cells whose faces take the flux without the low-Mach correction (null: none)
+    bool closed[2];       // the lower and the upper side of this axis (closed_side)
     // viscous terms (G null: none)
     const Real* G;
     Real* Fv;             // of this axis, momentum along x, y, z and energy (double only)
@@ -241,6 +242,8 @@ inline void flux_item(const FluxArgs& a, int i) {
     if (kSingle)
         FV_UNROLL
         for (int k = 0; k < 4; ++k) total[kSlot[k]] -= out[k];
+    // (the flux of two mirrored states is a difference of equal numbers: in single its rounding would let mass and energy through a wall)
+    if (kSingle && f.side && a.closed[i < a.cells.count ? 1 : 0]) total[0] = total[3] = Real(0);
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.F[q * a.stride + f.owner] = total[q];
     // (a face with nothing but the inside of the body, or a side of the domain, on both sides has no say in the time step)

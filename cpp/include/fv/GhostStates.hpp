@@ -45,6 +45,13 @@ inline double smaller_of(double a, double b) { return b < a ? b : a; }
 // The slot of the momentum along an axis (kMom).
 inline int momentum_slot(int axis) { return axis == 2 ? 4 : axis + 1; }
 
+// A solid side that does not move along its normal: its ghost mirrors the normal velocity, so that no mass and no energy is carried through it.
+inline bool closed_side(const SideRules& rules, int side) {
+    const BCType bc = rules.types[side];
+    if (bc == BCType::MovingWall) return side / 2 == 2 || (side / 2 == 0 ? rules.params.u_in : rules.params.v_in) == 0.0;
+    return bc == BCType::Wall || bc == BCType::NoSlip;
+}
+
 // Density of the ghost of a velocity inlet: the mean of ghost and cell is rho_in, as for the velocity. Beside a cell denser than
 // 1.5 rho_in the ghost stops at rho_in / 2 (the reflected value would go negative).
 inline double inlet_ghost_density(double rho_in, double rho) { return larger_of(2.0 * rho_in - rho, 0.5 * rho_in); }
