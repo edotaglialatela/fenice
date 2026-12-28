@@ -1,15 +1,17 @@
-// A 3-D body cut by a slip z side of the domain (its plane of symmetry): the half domain gives what the whole symmetric body gives.
+// A 3-D body cut by a slip y or z side of the domain (a plane of symmetry), or by one of each: the part inside gives what the whole symmetric body gives.
 // Part of the unit tests: see test_common.hpp for the harness; test_main.cpp holds main().
 #include "test_amr_common.hpp"
 
 #include "fv/CutCell.hpp"
 #include "fv/CutWall.hpp"
 #include "fv/Surface.hpp"
+#include "../src/CutWall3Data.hpp"
 #include "../src/WallArrays.hpp"
 
 namespace {
 
 using V3 = std::array<double, 3>;
+constexpr unsigned kY = 2, kZ = 4;   // the planes of symmetry of a test: normal to y, to z, or both
 
 // A body turned about the z axis from a profile r(z), z from -a to a, even in z: `waist` > 0 draws the middle in, so that its walls near the plane
 // z = 0 face it. Triangles of about the given edge; vertices in z layers symmetric about 0 (none on it).
@@ -43,6 +45,48 @@ TriMesh turned_body(double cx, double cy, double cz, double a, double r0, double
     return b;
 }
 
+// The body with y and z exchanged (its axis along y), still facing outwards.
+TriMesh along_y(TriMesh b) {
+    for (V3& v : b.v) std::swap(v[1], v[2]);
+    for (auto& t : b.t) std::swap(t[1], t[2]);
+    return b;
+}
+
+TriMesh moved(TriMesh b, double dy) {
+    for (V3& v : b.v) v[1] += dy;
+    return b;
+}
+
+TriMesh both(TriMesh a, const TriMesh& b) {
+    const int n = static_cast<int>(a.v.size());
+    a.v.insert(a.v.end(), b.v.begin(), b.v.end());
+    for (const auto& t : b.t) a.t.push_back({t[0] + n, t[1] + n, t[2] + n});
+    return a;
+}
+
+// A wheel of radius r and width 2 w at the tread, its axis along z at the height `axle` < r, cut flat at y = 0 where it stands on the road. Its sides bulge a
+// little: 1.5 cells below a point of a flat upright side, where the curvature is measured, may lie the road itself, as far from the wheel as from its image.
+TriMesh wheel(double r, double axle, double w, int around) {
+    TriMesh b;
+    const double from = -std::asin(axle / r), to = std::acos(-1.0) - from;
+    for (const double z : {-w, w}) {
+        for (int q = 0; q <= around; ++q) {
+            const double t = from + (to - from) * q / around;
+            b.v.push_back({r * std::cos(t), q == 0 || q == around ? 0.0 : axle + r * std::sin(t), z});
+        }
+        b.v.push_back({0.0, axle, 1.1 * z});
+    }
+    const int m = around + 2;
+    for (int q = 0; q <= around; ++q) {
+        const int n = (q + 1) % (around + 1);
+        b.t.push_back({q, n, m + n});
+        b.t.push_back({q, m + n, m + q});
+        b.t.push_back({around + 1, n, q});
+        b.t.push_back({m + around + 1, m + q, m + n});
+    }
+    return b;
+}
+
 std::string write_stl(const char* name, const TriMesh& b) {
     const std::string path = (tmp_dir() / name).string();
     std::ofstream f(path);
@@ -59,15 +103,16 @@ std::string write_stl(const char* name, const TriMesh& b) {
 
 using Keys = std::vector<std::pair<std::string, std::string>>;
 
-// The box 2 x 2 x 2 with a body in its middle, or its upper half (z above the body's middle), n cells per length 2.
-SimParams box_params(bool whole, int n, const Keys& more) {
+// The box 2 x 2 x 2 with a body in its middle, or its part above the planes of symmetry `planes` through the body's middle, n cells per length 2.
+SimParams box_params(bool whole, int n, const Keys& more, unsigned planes = kZ) {
+    const bool cut_y = !whole && (planes & kY), cut_z = !whole && (planes & kZ);
     Params p = baseline_defaults();
     p.merge(get_test_case("IBM Sphere").defaults);
     p.set("test_case", "IBM Sphere");
     p.set("output_root", tmp_dir().string());
-    const std::string cells = std::to_string(n), layers = std::to_string(whole ? n : n / 2);
-    for (const auto& [k, v] : Keys{{"use_amr", "false"}, {"Lx", "2"}, {"Ly", "2"}, {"Lz", whole ? "2" : "1"}, {"nx", cells}, {"ny", cells}, {"nz", layers}, {"ibm_cx", "1.013"},
-                                   {"ibm_cy", "0.987"}, {"ibm_cz", whole ? "1" : "0"}, {"ibm_radius", "0.47"}, {"p_out", "17.857142857142858"}, {"mu", "0.02"}})
+    const std::string cells = std::to_string(n), half = std::to_string(n / 2);
+    for (const auto& [k, v] : Keys{{"use_amr", "false"}, {"Lx", "2"}, {"Ly", cut_y ? "1" : "2"}, {"Lz", cut_z ? "1" : "2"}, {"nx", cells}, {"ny", cut_y ? half : cells}, {"nz", cut_z ? half : cells}, {"ibm_cx", "1.013"},
+                                   {"ibm_cy", !(planes & kY) ? "0.987" : whole ? "1" : "0"}, {"ibm_cz", !(planes & kZ) ? "0.987" : whole ? "1" : "0"}, {"ibm_radius", "0.47"}, {"p_out", "17.857142857142858"}, {"mu", "0.02"}})
         p.set(k, v);
     for (const auto& [k, v] : more) p.set(k, v);
     return SimParams::from(p);
@@ -75,7 +120,8 @@ SimParams box_params(bool whole, int n, const Keys& more) {
 
 // A smooth state that is its own mirror image in the plane z = 0 (w odd, the rest even). `diverging`: with du/dx and dv/dy, and of constant density (on a
 // side of the domain the viscous flux takes these two from the velocities, between cells from the conserved variables: the same for a constant density only).
-Field mirror_state(const Simulation& s, double plane, bool diverging = false) {
+// With `planes` = kY it is its own image in y = plane instead, with both in y = plane_y and z = plane (then of constant density).
+Field mirror_state(const Simulation& s, double plane, bool diverging = false, unsigned planes = kZ, double plane_y = 0.0) {
     Field U(static_cast<size_t>(s.mesh.num_cells()));
     for (int k = 0; k < s.mesh.nz; ++k)
         for (int j = 0; j < s.mesh.ny; ++j)
@@ -88,6 +134,12 @@ Field mirror_state(const Simulation& s, double plane, bool diverging = false) {
                     W[1] += 0.2 * std::sin(1.2 * x) * c;
                     W[2] += 0.1 * std::sin(1.4 * y) * c;
                 }
+                if (planes & kY) {
+                    const double e = y - plane_y, d = std::cos(1.1 * e) * c, odd = std::sin(1.2 * e);
+                    const bool both_planes = (planes & kZ) != 0, flat = both_planes || diverging;
+                    W = {flat ? 1.0 : 1.0 + 0.1 * std::sin(1.3 * x) * d, 1.0 + 0.2 * d + (flat ? 0.2 * std::sin(1.2 * x) * d : 0.0), 0.25 * odd * std::cos(0.7 * x) * c,
+                         17.0 + 0.5 * std::cos(0.6 * x) * d, both_planes ? 0.3 * std::sin(1.1 * z) * std::cos(0.8 * x) * std::cos(1.1 * e) : 0.2 * std::cos(0.8 * x) * std::cos(1.1 * e)};
+                }
                 U[static_cast<size_t>(s.mesh.cell(i, j, k))] = s.fluid.prim_to_cons(W);
             }
     return U;
@@ -96,30 +148,33 @@ Field mirror_state(const Simulation& s, double plane, bool diverging = false) {
 // The largest difference of two fields between the cells of the half (the `upper` one: those above the plane) and the same cells of the whole, relative to
 // the largest entry of each quantity in the whole. With `skip` the cells on the edges where the plane meets the x sides are left out: the
 // ghost cells there have another density (see mirror_state).
-double half_difference(Simulation& w, const Field& W, const Field& H, bool upper = true, bool skip = false) {
+double half_difference(Simulation& w, const Field& W, const Field& H, bool upper = true, bool skip = false, unsigned planes = kZ) {
     const std::vector<double> alpha = flat_alpha(w);
-    const size_t shift = upper ? W.size() - H.size() : 0;
+    const int nx = w.mesh.nx, ny = planes & kY ? w.mesh.ny / 2 : w.mesh.ny, nz = planes & kZ ? w.mesh.nz / 2 : w.mesh.nz;   // of the part
+    const int dj = planes & kY && upper ? ny : 0, dk = planes & kZ && upper ? nz : 0;
+    CHECK(H.size() == static_cast<size_t>(nx) * static_cast<size_t>(ny) * static_cast<size_t>(nz));
     double size[kNVar] = {}, worst = 0.0;
     for (size_t c = 0; c < W.size(); ++c)
         if (alpha[c] > 0.0)
             for (size_t q = 0; q < kNVar; ++q) size[q] = std::max(size[q], std::abs(W[c][q]));
     for (size_t c = 0; c < H.size(); ++c) {
-        const int i = static_cast<int>(c) % w.mesh.nx, k = static_cast<int>(c) / (w.mesh.nx * w.mesh.ny);
-        const bool edge = k == (upper ? 0 : w.mesh.nz / 2 - 1) && (i == 0 || i == w.mesh.nx - 1);
-        if (!(alpha[c + shift] > 0.0) || (skip && edge)) continue;
+        const int i = static_cast<int>(c) % nx, j = static_cast<int>(c) / nx % ny, k = static_cast<int>(c) / (nx * ny);
+        const size_t at = static_cast<size_t>(w.mesh.cell(i, j + dj, k + dk));
+        const bool edge = ((planes & kZ && k == (upper ? 0 : nz - 1)) || (planes & kY && j == (upper ? 0 : ny - 1))) && (i == 0 || i == nx - 1);
+        if (!(alpha[at] > 0.0) || (skip && edge)) continue;
         for (size_t q = 0; q < kNVar; ++q)
-            if (const double d = std::abs(W[c + shift][q] - H[c][q]); size[q] > 0.0 && !(d <= worst * size[q])) worst = d / size[q];
+            if (const double d = std::abs(W[at][q] - H[c][q]); size[q] > 0.0 && !(d <= worst * size[q])) worst = d / size[q];
     }
     return worst;
 }
 
-// k and omega of the SST model, even about the plane, and their residual row by row.
-void put_eddies(Simulation& s, double plane) {
+// k and omega of the SST model, even about the planes, and their residual row by row.
+void put_eddies(Simulation& s, double plane, double plane_y = 0.0) {
     flat_ready(s);
     const CellMesh& m = *s.cells;
     s.cells->T.assign(static_cast<size_t>(m.num_leaves()), State{});
     for (int c = 0; c < m.num_leaves(); ++c)
-        s.cells->T[static_cast<size_t>(c)] = {0.02 * (1.0 + 0.4 * std::sin(1.7 * m.xc(c)) * std::cos(1.9 * (m.zc(c) - plane))), 40.0 * (1.0 + 0.3 * std::cos(1.2 * m.yc(c)) * std::cos(1.1 * (m.zc(c) - plane))), 0.0, 0.0, 0.0};
+        s.cells->T[static_cast<size_t>(c)] = {0.02 * (1.0 + 0.4 * std::sin(1.7 * m.xc(c)) * std::cos(1.9 * (m.zc(c) - plane))), 40.0 * (1.0 + 0.3 * std::cos(1.2 * (m.yc(c) - plane_y)) * std::cos(1.1 * (m.zc(c) - plane))), 0.0, 0.0, 0.0};
 }
 Field eddy_residual(const Simulation& s) {
     Field rows(static_cast<size_t>(s.cells->num_leaves()), State{});
@@ -189,7 +244,24 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
         const char* name;
         Keys body, flow;
         bool upper = true, diverging = false;
+        unsigned planes = kZ;
+        Keys part = {};   // the file of the part, where the whole one is another
     };
+    // the planes normal to y: the waisted body turned towards the plane, two bodies face to face (the part holds one, 1.5 cells above the plane), a wheel on its
+    // flat patch; cut by both planes the first body with its walls facing each in turn
+    const auto of_file = [](const std::string& f) { return Keys{{"ibm_shape", "Surface"}, {"ibm_file", f}}; };
+    const auto complete = [](const TriMesh& b) { return mirrored_body(mirrored_body(b, 2, 0.0, true), 1, 0.0, true); };
+    const TriMesh lying = along_y(turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.5, 40, 48)), small = moved(along_y(turned_body(0.0, 0.0, 0.0, 0.35, 0.3, 0.3, 40, 48)), 0.35 + 1.5 * 2.0 / n),
+                  tyre = wheel(0.5, 0.44, 0.23, 60);
+    TriMesh image = small;
+    for (V3& v : image.v) v[1] = -v[1];
+    for (auto& t : image.t) std::swap(t[1], t[2]);
+    const Keys grooved = of_file(write_stl("symmetry_lying_grooved.stl", mirrored_body(along_y(turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.6, 80, 48, 60.0)), 1, 0.0, true)));
+    const Keys turned = of_file(write_stl("symmetry_lying.stl", mirrored_body(lying, 1, 0.0, true))), corner = of_file(write_stl("symmetry_corner.stl", complete(lying))),
+               corner2 = of_file(write_stl("symmetry_corner2.stl", complete(turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.5, 40, 48)))),
+               pair = of_file(write_stl("symmetry_pair.stl", both(small, image))),
+               single = of_file(write_stl("symmetry_single.stl", small)), wheels = of_file(write_stl("symmetry_wheels.stl", mirrored_body(tyre, 1, 0.0, true))),
+               one_wheel = of_file(write_stl("symmetry_wheel.stl", tyre));
     const std::vector<Row> rows = {{"sphere, slip", sphere, slip},          {"sphere, no slip", sphere, stick},        {"sphere, eddy viscosity", sphere, les},
                                    {"sphere, wall law", sphere, wall_law},  {"sphere, SST", sphere, sst},              {"waisted body, slip", surface, slip},
                                    {"waisted body, no slip", surface, stick}, {"waisted body, eddy viscosity", surface, les}, {"waisted body, wall law", surface, wall_law},
@@ -197,37 +269,98 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
                                    {"grooved body, no slip", groove, stick}, {"grooved body, SST", groove, sst},
                                    {"sphere, no slip, lower", sphere, stick, false}, {"waisted body, no slip, lower", surface, stick, false},
                                    {"sphere, no slip, diverging", sphere, stick, true, true}, {"waisted body, WALE, diverging", surface, wale, true, true},
-                                   {"waisted body, SST, diverging", surface, sst, true, true}, {"waisted body, diverging, lower", surface, stick, false, true}};
+                                   {"waisted body, SST, diverging", surface, sst, true, true}, {"waisted body, diverging, lower", surface, stick, false, true},
+                                   {"y: sphere, slip", sphere, slip, true, false, kY}, {"y: sphere, no slip", sphere, stick, true, false, kY}, {"y: sphere, SST, diverging", sphere, sst, true, true, kY},
+                                   {"y: waisted body, slip", turned, slip, true, false, kY}, {"y: waisted body, no slip", turned, stick, true, false, kY},
+                                   {"y: waisted body, no slip, upper side", turned, stick, false, false, kY}, {"y: waisted body, wall law", turned, wall_law, true, false, kY},
+                                   {"y: waisted body, WALE, diverging", turned, wale, true, true, kY}, {"y: waisted body, SST", turned, sst, true, false, kY},
+                                   {"y: waisted body, WENO5-Z", turned, fine, true, false, kY},
+                                   {"y: grooved body, slip", grooved, slip, true, false, kY}, {"y: grooved body, no slip", grooved, stick, true, false, kY},
+                                   {"y: grooved body, wall law", grooved, wall_law, true, false, kY}, {"y: grooved body, SST", grooved, sst, true, false, kY},
+                                   {"y: above the road, slip", pair, slip, true, false, kY, single}, {"y: above the road, no slip", pair, stick, true, false, kY, single},
+                                   {"y: above the road, SST", pair, sst, true, false, kY, single},
+                                   {"y: wheel, slip", wheels, slip, true, false, kY, one_wheel}, {"y: wheel, no slip", wheels, stick, true, false, kY, one_wheel},
+                                   {"y: wheel, no slip, diverging", wheels, stick, true, true, kY, one_wheel}, {"y: wheel, SST", wheels, sst, true, false, kY, one_wheel},
+                                   {"y and z: sphere, no slip", sphere, stick, true, false, kY | kZ}, {"y and z: waisted body, slip", corner, slip, true, false, kY | kZ},
+                                   {"y and z: waisted body, no slip", corner, stick, true, false, kY | kZ}, {"y and z: waisted body, SST", corner, sst, true, false, kY | kZ},
+                                   {"y and z: along z, no slip", corner2, stick, true, false, kY | kZ}, {"y and z: along z, wall law", corner2, wall_law, true, false, kY | kZ},
+                                   {"y and z: along z, no slip, upper", corner2, stick, false, false, kY | kZ}};
     for (const Row& row : rows) {
         Keys more = row.body;
         more.insert(more.end(), row.flow.begin(), row.flow.end());
         Simulation w, h;
-        w.setup(box_params(true, n, more), false);
-        if (!row.upper) more.push_back({"ibm_cz", "1"});
-        h.setup(box_params(false, n, more), false);
+        w.setup(box_params(true, n, more, row.planes), false);
+        more.insert(more.end(), row.part.begin(), row.part.end());
+        if (!row.upper && row.planes & kZ) more.push_back({"ibm_cz", "1"});
+        if (!row.upper && row.planes & kY) more.push_back({"ibm_cy", "1"});
+        h.setup(box_params(false, n, more, row.planes), false);
         const bool model = w.p.turbulence_model == "sst", viscous = w.p.use_viscous;
         const double plane = row.upper ? 0.0 : 1.0;
         if (model) {
-            put_eddies(w, 1.0);
-            put_eddies(h, plane);
+            put_eddies(w, 1.0, 1.0);
+            put_eddies(h, row.planes & kZ ? plane : 1.0, row.planes & kY ? plane : 1.0);
         }
-        Field R, r, U = mirror_state(w, 1.0, row.diverging), u = mirror_state(h, plane, row.diverging);
+        Field R, r, U = mirror_state(w, 1.0, row.diverging, row.planes, 1.0), u = mirror_state(h, row.planes & kZ ? plane : 1.0, row.diverging, row.planes, row.planes & kY ? plane : 1.0);
         const double S = flat_residual(w, U, R), s = flat_residual(h, u, r);
         const std::array<double, 3> L = w.cell_engine->cut_loads(), l = h.cell_engine->cut_loads();
-        const double diff = half_difference(w, R, r, row.upper, viscous), eddies = model ? half_difference(w, eddy_residual(w), eddy_residual(h), row.upper, true) : 0.0;
-        const double off = std::max(std::abs(2.0 * l[0] - L[0]), std::abs(2.0 * l[1] - L[1])) / (std::abs(L[0]) + std::abs(L[1]));
+        const double diff = half_difference(w, R, r, row.upper, viscous, row.planes), eddies = model ? half_difference(w, eddy_residual(w), eddy_residual(h), row.upper, true, row.planes) : 0.0;
+        // (of the whole body cut across y the lift is zero: symmetry_lift_of_a_body_that_stands_on_a_side)
+        const double parts = row.planes == (kY | kZ) ? 4.0 : 2.0;
+        const double off = std::max(std::abs(parts * l[0] - L[0]), row.planes & kY ? 0.0 : std::abs(parts * l[1] - L[1])) / (std::abs(L[0]) + std::abs(L[1]));
         const Field before = U;
         flat_post_stage(w, U);
         flat_post_stage(h, u);
-        const double stage = half_difference(w, U, u, row.upper);
-        std::printf("    %-30s residual %.1e, k and omega %.1e, wave speed %.1e, loads %.1e, redistributed %.1e\n", row.name, diff, eddies, std::abs(S - s) / S, off, stage);
-        CHECK(diff < 1e-8);
-        CHECK(eddies < 1e-8);
+        const double stage = half_difference(w, U, u, row.upper, false, row.planes);
+        std::printf("    %-36s residual %.1e, k and omega %.1e, wave speed %.1e, loads %.1e, redistributed %.1e\n", row.name, diff, eddies, std::abs(S - s) / S, off, stage);
+        // (the walls the gas slides along read the curvature, a difference of normals over 3 cells; where a wall point lies some 1e-11 off a flat facet of the
+        // wheel its normal is good to 1e-5 only)
+        const double mark = std::string(row.name).find("wheel") != std::string::npos && (model || !viscous) ? 1e-5 : 1e-8;
+        CHECK(diff < mark);
+        CHECK(eddies < mark);
         CHECK(std::abs(S - s) < 1e-9 * S);
-        CHECK(off < 1e-9);
-        CHECK(half_difference(w, before, Field(U.end() - static_cast<long>(u.size()), U.end())) > 1e-4);   // (small cells took part)
+        CHECK(off < 0.1 * mark);
+        double shared = 0.0;
+        for (size_t c = 0; c < U.size(); ++c) shared = std::max(shared, std::abs(U[c][1] - before[c][1]));
+        CHECK(shared > 1e-4);   // (small cells took part)
         CHECK(stage < 1e-12);
+        // the part does read images: across y in the fits and, where walls face the plane, in the neighbourhoods of the small cells
+        if (row.planes & kY) {
+            size_t fits = 0, members = 0;
+            for (const Band3& b : flat_wall3(h).data().band) fits += std::any_of(b.nm, b.nm + b.n, [](unsigned char a) { return (a & kMirrorY) != 0; });
+            for (const Srd3& e : flat_wall3(h).data().srd) members += std::any_of(e.mf, e.mf + e.nm, [](unsigned char a) { return (a & kMirrorY) != 0; });
+            CHECK(fits > 0);
+            if (std::string(row.name).find("grooved") != std::string::npos || std::string(row.name).find("wheel") != std::string::npos) CHECK(members > 0);
+        }
     }
+}
+
+TEST(symmetry_lift_of_a_body_that_stands_on_a_side) {
+    // no gas under the flat patch of a wheel: the lift is that of the pressure above p_out. Gas at rest at p_out: no force. A pressure p_out + b y^2, even about
+    // the road: the integral over the wetted surface is that of its gradient over the wheel
+    const int n = 48;
+    const TriMesh tyre = wheel(0.5, 0.44, 0.23, 120);
+    Simulation s;
+    s.setup(box_params(false, n, {{"ibm_shape", "Surface"}, {"ibm_file", write_stl("symmetry_wheel.stl", tyre)}, {"use_viscous", "false"}}, kY), false);
+    const double b = 2.0, p0 = s.p.p_out;
+    double ref = 0.0;   // -(integral of 2 b y over the wheel), by thin layers
+    for (int k = 0; k < 400; ++k) {
+        const double dy = 0.94 / 400, y = (k + 0.5) * dy;
+        ref -= 2.0 * b * y * tri_mesh_slice_area(tyre, 1, y) * dy;
+    }
+    std::array<double, 3> rest{}, load{};
+    for (const bool still : {true, false}) {
+        Field U(static_cast<size_t>(s.mesh.num_cells())), R;
+        for (size_t c = 0; c < U.size(); ++c) {
+            const double y = s.mesh.yc(static_cast<int>(c) / s.mesh.nx % s.mesh.ny);
+            U[c] = s.fluid.prim_to_cons({1.0, 0.0, 0.0, p0 + (still ? 0.0 : b * y * y), 0.0});
+        }
+        flat_residual(s, U, R);
+        (still ? rest : load) = s.cell_engine->cut_loads();
+    }
+    std::printf("    at rest (%.1e, %.1e, %.1e); under p_out + b y^2: Fx %.1e, Fy %.5f, exact %.5f\n", rest[0], rest[1], rest[2], load[0], load[1], ref);
+    CHECK(std::max({std::abs(rest[0]), std::abs(rest[1]), std::abs(rest[2])}) < 1e-12 * p0);
+    CHECK_NEAR(load[1] / ref, 1.0, 0.01);
+    CHECK(std::abs(load[0]) < 1e-3 * std::abs(ref));
 }
 
 TEST(symmetry_body_completed_with_its_mirror_image_is_the_whole_body) {
@@ -264,15 +397,15 @@ TEST(symmetry_body_completed_with_its_mirror_image_is_the_whole_body) {
     CHECK(mirrored_body(whole, 2, 3.0, true).t.empty());
 }
 
-TEST(symmetry_only_a_slip_z_side_may_cut_a_body_at_rest) {
+TEST(symmetry_only_a_slip_y_or_z_side_may_cut_a_body_at_rest) {
     const std::string file = write_stl("symmetry_waisted.stl", turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.5, 40, 48));
     const Keys surface = {{"ibm_shape", "Surface"}, {"ibm_file", file}};
-    const auto runs = [&](const Keys& body, const Keys& more) {
+    const auto runs = [&](const Keys& body, const Keys& more, unsigned planes = kZ) {
         Keys all = body;
         all.insert(all.end(), more.begin(), more.end());
         try {
             Simulation s;
-            s.setup(box_params(false, 24, all), false);
+            s.setup(box_params(false, 24, all, planes), false);
             flat_ready(s);
             return true;
         } catch (const std::invalid_argument&) {
@@ -290,17 +423,32 @@ TEST(symmetry_only_a_slip_z_side_may_cut_a_body_at_rest) {
     CHECK(!runs(surface, {{"ibm_vx", "0.1"}}));                                // a moving body
     CHECK(!runs({}, {{"ibm_vx", "0.1"}}));
     CHECK(!runs({}, {{"ibm_cz", "0.1"}}));                                     // a sphere cut off its middle has no mirror image that continues it
-    // the graphics card's tables do not hold the plane yet
-    Simulation s;
-    s.setup(box_params(false, 24, {}), false);
-    CHECK(flat_wall3(s).reaches_symmetry());
-    bool refused = false;
-    try {
-        WallArrays tables(flat_wall3(s));
-    } catch (const std::invalid_argument&) {
-        refused = true;
+    for (const Keys& body : {surface, Keys{}}) {   // a y side, and one of each
+        CHECK(runs(body, {}, kY));
+        CHECK(runs(body, {{"ibm_cy", "1"}}, kY));
+        CHECK(runs(body, {}, kY | kZ));
+        CHECK(!runs(body, {{"bc_ymin", "no_slip"}}, kY));
+        CHECK(!runs(body, {{"bc_ymin", "moving_wall"}}, kY));
+        CHECK(!runs(body, {{"ibm_vx", "0.1"}}, kY));
+        CHECK(!runs(body, {{"use_bodyforce", "true"}, {"gy", "-1"}}, kY));   // a force across the side: the flow is not its own mirror image there
+        CHECK(runs(body, {{"use_bodyforce", "true"}, {"gx", "1"}, {"gy", "0"}}, kY));
+        CHECK(!runs(body, {{"use_bodyforce", "true"}, {"gy", "0"}, {"gz", "-1"}}, kZ));
+        CHECK(!runs(body, {{"bc_ymin", "periodic"}, {"bc_ymax", "periodic"}}, kY));
     }
-    CHECK(refused);
+    CHECK(!runs({}, {{"ibm_cy", "0.1"}}, kY));
+    // the graphics card's tables do not hold the plane yet; across y not even the fits of a body beside it, without viscosity too
+    for (const auto& [planes, more] : std::vector<std::pair<unsigned, Keys>>{{kZ, {}}, {kY, {}}, {kY, {{"use_viscous", "false"}}}, {kY, {{"use_viscous", "false"}, {"ibm_radius", "0.3"}, {"ibm_cy", "0.42"}}}}) {
+        Simulation s;
+        s.setup(box_params(false, 24, more, planes), false);
+        CHECK(flat_wall3(s).reaches_symmetry());
+        bool refused = false;
+        try {
+            WallArrays tables(flat_wall3(s));
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
 }
 
 TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
@@ -308,19 +456,23 @@ TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
     // meets the plane (the viscous rows at a constant density: see mirror_state)
     const std::string file = write_stl("symmetry_waisted.stl", turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.5, 40, 48));
     const Keys tree = {{"use_amr", "true"}, {"amr_max_level", "1"}, {"Lx", "4"}, {"nx", "32"}, {"ibm_shape", "Surface"}, {"ibm_file", file}};
-    for (const char* model : {"inviscid", "viscous", "sst"}) {
-        const bool sst = std::string(model) == "sst", viscous = std::string(model) != "inviscid";
-        Keys more = tree;
+    // cut across y: a wheel standing on the side
+    const TriMesh tyre = wheel(0.5, 0.44, 0.23, 60);
+    const Keys road = {{"use_amr", "true"}, {"amr_max_level", "1"}, {"Lx", "4"}, {"nx", "32"}, {"ibm_shape", "Surface"}, {"ibm_file", write_stl("symmetry_wheels.stl", mirrored_body(tyre, 1, 0.0, true))}};
+    for (const auto& [model, planes] : std::vector<std::pair<std::string, unsigned>>{{"inviscid", kZ}, {"viscous", kZ}, {"sst", kZ}, {"inviscid", kY}, {"viscous", kY}, {"sst", kY}}) {
+        const bool sst = model == "sst", viscous = model != "inviscid", on_y = planes == kY;
+        const unsigned cut = planes;
+        Keys more = on_y ? road : tree;
         more.push_back({"use_viscous", viscous ? "true" : "false"});
         more.push_back({"turbulence_model", sst ? "sst" : "none"});
         struct Leaves {
-            std::map<std::array<int, 4>, std::array<double, 7>> R;   // per leaf (level, i, j, k from the plane)
+            std::map<std::array<int, 4>, std::array<double, 7>> R;   // per leaf (level, i, the index along the plane, that from the plane)
             std::set<std::array<int, 4>> jump;                       // those within two cells of a level jump
             std::array<double, 3> loads{};
         };
         const auto residual = [&](bool whole) {
             Simulation s;
-            s.setup(box_params(whole, 16, more), false);
+            s.setup(box_params(whole, 16, more, cut), false);
             s.initialize_field();
             CellMesh& m = *s.cells;
             const double plane = whole ? 1.0 : 0.0;
@@ -328,7 +480,12 @@ TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
                 const double x = m.xc(c), y = m.yc(c), z = m.zc(c) - plane, f = std::cos(1.3 * z);
                 m.U[static_cast<size_t>(c)] = s.fluid.prim_to_cons({viscous ? 1.0 : 1.0 + 0.1 * std::sin(1.3 * x) * std::cos(0.9 * y) * f, 1.0 + 0.2 * std::sin(0.7 * y + 0.5 * x) * f, 0.15 * std::cos(1.1 * x) * f,
                                                                     17.0 + 0.5 * std::cos(0.6 * x + 0.4 * y) * f, 0.3 * std::sin(1.1 * z) * std::cos(0.8 * x)});
-                if (sst) m.T[static_cast<size_t>(c)] = {0.02 * (1.0 + 0.4 * std::sin(1.7 * x) * std::cos(1.9 * z)), 40.0 * (1.0 + 0.3 * std::cos(1.2 * y) * std::cos(1.1 * z)), 0.0, 0.0, 0.0};
+                if (on_y) {   // even about y = plane
+                    const double e = y - plane, d = std::cos(1.1 * e), r = std::cos(1.3 * m.zc(c));
+                    m.U[static_cast<size_t>(c)] = s.fluid.prim_to_cons({viscous ? 1.0 : 1.0 + 0.1 * std::sin(1.3 * x) * d * r, 1.0 + 0.2 * std::sin(0.5 * x) * d * r, 0.25 * std::sin(1.2 * e) * std::cos(0.7 * x) * r,
+                                                                        17.0 + 0.5 * std::cos(0.6 * x) * d * r, 0.2 * std::cos(0.8 * x + 0.6 * m.zc(c)) * d});
+                }
+                if (sst) m.T[static_cast<size_t>(c)] = {0.02 * (1.0 + 0.4 * std::sin(1.7 * x) * std::cos(1.9 * (on_y ? y - plane : z))), 40.0 * (1.0 + 0.3 * std::cos(1.2 * (on_y ? m.zc(c) : y)) * std::cos(1.1 * (on_y ? y - plane : z))), 0.0, 0.0, 0.0};
             }
             Field R;
             s.update_boundary_values(0.0, s.boundaries);
@@ -338,7 +495,7 @@ TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
             const auto key = [&](int c) {
                 const size_t q = static_cast<size_t>(c);
                 const int l = static_cast<int>(m.level[q]);
-                return std::array<int, 4>{l, m.ci[q], m.cj[q], m.ck[q] - (whole ? m.nz_at(l) / 2 : 0)};
+                return on_y ? std::array<int, 4>{l, m.ci[q], m.ck[q], m.cj[q] - (whole ? m.ny_at(l) / 2 : 0)} : std::array<int, 4>{l, m.ci[q], m.cj[q], m.ck[q] - (whole ? m.nz_at(l) / 2 : 0)};
             };
             std::vector<char> near(static_cast<size_t>(m.num_leaves()), 0);
             for (int pass = 0; pass < 3; ++pass) {
@@ -379,9 +536,10 @@ TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
             compared += !w.jump.count(k);
         }
         const double off = std::abs(2.0 * h.loads[0] - w.loads[0]) / std::abs(w.loads[0]);
-        std::printf("    %s: %zu leaves above the plane, %zu clear of the level jumps differ by %.1e, the others by %.1e; loads %.1e\n", model, w.R.size(), compared, clear, beside, off);
+        std::printf("    %s, normal to %s: %zu leaves above the plane, %zu clear of the level jumps differ by %.1e, the others by %.1e; loads %.1e\n", model.c_str(), on_y ? "y" : "z", w.R.size(), compared, clear, beside, off);
         CHECK(missing == 0 && w.R.size() == h.R.size() && compared > 2000);
-        CHECK(clear < 1e-8 && beside < 1e-8);
-        CHECK(off < 1e-9);
+        const double mark = on_y && (sst || !viscous) ? 1e-4 : 1e-8;   // (a wheel's curvature: see the rows of the uniform mesh)
+        CHECK(clear < mark && beside < 1e-8);
+        CHECK(off < 0.1 * mark);
     }
 }

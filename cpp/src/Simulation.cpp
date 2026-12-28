@@ -47,10 +47,19 @@ std::string format_elapsed(double s) {
 }
 
 namespace {
-// The z side of the domain (0 lower, 1 upper) that cuts the placed surface, or on which it ends, when that side is its plane of symmetry: a slip wall and a
-// body at rest. -1: none, or both.
-int symmetry_side(const SimParams& p, const Mesh& mesh, const TriMesh& placed) {
+// True if this side of the domain (Face) can be a plane of symmetry of a flow: a slip wall, and no body force across it.
+bool symmetry_plane(const SimParams& p, int side) {
+    const std::string* const type[6] = {&p.bc_xmin, &p.bc_xmax, &p.bc_ymin, &p.bc_ymax, &p.bc_zmin, &p.bc_zmax};
+    const double force[3] = {p.gx, p.gy, p.gz};
+    return parse_bc(*type[side]) == BCType::Wall && !(p.use_bodyforce && force[side / 2] != 0.0);
+}
+
+// The side of the domain normal to `axis` (0 lower, 1 upper) that cuts the placed surface, or on which it ends, when that side is its plane of symmetry and
+// the body is at rest. -1: none, or both.
+int symmetry_side(const SimParams& p, const Mesh& mesh, const TriMesh& placed, size_t axis) {
     if (!mesh.is3d() || p.ibm_moving()) return -1;
+    const double from[3] = {mesh.x0, mesh.y0, mesh.z0}, length[3] = {mesh.Lx, mesh.Ly, mesh.Lz};
+    const int side = 2 * static_cast<int>(axis);
     double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
     for (const auto& v : placed.v)
         for (size_t d = 0; d < 3; ++d) {
@@ -58,7 +67,7 @@ int symmetry_side(const SimParams& p, const Mesh& mesh, const TriMesh& placed) {
             hi[d] = std::max(hi[d], v[d]);
         }
     const double snap = kMirrorSnap * std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
-    const bool low = lo[2] <= mesh.z0 + snap && parse_bc(p.bc_zmin) == BCType::Wall, high = hi[2] >= mesh.z0 + mesh.Lz - snap && parse_bc(p.bc_zmax) == BCType::Wall;
+    const bool low = lo[axis] <= from[axis] + snap && symmetry_plane(p, side), high = hi[axis] >= from[axis] + length[axis] - snap && symmetry_plane(p, side + 1);
     return low == high ? -1 : (low ? 0 : 1);
 }
 
@@ -333,19 +342,23 @@ void Simulation::setup(const SimParams& params, bool verbose) {
         } else if (p.ibm_surface()) {
             const std::string file = body_file_path();
             TriMesh placed = place_surface(load_stl(file), p.ibm_scale, p.ibm_aoa, {p.ibm_cx, p.ibm_cy, p.ibm_cz});
-            const int cut_side = symmetry_side(p, mesh, placed);
-            if (cut_side >= 0) placed = mirrored_body(placed, 2, cut_side == 0 ? mesh.z0 : mesh.z0 + mesh.Lz, cut_side == 0);
+            const int cut_y = symmetry_side(p, mesh, placed, 1), cut_z = symmetry_side(p, mesh, placed, 2);
+            if (cut_z >= 0) placed = mirrored_body(placed, 2, cut_z == 0 ? mesh.z0 : mesh.z0 + mesh.Lz, cut_z == 0);
+            if (cut_y >= 0) placed = mirrored_body(placed, 1, cut_y == 0 ? mesh.y0 : mesh.y0 + mesh.Ly, cut_y == 0);
+            body_on_y_side_ = cut_y >= 0;
             const auto surface = std::make_shared<const Surface>(std::move(placed));
             const std::array<double, 3>&lo = surface->lo(), &hi = surface->hi();
             if (verbose)
                 std::printf("[IBM] %s: %zu triangles, x %g to %g, y %g to %g, z %g to %g, volume %g\n", file.c_str(), surface->mesh().t.size(), lo[0],
                             hi[0], lo[1], hi[1], lo[2], hi[2], tri_mesh_volume(surface->mesh()));
-            if (verbose && cut_side >= 0)
-                std::printf("[IBM] The %s side of the domain is the body's plane of symmetry: the part of the file inside the domain and its mirror image. Loads: of the half inside\n",
-                            cut_side == 0 ? "lower z" : "upper z");
-            if (!(lo[0] > mesh.x0 && lo[1] > mesh.y0 && hi[0] < mesh.x0 + mesh.Lx && hi[1] < mesh.y0 + mesh.Ly && (cut_side == 0 || lo[2] > mesh.z0) &&
-                  (cut_side == 1 || hi[2] < mesh.z0 + mesh.Lz)))
-                throw std::invalid_argument("the body's surface must lie inside the domain (see ibm_scale, ibm_cx, ibm_cy, ibm_cz); at rest it may be cut by one z side of type wall, its plane of symmetry");
+            for (const auto& [cut, name] : {std::pair<int, const char*>{cut_z, "z"}, {cut_y, "y"}})
+                if (verbose && cut >= 0)
+                    std::printf("[IBM] The %s %s side of the domain is a plane of symmetry of the body: the part of the file inside the domain and its mirror image. Loads: of the part inside\n",
+                                cut == 0 ? "lower" : "upper", name);
+            if (!(lo[0] > mesh.x0 && hi[0] < mesh.x0 + mesh.Lx && (cut_y == 0 || lo[1] > mesh.y0) && (cut_y == 1 || hi[1] < mesh.y0 + mesh.Ly) &&
+                  (cut_z == 0 || lo[2] > mesh.z0) && (cut_z == 1 || hi[2] < mesh.z0 + mesh.Lz)))
+                throw std::invalid_argument("the body's surface must lie inside the domain (see ibm_scale, ibm_cx, ibm_cy, ibm_cz); at rest it may be cut by one y side and one z side of type wall "
+                                            "with no body force across them, planes of symmetry");
             if (p.ibm_density > 0.0) {   // free to move and turn: from here on (ibm_cx, ibm_cy, ibm_cz), the pivot of the motion and of the moments, is the centre of mass
                 const MassProperties mp = mass_properties(surface->mesh());
                 p.ibm_mass = p.ibm_density * mp.volume;
@@ -375,10 +388,13 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 return body;
             };
             if (mesh.is3d() && p.use_viscous && lower(p.ibm_shape) == "sphere") {
-                const double off = std::min(std::abs(p.ibm_cz - mesh.z0), std::abs(p.ibm_cz - (mesh.z0 + mesh.Lz)));
-                if (off < p.ibm_radius && off > 1e-12 * mesh.Lz)
-                    throw std::invalid_argument("a sphere cut by a z side of the domain needs its centre on that side with use_viscous (ibm_cz): the side is its plane of symmetry");
+                const double off = std::min(std::abs(p.ibm_cz - mesh.z0), std::abs(p.ibm_cz - (mesh.z0 + mesh.Lz))),
+                             off_y = std::min(std::abs(p.ibm_cy - mesh.y0), std::abs(p.ibm_cy - (mesh.y0 + mesh.Ly)));
+                if ((off < p.ibm_radius && off > 1e-12 * mesh.Lz) || (off_y < p.ibm_radius && off_y > 1e-12 * mesh.Ly))
+                    throw std::invalid_argument("a sphere cut by a y or z side of the domain needs its centre on that side with use_viscous (ibm_cy, ibm_cz): the side is its plane of symmetry");
             }
+            body_on_y_side_ = mesh.is3d() && lower(p.ibm_shape) == "sphere" && !p.ibm_moving() &&
+                              ((symmetry_plane(p, 2) && p.ibm_cy - p.ibm_radius < mesh.y0) || (symmetry_plane(p, 3) && p.ibm_cy + p.ibm_radius > mesh.y0 + mesh.Ly));
             ibm = std::make_unique<ImmersedBoundary>(ibm_factory(mesh));
             if (verbose)
                 std::printf("[IBM] %s at (%g, %g) r=%g -> %d solid cells\n", p.ibm_shape.c_str(), p.ibm_cx, p.ibm_cy,
@@ -975,8 +991,8 @@ void Simulation::fill_body_physics(CellPhysics& ph) const {
         o3.wall_lo = is_wall(parse_bc(p.bc_zmin));
         o3.wall_hi = is_wall(parse_bc(p.bc_zmax));
         const bool symmetric = (o3.sphere || o3.surface) && !p.ibm_moving();   // (a body at rest that is not extruded: a slip side is a plane of symmetry)
-        o3.mirror[4] = symmetric && parse_bc(p.bc_zmin) == BCType::Wall;
-        o3.mirror[5] = symmetric && parse_bc(p.bc_zmax) == BCType::Wall;
+        for (int side = 2; side < 6; ++side) o3.mirror[side] = symmetric && symmetry_plane(p, side);
+        o3.load_pressure = body_on_y_side_ ? p.p_out : 0.0;   // (no gas under a body that stands on the side: its loads are those of the pressure above p_out)
         ph.cut_cz = p.ibm_cz;
     }
 }

@@ -97,7 +97,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
     const CutGeometry3& g = C.g;
     const Mesh& m = wall.mesh();
     if (opt.moving || opt.slide || opt.equilibrium) throw std::invalid_argument("the wall of a moving body and wall models do not run on the graphics card");
-    if (wall.reaches_symmetry()) throw std::invalid_argument("device = gpu does not cover a body cut by the domain (a z side of type wall, its plane of symmetry): run it with device = cpu");
+    if (wall.reaches_symmetry()) throw std::invalid_argument("device = gpu does not cover a body cut by the domain (a y or z side of type wall, its plane of symmetry) or close to a y side of that type: run it with device = cpu");
     const size_t n = C.band.size(), nz = C.zone.size(), ns = C.srd.size();
     WallTable& t = table;
     cells = C.zone;

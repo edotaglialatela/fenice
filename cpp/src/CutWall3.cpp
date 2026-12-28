@@ -110,6 +110,9 @@ int z_order(int r, int* out) {
     return n;
 }
 
+// Two centroids closer than the root of this (in cells) are the same point but for rounding.
+constexpr double kSamePlace = 1e-20;
+
 }  // namespace
 
 void CutWall3::setup() {
@@ -286,7 +289,7 @@ void CutWall3::setup() {
         if (opt_.viscous && (i + off[0] < 2 || i + off[0] > opt_.domain[0] - 3 || (j + off[1] < 2 && !opt_.mirror[2]) || (j + off[1] > opt_.domain[1] - 3 && !opt_.mirror[3]) ||
                              (closed && ((k + off[2] < 2 && !opt_.mirror[4]) || (k + off[2] > opt_.domain[2] - 3 && !opt_.mirror[5])))))
             throw std::invalid_argument(closed ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides "
-                                                 "(a body at rest may reach a z side of type wall, its plane of symmetry)"
+                                                 "(a body at rest may reach a y or z side of type wall with no body force across it, its plane of symmetry)"
                                                : "the cut-cell wall with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];
@@ -743,7 +746,7 @@ void CutWall3::setup() {
                             offset(xs, im, i + di, j + dj, k + dk, i, j, k, e.xr, dd);
                             e.kf[e.nk] = im.flip;
                             const double d2 = dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2];
-                            if (!(d2 > 0.0)) continue;
+                            if (!(d2 > kSamePlace * h * h)) continue;   // (two small cells sharing with each other: one neighbourhood, seen twice)
                             e.k[e.nk] = sn;
                             for (int a = 0; a < 3; ++a) {
                                 e.d[e.nk][a] = dd[a];
@@ -1250,9 +1253,10 @@ void CutWall3::fluxes(bool reconstructed, const Held& held, const FaceFlux& face
         S = std::max(S, sms[kc]);
         const double pw = pws[kc], qw = qws[kc];
         const auto& wv = g.wall_vec[kc];
-        fx += pw * wv[0];
-        fy += pw * wv[1];
-        mz += (g.wall_mid[kc][0] - opt_.cx) * pw * wv[1] - (g.wall_mid[kc][1] - opt_.cy) * pw * wv[0];
+        const double pl = pw - opt_.load_pressure;
+        fx += pl * wv[0];
+        fy += pl * wv[1];
+        mz += (g.wall_mid[kc][0] - opt_.cx) * pl * wv[1] - (g.wall_mid[kc][1] - opt_.cy) * pl * wv[0];
         if (opt_.moving) {   // the whole force and moment about the centre, and the wall's power
             const double F[3] = {pw * wv[0], pw * wv[1], pw * wv[2]};
             const double r[3] = {g.wall_mid[kc][0] - opt_.cx, g.wall_mid[kc][1] - opt_.cy, g.wall_mid[kc][2] - opt_.cz};

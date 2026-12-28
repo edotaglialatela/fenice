@@ -387,6 +387,7 @@ public:
         // the side (x-, x+, y-, y+, z-, z+) is a slip wall and the body a sphere or a surface at rest: the side is a plane of symmetry the body may reach
         // or be cut by, and the wall computes the viscous fluxes of its band's faces there, against the mirror image of the cell's own fit (y and z sides)
         bool mirror[6] = {};
+        double load_pressure = 0.0;   // taken off the wall's pressure in the loads only (a surface that is open where a side of the domain cuts it)
         // a moving body (as CutWall2::Options::moving, round): the wall's velocity is the rigid velocity of the body's pose. `round` (a sphere,
         // or a circle extruded along z): its spin moves the wall along itself, only the translation along its normal; otherwise (a section
         // extruded along z that turns about z) the wall moves with the rigid velocity at the wall point. cz: the z of the point the moments

@@ -98,6 +98,7 @@ public:
         bool captured = false;                       // fx, fy hold this step's loads
     };
     BodyDynamics body_;
+    bool body_on_y_side_ = false;   // a y side of the domain, its plane of symmetry, cuts the body (its loads: CutWall3::Options::load_pressure)
     Matrix3 body_inertia_{}, body_inv_inertia_{};   // a surface with ibm_density: its inertia about the centre of mass at the placement, and the inverse
     std::array<double, 2> body_cm0_{0.0, 0.0};   // the centre of mass from the pivot at the placement (mesh axes; zero: at the pivot)
     // The accelerations of the pivot {x, y} and of the angle for a body whose centre of mass is off its pivot: Newton and Euler about the centre of
