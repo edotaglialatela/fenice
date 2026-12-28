@@ -362,7 +362,8 @@ file so that the tyres reach it. A flat contact patch on the road goes, like a c
   fit. A linear shear between the road and a plate above it is exact, also where the gap is thinner than a cell. The pressure, the wetted volumes and the neighbourhoods of the small cells keep the plain mirror image,
   so the small cells exchange no momentum with the road.
 * No mass and no heat crosses the road, and the gas gains exactly the work of the road's force on it. The loads of the monitor are those of the body alone.
-* At the edge of a contact patch the tyre at rest meets the moving road, where the shear stress of a viscous gas has no finite value: what the cells there give depends on their size.
+* At the edge of a contact patch the tyre at rest meets the moving road, where the shear stress of a viscous gas has no finite value: every halving of the cells adds about the same friction there, in
+  proportion to the viscosity, so the drag of a tyre at a low Reynolds number does not settle on finer meshes.
 * The friction on the road is resolved, not modelled: a run needs cells inside the shear layers for it to count, and `turbulence_model = sst` does not run with a `moving_wall` side. Without `use_viscous` a road
   exerts no friction: use `wall`.
 
