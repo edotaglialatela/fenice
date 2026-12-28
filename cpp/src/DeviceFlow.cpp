@@ -919,7 +919,8 @@ private:
         s.dt = dt;
         s.implicit = arrays_->implicit;
         dev_->run(s, wall_.bands);
-        typename K::BesideWall o{u};
+        typename K::BesideWall o{};
+        static_cast<typename K::Update&>(o) = u;
         o.list = outer_.p;
         o.leaf = wall_leaves_.p;
         o.moved = fields_.moved;

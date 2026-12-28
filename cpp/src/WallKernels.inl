@@ -414,7 +414,7 @@ inline void item(const WallViscousArgs& a, int i) {
         FV_UNROLL
         for (int c = 0; c < 3; ++c) dT[c] = gm[c] + corr * ex[c];
     }
-    double tau[3];
+    double tau[3] = {};
     wall_stress(G, d, a.mu + 0.0, tau);
     const double dTd = d == 0 ? dT[0] : (d == 1 ? dT[1] : dT[2]);
     const double F[5] = {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (a.k_cond + 0.0) * dTd, tau[2]};

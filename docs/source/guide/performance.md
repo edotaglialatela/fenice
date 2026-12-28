@@ -111,8 +111,8 @@ start with an error that names the setting.
 
 **Precision.** Cards made for graphics compute in double precision at a small part of their speed.
 
-* `gpu_precision = mixed` (the default) computes the fluxes in single precision and keeps the state, the balance of each cell and the update in double. Mass, momentum and energy
-  are conserved as on the CPU. Small differences are kept apart from the large numbers they ride on: the pressure counts from the least pressure at the
+* `gpu_precision = mixed` (the default) computes the fluxes in single precision and keeps the state, the balance of each cell and the update in double. Mass and energy
+  are conserved as on the CPU between periodic sides, with a body too; at a solid side of the domain the flux in single precision is not exactly zero, and mass and energy moved by up to $10^{-10}$ of their value in 2000 steps. Small differences are kept apart from the large numbers they ride on: the pressure counts from the least pressure at the
   start of the run, which the checkpoint keeps, so a resumed run is the uninterrupted one.
   The wall of a body is computed in double.
 * `gpu_precision = double` gives the final state of the CPU, bit for bit; only the slip wall of a curved 2-D body can differ, in the last digit. It suits a card with fast double precision, and a check of `mixed`.
