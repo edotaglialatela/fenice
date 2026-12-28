@@ -375,6 +375,10 @@ def main():
         whole = {"moving lid, tabulated": ("Lid Driven Cavity", dict(flow, monitor_interval=3)),
                  "inlet, tabulated, to a non-reflecting outlet": ("Lid Driven Cavity", dict(flow, bc_xmin="vel_inlet", bc_xmax="nonreflecting", p_out=1, monitor_interval=5,
                                                                                             time_scheme="SSP Runge-Kutta 3", reconstruction="weno5")),
+                 **{"brick on the road, moving, tabulated" + n: ("IBM Flow over Cylinder", dict(
+                     Lx=2.0, Ly=1.0, Lz=1.0, nx=32, ny=16, nz=16, ibm_cx=0.8, t_end=0.05, save_interval=5, monitor_interval=4, bc_ymin="moving_wall", bc_ymax="wall", bc_zmin="wall", bc_zmax="wall",
+                     ibm_shape="Surface", ibm_file="{REF}/brick.stl", ibm_chord=0.5, ibm_cy=0, ibm_cz=0, v_in=0, mu=0.01, reynolds=0, u_in_table=table, **v))
+                    for n, v in (("", {}), (", refined", dict(use_amr="true", amr_max_level=1, amr_refine_every=3)))},
                  "3-D vortex": ("Taylor-Green Vortex 3D", dict(nx=12, ny=10, nz=14, t_end=1.5, save_interval=5, monitor_interval=4)),
                  "moving lid, tabulated, refined": ("Lid Driven Cavity", {**flow, **refined, "monitor_interval": 3}),
                  "inlet, tabulated, to a non-reflecting outlet, refined": ("Lid Driven Cavity", {

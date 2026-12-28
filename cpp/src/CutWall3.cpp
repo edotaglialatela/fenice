@@ -2159,6 +2159,8 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
         keep_residuals(hc, [&](int) -> const State& { return zero; });
         viscous(ns, [&](int) -> const State& { return zero; }, hc, [&](int c, const State& r) { res[static_cast<size_t>(C.band_of[static_cast<size_t>(C.s(c))])] = r; });
     };
+    const double saved_road = road_speed_;   // (a road at rest: its speed drops out of the difference but for the last bit, and the terms are made at any time)
+    road_speed_ = 0.0;
     for (State& u : C.Uz) u = rest;
     std::vector<size_t> every(kbs.size());
     for (size_t t = 0; t < every.size(); ++t) every[t] = t;
@@ -2214,6 +2216,7 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
     loads_ = saved_loads;
     loads6_ = saved_loads6;
     power_ = saved_power;
+    road_speed_ = saved_road;
     conv_ = saved_conv;
     C.Uz = saved_states;
 }

@@ -432,6 +432,7 @@ TEST(symmetry_only_a_slip_y_or_z_side_may_cut_a_body_at_rest) {
         CHECK(!runs(body, {{"bc_ymin", "moving_wall"}, {"v_in", "0.1"}}, kY));
         CHECK(!runs(body, {{"bc_ymin", "moving_wall"}, {"v_in", "0"}, {"use_bodyforce", "true"}, {"gy", "-1"}}, kY));
         CHECK(!runs(body, {{"bc_zmin", "moving_wall"}, {"v_in", "0"}}, kZ));
+        CHECK(!runs(body, {{"bc_ymin", "moving_wall"}, {"v_in", "0"}, {"use_viscous", "false"}}, kY));
         CHECK(!runs(body, {{"ibm_vx", "0.1"}}, kY));
         CHECK(!runs(body, {{"use_bodyforce", "true"}, {"gy", "-1"}}, kY));   // a force across the side: the flow is not its own mirror image there
         CHECK(runs(body, {{"use_bodyforce", "true"}, {"gx", "1"}, {"gy", "0"}}, kY));
@@ -528,6 +529,26 @@ TEST(symmetry_a_moving_road_does_the_work_of_its_force_on_the_gas) {
         CHECK(std::abs(sum[2] - V * force) < 1e-12 * size);
         CHECK(std::abs(sum[0]) < 1e-12 * size);
     }
+}
+
+TEST(symmetry_small_cells_beside_a_moving_road_do_not_depend_on_its_speed) {
+    // the implicit terms are made at the set-up, after a remesh, on every new share and after a resume, at whatever speed the road had last
+    const std::string tyre = write_stl("symmetry_wheel.stl", wheel(0.5, 0.44, 0.23, 60));
+    Simulation s;
+    s.setup(box_params(false, 24, {{"ibm_shape", "Surface"}, {"ibm_file", tyre}, {"bc_ymin", "moving_wall"}, {"v_in", "0"}}, kY), false);
+    CutWall3& wall = flat_wall3(s);
+    std::vector<std::array<double, 3>> first;
+    int beside = 0;
+    for (const double speed : {0.0, 0.7, 34.56789}) {
+        wall.set_road_speed(speed);
+        wall.implicit_setup(*s.ns);
+        std::vector<std::array<double, 3>> d;
+        for (const CutWall2::ImplicitCell& e : wall.implicit_cells()) d.push_back({e.d[0], e.d[1], e.d[2]});
+        if (first.empty()) first = d;
+        CHECK(d == first);
+    }
+    for (const Band3& b : wall.data().band) beside += std::any_of(b.wr, b.wr + b.nw, [](bool on) { return on; });
+    CHECK(first.size() > 20 && beside > 10);
 }
 
 TEST(symmetry_on_the_graphics_card_equals_the_wall_bit_for_bit) {

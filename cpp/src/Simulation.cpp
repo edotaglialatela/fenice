@@ -404,6 +404,9 @@ void Simulation::setup(const SimParams& params, bool verbose) {
                 if ((off < p.ibm_radius && off > 1e-12 * mesh.Lz) || (off_y < p.ibm_radius && off_y > 1e-12 * mesh.Ly))
                     throw std::invalid_argument("a sphere cut by a y or z side of the domain needs its centre on that side with use_viscous (ibm_cy, ibm_cz): the side is its plane of symmetry");
             }
+            if (mesh.is3d() && !p.use_viscous && lower(p.ibm_shape) == "sphere" &&
+                ((parse_bc(p.bc_ymin) == BCType::MovingWall && p.ibm_cy - p.ibm_radius < mesh.y0) || (parse_bc(p.bc_ymax) == BCType::MovingWall && p.ibm_cy + p.ibm_radius > mesh.y0 + mesh.Ly)))
+                throw std::invalid_argument("a sphere cut by a moving_wall side needs use_viscous: without viscosity the road exerts no friction, take the type wall");
             body_on_y_side_ = mesh.is3d() && lower(p.ibm_shape) == "sphere" && !p.ibm_moving() &&
                               (((symmetry_plane(p, 2) || road_side(p, 2)) && p.ibm_cy - p.ibm_radius < mesh.y0) || ((symmetry_plane(p, 3) || road_side(p, 3)) && p.ibm_cy + p.ibm_radius > mesh.y0 + mesh.Ly));
             ibm = std::make_unique<ImmersedBoundary>(ibm_factory(mesh));
