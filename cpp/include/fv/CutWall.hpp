@@ -532,6 +532,8 @@ private:
     std::vector<int> share_kb_;           // share_band() with a share
     mutable std::vector<int> all_kb_;     // share_band() without: 0 .. band size - 1
     void check_share(const Held& held) const;   // FENICE_CHECK_HALO: throws if `held` holds a band cell outside the share
+    const std::vector<int>* pass_cut_ = nullptr;   // implicit_setup's passes: the cut cells (index in cut) viscous() takes; null: all
+    int pair_above(int ka, int d) const;   // the band cell across band cell ka's open upper face of axis d (the periodic seam too), or -1
     long long share_epoch_ = cut_next_share_epoch();
     // post_stage's work for `keep` (null: all): the touched cells (index in touched), the neighbourhoods whose gradients it takes and
     // those whose averages it takes

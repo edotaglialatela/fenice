@@ -844,7 +844,7 @@ void CutWall3::fit() {
     C.ug.resize(C.band.size());
     C.lo.resize(C.band.size());
     C.hi.resize(C.band.size());
-    C.H.assign(C.band.size(), std::array<double, 18>{});
+    C.H.resize(C.band.size());
     // a moving sphere: a walled fit works on the velocity relative to the rigid motion (zero at the walls; slip: its normal part, the spin's
     // normal part taken out as the spin moves the wall along itself); the rigid field is linear, its differences across an offset d are
     // omega x d, and its gradient is added back after the fit
@@ -853,18 +853,20 @@ void CutWall3::fit() {
     const auto cross = [&om](const double* d, int a) {
         return a == 0 ? om[1] * d[2] - om[2] * d[1] : a == 1 ? om[2] * d[0] - om[0] * d[2] : om[0] * d[1] - om[1] * d[0];
     };
+    for (int kb = 0; kb < nb && poison_; ++kb) {   // another rank's band cell (FENICE_CHECK_HALO: NaN, so a read of it shows)
+        if (on(kb)) continue;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        C.W[static_cast<size_t>(kb)].fill(nan);
+        for (State& g : C.ug[static_cast<size_t>(kb)]) g.fill(nan);
+        C.H[static_cast<size_t>(kb)].fill(nan);
+    }
     // (each band cell its own fit: the cells in parallel, the same bits)
+    const std::vector<int>& mine = share_band();
+    const int nmine = static_cast<int>(mine.size());
 #pragma omp parallel for schedule(dynamic, 8)
-    for (int kb = 0; kb < nb; ++kb) {
-        if (!on(kb)) {   // another rank's band cell (FENICE_CHECK_HALO: NaN, so a read of it shows)
-            if (poison_) {
-                const double nan = std::numeric_limits<double>::quiet_NaN();
-                C.W[static_cast<size_t>(kb)].fill(nan);
-                for (State& g : C.ug[static_cast<size_t>(kb)]) g.fill(nan);
-                C.H[static_cast<size_t>(kb)].fill(nan);
-            }
-            continue;
-        }
+    for (int t = 0; t < nmine; ++t) {
+        const int kb = mine[static_cast<size_t>(t)];
+        C.H[static_cast<size_t>(kb)].fill(0.0);
         const Band3& b = C.band[static_cast<size_t>(kb)];
         const State W = fluid_.cons_to_prim(C.Uz[static_cast<size_t>(b.slot)]);
         const bool rel = opt_.moving && b.walled;
@@ -1000,9 +1002,9 @@ void CutWall3::fit() {
         C.W[static_cast<size_t>(kb)] = W;
         C.ug[static_cast<size_t>(kb)] = out;
     }
-    for (int kb = 0; kb < nb; ++kb) {   // a linked sliver: its master's fit
+    for (const int kb : mine) {   // a linked sliver: its master's fit
         const int r = C.link[static_cast<size_t>(C.band[static_cast<size_t>(kb)].slot)];
-        if (r < 0 || !on(kb)) continue;
+        if (r < 0) continue;
         const size_t km = static_cast<size_t>(C.band_of[static_cast<size_t>(r)]);
         C.W[static_cast<size_t>(kb)] = C.W[km];
         C.ug[static_cast<size_t>(kb)] = C.ug[km];
@@ -1686,7 +1688,16 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     const double delta = les ? std::cbrt(V) : 0.0, heat = les ? ns.turbulent_heat_factor() : 0.0;
     const double L = step_length_3d(m.dx, m.dy, m.dz), inv_h2 = inv_h2_3d(m.dx, m.dy, m.dz);
     if (opt_.slide && (!shear_ || !eddy_)) throw std::logic_error("CutWall3: a sliding wall needs set_shear");
-    C.Rvx.assign(C.band.size(), State{});
+    // the cut cells it takes: all of them, or those of implicit_setup's pass
+    const std::vector<int>* const only = pass_cut_;
+    const int ncut = static_cast<int>(only ? only->size() : g.cut.size());
+    const auto cut_at = [only](int t) { return only ? (*only)[static_cast<size_t>(t)] : t; };
+    if (only) {
+        C.Rvx.resize(C.band.size());
+        for (const int kb : share_band()) C.Rvx[static_cast<size_t>(kb)] = State{};
+    } else {
+        C.Rvx.assign(C.band.size(), State{});
+    }
     // a band cell's fit of u, v, w (0, 1, 2: quadratic where the cell has one) at offset r from its position; the gradient of T = p / rho (3: linear) too
     const auto value = [&](int kb, int q, const double* r) {
         const Band3& b = C.band[static_cast<size_t>(kb)];
@@ -1819,14 +1830,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         const Band3& b = C.band[static_cast<size_t>(ka)];
         for (int d = 0; d < 3; ++d) {
             const int sd = 2 * d + 1;
-            if (!(b.fb[sd] > 0.0)) continue;
-            int kb = b.fk[sd];
-            if (b.fn[sd] < 0) {
-                if (!(d == 2 && C.zper)) continue;   // the periodic seam: the twin at the bottom layer
-                const int i = b.cell % m_.nx, j = (b.cell / m_.nx) % m_.ny;
-                const int st = C.slot[static_cast<size_t>(m_.cell(i, j, 0))];
-                kb = st < 0 ? -1 : C.band_of[static_cast<size_t>(st)];
-            }
+            const int kb = pair_above(ka, d);
             if (kb < 0) continue;
             const Band3& bb = C.band[static_cast<size_t>(kb)];
             const int la = C.link[static_cast<size_t>(b.slot)], lb = C.link[static_cast<size_t>(bb.slot)];
@@ -1856,11 +1860,11 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
     // the wall of each cut cell: the stress of its no-slip fit at the wall midpoint on the wall vector; no work and no heat (static, adiabatic)
     double fx = 0.0, fy = 0.0, mz = 0.0, S = 0.0;
     if (les && !bounds.empty()) S = *std::max_element(bounds.begin(), bounds.end());
-    const int ncut = static_cast<int>(g.cut.size());
     std::vector<std::array<double, 3>> trac(g.cut.size());
     std::vector<double> vsp(g.cut.size(), 0.0);   // the cut cells' viscous speeds (0: none)
 #pragma omp parallel for schedule(static) if (ncut >= kOmpMinWork / 8)
-    for (int ic = 0; ic < ncut; ++ic) {
+    for (int t0 = 0; t0 < ncut; ++t0) {
+        const int ic = cut_at(t0);
         const size_t kc = static_cast<size_t>(ic);
         if (!active_.empty() && !held(g.cut[kc])) continue;   // a rank's share: another rank's cut cell (gathered below)
         const int sc = C.s(g.cut[kc]), kb = C.band_of[static_cast<size_t>(sc)];
@@ -1938,7 +1942,7 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         }
     }
     if (snapshot) return 0.0;
-    if (!active_.empty()) {   // a rank's share: every cut cell's traction and speed from the rank that holds it
+    if (!active_.empty() && !only) {   // a rank's share: every cut cell's traction and speed from the rank that holds it
         std::vector<double> mine, all;
         for (size_t kc = 0; kc < g.cut.size(); ++kc)
             if (held(g.cut[kc])) mine.insert(mine.end(), {static_cast<double>(kc), trac[kc][0], trac[kc][1], trac[kc][2], vsp[kc]});
@@ -1950,7 +1954,8 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
             vsp[kc] = all[k + 4];
         }
     }
-    for (size_t kc = 0; kc < g.cut.size(); ++kc) {
+    for (int t0 = 0; t0 < ncut; ++t0) {
+        const size_t kc = static_cast<size_t>(cut_at(t0));
         const int sc = C.s(g.cut[kc]), kb = C.band_of[static_cast<size_t>(sc)];
         const double* t = trac[kc].data();
         for (int a = 0; a < 3; ++a) C.Rvx[static_cast<size_t>(kb)][kVel[a]] += t[a];
@@ -2023,28 +2028,12 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
     const std::vector<State> saved_conv = conv_;
     const Field saved_states = C.Uz;
     std::vector<State> base(C.band.size()), out(C.band.size());
-    // each pass runs for the small cells of one colour only: the wall's share is set to what those cells read (share_of: their own fits, the
-    // partners across a viscous face, a sliver's master), and the traction gather returns zeros for the cut cells it does not hold
+    // each pass runs for the small cells of one colour only and visits nothing else of the band: the wall's share is set to what those cells
+    // read (what share_of gives: their own fits, the partners across a viscous face, a sliver's master), the cut cells to those among them
     const std::vector<char> saved_active = active_;
     const std::vector<int> saved_share_kb = share_kb_;
-    const CutGather saved_gather = gather_;
     const bool saved_poison = poison_;
-    const size_t ncut = C.g.cut.size();
-    gather_ = [ncut](const std::vector<double>& mine, std::vector<double>& all) {
-        all.assign(5 * ncut, 0.0);
-        for (size_t k = 0; k < ncut; ++k) all[5 * k] = static_cast<double>(k);
-        for (size_t k = 0; k + 4 < mine.size(); k += 5) {
-            const size_t kc = static_cast<size_t>(mine[k]);
-            for (size_t q = 0; q < 5; ++q) all[5 * kc + q] = mine[k + q];
-        }
-    };
     poison_ = false;
-    const auto use_share = [&](const Held& hc) {
-        active_ = share_of(hc, [](int) { return false; });
-        share_kb_.clear();
-        for (size_t kb = 0; kb < active_.size(); ++kb)
-            if (active_[kb]) share_kb_.push_back(static_cast<int>(kb));
-    };
     const int ncol = 9 * cz;
     const auto colour = [&](int c) { return (zcol(c / (nx * ny)) * 3 + c / nx % ny % 3) * 3 + c % nx % 3; };
     std::vector<std::vector<int>> colour_slots(static_cast<size_t>(ncol));   // the zone slots of each colour
@@ -2057,18 +2046,54 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
         small[static_cast<size_t>(found[t].cell)] = 1;
         group[static_cast<size_t>(colour(found[t].cell))].push_back(t);
     }
+    std::vector<std::vector<int>> partners(kbs.size());   // per small cell the band cells across its viscous faces
+    std::vector<int> small_of(C.band.size(), -1);
+    for (size_t t = 0; t < kbs.size(); ++t) small_of[static_cast<size_t>(kbs[t])] = static_cast<int>(t);
+    for (int ka = 0; ka < static_cast<int>(C.band.size()); ++ka)
+        for (int d = 0; d < 3; ++d) {
+            const int kb = pair_above(ka, d);
+            if (kb < 0) continue;
+            if (const int t = small_of[static_cast<size_t>(ka)]; t >= 0) partners[static_cast<size_t>(t)].push_back(kb);
+            if (const int t = small_of[static_cast<size_t>(kb)]; t >= 0) partners[static_cast<size_t>(t)].push_back(ka);
+        }
+    active_.assign(C.band.size(), 0);
+    share_kb_.clear();
+    std::vector<int> cuts;   // the cut cells of a pass
+    pass_cut_ = &cuts;
+    const auto use_share = [&](const std::vector<size_t>& cells) {
+        for (const int kb : share_kb_) active_[static_cast<size_t>(kb)] = 0;
+        share_kb_.clear();
+        cuts.clear();
+        const auto add = [&](int kb) {
+            if (active_[static_cast<size_t>(kb)]) return;
+            active_[static_cast<size_t>(kb)] = 1;
+            share_kb_.push_back(kb);
+        };
+        for (const size_t t : cells) {
+            add(kbs[t]);
+            for (const int kb : partners[t]) add(kb);
+            if (const int kc = C.g.cut_index(found[t].cell); kc >= 0) cuts.push_back(kc);
+        }
+        for (size_t k = 0; k < share_kb_.size(); ++k)   // a sliver takes its master's fit
+            if (const int r = C.link[static_cast<size_t>(C.band[static_cast<size_t>(share_kb_[k])].slot)]; r >= 0) add(C.band_of[static_cast<size_t>(r)]);
+        std::sort(share_kb_.begin(), share_kb_.end());
+        std::sort(cuts.begin(), cuts.end());
+    };
     const auto run = [&](const Held& hc, std::vector<State>& res) {
-        use_share(hc);
         fit();
         keep_residuals(hc, [&](int) -> const State& { return zero; });
         viscous(ns, [&](int) -> const State& { return zero; }, hc, [&](int c, const State& r) { res[static_cast<size_t>(C.band_of[static_cast<size_t>(C.s(c))])] = r; });
     };
     for (State& u : C.Uz) u = rest;
+    std::vector<size_t> every(kbs.size());
+    for (size_t t = 0; t < every.size(); ++t) every[t] = t;
+    use_share(every);
     run([&](int c) { return small[static_cast<size_t>(c)] != 0; }, base);   // (a moving wall's velocity is a constant part of the residual)
     for (int k = 0; k < ncol; ++k) {
         if (group[static_cast<size_t>(k)].empty()) continue;
         for (const size_t t : group[static_cast<size_t>(k)]) in_group[static_cast<size_t>(found[t].cell)] = 1;
         const Held hc = [&](int c) { return in_group[static_cast<size_t>(c)] != 0; };
+        use_share(group[static_cast<size_t>(k)]);
         for (int a = 0; a < 3; ++a) {
             for (const int t : colour_slots[static_cast<size_t>(k)]) C.Uz[static_cast<size_t>(t)][kVel[a]] = 1.0;
             run(hc, out);
@@ -2080,9 +2105,9 @@ void CutWall3::implicit_setup(const NavierStokes& ns, const Held& held_in) {
         }
         for (const size_t t : group[static_cast<size_t>(k)]) in_group[static_cast<size_t>(found[t].cell)] = 0;
     }
+    pass_cut_ = nullptr;
     active_ = saved_active;
     share_kb_ = saved_share_kb;
-    gather_ = saved_gather;
     poison_ = saved_poison;
     // the faces the host's sweep keeps (a neighbour that is not a band cell, the periodic seam twin included): its own-cell diagonal
     // -mu k / h^2 per face, per unit fluid volume (the sweep's residual is per volume of the whole cell, divided by the fluid fraction)
@@ -2174,6 +2199,18 @@ std::vector<int> CutWall3::band_cells() const {
     return out;
 }
 
+int CutWall3::pair_above(int ka, int d) const {
+    const Cut3& C = *c_;
+    const Band3& b = C.band[static_cast<size_t>(ka)];
+    const int sd = 2 * d + 1;
+    if (!(b.fb[sd] > 0.0)) return -1;
+    if (b.fn[sd] >= 0) return b.fk[sd];
+    if (!(d == 2 && C.zper)) return -1;   // the periodic seam: the twin at the bottom layer
+    const int i = b.cell % m_.nx, j = (b.cell / m_.nx) % m_.ny;
+    const int st = C.slot[static_cast<size_t>(m_.cell(i, j, 0))];
+    return st < 0 ? -1 : C.band_of[static_cast<size_t>(st)];
+}
+
 std::vector<char> CutWall3::share_of(const Held& held, const std::function<bool(int face)>& needed) const {
     const Cut3& C = *c_;
     const int nb = static_cast<int>(C.band.size());
@@ -2194,15 +2231,7 @@ std::vector<char> CutWall3::share_of(const Held& held, const std::function<bool(
     for (int ka = 0; ka < nb; ++ka) {
         const Band3& b = C.band[static_cast<size_t>(ka)];
         for (int d = 0; d < 3; ++d) {
-            const int sd = 2 * d + 1;
-            if (!(b.fb[sd] > 0.0)) continue;
-            int kb = b.fk[sd];
-            if (b.fn[sd] < 0) {
-                if (!(d == 2 && C.zper)) continue;
-                const int i = b.cell % m_.nx, j = (b.cell / m_.nx) % m_.ny;
-                const int st = C.slot[static_cast<size_t>(m_.cell(i, j, 0))];
-                kb = st < 0 ? -1 : C.band_of[static_cast<size_t>(st)];
-            }
+            const int kb = pair_above(ka, d);
             if (kb < 0) continue;
             if (held(b.cell)) on[static_cast<size_t>(kb)] = 1;
             if (held(C.band[static_cast<size_t>(kb)].cell)) on[static_cast<size_t>(ka)] = 1;
