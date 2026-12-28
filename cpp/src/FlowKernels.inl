@@ -113,8 +113,9 @@ struct FluxArgs {
     Real* Fv;             // of this axis, momentum along x, y, z and energy (double only)
     Viscosity law;
     Real h, area, jump_h; // jump_h: the distance of the velocities on the two sides of a face to a coarser leaf
+    const unsigned char* body;   // as in ForceArgs (WalledFluxArgs, WalledRefinedFluxArgs)
 };
-template <int dim, int axis, bool refined>
+template <int dim, int axis, bool refined, bool walled>
 inline void flux_item(const FluxArgs& a, int i) {
     const VEos E = a.gas;
     const FaceCells f = face_cells<axis, refined>(a.cells, i);
@@ -154,8 +155,12 @@ inline void flux_item(const FluxArgs& a, int i) {
                 const V eps = set1(a.weno_eps);
                 const auto whole = [&](const Vec5& c) { return add(c.q[3], E.shift); };   // (in single: the regularisation is a part of the whole pressure)
                 // the six cells: leaves of the level and ghost cells, as far as they are known to have a cell behind them
-                const auto plain_cell = [&](int c) { return !refined || c >= a.cells.ghosts || (c >= a.cells.first && c < a.cells.first + a.cells.count); };
+                const auto plain_cell = [&](int c) {
+                    if (walled && c < a.cells.cells && (a.body[c] & 1)) return false;
+                    return !refined || c >= a.cells.ghosts || (c >= a.cells.first && c < a.cells.first + a.cells.count);
+                };
                 bool six = !(refined && f.jump != 0) && plain_cell(i0) && plain_cell(i3);
+                if (walled) six = six && plain_cell(f.left) && plain_cell(f.right);
                 const int j0 = six ? outward<lo>(a.cells, i0) : i0, j3 = six ? outward<hi>(a.cells, i3) : i3;
                 six = six && plain_cell(j0) && plain_cell(j3);
                 if (six) {
@@ -238,29 +243,39 @@ inline void flux_item(const FluxArgs& a, int i) {
         for (int k = 0; k < 4; ++k) total[kSlot[k]] -= out[k];
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.F[q * a.stride + f.owner] = total[q];
-    a.smax[i] = speed.x;
+    // (a face with nothing but the inside of the body, or a side of the domain, on both sides has no say in the time step)
+    const auto inside = [&](int c) { return c >= a.cells.cells || (a.body[c] & 2); };
+    a.smax[i] = walled && inside(leaf_l) && inside(leaf_r) ? Real(0) : speed.x;
     if (!kSingle && viscous)
         FV_UNROLL
         for (int k = 0; k < 4; ++k) a.Fv[k * a.stride + f.owner] = out[k];
 }
 
-template <bool refined>
+template <bool refined, bool walled>
 inline void flux_item(const FluxArgs& a, int i) {
     if (a.cells.dim == 2) {
-        if (a.axis == 0) flux_item<2, 0, refined>(a, i);
-        else flux_item<2, 1, refined>(a, i);
+        if (a.axis == 0) flux_item<2, 0, refined, walled>(a, i);
+        else flux_item<2, 1, refined, walled>(a, i);
     } else {
-        if (a.axis == 0) flux_item<3, 0, refined>(a, i);
-        else if (a.axis == 1) flux_item<3, 1, refined>(a, i);
-        else flux_item<3, 2, refined>(a, i);
+        if (a.axis == 0) flux_item<3, 0, refined, walled>(a, i);
+        else if (a.axis == 1) flux_item<3, 1, refined, walled>(a, i);
+        else flux_item<3, 2, refined, walled>(a, i);
     }
 }
-inline void item(const FluxArgs& a, int i) { flux_item<false>(a, i); }
-// The same on a refined mesh, a kernel of its own: in one with both the uniform mesh pays for the registers of this one.
+inline void item(const FluxArgs& a, int i) { flux_item<false, false>(a, i); }
+// The same on a refined mesh, a kernel of its own: in one with both the uniform mesh pays for the registers of this one. With a body two more.
 struct RefinedFluxArgs : FluxArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::RefinedFlux;
 };
-inline void item(const RefinedFluxArgs& a, int i) { flux_item<true>(a, i); }
+inline void item(const RefinedFluxArgs& a, int i) { flux_item<true, false>(a, i); }
+struct WalledFluxArgs : FluxArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::WalledFlux;
+};
+inline void item(const WalledFluxArgs& a, int i) { flux_item<false, true>(a, i); }
+struct WalledRefinedFluxArgs : FluxArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::WalledRefinedFlux;
+};
+inline void item(const WalledRefinedFluxArgs& a, int i) { flux_item<true, true>(a, i); }
 
 // The rules of the sides on the card: a state with [q] and the gas, always in double.
 struct CellState {
@@ -708,6 +723,7 @@ struct GradientArgs {
     VEos gas = VEos(GasLaw{});
     Real two_h[3];
     Real mu, heat, reach;       // heat: k_cond (gamma - 1); reach: 2 L sum(1/h^2)
+    const unsigned char* body;  // as in ForceArgs (null: no body)
 };
 template <int dim>
 inline void gradient_item(const GradientArgs& a, int k) {
@@ -732,7 +748,7 @@ inline void gradient_item(const GradientArgs& a, int k) {
     Real v = larger(fabs(vel[0]), fabs(vel[1]));
     if (dim == 3) v = larger(v, fabs(vel[2]));
     const Real nu = larger(static_cast<Real>(4.0 / 3.0) * (a.mu / rho), a.heat / rho) + static_cast<Real>(1e-12);
-    if (a.speed) a.speed[k] = v + a.gas.sound_speed(number(p), number(rho)).x + a.reach * nu;
+    if (a.speed) a.speed[k] = a.body && (a.body[i] & 2) ? Real(0) : v + a.gas.sound_speed(number(p), number(rho)).x + a.reach * nu;
     FV_UNROLL
     for (int d = 0; d < dim; ++d)
         FV_UNROLL
@@ -815,13 +831,15 @@ struct UpdateArgs {
     const int* slot_of;            // DeviceTables::slot_of
     const double *sum, *sum_visc;  // RegisterArgs
     double fine_area[3];
+    // with a body (WalledUpdateArgs): the mask of ForceArgs and the state the stencils see, which body forces are made of
+    const unsigned char* leaf_in_body;
+    const double* seen;
 };
+// The state u of leaf i and its rate of change r.
 template <int dim, bool refined>
-inline void update_item(const UpdateArgs& a, int item) {
+inline void leaf_rate(const UpdateArgs& a, int i, double* r, double* u) {
     const long long n = a.cells.cells;
-    const int i = a.cells.first + item;
     const int finer = refined ? a.finer[i] : 0;
-    double r[5], u[5];
     int low[3];
     FV_UNROLL
     for (int d = 0; d < dim; ++d) low[d] = a.cells.neighbour[2 * d * n + i];
@@ -871,17 +889,29 @@ inline void update_item(const UpdateArgs& a, int item) {
         }
     }
     if (a.body) {
-        r[1] += u[0] * a.g[0];
-        r[2] += u[0] * a.g[1];
-        r[3] += u[1] * a.g[0] + u[2] * a.g[1];
+        double s[5];
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) s[q] = refined && a.seen ? a.seen[q * a.stride + i] : u[q];
+        r[1] += s[0] * a.g[0];
+        r[2] += s[0] * a.g[1];
+        r[3] += s[1] * a.g[0] + s[2] * a.g[1];
         if (a.g[2] != 0.0) {
-            r[3] += u[4] * a.g[2];
-            r[4] += u[0] * a.g[2];
+            r[3] += s[4] * a.g[2];
+            r[4] += s[0] * a.g[2];
         }
     }
     if (a.source)
         FV_UNROLL
         for (int q = 0; q < 5; ++q) r[q] += a.source[q * n + i];
+}
+template <int dim, bool refined, bool walled>
+inline void update_item(const UpdateArgs& a, int item) {
+    const int i = a.cells.first + item;
+    double r[5], u[5];
+    leaf_rate<dim, refined>(a, i, r, u);
+    if (walled && (a.leaf_in_body[i] & 2))
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) r[q] = 0.0;
     double start[5] = {};
     if (a.combine)
         FV_UNROLL
@@ -895,19 +925,42 @@ inline void update_item(const UpdateArgs& a, int item) {
         u[q] = a.combine ? a.a * start[q] + a.b * e : e;
         a.to[q * a.stride + i] = u[q];
     }
-    store_primitives(a.gas, a.shift, u, a.W, a.stride, i);
+    if (!walled) store_primitives(a.gas, a.shift, u, a.W, a.stride, i);   // (else ForceArgs makes them)
 }
 inline void item(const UpdateArgs& a, int i) {
-    if (a.cells.dim == 2) update_item<2, false>(a, i);
-    else update_item<3, false>(a, i);
+    if (a.cells.dim == 2) update_item<2, false, false>(a, i);
+    else update_item<3, false, false>(a, i);
 }
 // The same where some leaves have finer neighbours.
 struct RefinedUpdateArgs : UpdateArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::RefinedUpdate;
 };
 inline void item(const RefinedUpdateArgs& a, int i) {
-    if (a.cells.dim == 2) update_item<2, true>(a, i);
-    else update_item<3, true>(a, i);
+    if (a.cells.dim == 2) update_item<2, true, false>(a, i);
+    else update_item<3, true, false>(a, i);
+}
+// The same with a body. The cells of its wall get their state from WallWriteArgs after this.
+struct WalledUpdateArgs : UpdateArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::WalledUpdate;
+};
+inline void item(const WalledUpdateArgs& a, int i) {
+    if (a.cells.dim == 2) update_item<2, true, true>(a, i);
+    else update_item<3, true, true>(a, i);
+}
+// The states U + dt r of the leaves outside the band that the redistribution of the wall's small cells reads, to its zone.
+struct BesideWallArgs : UpdateArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::BesideWall;
+    const int *list, *leaf;        // places in the zone, and the leaves of the zone
+    double* moved;
+    long long zone;
+};
+inline void item(const BesideWallArgs& a, int k) {
+    const int slot = a.list[k];
+    double r[5], u[5];
+    if (a.cells.dim == 2) leaf_rate<2, true>(a, a.leaf[slot], r, u);
+    else leaf_rate<3, true>(a, a.leaf[slot], r, u);
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.moved[q * a.zone + slot] = u[q] + a.dt * r[q];
 }
 
 // The time history of a level with a finer one (CellAdvance::advance): item i is leaf first + i. Its state at the start of the step goes to P, and
@@ -961,26 +1014,3 @@ inline void item(const ExtrapolateArgs& a, int i) {
     for (int q = 0; q < 5; ++q) a.U[q * a.stride + c] = u[q];
     store_primitives(a.gas, a.shift, u, a.W, a.stride, c);
 }
-
-// The arguments of a precision, for DeviceFlow.
-struct FlowKernels {
-    using Number = Real;
-    using Primitives = PrimitivesArgs;
-    using Flux = FluxArgs;
-    using RefinedFlux = RefinedFluxArgs;
-    using Gradient = GradientArgs;
-    using Beside = BesideArgs;
-    using Mean = MeanArgs;
-    using Jump = JumpArgs;
-    using Ghost = GhostArgs;
-    using SideFlux = SideFluxArgs;
-    using GasOfSides = SideGas;
-    using Largest = LargestArgs;
-    using Register = RegisterArgs;
-    using Update = UpdateArgs;
-    using RefinedUpdate = RefinedUpdateArgs;
-    using Keep = KeepArgs;
-    using Extrapolate = ExtrapolateArgs;
-    using Law = Viscosity;
-    using Gas = VEos;
-};

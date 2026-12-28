@@ -1,10 +1,11 @@
 // Internal: the kernels that run on the graphics card, in double (one_double) and with the fluxes in single precision (one_single). Read by
 // the compiler of the card (DeviceKernels.cu) and by the CPU's (Device.cpp, which runs the same functions in loops), so no standard header
-// but the three functions of LaneOps.inl.
+// but the functions named below.
 #pragma once
 
 #include "fv/GhostStates.hpp"
 #include "fv/KernelTypes.hpp"
+#include "WallTables.hpp"
 
 #ifndef __CUDACC__
 #include <cmath>
@@ -12,8 +13,10 @@
 
 namespace fv {
 
-// The kernels of the card, in the order of the names of kDeviceKernels (DeviceCard.cpp).
-enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, RefinedFlux, Gradient, SideFlux, Largest, Register, Update, RefinedUpdate, Keep, Extrapolate, Count };
+// The kernels of the card, in the order of the names of kDeviceKernels (DeviceCard.cpp). From WallZone on they exist in double alone.
+enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, RefinedFlux, Gradient, SideFlux, Largest, Register, Update, RefinedUpdate, Keep, Extrapolate,
+                          WalledFlux, WalledRefinedFlux, WalledUpdate, BesideWall, Force, GhostLeaf, Reset, WallFace, WallBalance,
+                          WallZone, WallFit, WallViscous, WallStep, WallAverage, WallIncline, WallWrite, Count };
 
 // The cells on the card (DeviceTables.hpp) and those a pass over the leaves of one level works on: the leaves, then the cells that stand for what
 // the leaves see across a jump of the level and beyond the sides of the domain.
@@ -41,6 +44,7 @@ namespace detail {
 #ifndef __CUDACC__
 using std::copysign;
 using std::fabs;
+using std::pow;
 using std::sqrt;
 #endif
 
@@ -52,6 +56,8 @@ using Real = double;
 #include "FluxKernels.inl"
 #include "DeviceLoops.inl"
 #include "FlowKernels.inl"
+#include "WallKernels.inl"
+#include "WallFlow.inl"
 }   // namespace one_double
 
 namespace one_single {
@@ -60,6 +66,7 @@ using Real = float;
 #include "FluxKernels.inl"
 #include "DeviceLoops.inl"
 #include "FlowKernels.inl"
+#include "WallFlow.inl"
 }   // namespace one_single
 
 #undef FV_FLUX_KERNEL

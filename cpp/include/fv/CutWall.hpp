@@ -498,6 +498,9 @@ public:
     long long num_first_order() const { return first_order_; }   // positivity_fallback: as CutWall2::num_first_order
 
     struct Cut3;
+    // The wall's tables and the fields of its last pass (src/CutWall3Data.hpp), and its options.
+    const Cut3& data() const { return *c_; }
+    const Options& options() const { return opt_; }
 
 private:
     Mesh m_;

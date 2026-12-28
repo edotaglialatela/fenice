@@ -2,6 +2,11 @@
 // Compiled by apps/compile_kernels.cpp when the solver is built with FV_GPU=ON, without contraction (no fused multiply-add).
 #include "DeviceKernels.hpp"
 
+#define FV_ENTRY_DOUBLE(name, Args)                                                                      \
+    extern "C" __global__ void name##_double(fv::detail::one_double::Args a, int count) {                 \
+        const int i = blockIdx.x * blockDim.x + threadIdx.x;                                              \
+        if (i < count) fv::detail::one_double::item(a, i);                                                \
+    }
 #define FV_ENTRY(name, Args)                                                                             \
     extern "C" __global__ void name##_double(fv::detail::one_double::Args a, int count) {                 \
         const int i = blockIdx.x * blockDim.x + threadIdx.x;                                              \
@@ -29,3 +34,19 @@ FV_ENTRY(update, UpdateArgs)
 FV_ENTRY(refined_update, RefinedUpdateArgs)
 FV_ENTRY(keep, KeepArgs)
 FV_ENTRY(extrapolate, ExtrapolateArgs)
+FV_ENTRY(walled_flux, WalledFluxArgs)
+FV_ENTRY(walled_refined_flux, WalledRefinedFluxArgs)
+FV_ENTRY(walled_update, WalledUpdateArgs)
+FV_ENTRY(beside_wall, BesideWallArgs)
+FV_ENTRY(force, ForceArgs)
+FV_ENTRY(ghost_leaf, GhostLeafArgs)
+FV_ENTRY(reset, ResetArgs)
+FV_ENTRY(wall_face, WallFaceArgs)
+FV_ENTRY(wall_balance, WallBalanceArgs)
+FV_ENTRY_DOUBLE(wall_zone, WallZoneArgs)
+FV_ENTRY_DOUBLE(wall_fit, WallFitArgs)
+FV_ENTRY_DOUBLE(wall_viscous, WallViscousArgs)
+FV_ENTRY_DOUBLE(wall_step, WallStepArgs)
+FV_ENTRY_DOUBLE(wall_average, WallAverageArgs)
+FV_ENTRY_DOUBLE(wall_incline, WallInclineArgs)
+FV_ENTRY_DOUBLE(wall_write, WallWriteArgs)

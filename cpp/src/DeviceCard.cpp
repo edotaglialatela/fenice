@@ -29,7 +29,9 @@ std::unique_ptr<Device> Device::card(std::string& why) {
 namespace {
 
 // (the kernels in the order of DeviceKernel)
-const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside", "mean", "jump", "ghost", "flux", "refined_flux", "gradient", "side_flux", "largest", "register", "update", "refined_update", "keep", "extrapolate"};
+const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside", "mean", "jump", "ghost", "flux", "refined_flux", "gradient", "side_flux", "largest", "register", "update", "refined_update", "keep", "extrapolate",
+                                      "walled_flux", "walled_refined_flux", "walled_update", "beside_wall", "force", "ghost_leaf", "reset", "wall_face", "wall_balance",
+                                      "wall_zone", "wall_fit", "wall_viscous", "wall_step", "wall_average", "wall_incline", "wall_write"};
 static_assert(sizeof(kDeviceKernels) / sizeof(kDeviceKernels[0]) == static_cast<size_t>(DeviceKernel::Count), "a name per kernel");
 
 constexpr int kBlock = 64;               // threads of a block: a small block keeps a level of a few hundred cells short
@@ -113,7 +115,7 @@ public:
             throw std::runtime_error("the driver of the graphics card (" + name_ + ") is too old for this program: version " + kDriverNeeded + " or newer is needed");
         check(e, "code");
         for (int k = 0; k < static_cast<int>(DeviceKernel::Count); ++k)
-            for (const int s : {0, 1}) check(d_.function(&kernel_[k][s], module, (std::string(kDeviceKernels[k]) + (s ? "_single" : "_double")).c_str()), kDeviceKernels[k]);
+            for (int s = 0; s < (k < static_cast<int>(DeviceKernel::WallZone) ? 2 : 1); ++s) check(d_.function(&kernel_[k][s], module, (std::string(kDeviceKernels[k]) + (s ? "_single" : "_double")).c_str()), kDeviceKernels[k]);
     }
     ~CardDevice() override { d_.destroy(context_); }   // (frees the memory and the code)
     std::string name() const override { return name_; }

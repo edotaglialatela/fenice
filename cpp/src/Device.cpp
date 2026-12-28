@@ -54,7 +54,23 @@ protected:
                                         {loop<d::UpdateArgs>, loop<s::UpdateArgs>},
                                         {loop<d::RefinedUpdateArgs>, loop<s::RefinedUpdateArgs>},
                                         {loop<d::KeepArgs>, loop<s::KeepArgs>},
-                                        {loop<d::ExtrapolateArgs>, loop<s::ExtrapolateArgs>}};
+                                        {loop<d::ExtrapolateArgs>, loop<s::ExtrapolateArgs>},
+                                        {loop<d::WalledFluxArgs>, loop<s::WalledFluxArgs>},
+                                        {loop<d::WalledRefinedFluxArgs>, loop<s::WalledRefinedFluxArgs>},
+                                        {loop<d::WalledUpdateArgs>, loop<s::WalledUpdateArgs>},
+                                        {loop<d::BesideWallArgs>, loop<s::BesideWallArgs>},
+                                        {loop<d::ForceArgs>, loop<s::ForceArgs>},
+                                        {loop<d::GhostLeafArgs>, loop<s::GhostLeafArgs>},
+                                        {loop<d::ResetArgs>, loop<s::ResetArgs>},
+                                        {loop<d::WallFaceArgs>, loop<s::WallFaceArgs>},
+                                        {loop<d::WallBalanceArgs>, loop<s::WallBalanceArgs>},
+                                        {loop<d::WallZoneArgs>, nullptr},
+                                        {loop<d::WallFitArgs>, nullptr},
+                                        {loop<d::WallViscousArgs>, nullptr},
+                                        {loop<d::WallStepArgs>, nullptr},
+                                        {loop<d::WallAverageArgs>, nullptr},
+                                        {loop<d::WallInclineArgs>, nullptr},
+                                        {loop<d::WallWriteArgs>, nullptr}};
         static_assert(sizeof(loops) / sizeof(loops[0]) == static_cast<size_t>(DeviceKernel::Count), "a loop per kernel");
         loops[static_cast<int>(kernel)][single ? 1 : 0](args, count);
     }

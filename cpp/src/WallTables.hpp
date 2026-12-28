@@ -1,0 +1,66 @@
+// Internal: the 3-D cut-cell wall of a body at rest as the kernels of WallKernels.inl read it: the tables CutWall3 made (CutWall3Data.hpp), one array per
+// variable. No standard header: the compiler of the graphics card reads this file too. WallArrays.hpp fills it.
+#pragma once
+
+namespace fv {
+
+// Cells are places in the wall's zone (`zone` of them), band cells and small cells' neighbourhoods are counted from 0. Entry x of item k of n items
+// stands at [x n + k]. Lists of an item end with their number, or with -1.
+struct WallTable3 {
+    int zone, bands, faces, smalls, writes;   // faces: between two band cells, for the viscous terms
+    bool viscous;                    // no-slip, else the gas slides
+    double h, volume, blend;         // the smallest side of a cell; its volume; the shock sensor of the wall pressure
+    double area[3];
+
+    // The fit of a band cell (Band3); a sliver takes that of its master (fit_of)
+    const int *cell, *fit_of, *neighbours, *neighbour, *walls;
+    const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, 2: a mirror image; kind: 1 with walls, 2 quadratic velocity
+    const double *pull;              // weight x offset of a neighbour
+    const double *inv, *inv_scalar, *inv_velocity, *wall_normal, *wall_offset, *wall_weight, *wall_bend;
+    const double *quad, *quad_self, *moment;
+    // its six faces and, of a cut cell, its wall
+    const int *across;               // the cell beyond a face, -1 on a side of the domain
+    const double *wet, *face_offset, *wall_point;
+    const int *is_cut;               // 1: a cut cell
+    const double *wall_vector, *fluid, *fluid_cut;   // fluid: the fluid fraction; fluid_cut: of the geometry's list
+    const double *bound, *bound_viscous;             // what the cell's speed is divided by for the time step (0: it does not count)
+
+    // viscous faces, and of a band cell its faces (2 face + 1 where it is the upper cell)
+    const int *lower, *upper, *face_axis, *band_faces;
+    const double *face_area;
+    // link groups: of a band cell the band cells whose balances are averaged (itself alone: none), and their volumes; the implicit terms
+    const int *group;
+    const double *group_volume, *implicit;
+    int group_size;
+
+    // the redistribution (Srd3): the averages, the gradients
+    const int *small_cell, *members, *member, *around, *nearby;    // nearby: a cell, or -1 - a neighbourhood
+    const unsigned char *nearby_mark, *sloped;
+    const double *share_self, *share, *total, *self_offset, *member_offset, *nearby_pull, *inv_small;   // nearby_pull: weight x offset
+    // the cells written after a stage: the band, the cells the redistribution changes, the slivers. `source`: the cell itself or its master
+    const int *write, *source, *own, *share_begin, *share_of;   // own: the source's own neighbourhood, -1
+    const double *keep, *share_weight, *share_offset;
+    const unsigned char *touched;
+    int wide, wide_walls, wide_members, wide_nearby, shares;   // the longest lists
+
+    // f(pointer, count) for every array.
+    template <class F>
+    void each(F&& f) {
+        const long long b = bands, v = faces, s = smalls, w = writes;
+        f(cell, b); f(fit_of, b); f(neighbours, b); f(neighbour, wide * b); f(walls, b);
+        f(mark, wide * b); f(wall_mark, wide_walls * b); f(kind, b); f(pull, 3 * wide * b);
+        f(inv, 6 * b); f(inv_scalar, 6 * b); f(inv_velocity, 81 * b); f(wall_normal, 3 * wide_walls * b); f(wall_offset, 3 * wide_walls * b);
+        f(wall_weight, wide_walls * b); f(wall_bend, 6 * wide_walls * b); f(quad, viscous ? 9 * wide * b : 0); f(quad_self, 9 * b); f(moment, 6 * b);
+        f(across, 6 * b); f(wet, 6 * b); f(face_offset, 18 * b); f(wall_point, 3 * b); f(is_cut, b); f(wall_vector, 3 * b); f(fluid, b); f(fluid_cut, b);
+        f(bound, b); f(bound_viscous, b);
+        f(lower, v); f(upper, v); f(face_axis, v); f(band_faces, 6 * b); f(face_area, v);
+        f(group, group_size * b); f(group_volume, group_size * b); f(implicit, 3 * b);
+        f(small_cell, s); f(members, s); f(member, wide_members * s); f(around, s); f(nearby, wide_nearby * s); f(nearby_mark, wide_nearby * s); f(sloped, s);
+        f(share_self, s); f(share, wide_members * s); f(total, s); f(self_offset, 3 * s); f(member_offset, 3 * wide_members * s);
+        f(nearby_pull, 3 * wide_nearby * s); f(inv_small, 6 * s);
+        f(write, w); f(source, w); f(own, w); f(share_begin, w + 1); f(share_of, static_cast<long long>(shares)); f(keep, w);
+        f(share_weight, static_cast<long long>(shares)); f(share_offset, 3ll * shares); f(touched, w);
+    }
+};
+
+}   // namespace fv
