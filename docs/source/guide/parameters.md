@@ -100,7 +100,7 @@ cells are reset to rest after the step, so the source acts on the fluid only.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `bc_xmin`, `bc_xmax`, `bc_ymin`, `bc_ymax` | `wall` | One of `wall` (*Inviscid Wall (Slip)*), `no_slip` (*Viscous Wall (No-Slip)*), `moving_wall`, `vel_inlet` (*Velocity Inlet*), `massflow_inlet` (*Mass Flow Inlet*), `outlet` (*Pressure Outlet*), `transmissive`, `nonreflecting` (*Non-Reflecting Outlet*), `periodic` (periodic on both sides of an axis or neither). In 3-D a `wall` side along y may be the road [a body stands on]({{root}}ibm/wall.html#a-body-that-stands-on-the-road) |
+| `bc_xmin`, `bc_xmax`, `bc_ymin`, `bc_ymax` | `wall` | One of `wall` (*Inviscid Wall (Slip)*), `no_slip` (*Viscous Wall (No-Slip)*), `moving_wall`, `vel_inlet` (*Velocity Inlet*), `massflow_inlet` (*Mass Flow Inlet*), `outlet` (*Pressure Outlet*), `transmissive`, `nonreflecting` (*Non-Reflecting Outlet*), `periodic` (periodic on both sides of an axis or neither). In 3-D a `wall` or `moving_wall` side along y may be the road [a body stands on]({{root}}ibm/wall.html#a-body-that-stands-on-the-road) |
 | `bc_zmin`, `bc_zmax` | `periodic` | 3-D only: the $z = 0$ and $z = L_z$ sides, same choices. A `wall` side may be the plane of symmetry of [half a body]({{root}}ibm/wall.html#half-a-symmetric-body) |
 | `u_in` | `0.0` | Inlet velocity / moving-wall x-velocity [m/s]; may be an expression of `t` |
 | `v_in` | `0.0` | Moving-wall y-velocity [m/s]; may be an expression of `t` |

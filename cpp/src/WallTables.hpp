@@ -6,6 +6,9 @@ namespace fv {
 
 // The axes along which a cell is seen as its mirror image: bit a for axis a. The momentum (or velocity) along them is reversed.
 constexpr unsigned char kMirrorY = 2, kMirrorZ = 4;
+// Beyond a y side that moves along x (a road) the fits see the velocity reversed about the side's, as its ghost cells hold it: with this bit u is 2 x the speed of
+// the side less u, and the axes above are those reversed in all.
+constexpr unsigned char kRoad = 1;
 
 // Cells are places in the wall's zone (`zone` of them), band cells and small cells' neighbourhoods are counted from 0. Entry x of item k of n items
 // stands at [x n + k]. Lists of an item end with their number, or with -1.
@@ -13,15 +16,16 @@ struct WallTable {
     int dim, zone, bands, faces, smalls, writes;   // faces: the viscous ones, first those between two band cells (`pairs`), then those on a plane of symmetry
     int pairs;
     bool viscous;                    // no-slip, else the gas slides
+    bool road[2];                    // the lower, the upper y side moves along x
     double h, volume, blend;         // the smallest side of a cell; its volume; the shock sensor of the wall pressure
     double area[3];
 
     // The fit of a band cell (Band3); a sliver takes that of its master (fit_of)
     const int *cell, *fit_of, *neighbours, *neighbour, *walls;
-    const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, + 2 x the axes of a mirror image (kMirrorY, kMirrorZ); kind: 1 with walls, 2 quadratic velocity
+    const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, + 2 x the axes of a mirror image (kMirrorY, kMirrorZ, kRoad; a wall: kRoad alone); kind: 1 with walls, 2 quadratic velocity
     const double *pull;              // weight x offset of a neighbour
     const double *inv, *inv_scalar, *inv_velocity, *wall_normal, *wall_offset, *wall_weight, *wall_bend;
-    const double *quad, *quad_self, *moment;
+    const double *quad, *quad_self, *quad_road, *moment;   // quad_road: the weight of the walls beyond a road, which move at twice its speed
     // its six faces and, of a cut cell, its wall
     const int *across;               // the cell beyond a face, -1 on a side of the domain
     const double *wet, *face_offset, *wall_point;
@@ -57,7 +61,7 @@ struct WallTable {
         f(cell, b); f(fit_of, b); f(neighbours, b); f(neighbour, wide * b); f(walls, b);
         f(mark, wide * b); f(wall_mark, wide_walls * b); f(kind, b); f(pull, 3 * wide * b);
         f(inv, 6 * b); f(inv_scalar, 6 * b); f(inv_velocity, 81 * b); f(wall_normal, 3 * wide_walls * b); f(wall_offset, 3 * wide_walls * b);
-        f(wall_weight, wide_walls * b); f(wall_bend, 6 * wide_walls * b); f(quad, viscous ? 9 * wide * b : 0); f(quad_self, 9 * b); f(moment, 6 * b);
+        f(wall_weight, wide_walls * b); f(wall_bend, 6 * wide_walls * b); f(quad, viscous ? 9 * wide * b : 0); f(quad_self, 9 * b); f(quad_road, road[0] || road[1] ? 9 * b : 0); f(moment, 6 * b);
         f(across, 6 * b); f(wet, 6 * b); f(face_offset, 18 * b); f(wall_point, 3 * b); f(is_cut, b); f(wall_vector, 3 * b); f(fluid, b); f(fluid_cut, b);
         f(bound, b); f(bound_viscous, b);
         f(lower, v); f(upper, v); f(face_axis, v); f(band_faces, 6 * b); f(face_area, v); f(wall_length, dim == 2 ? b : 0); f(between, dim == 2 ? 9 * v : 0);

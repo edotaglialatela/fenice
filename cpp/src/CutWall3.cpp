@@ -152,16 +152,20 @@ void CutWall3::setup() {
         bool shifted = false;                 // the periodic image
         unsigned char mirror = 0, flip = 0;   // the axes it is mirrored along, and those whose velocity is reversed
         bool plane = true;                    // mirrored in planes of symmetry only: the wall models and the redistribution read it too
+        bool road = false;                    // beyond a side that moves (Options::road)
+        unsigned char seen() const { return road ? static_cast<unsigned char>(kRoad | kMirrorY | (flip & kMirrorZ ? 0 : kMirrorZ)) : flip; }   // by the fits: all of the velocity reversed there, w not twice
         bool self() const { return !shifted && !mirror; }
     };
     const auto image = [&](int ii, int jj, int kk) {
         Img r;
         if (ii < 0 || ii >= nx || jj < 0 || jj >= ny) {
             if (!domain_side(ii, jj, 0)) throw std::logic_error("cut-cell wall (3-D): a stencil reaches the side of its window");
-            if (ii < 0 || ii >= nx || !opt_.mirror[jj < 0 ? 2 : 3]) return r;
+            const int r_side = jj < 0 ? 2 : 3;
+            if (ii < 0 || ii >= nx || !opt_.mirror[r_side]) return r;
             jj = jj < 0 ? -1 - jj : 2 * ny - 1 - jj;   // (the window ends at this side of the domain)
             if (jj < 0 || jj >= ny) return r;
             r.mirror = r.flip = kMirrorY;
+            r.road = opt_.road[r_side];
         }
         if (kk >= 0 && kk < nz) {
             r.cell = m.cell(ii, jj, kk);
@@ -289,7 +293,7 @@ void CutWall3::setup() {
         if (opt_.viscous && (i + off[0] < 2 || i + off[0] > opt_.domain[0] - 3 || (j + off[1] < 2 && !opt_.mirror[2]) || (j + off[1] > opt_.domain[1] - 3 && !opt_.mirror[3]) ||
                              (closed && ((k + off[2] < 2 && !opt_.mirror[4]) || (k + off[2] > opt_.domain[2] - 3 && !opt_.mirror[5])))))
             throw std::invalid_argument(closed ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides "
-                                                 "(a body at rest may reach a y or z side of type wall with no body force across it, its plane of symmetry)"
+                                                 "(a body at rest may reach a y or z side of type wall with no body force across it, its plane of symmetry, or a moving_wall y side with v_in = 0)"
                                                : "the cut-cell wall with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];
@@ -311,7 +315,7 @@ void CutWall3::setup() {
                         if (C.link[static_cast<size_t>(sn)] >= 0) continue;   // a linked sliver: its state is its master's
                         double dd[3];
                         offset(C.rel[static_cast<size_t>(sn)].data(), im, i + di, j + dj, k + dk, i, j, k, rc, dd);
-                        b.nf[b.n] = im.flip;
+                        b.nf[b.n] = im.seen();
                         b.nm[b.n] = im.mirror;
                         const double ww = 1.0 / (dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
                         b.nb[b.n] = sn;
@@ -377,6 +381,7 @@ void CutWall3::setup() {
                         mine[b.nw] = true;
                         wa[b.nw] = g.wall_area[static_cast<size_t>(kn)];
                     }
+                    b.wr[b.nw] = im.road;
                     b.wpr[b.nw] = false;
                     if (dk > 0 && last == b.nw - 1 && last >= 0) b.wpr[last] = true;
                     if (dk < 0) last = b.nw;
@@ -501,6 +506,9 @@ void CutWall3::setup() {
                     }
                 });
                 for (int p0 = 0; p0 < 9; ++p0) b.qs[p0] = (constrained ? Ki[p0 * nk + 9] : 0.0) + sq[p0];
+                for (int e = 0; e < b.nw; ++e)
+                    for (int p0 = 0; p0 < 9 && b.wr[e]; ++p0)
+                        for (int p1 = 0; p1 < 9; ++p1) b.qr[p0] += Ki[p0 * nk + p1] * ww[e] * rw[e][p1];
             } else {
                 ++linear;
             }
@@ -552,7 +560,7 @@ void CutWall3::setup() {
                         for (int di = -reach; di <= reach; ++di)
                             for (int dk = -reach; dk <= reach; ++dk) {
                                 const Img im = image(i + di, j + dj, k + dk);
-                                if (im.cell < 0 || !im.plane) continue;
+                                if (im.cell < 0 || !im.plane || im.road) continue;
                                 const int slot = C.s(im.cell);
                                 if (C.alpha[slot] < 0.5 || C.link[slot] >= 0) continue;
                                 double r[3];
@@ -795,7 +803,7 @@ void CutWall3::setup() {
             for (int dj = -3; dj <= 3; ++dj)
                 for (int di = -3; di <= 3; ++di) {
                     const Img im = image(i + di, j + dj, k + dk);
-                    if (im.cell < 0 || !im.plane) continue;
+                    if (im.cell < 0 || !im.plane || im.road) continue;
                     const size_t sn = static_cast<size_t>(C.s(im.cell));
                     if (C.cutk[sn] >= 0 || !(C.alpha[sn] > 0.0)) continue;   // whole fluid cells
                     double r[3], d2 = 0.0;
@@ -838,6 +846,7 @@ std::array<double, 3> CutWall3::position(int cell) const {
 State CutWall3::neighbour(const Band3& b, int e) const {
     State Wn = fluid_.cons_to_prim(c_->Uz[static_cast<size_t>(b.nb[e])]);
     mirror_state(Wn, b.nf[e]);
+    if (b.nf[e] & kRoad) Wn[1] = 2.0 * road_speed_ - Wn[1];
     return Wn;
 }
 
@@ -940,6 +949,7 @@ void CutWall3::fit() {
                 if (viscous) {
                     for (int a = 0; a < 3; ++a)
                         for (int bb = 0; bb < 3; ++bb) o[3 * a + bb] = -(b.wv[e] * (rel ? Wr[a] : W[kVel[a]]) * b.wd[e][bb]);
+                    for (int bb = 0; bb < 3 && b.wr[e]; ++bb) o[bb] = -(b.wv[e] * (W[1] - 2.0 * road_speed_) * b.wd[e][bb]);
                     return;
                 }
                 const double* nf = b.wn[e];
@@ -999,6 +1009,7 @@ void CutWall3::fit() {
                 for (int a = 0; a < 3; ++a) {
                     double* const x = all + 9 * a;
                     for (int p0 = 0; p0 < 9; ++p0) x[p0] -= (rel ? Wr[a] : W[kVel[a]]) * b.qs[p0];
+                    for (int p0 = 0; p0 < 9 && a == 0 && (opt_.road[2] || opt_.road[3]); ++p0) x[p0] += 2.0 * road_speed_ * b.qr[p0];
                     for (int bb = 0; bb < 3; ++bb) out[static_cast<size_t>(bb)][static_cast<size_t>(kVel[a])] = x[bb] / h;
                     for (int q = 0; q < 6; ++q) C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * a + q)] = x[3 + q] / (h * h);
                 }
@@ -1856,8 +1867,14 @@ double CutWall3::viscous(const NavierStokes& ns, const CellRead& sweep, const He
         mid[d] = o[d];
         const double* const H = C.H[static_cast<size_t>(k)].data();
         double G[3][3] = {}, vf[3] = {0.0, 0.0, 0.0};
+        const bool road = opt_.road[2 * d + (o[d] > 0.0 ? 1 : 0)];
         for (const int q : in) {
             const double* const Hq = H + 6 * q;
+            if (road) {   // (all of the velocity is odd, about the side's)
+                vf[q] = q == 0 ? road_speed_ : 0.0;
+                G[q][d] = (vf[q] - C.vp[static_cast<size_t>(k)].u[q]) / o[d] + (Hq[sym[d][in[0]]] * o[in[0]] + Hq[sym[d][in[1]]] * o[in[1]]);
+                continue;
+            }
             double g[3];
             vf[q] = value(k, q, o);
             gradient(k, q, mid, g);

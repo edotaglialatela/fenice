@@ -35,19 +35,19 @@ struct Band3 {
     int n = 0;
     int nb[26] = {};
     double d[26][3] = {}, w[26] = {};
-    unsigned char nf[26] = {};   // the neighbour is a mirror image beyond a wall: the axes whose velocity is reversed (kMirrorY, kMirrorZ)
+    unsigned char nf[26] = {};   // the neighbour is a mirror image beyond a wall: the axes whose velocity is reversed (kMirrorY, kMirrorZ), kRoad beyond a road
     unsigned char nm[26] = {};   // the axes the neighbour is mirrored along (its moments reversed as mirror_moments does)
     bool pr[26] = {};   // neighbours e and e + 1 are the -dz / +dz pair of one offset (summed together first)
     double inv[6] = {};
     bool walled = false;
     int nw = 0;
     double wn[27][3] = {}, wd[27][3] = {}, wv[27] = {}, wk[27][6] = {};
-    bool wpr[27] = {};
+    bool wpr[27] = {}, wr[27] = {};   // wr: the wall of an image beyond a road, which moves at twice the road's speed
     double invs[6] = {};
     double invv[81] = {};
     bool quad = false;
     double M[6] = {};
-    double qn[26][9] = {}, qs[9] = {};
+    double qn[26][9] = {}, qs[9] = {}, qr[9] = {};   // the weights of the neighbours, of the cell itself, of the walls with wr
     // its faces (x-, x+, y-, y+, z-, z+): aperture, the point of the wetted part, the face (global index; -1 on a side of the domain), the
     // neighbour (global cell; -1 on a side) and its band index (-1: not a band cell)
     double fb[6] = {}, fd[6][3] = {};
@@ -71,7 +71,7 @@ struct Srd3 {
     int nk = 0;
     int k[124] = {};
     double d[124][3] = {}, w[124] = {};
-    unsigned char kf[124] = {};   // as Band3::nf
+    unsigned char kf[124] = {};   // the axes whose momentum is reversed (beyond a road too: the redistribution exchanges no momentum with it)
     bool kpr[124] = {};
     double inv[6] = {};
     bool grad = false;

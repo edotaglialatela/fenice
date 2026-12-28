@@ -353,21 +353,33 @@ read the mirror image beyond the plane too (see [AMR]({{root}}modules/AMR.html))
 ### A body that stands on the road
 
 A slip wall under a body is a road without friction, and to the flow it is a plane of symmetry: the body and its image below the road. Put the road on the lower y side, `bc_ymin = "wall"`, and place the
-file so that the tyres reach it. A flat contact patch on the road goes, like a cap, and the wall of the tyre runs on into its image; a body just above the road needs nothing special. A
-`no_slip` or `moving_wall` side is no plane of symmetry: with `use_viscous` the body stays three cells away from it.
+file so that the tyres reach it. A flat contact patch on the road goes, like a cap, and the wall of the tyre runs on into its image; a body just above the road needs nothing special.
+
+**A road that moves with the stream.** Seen from a car the road comes towards it at the speed of the air. `bc_ymin = "moving_wall"` with `use_viscous` is that road: it moves along x at the inlet's speed `u_in`
+(also a tabulated one) and holds the gas beside it at its own velocity. No boundary layer grows on it ahead of the car, and it drags the air under the floor along. `v_in` must be 0 at all times. The body itself, its wheels too, is at rest.
+
+* The fits of the cells beside the road see its ghost cells, the velocity reversed about that of the road, and the body's image wall there moves at twice the road's speed; the stress on the road follows from the same
+  fit. A linear shear between the road and a plate above it is exact, also where the gap is thinner than a cell. The pressure, the wetted volumes and the neighbourhoods of the small cells keep the plain mirror image,
+  so the small cells exchange no momentum with the road.
+* No mass and no heat crosses the road, and the gas gains exactly the work of the road's force on it. The loads of the monitor are those of the body alone.
+* At the edge of a contact patch the tyre at rest meets the moving road, where the shear stress of a viscous gas has no finite value: what the cells there give depends on their size.
+* The friction on the road is resolved, not modelled: a run needs cells inside the shear layers for it to count, and `turbulence_model = sst` does not run with a `moving_wall` side. Without `use_viscous` a road
+  exerts no friction: use `wall`.
+
+A `no_slip` side is no road: with `use_viscous` the body stays three cells away from it.
 
 There is no gas under the contact patch, so the wetted surface is open there. **The loads of a body cut by a y side are those of the pressure above `p_out`**: gas at rest at `p_out` gives none, and
 Fy is the lift the flow makes (the whole pressure would add `p_out` times the area of the patch, downwards on the wheel). For a closed surface the two are the same. Half a car on the road
 (cut by a z side too) gives half of the drag and half of the lift.
 
-A plane of symmetry forbids what crosses it: vortex shedding from side to side, a cross wind, a yawed or rolling body. The body is at rest and the run is on the CPU (`device = gpu` refuses it).
+A plane of symmetry forbids what crosses it: vortex shedding from side to side, a cross wind, a yawed or rolling body. The body is at rest.
 
 ## What is supported
 
 A fixed body (a cylinder or polygon in 2-D or extruded along z, or a sphere) and a moving one (a cylinder or polygon in 2-D or extruded along z, moving in x and y and
 turning about z; a sphere in 3-D; prescribed or driven by the flow; a surface from an STL file, fixed, on a prescribed path or free to move and turn), on a uniform mesh or on the adaptive mesh (quadtree or octree); serial, OpenMP or MPI; Euler,
 SSP Runge-Kutta; any reconstruction (`weno5` on a uniform mesh uses the four-cell WENO3-Z stencil on every face that has a solid cell among its six);
-`flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere or a surface from every side, but for a plane of symmetry of [half a body](#half-a-symmetric-body) at rest). `positivity_fallback` works with
+`flux_quadrature = midpoint`. With `use_viscous` the body must stay three cells away from the x and y sides (a sphere or a surface from every side, but for a plane of symmetry of [half a body](#half-a-symmetric-body) at rest and for [its road](#a-body-that-stands-on-the-road)). `positivity_fallback` works with
 a fixed or prescribed body. Not available (the run stops with a message): `flux_quadrature = fourth`, and an octree whose finest level would have more than $2^{31}$ cells.
 
 The keys `ibm_method`, `ibm_wall` and `ibm_curvature` are retired: `ibm_method = auto`, `ibm_wall = cut` and `ibm_curvature = true` are still read (they describe

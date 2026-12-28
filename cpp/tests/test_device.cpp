@@ -411,6 +411,7 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
         fit.f = f;
         fit.gas = z.gas;
         fit.bend_from = kCutCurvAlpha;
+        fit.road = sim.boundaries.params().u_in;
         d->run(fit, static_cast<int>(n));
         const std::vector<double> W = get(*d, f.W, 5 * n), slope = get(*d, f.slope, 15 * n), limited = get(*d, f.limited, 15 * n);
         int bad_state = 0, bad_slope = 0, bad_limited = 0;
@@ -438,6 +439,7 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
             mirror.f = f;
             mirror.mu = v.mu;
             mirror.k_cond = v.k_cond;
+            mirror.road = fit.road;
             d->run(mirror, t.faces - t.pairs);
             const std::vector<double> H = get(*d, f.H, 18 * n), point = get(*d, f.point, 7 * n), F = get(*d, f.visc, 5 * static_cast<size_t>(t.faces));
             const WallTable& own = arrays.table;

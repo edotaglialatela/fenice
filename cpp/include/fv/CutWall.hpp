@@ -387,6 +387,9 @@ public:
         // the side (x-, x+, y-, y+, z-, z+) is a slip wall and the body a sphere or a surface at rest: the side is a plane of symmetry the body may reach
         // or be cut by, and the wall computes the viscous fluxes of its band's faces there, against the mirror image of the cell's own fit (y and z sides)
         bool mirror[6] = {};
+        // of those a no-slip side that moves along x at set_road_speed (y sides, with viscous): the fits and the viscous fluxes there see the velocity reversed about the
+        // side's, as its ghost cells hold it; the body, its small cells' neighbourhoods and the pressure still see a mirror
+        bool road[6] = {};
         double load_pressure = 0.0;   // taken off the wall's pressure in the loads only (a surface that is open where a side of the domain cuts it)
         // a moving body (as CutWall2::Options::moving, round): the wall's velocity is the rigid velocity of the body's pose. `round` (a sphere,
         // or a circle extruded along z): its spin moves the wall along itself, only the translation along its normal; otherwise (a section
@@ -472,6 +475,8 @@ public:
     void set_shear(std::function<Shear(int kc)> shear, std::function<double(int cell)> eddy, double heat_factor);
     // Options::slide: per cut cell the fluid cell its wall law reads and that cell's distance from the wall along the normal (as CutWall2::samples).
     const std::vector<std::pair<int, double>>& samples() const { return samples_; }
+    // The speed along x of the sides of Options::road, for the passes that follow.
+    void set_road_speed(double u) { road_speed_ = u; }
     // Reverses the velocity components of W that change sign where that is the cell's mirror image in a plane of symmetry.
     void mirror_sample(int kc, State& W) const;
     // The gradient of the band fit (primitive variables, per axis) of a band cell after fit(), without limiter.
@@ -522,6 +527,7 @@ private:
     std::unique_ptr<Cut3> c_;
     bool no_slip() const { return opt_.viscous && !opt_.slide; }   // the fits hold the gas at the wall
     std::vector<std::pair<int, double>> samples_;
+    double road_speed_ = 0.0;
     std::vector<unsigned char> sample_flip_;   // the axes the sample is mirrored along (bit a: axis a)
     std::function<Shear(int kc)> shear_;
     std::function<double(int cell)> eddy_;

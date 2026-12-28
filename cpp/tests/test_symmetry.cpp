@@ -428,7 +428,10 @@ TEST(symmetry_only_a_slip_y_or_z_side_may_cut_a_body_at_rest) {
         CHECK(runs(body, {{"ibm_cy", "1"}}, kY));
         CHECK(runs(body, {}, kY | kZ));
         CHECK(!runs(body, {{"bc_ymin", "no_slip"}}, kY));
-        CHECK(!runs(body, {{"bc_ymin", "moving_wall"}}, kY));
+        CHECK(runs(body, {{"bc_ymin", "moving_wall"}, {"v_in", "0"}}, kY));   // a road that moves along x
+        CHECK(!runs(body, {{"bc_ymin", "moving_wall"}, {"v_in", "0.1"}}, kY));
+        CHECK(!runs(body, {{"bc_ymin", "moving_wall"}, {"v_in", "0"}, {"use_bodyforce", "true"}, {"gy", "-1"}}, kY));
+        CHECK(!runs(body, {{"bc_zmin", "moving_wall"}, {"v_in", "0"}}, kZ));
         CHECK(!runs(body, {{"ibm_vx", "0.1"}}, kY));
         CHECK(!runs(body, {{"use_bodyforce", "true"}, {"gy", "-1"}}, kY));   // a force across the side: the flow is not its own mirror image there
         CHECK(runs(body, {{"use_bodyforce", "true"}, {"gx", "1"}, {"gy", "0"}}, kY));
@@ -436,6 +439,95 @@ TEST(symmetry_only_a_slip_y_or_z_side_may_cut_a_body_at_rest) {
         CHECK(!runs(body, {{"bc_ymin", "periodic"}, {"bc_ymax", "periodic"}}, kY));
     }
     CHECK(!runs({}, {{"ibm_cy", "0.1"}}, kY));
+}
+
+TEST(symmetry_shear_between_a_plate_and_a_moving_road_is_exact) {
+    // a thick plate at rest over a road that moves at V, g cells below it: u falls linearly from V on the road to 0 at the plate. Away from the plate's edges the
+    // gas is in balance along x, the energy grows by the heating mu (V / g)^2, and the stress on the plate is mu V / g; also where the plate's image lies in the fits
+    const auto plate = [](double from, double to) {
+        TriMesh b;
+        for (int k = 0; k < 8; ++k) b.v.push_back({k & 1 ? 0.71 : -0.71, k & 2 ? to : from, k & 4 ? 0.71 : -0.71});
+        for (const auto& t : std::vector<std::array<int, 3>>{{0, 2, 3}, {0, 3, 1}, {4, 5, 7}, {4, 7, 6}, {0, 1, 5}, {0, 5, 4}, {2, 6, 7}, {2, 7, 3}, {0, 4, 6}, {0, 6, 2}, {1, 3, 7}, {1, 7, 5}}) b.t.push_back({t[0], t[1], t[2]});
+        return b;
+    };
+    const int n = 24;
+    const double h = 2.0 / n, V = 0.7;
+    for (const double cells : {0.6, 0.93, 1.4, 2.37})
+        for (const bool upper : {false, true}) {   // the road below or above
+            const double g = cells * h;
+            const std::string file = write_stl("symmetry_plate.stl", upper ? plate(-0.6, -g) : plate(g, 0.6)), side = upper ? "bc_ymax" : "bc_ymin";
+            Simulation s;
+            s.setup(box_params(false, n, {{"ibm_shape", "Surface"}, {"ibm_file", file}, {side, "moving_wall"}, {"u_in", std::to_string(V)}, {"v_in", "0"}, {"ibm_cy", upper ? "1" : "0"}}, kY), false);
+            const double mu = s.p.mu;
+            Field U(static_cast<size_t>(s.mesh.num_cells())), R;
+            const CutGeometry3& geo = flat_wall3(s).geometry();
+            const Mesh& wm = flat_wall3(s).mesh();
+            const auto depth = [&](double y) { return upper ? 1.0 - y : y; };
+            for (int k = 0; k < s.mesh.nz; ++k)
+                for (int j = 0; j < s.mesh.ny; ++j)
+                    for (int i = 0; i < s.mesh.nx; ++i) {
+                        double y = s.mesh.yc(j);
+                        const int wi = i - geo.i0, wj = j - geo.j0, wk = k - geo.k0;
+                        if (wi >= 0 && wj >= 0 && wk >= 0 && wi < wm.nx && wj < wm.ny && wk < wm.nz)
+                            if (const int kc = geo.cut_index(wm.cell(wi, wj, wk)); kc >= 0) y = geo.centroid[static_cast<size_t>(kc)][1];
+                        U[static_cast<size_t>(s.mesh.cell(i, j, k))] = s.fluid.prim_to_cons({1.0, V * std::max(0.0, 1.0 - depth(y) / g), 0.0, 17.0, 0.0});
+                    }
+            flat_residual(s, U, R);
+            const CutWall3::Cut3& C = flat_wall3(s).data();
+            double momentum = 0.0, across = 0.0;
+            int seen = 0, images = 0;
+            for (const Band3& b : C.band) {
+                const int i = b.cell % wm.nx + geo.i0, j = b.cell / wm.nx % wm.ny + geo.j0, k = b.cell / (wm.nx * wm.ny) + geo.k0;
+                if (std::abs(s.mesh.xc(i) - 1.013) > 0.5 || std::abs(s.mesh.zc(k) - 0.987) > 0.5 || !(depth(s.mesh.yc(j)) - 0.5 * h < g) || !(C.alpha[static_cast<size_t>(b.slot)] > 0.0)) continue;
+                const State& r = R[static_cast<size_t>(s.mesh.cell(i, j, k))];
+                ++seen;
+                for (int e = 0; e < b.nw; ++e) images += b.wr[e];
+                momentum = std::max(momentum, std::abs(r[1]) / (mu * V / (g * h)));
+                across = std::max({across, std::abs(r[2]), std::abs(r[4])});
+            }
+            std::printf("    gap of %.2f cells, road %s: %d cells, %d walls of the image; balance along x %.1e of the stress over a cell, across %.1e\n", cells, upper ? "above" : "below", seen, images, momentum, across);
+            CHECK(seen > 50);
+            CHECK((cells < 1.0) == (images > 0));
+            CHECK(momentum < 1e-10);
+            CHECK(across < 1e-10);
+        }
+}
+
+TEST(symmetry_a_moving_road_does_the_work_of_its_force_on_the_gas) {
+    // periodic along x and z, a slip side above: no mass enters, along x only the road and the body act on the gas, and only the road does work, its speed times its force
+    const std::string tyre = write_stl("symmetry_wheel.stl", wheel(0.5, 0.44, 0.23, 60));
+    for (const Keys& body : {Keys{}, Keys{{"ibm_shape", "Surface"}, {"ibm_file", tyre}}}) {
+        const double V = 0.7;
+        Keys more = body;
+        more.insert(more.end(), {{"bc_ymin", "moving_wall"}, {"bc_ymax", "wall"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"u_in", std::to_string(V)}, {"v_in", "0"}});
+        Simulation s;
+        s.setup(box_params(false, 24, more, kY), false);
+        const Field U = mirror_state(s, 0.0, true, kY);
+        Field R;
+        flat_residual(s, U, R);
+        const CutGeometry3& geo = flat_wall3(s).geometry();
+        const Mesh& wm = flat_wall3(s).mesh();
+        const double cell = s.mesh.dx * s.mesh.dy * s.mesh.dz;
+        double sum[3] = {0.0, 0.0, 0.0}, size = 0.0;   // mass, momentum along x, energy of all the gas
+        for (int k = 0; k < s.mesh.nz; ++k)
+            for (int j = 0; j < s.mesh.ny; ++j)
+                for (int i = 0; i < s.mesh.nx; ++i) {
+                    const int wi = i - geo.i0, wj = j - geo.j0, wk = k - geo.k0;
+                    const bool inside = wi >= 0 && wj >= 0 && wk >= 0 && wi < wm.nx && wj < wm.ny && wk < wm.nz;
+                    const double volume = cell * (inside ? geo.alpha_of(wm.cell(wi, wj, wk)) : 1.0);
+                    const State& r = R[static_cast<size_t>(s.mesh.cell(i, j, k))];
+                    sum[0] += volume * r[0];
+                    sum[1] += volume * r[1];
+                    sum[2] += volume * r[3];
+                    size += volume * std::abs(r[3]);
+                }
+        const double force = sum[1] + s.cell_engine->cut_loads()[0];   // of the road on the gas
+        std::printf("    %s: force of the road %.4e, its work %.6e, energy of the gas %.6e, off by %.1e of all the exchanges; mass %.1e\n", body.empty() ? "sphere" : "wheel", force, V * force, sum[2],
+                    std::abs(sum[2] - V * force) / size, std::abs(sum[0]) / size);
+        CHECK(std::abs(force) > 1e-4);
+        CHECK(std::abs(sum[2] - V * force) < 1e-12 * size);
+        CHECK(std::abs(sum[0]) < 1e-12 * size);
+    }
 }
 
 TEST(symmetry_on_the_graphics_card_equals_the_wall_bit_for_bit) {
@@ -447,14 +539,18 @@ TEST(symmetry_on_the_graphics_card_equals_the_wall_bit_for_bit) {
         const char* name;
         const Keys* body;
         unsigned planes;
+        bool road = false;
     };
     int fits = 0, members = 0, nearby = 0, faces = 0, corners = 0;
     const Keys sphere;
     for (const Row& row : {Row{"half a sphere, z", &sphere, kZ}, Row{"half a sphere, y", &sphere, kY}, Row{"a quarter of a sphere", &sphere, kY | kZ}, Row{"grooved, z", &standing, kZ}, Row{"grooved, y", &lying, kY},
-                           Row{"grooved, y and z", &standing, kY | kZ}, Row{"wheel, y", &wheels, kY}, Row{"wheel, y and z", &wheels, kY | kZ}})
+                           Row{"grooved, y and z", &standing, kY | kZ}, Row{"wheel, y", &wheels, kY}, Row{"wheel, y and z", &wheels, kY | kZ},
+                           Row{"wheel on a moving road", &wheels, kY, true}, Row{"wheel on a moving road, z", &wheels, kY | kZ, true}, Row{"grooved on a moving road, z", &standing, kY | kZ, true}})
         for (const char* viscous : {"false", "true"}) {
             Keys more = *row.body;
             more.push_back({"use_viscous", viscous});
+            if (row.road && std::string(viscous) == "false") continue;
+            if (row.road) more.insert(more.end(), {{"bc_ymin", "moving_wall"}, {"v_in", "0"}});
             Simulation s;
             s.setup(box_params(false, 24, more, row.planes), false);
             const Field U = mirror_state(s, 0.0, true, row.planes);

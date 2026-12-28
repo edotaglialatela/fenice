@@ -839,6 +839,7 @@ private:
             a.f = fields_;
             a.gas = v.gas;
             a.bend_from = kCutCurvAlpha;
+            a.road = run_.sides.params().u_in;
             dev_->run(a, wall_.bands);
         }
         typename K::WallFace f{};
@@ -880,6 +881,7 @@ private:
                 m.f = fields_;
                 m.mu = a.mu;
                 m.k_cond = a.k_cond;
+                m.road = run_.sides.params().u_in;
                 dev_->run(m, wall_.faces - wall_.pairs);
             }
         }

@@ -81,6 +81,7 @@ struct WallFitArgs {
     WallFields f;
     GasLaw gas;
     double bend_from;        // kCutCurvAlpha
+    double road;             // the speed of a y side that moves (WallTable::road)
 };
 inline void item(const WallFitArgs& a, int k) {
     const WallTable& t = a.t;
@@ -97,6 +98,7 @@ inline void item(const WallFitArgs& a, int k) {
         const int mark = t.mark[at];
         Numbers<5> x = numbers<5>(a.f.zone, z, t.neighbour[at]);
         mirror(x, mark >> 1);
+        if (mark & 2 * kRoad) x.q[1] = 2.0 * a.road - x.q[1];
         FV_UNROLL
         for (int q = 0; q < 5; ++q) {
             lo.q[q] = smaller_of(lo.q[q], x.q[q]);
@@ -171,6 +173,9 @@ inline void item(const WallFitArgs& a, int k) {
                     for (int u = 0; u < 3; ++u)
                         FV_UNROLL
                         for (int d = 0; d < 3; ++d) o[3 * u + d] = -(weight * W.q[kSlot[u]] * off[d]);
+                    if (t.wall_mark[e * n + b] & 2 * kRoad)
+                        FV_UNROLL
+                        for (int d = 0; d < 3; ++d) o[d] = -(weight * (W.q[1] - 2.0 * a.road) * off[d]);
                 } else {
                     double nf[3], K[6], Kt[3];
                     FV_UNROLL
@@ -234,6 +239,9 @@ inline void item(const WallFitArgs& a, int k) {
                 double x[9];
                 FV_UNROLL
                 for (int p = 0; p < 9; ++p) x[p] = velocity.sum[9 * u + p] - W.q[kSlot[u]] * t.quad_self[p * n + b];
+                if (u == 0 && (t.road[0] || t.road[1]))
+                    FV_UNROLL
+                    for (int p = 0; p < 9; ++p) x[p] += 2.0 * a.road * t.quad_road[p * n + b];
                 FV_UNROLL
                 for (int d = 0; d < 3; ++d) s[5 * d + kSlot[u]] = x[d] / t.h;
                 FV_UNROLL
@@ -430,13 +438,15 @@ inline void item(const WallViscousArgs& a, int i) {
 }
 
 // The viscous flux of a face on a plane of symmetry, between a band cell and its mirror image (mirror_flux of CutWall3::viscous): the velocity in the plane
-// keeps its gradients there, of that of the velocity along the axis only the part along it is left, and no heat crosses.
+// keeps its gradients there, of that of the velocity along the axis only the part along it is left, and no heat crosses. On a road (WallTable::road) the velocity is
+// that of the side.
 struct WallMirrorArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallMirror;
     static constexpr bool kInSingle = false;
     WallTable t;
     WallFields f;
     double mu, k_cond;
+    double road;             // as in WallFitArgs
 };
 template <int d>
 inline void wall_mirror_item(const WallMirrorArgs& a, int face) {
@@ -449,12 +459,18 @@ inline void wall_mirror_item(const WallMirrorArgs& a, int face) {
     const Numbers<6> M = numbers<6>(t.moment, n, k);
     double mid[3] = {0.0, 0.0, 0.0}, G[9] = {}, vf[3] = {0.0, 0.0, 0.0};
     mid[d] = o.q[d];
+    const bool road = d == 1 && t.road[below ? 1 : 0];
     FV_UNROLL
     for (int u = 0; u < 3; ++u) {
         const Numbers<6> H = numbers<6>(a.f.H + 6 * u * n, n, k);
         const double h[9] = {H.q[0], H.q[1], H.q[2], H.q[1], H.q[3], H.q[4], H.q[2], H.q[4], H.q[5]};
         if (u == d) {
             G[4 * d] = -a.f.point[(4 + d) * n + k] / o.q[d] + (h[3 * d + e0] * o.q[e0] + h[3 * d + e1] * o.q[e1]);
+            continue;
+        }
+        if (road) {
+            vf[u] = u == 0 ? a.road : 0.0;
+            G[3 * u + d] = (vf[u] - a.f.point[(4 + u) * n + k]) / o.q[d] + (h[3 * d + e0] * o.q[e0] + h[3 * d + e1] * o.q[e1]);
             continue;
         }
         double g[3];

@@ -99,6 +99,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
     const Mesh& m = wall.mesh();
     if (opt.moving || opt.slide || opt.equilibrium) throw std::invalid_argument("the wall of a moving body and wall models do not run on the graphics card");
     for (int s = 0; s < 6; ++s) given[s] = wall.gives_side(s);
+    for (int s = 0; s < 2; ++s) table.road[s] = opt.road[2 + s];
     const size_t n = C.band.size(), nz = C.zone.size(), ns = C.srd.size();
     WallTable& t = table;
     cells = C.zone;
@@ -131,6 +132,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
                       *const M = make(t.moment, 6 * n), *const wet = make(t.wet, 6 * n), *const fd = make(t.face_offset, 18 * n), *const wdo = make(t.wall_point, 3 * n),
                       *const wall_vector = make(t.wall_vector, 3 * n), *const fluid = make(t.fluid, n), *const fluid_cut = make(t.fluid_cut, n), *const bound = make(t.bound, n),
                       *const bound_viscous = make(t.bound_viscous, n);
+        double* const beyond = make(t.quad_road, t.road[0] || t.road[1] ? 9 * n : 0);
         for (size_t k = 0; k < n; ++k) {
             const Band3& b = C.band[k];
             const size_t slot = static_cast<size_t>(b.slot);
@@ -148,7 +150,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
                     for (size_t p = 0; p < 9; ++p) quad[at(9 * e + p, n, k)] = b.qn[e][p];
             }
             for (size_t e = 0; e < static_cast<size_t>(b.nw); ++e) {
-                wall_mark[at(e, n, k)] = b.wpr[e] ? 1 : 0;
+                wall_mark[at(e, n, k)] = static_cast<unsigned char>((b.wpr[e] ? 1 : 0) + (b.wr[e] ? 2 * kRoad : 0));
                 wv[at(e, n, k)] = b.wv[e];
                 for (size_t a = 0; a < 3; ++a) {
                     wn[at(3 * e + a, n, k)] = b.wn[e][a];
@@ -167,6 +169,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
             }
             for (size_t q = 0; q < 81; ++q) invv[at(q, n, k)] = b.invv[q];
             for (size_t q = 0; q < 9; ++q) self[at(q, n, k)] = b.qs[q];
+            for (size_t q = 0; q < 9 && (t.road[0] || t.road[1]); ++q) beyond[at(q, n, k)] = b.qr[q];
             fluid[k] = C.alpha[slot];
             if (b.cutk < 0) continue;
             const size_t kc = static_cast<size_t>(b.cutk);
@@ -368,6 +371,7 @@ WallArrays::WallArrays(const CutWall2& wall) {
         int *const cell = make(t.cell, n), *const fit_of = make(t.fit_of, n), *const count = make(t.neighbours, n), *const nb = make(t.neighbour, wide * n),
                    *const nw = make(t.walls, n), *const across = make(t.across, 6 * n), *const is_cut = make(t.is_cut, n);
         make(t.mark, wide * n);
+        make(t.quad_road, 0);
         make(t.wall_mark, walls * n);
         unsigned char* const kind = make(t.kind, n);
         double *const pull = make(t.pull, 3 * wide * n), *const inv = make(t.inv, 6 * n), *const invs = make(t.inv_scalar, 6 * n), *const invv = make(t.inv_velocity, 81 * n),

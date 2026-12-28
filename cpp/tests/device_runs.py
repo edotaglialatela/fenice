@@ -285,6 +285,10 @@ def cut_body_runs(n, seed):
         for a in "yz".replace(planes, ""):
             v[f"ibm_c{a}"] = 0.5
         v.update({"ibm_cx": 0.8, "ibm_radius": min(v["ibm_radius"], 0.3)}, **({"gy": 0} if "y" in planes else {}), **({"gz": 0} if "z" in planes else {}))
+        if "y" in planes and v.get("use_viscous") != "false" and r.random() < 0.5:   # a road that moves along x
+            side = "bc_ymin" if v["ibm_cy"] == 0.0 else "bc_ymax"
+            v.update({side: "moving_wall", "v_in": 0, "use_bodyforce": "false"})
+            name = "moving road, " + name
         yield f"cut by {planes}, {name}", case, v
         n -= 1
         if not n:
@@ -398,6 +402,9 @@ def main():
             whole[n] = ("IBM Flow over Cylinder", {**cut, **v})
             whole[n + ", slip"] = ("IBM Flow over Cylinder", {**cut, **v, "use_viscous": "false"})
             whole[n + ", refined"] = ("IBM Flow over Cylinder", {**cut, **v, **tree, "nx": 20, "ny": 10, "nz": 10})
+            if "road" in n:   # the road moves with the stream
+                whole[n + ", moving"] = ("IBM Flow over Cylinder", {**cut, **v, "bc_ymin": "moving_wall", "v_in": 0, "mu": 0.01, "reynolds": 0})
+                whole[n + ", moving, refined"] = ("IBM Flow over Cylinder", {**cut, **v, **tree, "nx": 20, "ny": 10, "nz": 10, "bc_ymin": "moving_wall", "v_in": 0, "mu": 0.01, "reynolds": 0})
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for make in (body_runs, cut_body_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]

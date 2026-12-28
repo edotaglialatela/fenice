@@ -587,6 +587,7 @@ std::vector<std::pair<int, CutWall3::WallSample>> CellFluxEngine::wall_samples(c
     if (!cut_ready_ || !cut_wall3_ || !phys_.ns) return out;
     CutWall3& wl = *cut_wall3_;
     cut3_gather_zone(U, 0, nleaf_);
+    wl.set_road_speed(bc_.params().u_in);
     wl.fit();
     const auto held = [&](int c) { return cut_owns(c); };
     std::vector<CutWall3::WallSample> samples;
@@ -603,6 +604,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     const bool gathered = cut_inputs_;   // (compute_level_fluxes gathered the zone before the ordinary fluxes)
     cut_inputs_ = false;
     if (!gathered) cut3_gather_zone(*us_, 0, nleaf_);
+    cut_wall3_->set_road_speed(bc_.params().u_in);
     const auto held = [&](int c) { return cut_owns(c); };
     const auto face_of = [&](int wf) { return cut_wface_[static_cast<size_t>(wf)]; };   // (mapped for every cell held: cut_check_faces)
     if (muscl_) {
