@@ -436,19 +436,45 @@ TEST(symmetry_only_a_slip_y_or_z_side_may_cut_a_body_at_rest) {
         CHECK(!runs(body, {{"bc_ymin", "periodic"}, {"bc_ymax", "periodic"}}, kY));
     }
     CHECK(!runs({}, {{"ibm_cy", "0.1"}}, kY));
-    // the graphics card's tables do not hold the plane yet; across y not even the fits of a body beside it, without viscosity too
-    for (const auto& [planes, more] : std::vector<std::pair<unsigned, Keys>>{{kZ, {}}, {kY, {}}, {kY, {{"use_viscous", "false"}}}, {kY, {{"use_viscous", "false"}, {"ibm_radius", "0.3"}, {"ibm_cy", "0.42"}}}}) {
-        Simulation s;
-        s.setup(box_params(false, 24, more, planes), false);
-        CHECK(flat_wall3(s).reaches_symmetry());
-        bool refused = false;
-        try {
-            WallArrays tables(flat_wall3(s));
-        } catch (const std::invalid_argument&) {
-            refused = true;
+}
+
+TEST(symmetry_on_the_graphics_card_equals_the_wall_bit_for_bit) {
+    // bodies whose fits, small cells' neighbourhoods and viscous faces reach the mirror images across y, z and both
+    const TriMesh groove = turned_body(0.0, 0.0, 0.0, 0.7, 0.55, 0.6, 80, 48, 60.0), tyre = wheel(0.5, 0.44, 0.23, 60);
+    const auto of_file = [](const std::string& file) { return Keys{{"ibm_shape", "Surface"}, {"ibm_file", file}}; };
+    const Keys standing = of_file(write_stl("symmetry_grooved.stl", groove)), lying = of_file(write_stl("symmetry_lying_grooved.stl", along_y(groove))), wheels = of_file(write_stl("symmetry_wheel.stl", tyre));
+    struct Row {
+        const char* name;
+        const Keys* body;
+        unsigned planes;
+    };
+    int fits = 0, members = 0, nearby = 0, faces = 0, corners = 0;
+    const Keys sphere;
+    for (const Row& row : {Row{"half a sphere, z", &sphere, kZ}, Row{"half a sphere, y", &sphere, kY}, Row{"a quarter of a sphere", &sphere, kY | kZ}, Row{"grooved, z", &standing, kZ}, Row{"grooved, y", &lying, kY},
+                           Row{"grooved, y and z", &standing, kY | kZ}, Row{"wheel, y", &wheels, kY}, Row{"wheel, y and z", &wheels, kY | kZ}})
+        for (const char* viscous : {"false", "true"}) {
+            Keys more = *row.body;
+            more.push_back({"use_viscous", viscous});
+            Simulation s;
+            s.setup(box_params(false, 24, more, row.planes), false);
+            const Field U = mirror_state(s, 0.0, true, row.planes);
+            Field R;
+            flat_residual(s, U, R);
+            const CutWall3::Cut3& C = flat_wall3(s).data();
+            for (const Band3& b : C.band)
+                for (int e = 0; e < b.n; ++e) {
+                    fits += (b.nf[e] & kMirrorY) != 0;
+                    corners += b.nf[e] == (kMirrorY | kMirrorZ);
+                }
+            for (const Srd3& e : C.srd) {
+                for (int t = 0; t < e.nm; ++t) members += (e.mf[t] & kMirrorY) != 0;
+                for (int t = 0; e.grad && t < e.nk; ++t) nearby += (e.kf[t] & kMirrorY) != 0;
+            }
+            const WallArrays tables(flat_wall3(s));
+            faces += tables.table.faces - tables.table.pairs;
+            check_wall_kernels(s, std::string(row.name) + (s.p.use_viscous ? ", no slip" : ", slip"));
         }
-        CHECK(refused);
-    }
+    CHECK(fits > 100 && members > 10 && nearby > 10 && faces > 100 && corners > 5);
 }
 
 TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {

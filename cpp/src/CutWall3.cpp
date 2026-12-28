@@ -2257,15 +2257,6 @@ std::vector<int> CutWall3::band_cells() const {
     return out;
 }
 
-bool CutWall3::reaches_symmetry() const {
-    for (const Band3& b : c_->band)
-        if (b.wall_sample_flip || (opt_.viscous && (mirrored(b, 4) || mirrored(b, 5))) || mirrored(b, 2) || mirrored(b, 3) ||
-            std::any_of(b.nm, b.nm + b.n, [](unsigned char a) { return (a & kMirrorY) != 0; })) return true;
-    for (const Srd3& e : c_->srd)
-        if (std::any_of(e.mf, e.mf + e.nm, [](unsigned char a) { return a != 0; }) || std::any_of(e.kf, e.kf + e.nk, [](unsigned char a) { return (a & kMirrorY) != 0; })) return true;
-    return std::any_of(sample_flip_.begin(), sample_flip_.end(), [](unsigned char f) { return f != 0; });
-}
-
 void CutWall3::mirror_sample(int kc, State& W) const { mirror_state(W, sample_flip_[static_cast<size_t>(kc)]); }
 
 bool CutWall3::mirrored(const Band3& b, int side) const {

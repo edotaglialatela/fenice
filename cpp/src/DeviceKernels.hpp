@@ -16,7 +16,7 @@ namespace fv {
 // The kernels of the card, in the order of the names of kDeviceKernels (DeviceCard.cpp). From WallZone on they exist in double alone.
 enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, RefinedFlux, Gradient, SideFlux, Largest, Register, Update, RefinedUpdate, Keep, Extrapolate,
                           WalledFlux, WalledRefinedFlux, WalledUpdate, BesideWall, Force, GhostLeaf, Reset, WallFace, WallBalance,
-                          WallZone, WallFit, WallViscous, WallStep, WallAverage, WallIncline, WallWrite, Count };
+                          WallZone, WallFit, WallViscous, WallMirror, WallStep, WallAverage, WallIncline, WallWrite, Count };
 
 // The cells on the card (DeviceTables.hpp) and those a pass over the leaves of one level works on: the leaves, then the cells that stand for what
 // the leaves see across a jump of the level and beyond the sides of the domain.

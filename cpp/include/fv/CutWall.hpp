@@ -506,8 +506,6 @@ public:
     size_t num_band() const;
     int num_fallback() const;
     int num_linear() const;
-    // True if the wall takes part in a plane of symmetry (Options::mirror): viscous fluxes on it, or neighbourhoods and samples across it.
-    bool reaches_symmetry() const;
     long long num_first_order() const { return first_order_; }   // positivity_fallback: as CutWall2::num_first_order
 
     struct Cut3;

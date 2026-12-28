@@ -6,12 +6,12 @@
 #include <stdexcept>
 #include <vector>
 
+#include "WallTables.hpp"
 #include "fv/CutWall.hpp"
 
 namespace fv {
 
-// The axes along which a cell is seen as its mirror image: bit a for axis a. The momentum (or velocity) along them is reversed.
-constexpr unsigned char kMirrorY = 2, kMirrorZ = 4;
+// The momentum (or velocity) of a mirror image along `axes` (kMirrorY, kMirrorZ).
 inline void mirror_state(State& u, unsigned char axes) {
     if (axes & kMirrorY) u[2] = -u[2];
     if (axes & kMirrorZ) u[4] = -u[4];

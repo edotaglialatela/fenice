@@ -19,6 +19,7 @@ struct WallArrays {
     std::vector<int> outer;       // the places in the zone outside the band whose states the redistribution reads
     std::vector<int> band_of;     // of a place in the zone: its band cell, -1
     bool implicit = false;        // some small cell has implicit viscous terms
+    bool given[6] = {false, false, false, false, true, true};   // the wall gives the states of its faces on this side of the domain (CutWall3::gives_side)
     std::vector<char> parted;     // of band cell k, side s at [s bands + k]: 1, its viscous flux is not the flow's (CutWall3::skipped_faces)
     // After implicit_setup, where the run has viscous terms.
     explicit WallArrays(const CutWall3& wall);
@@ -27,10 +28,11 @@ struct WallArrays {
     WallTable on(Device& d, void*& block, size_t& bytes) const;
 
 private:
-    struct Small {   // a small cell's neighbourhood: the weight of its other members, their places in the zone and offsets
+    struct Small {   // a small cell's neighbourhood: the weight of its other members, their places in the zone, offsets and the axes they are mirrored along
         double beta = 0.0;
         std::vector<int> member;
         std::vector<std::array<double, 3>> offset;
+        std::vector<unsigned char> mirror;
     };
     template <class P>
     auto make(P& p, size_t count);

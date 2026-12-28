@@ -4,17 +4,21 @@
 
 namespace fv {
 
+// The axes along which a cell is seen as its mirror image: bit a for axis a. The momentum (or velocity) along them is reversed.
+constexpr unsigned char kMirrorY = 2, kMirrorZ = 4;
+
 // Cells are places in the wall's zone (`zone` of them), band cells and small cells' neighbourhoods are counted from 0. Entry x of item k of n items
 // stands at [x n + k]. Lists of an item end with their number, or with -1.
 struct WallTable {
-    int dim, zone, bands, faces, smalls, writes;   // faces: between two band cells, for the viscous terms
+    int dim, zone, bands, faces, smalls, writes;   // faces: the viscous ones, first those between two band cells (`pairs`), then those on a plane of symmetry
+    int pairs;
     bool viscous;                    // no-slip, else the gas slides
     double h, volume, blend;         // the smallest side of a cell; its volume; the shock sensor of the wall pressure
     double area[3];
 
     // The fit of a band cell (Band3); a sliver takes that of its master (fit_of)
     const int *cell, *fit_of, *neighbours, *neighbour, *walls;
-    const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, 2: a mirror image; kind: 1 with walls, 2 quadratic velocity
+    const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, + 2 x the axes of a mirror image (kMirrorY, kMirrorZ); kind: 1 with walls, 2 quadratic velocity
     const double *pull;              // weight x offset of a neighbour
     const double *inv, *inv_scalar, *inv_velocity, *wall_normal, *wall_offset, *wall_weight, *wall_bend;
     const double *quad, *quad_self, *moment;
@@ -25,7 +29,7 @@ struct WallTable {
     const double *wall_vector, *fluid, *fluid_cut;   // fluid: the fluid fraction; fluid_cut: of the geometry's list
     const double *bound, *bound_viscous;             // what the cell's speed is divided by for the time step (0: it does not count)
 
-    // viscous faces, and of a band cell its faces (2 face + 1 where it is the upper cell)
+    // viscous faces, and of a band cell its faces (2 face + 1 where it is the upper cell). On a plane of symmetry the lower or the upper cell is -1: the image
     // In 2-D the six places of a band cell are the terms of its sum in their order: -1 none, -2 - s the flux of the flow through side s. And the
     // lengths and offsets that CutWall2 has as such: of its wall vector; of a face the middle between the two positions from each of them, the
     // face's point from that middle, the unit vector from one position to the other and their distance (nine numbers).
@@ -38,12 +42,12 @@ struct WallTable {
 
     // the redistribution (Srd3): the averages, the gradients
     const int *small_cell, *members, *member, *around, *nearby;    // nearby: a cell, or -1 - a neighbourhood
-    const unsigned char *nearby_mark, *sloped;
+    const unsigned char *nearby_mark, *sloped, *member_mark;       // nearby_mark: as `mark`; member_mark: the axes a member is mirrored along
     const double *share_self, *share, *total, *self_offset, *member_offset, *nearby_pull, *inv_small;   // nearby_pull: weight x offset
     // the cells written after a stage: the band, the cells the redistribution changes, the slivers. `source`: the cell itself or its master
     const int *write, *source, *own, *share_begin, *share_of;   // own: the source's own neighbourhood, -1
     const double *keep, *share_weight, *share_offset;
-    const unsigned char *touched;
+    const unsigned char *touched, *share_mark;      // share_mark: as member_mark
     int wide, wide_walls, wide_members, wide_nearby, shares;   // the longest lists
 
     // f(pointer, count) for every array.
@@ -58,15 +62,15 @@ struct WallTable {
         f(bound, b); f(bound_viscous, b);
         f(lower, v); f(upper, v); f(face_axis, v); f(band_faces, 6 * b); f(face_area, v); f(wall_length, dim == 2 ? b : 0); f(between, dim == 2 ? 9 * v : 0);
         f(group, group_size * b); f(group_volume, group_size * b); f(implicit, 3 * b);
-        f(small_cell, s); f(members, s); f(member, wide_members * s); f(around, s); f(nearby, wide_nearby * s); f(nearby_mark, wide_nearby * s); f(sloped, s);
+        f(small_cell, s); f(members, s); f(member, wide_members * s); f(around, s); f(nearby, wide_nearby * s); f(nearby_mark, wide_nearby * s); f(sloped, s); f(member_mark, wide_members * s);
         f(share_self, s); f(share, wide_members * s); f(total, s); f(self_offset, 3 * s); f(member_offset, 3 * wide_members * s);
         f(nearby_pull, 3 * wide_nearby * s); f(inv_small, 6 * s);
         f(write, w); f(source, w); f(own, w); f(share_begin, w + 1); f(share_of, static_cast<long long>(shares)); f(keep, w);
-        f(share_weight, static_cast<long long>(shares)); f(share_offset, 3ll * shares); f(touched, w);
+        f(share_weight, static_cast<long long>(shares)); f(share_offset, 3ll * shares); f(touched, w); f(share_mark, static_cast<long long>(shares));
     }
 };
 
-// The faces of the band cells: between two leaves, or on a z side of the domain. A face belongs to the cell below it, as in FaceCells.
+// The faces of the band cells: between two leaves, or on a side of the domain where the wall gives the states (CutWall3::gives_side). A face belongs to the cell below it, as in FaceCells.
 struct WallFaceTable {
     int count;
     const int *left, *right;         // the cells on its two sides

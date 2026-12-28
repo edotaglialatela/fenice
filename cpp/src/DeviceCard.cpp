@@ -31,7 +31,7 @@ namespace {
 // (the kernels in the order of DeviceKernel)
 const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside", "mean", "jump", "ghost", "flux", "refined_flux", "gradient", "side_flux", "largest", "register", "update", "refined_update", "keep", "extrapolate",
                                       "walled_flux", "walled_refined_flux", "walled_update", "beside_wall", "force", "ghost_leaf", "reset", "wall_face", "wall_balance",
-                                      "wall_zone", "wall_fit", "wall_viscous", "wall_step", "wall_average", "wall_incline", "wall_write"};
+                                      "wall_zone", "wall_fit", "wall_viscous", "wall_mirror", "wall_step", "wall_average", "wall_incline", "wall_write"};
 static_assert(sizeof(kDeviceKernels) / sizeof(kDeviceKernels[0]) == static_cast<size_t>(DeviceKernel::Count), "a name per kernel");
 
 constexpr int kBlock = 64;               // threads of a block: a small block keeps a level of a few hundred cells short

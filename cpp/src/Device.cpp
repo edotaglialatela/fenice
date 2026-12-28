@@ -67,6 +67,7 @@ protected:
                                         {loop<d::WallZoneArgs>, nullptr},
                                         {loop<d::WallFitArgs>, nullptr},
                                         {loop<d::WallViscousArgs>, nullptr},
+                                        {loop<d::WallMirrorArgs>, nullptr},
                                         {loop<d::WallStepArgs>, nullptr},
                                         {loop<d::WallAverageArgs>, nullptr},
                                         {loop<d::WallInclineArgs>, nullptr},

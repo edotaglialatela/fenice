@@ -269,6 +269,28 @@ def body_runs(n, seed):
         yield f"body {i} ({'2-D' if flat else '3-D'} {shape}, {top} levels)", "IBM Flow over Cylinder", v
 
 
+def cut_body_runs(n, seed):
+    """Bodies at rest cut by a slip y side, a z side or one of each (planes of symmetry)."""
+    r = random.Random(f"cut body {seed}")
+    for name, case, v in body_runs(6 * n, seed + 500):
+        if v["ibm_shape"] not in ("Sphere", "Surface") or v["nz"] == 1:
+            continue
+        planes = r.choice(["y", "z", "yz"])
+        for a in planes:
+            end = r.choice(["min", "max"])
+            v[f"ibm_c{a}"] = 0.0 if end == "min" else v[f"L{a}"]
+            v[f"bc_{a}{end}"] = "wall"
+            if v[f"bc_{a}max" if end == "min" else f"bc_{a}min"] == "periodic":
+                v[f"bc_{a}max" if end == "min" else f"bc_{a}min"] = "wall"
+        for a in "yz".replace(planes, ""):
+            v[f"ibm_c{a}"] = 0.5
+        v.update({"ibm_cx": 0.8, "ibm_radius": min(v["ibm_radius"], 0.3)}, **({"gy": 0} if "y" in planes else {}), **({"gz": 0} if "z" in planes else {}))
+        yield f"cut by {planes}, {name}", case, v
+        n -= 1
+        if not n:
+            return
+
+
 def body_against_cpu(case, values, card):
     verdict, wrong = against_cpu(case, values, card)
     return ("the CPU does not run it: " + wrong[-90:], "") if "the CPU run failed" in wrong else (verdict, wrong)
@@ -367,15 +389,25 @@ def main():
                                                                                                      save_interval=9, monitor_interval=4, use_amr="true", amr_max_level=1)),
                  "sphere, refined": ("IBM Flow over Cylinder", dict(nx=24, ny=12, nz=12, Lz=2.0, ibm_shape="Sphere", ibm_cz=1.0, ibm_radius=0.3, t_end=0.03, save_interval=9,
                                                                     monitor_interval=4, use_amr="true", amr_max_level=1, amr_refine_every=3))}
+        # bodies cut by the domain: half a body, one that stands on the road, both (with the table of the loads)
+        cut = dict(Lx=2.0, Ly=1.0, Lz=1.0, nx=32, ny=16, nz=16, ibm_cx=0.8, t_end=0.05, save_interval=9, monitor_interval=4, bc_ymin="wall", bc_ymax="wall", bc_zmin="wall", bc_zmax="wall")
+        brick = dict(ibm_shape="Surface", ibm_file="{REF}/brick.stl", ibm_chord=0.5)
+        tree = dict(use_amr="true", amr_max_level=1, amr_refine_every=3)
+        for n, v in (("half a sphere", dict(ibm_shape="Sphere", ibm_radius=0.4, ibm_cy=0.5, ibm_cz=0)), ("brick on the road", dict(brick, ibm_cy=0, ibm_cz=0.5)),
+                     ("half a brick on the road", dict(brick, ibm_cy=0, ibm_cz=0)), ("half a sphere on the road", dict(ibm_shape="Sphere", ibm_radius=0.4, ibm_cy=0, ibm_cz=0))):
+            whole[n] = ("IBM Flow over Cylinder", {**cut, **v})
+            whole[n + ", slip"] = ("IBM Flow over Cylinder", {**cut, **v, "use_viscous": "false"})
+            whole[n + ", refined"] = ("IBM Flow over Cylinder", {**cut, **v, **tree, "nx": 20, "ny": 10, "nz": 10})
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
-        jobs += [(n, body_against_cpu, c, v) for n, c, v in body_runs(args.random, args.seed)]
+        jobs += [(n, body_against_cpu, c, v) for make in (body_runs, cut_body_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
         box = dict({f"bc_{a}{end}": "wall" for a in "xyz" for end in ("min", "max")}, nx=32, ny=32, reconstruction="muscl", boundary_order=2, max_steps=300, t_end=1000, monitor_interval=50)
         no_slip = {k: "no_slip" for k in box if k.startswith("bc_")}
         jobs += [(f"closed box, {n}", conserved, c, {**box, **v}) for n, c, v in (
             ("slip", "Isentropic Vortex", {}), ("no slip, viscous", "Taylor-Green Vortex", no_slip), ("first order", "Isentropic Vortex", {"reconstruction": "none"}),
             ("sliding side", "Lid Driven Cavity", {**no_slip, "bc_ymax": "moving_wall"}), ("refined", "Isentropic Vortex", {"use_amr": "true", "amr_max_level": 1}),
-            ("cylinder", "IBM Flow over Cylinder", {"nx": 48, "ny": 24}), ("3-D", "Taylor-Green Vortex 3D", {"nx": 12, "ny": 12, "nz": 12}))]
+            ("cylinder", "IBM Flow over Cylinder", {"nx": 48, "ny": 24}), ("3-D", "Taylor-Green Vortex 3D", {"nx": 12, "ny": 12, "nz": 12}),
+            ("half a brick on the road", "IBM Flow over Cylinder", {**cut, **brick, "ibm_cy": 0, "ibm_cz": 0, "max_steps": 100, "t_end": 1000, "save_interval": 1000000}))]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]
         failures = same = 0

@@ -39,6 +39,11 @@ inline Numbers<len> numbers(const double* a, long long n, long long k) {
     for (int q = 0; q < len; ++q) r.q[q] = a[q * n + k];
     return r;
 }
+// The velocity, or momentum, of a mirror image along `axes` (kMirrorY, kMirrorZ).
+inline void mirror(Numbers<5>& u, int axes) {
+    if (axes & kMirrorY) u.q[2] = -u.q[2];
+    if (axes & kMirrorZ) u.q[4] = -u.q[4];
+}
 
 // The fields of the wall's last pass (the arrays of CutWall3::Cut3), per band cell or neighbourhood.
 struct WallFields {
@@ -91,7 +96,7 @@ inline void item(const WallFitArgs& a, int k) {
         const long long at = e * n + b;
         const int mark = t.mark[at];
         Numbers<5> x = numbers<5>(a.f.zone, z, t.neighbour[at]);
-        if (mark & 2) x.q[4] = -x.q[4];
+        mirror(x, mark >> 1);
         FV_UNROLL
         for (int q = 0; q < 5; ++q) {
             lo.q[q] = smaller_of(lo.q[q], x.q[q]);
@@ -336,6 +341,16 @@ inline void bend(const WallTable& t, const double* H, const double* x, double* g
     for (int c = 0; c < 3; ++c) g[c] = g[c] + Hx[c];
 }
 
+// Velocity component u of band cell k's quadratic fit (gradient g, second derivatives H, second moments M of the cell) at an offset from its position.
+inline double bent_value(const WallTable& t, const WallFields& f, long long k, int u, const double* g, const Numbers<6>& H, const Numbers<6>& M, const Numbers<3>& off) {
+    const double* const r = off.q;
+    double v = f.W[kSlot[u] * static_cast<long long>(t.bands) + k];
+    FV_UNROLL
+    for (int c = 0; c < 3; ++c) v += g[c] * r[c];
+    return v + 0.5 * (H.q[0] * (r[0] * r[0] - M.q[0]) + 2.0 * H.q[1] * (r[0] * r[1] - M.q[1]) + 2.0 * H.q[2] * (r[0] * r[2] - M.q[2]) +
+                      H.q[3] * (r[1] * r[1] - M.q[3]) + 2.0 * H.q[4] * (r[1] * r[2] - M.q[4]) + H.q[5] * (r[2] * r[2] - M.q[5]));
+}
+
 // The viscous flux of a face between two band cells (band_flux of CutWall3::viscous).
 struct WallViscousArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallViscous;
@@ -383,15 +398,7 @@ inline void item(const WallViscousArgs& a, int i) {
             ga[c] = a.f.slope[(5 * c + kSlot[u]) * n + ka];
             gb[c] = a.f.slope[(5 * c + kSlot[u]) * n + kb];
         }
-        const auto value = [&](int k, const double* g, const Numbers<6>& H, const Numbers<6>& M, const Numbers<3>& off) {
-            const double* const r = off.q;
-            double v = a.f.W[kSlot[u] * n + k];
-            FV_UNROLL
-            for (int c = 0; c < 3; ++c) v += g[c] * r[c];
-            return v + 0.5 * (H.q[0] * (r[0] * r[0] - M.q[0]) + 2.0 * H.q[1] * (r[0] * r[1] - M.q[1]) + 2.0 * H.q[2] * (r[0] * r[2] - M.q[2]) +
-                              H.q[3] * (r[1] * r[1] - M.q[3]) + 2.0 * H.q[4] * (r[1] * r[2] - M.q[4]) + H.q[5] * (r[2] * r[2] - M.q[5]));
-        };
-        vf[u] = 0.5 * (value(ka, ga, Ha, Ma, oa) + value(kb, gb, Hb, Mb, ob));
+        vf[u] = 0.5 * (bent_value(t, a.f, ka, u, ga, Ha, Ma, oa) + bent_value(t, a.f, kb, u, gb, Hb, Mb, ob));
         bend(t, Ha.q, sa, ga);
         bend(t, Hb.q, sb, gb);
         FV_UNROLL
@@ -420,6 +427,54 @@ inline void item(const WallViscousArgs& a, int i) {
     const double F[5] = {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (a.k_cond + 0.0) * dTd, tau[2]};
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.f.visc[q * static_cast<long long>(t.faces) + i] = F[q];
+}
+
+// The viscous flux of a face on a plane of symmetry, between a band cell and its mirror image (mirror_flux of CutWall3::viscous): the velocity in the plane
+// keeps its gradients there, of that of the velocity along the axis only the part along it is left, and no heat crosses.
+struct WallMirrorArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::WallMirror;
+    static constexpr bool kInSingle = false;
+    WallTable t;
+    WallFields f;
+    double mu, k_cond;
+};
+template <int d>
+inline void wall_mirror_item(const WallMirrorArgs& a, int face) {
+    const WallTable& t = a.t;
+    const long long n = t.bands;
+    constexpr int e0 = d == 0 ? 1 : 0, e1 = d == 2 ? 1 : 2;   // the axes in the plane
+    const bool below = t.lower[face] >= 0;
+    const int k = below ? t.lower[face] : t.upper[face];
+    const Numbers<3> o = numbers<3>(t.face_offset + 3 * (2 * d + (below ? 1 : 0)) * n, n, k);
+    const Numbers<6> M = numbers<6>(t.moment, n, k);
+    double mid[3] = {0.0, 0.0, 0.0}, G[9] = {}, vf[3] = {0.0, 0.0, 0.0};
+    mid[d] = o.q[d];
+    FV_UNROLL
+    for (int u = 0; u < 3; ++u) {
+        const Numbers<6> H = numbers<6>(a.f.H + 6 * u * n, n, k);
+        const double h[9] = {H.q[0], H.q[1], H.q[2], H.q[1], H.q[3], H.q[4], H.q[2], H.q[4], H.q[5]};
+        if (u == d) {
+            G[4 * d] = -a.f.point[(4 + d) * n + k] / o.q[d] + (h[3 * d + e0] * o.q[e0] + h[3 * d + e1] * o.q[e1]);
+            continue;
+        }
+        double g[3];
+        FV_UNROLL
+        for (int c = 0; c < 3; ++c) g[c] = a.f.slope[(5 * c + kSlot[u]) * n + k];
+        vf[u] = bent_value(t, a.f, k, u, g, H, M, o);
+        bend(t, H.q, mid, g);
+        G[3 * u + e0] = g[e0] + (h[3 * e0 + e0] * o.q[e0] + h[3 * e0 + e1] * o.q[e1]);
+        G[3 * u + e1] = g[e1] + (h[3 * e1 + e0] * o.q[e0] + h[3 * e1 + e1] * o.q[e1]);
+    }
+    double tau[3] = {};
+    wall_stress(G, d, a.mu + 0.0, tau);
+    const double F[5] = {0.0, tau[0], tau[1], vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] + (a.k_cond + 0.0) * 0.0, tau[2]};
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.f.visc[q * static_cast<long long>(t.faces) + face] = F[q];
+}
+inline void item(const WallMirrorArgs& a, int i) {
+    const int face = a.t.pairs + i;
+    if (a.t.face_axis[face] == 1) wall_mirror_item<1>(a, face);
+    else wall_mirror_item<2>(a, face);
 }
 
 // A band cell at the end of a stage: the balance averaged over its link group, the implicit factor of a small cell, U + dt r.
@@ -483,7 +538,8 @@ inline void item(const WallAverageArgs& a, int i) {
     const int m = t.members[i];
     for (int e = 0; e < m; ++e) {
         const double v = t.share[e * s + i];
-        const Numbers<5> u = numbers<5>(a.f.moved, z, t.member[e * s + i]);
+        Numbers<5> u = numbers<5>(a.f.moved, z, t.member[e * s + i]);
+        mirror(u, t.member_mark[e * s + i]);
         FV_UNROLL
         for (int q = 0; q < 5; ++q) sum.q[q] += v * u.q[q];
     }
@@ -520,7 +576,7 @@ inline void item(const WallInclineArgs& a, int i) {
             const long long at = e * s + i;
             const int from = t.nearby[at], mark = t.nearby_mark[at];
             Numbers<5> u = from >= 0 ? numbers<5>(a.f.moved, z, from) : numbers<5>(a.f.average, s, -1 - from);
-            if (mark & 2) u.q[4] = -u.q[4];
+            mirror(u, mark >> 1);
             double o[15], wd[3];
             FV_UNROLL
             for (int d = 0; d < 3; ++d) wd[d] = t.nearby_pull[(3 * e + d) * s + i];
@@ -625,7 +681,8 @@ inline void item(const WallWriteArgs& a, int i) {
         FV_UNROLL
         for (int q = 0; q < 5; ++q) u.q[q] = t.keep[i] * u.q[q];
         for (int e = t.share_begin[i]; e < t.share_begin[i + 1]; ++e) {
-            const Numbers<5> v = at(t.share_of[e], numbers<3>(t.share_offset, t.shares, e));
+            Numbers<5> v = at(t.share_of[e], numbers<3>(t.share_offset, t.shares, e));
+            mirror(v, t.share_mark[e]);
             FV_UNROLL
             for (int q = 0; q < 5; ++q) u.q[q] += t.share_weight[e] * v.q[q];
         }

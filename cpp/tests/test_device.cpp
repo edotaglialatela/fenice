@@ -358,10 +358,149 @@ TEST(device_tables_of_a_refined_mesh_name_the_cells_where_they_lie) {
             }
 }
 
-// The kernels of the 3-D wall, one after the other from the states the wall itself had: fits with their limiter, viscous faces, redistribution.
-TEST(device_wall_kernels_in_three_dimensions_equal_the_wall_bit_for_bit) {
+// The kernels of the 3-D wall of `sim`, one after the other from the states its last residual had: fits with their limiter, viscous faces, redistribution.
+void check_wall_kernels(Simulation& sim, const std::string& name) {
     namespace one = detail::one_double;
     const auto all_devices = devices();
+    CutWall3& wall = flat_wall3(sim);
+    const CutWall3::Cut3& C = wall.data();
+    const WallArrays arrays(wall);
+    const Field before = C.Uz;
+    const size_t nz = C.zone.size(), n = C.band.size(), ns = C.srd.size();
+    // the redistribution of a state far from smooth
+    Field rough = before;
+    std::mt19937_64 gen(3);
+    std::uniform_real_distribution<double> r(0.6, 1.4);
+    for (State& u : rough) {
+        State w = sim.fluid.cons_to_prim(u);
+        for (double& x : w) x *= r(gen);
+        u = sim.fluid.prim_to_cons(w);
+    }
+    wall.states() = rough;
+    wall.post_stage();
+    const Field after = wall.states();
+    std::vector<int> self(nz);
+    for (size_t c = 0; c < nz; ++c) self[c] = static_cast<int>(c);
+    CHECK(n > 100 && ns > 10);
+    for (const auto& d : all_devices) {
+        void* block = nullptr;
+        size_t bytes = 0;
+        const WallTable t = arrays.on(*d, block, bytes);
+        one::WallFields f{};
+        f.zone = d->array<double>(5 * nz);
+        f.W = d->array<double>(5 * n);
+        f.slope = d->array<double>(15 * n);
+        f.limited = d->array<double>(15 * n);
+        f.H = d->array<double>(18 * n);
+        f.point = d->array<double>(7 * n);
+        f.visc = d->array<double>(5 * static_cast<size_t>(t.faces));
+        f.average = d->array<double>(5 * ns);
+        f.incline = d->array<double>(15 * ns);
+        const int* const cells = put(*d, self);
+        const auto differ = [](double a, double b) { return std::memcmp(&a, &b, sizeof(double)) != 0; };
+
+        one::WallZoneArgs z{};
+        z.leaf = cells;
+        z.U = put(*d, before);
+        z.zone = f.zone;
+        z.stride = z.count = static_cast<long long>(nz);
+        z.gas = sim.fluid.gas_law();
+        d->run(z, static_cast<int>(nz));
+        one::WallFitArgs fit{};
+        fit.t = t;
+        fit.f = f;
+        fit.gas = z.gas;
+        fit.bend_from = kCutCurvAlpha;
+        d->run(fit, static_cast<int>(n));
+        const std::vector<double> W = get(*d, f.W, 5 * n), slope = get(*d, f.slope, 15 * n), limited = get(*d, f.limited, 15 * n);
+        int bad_state = 0, bad_slope = 0, bad_limited = 0;
+        for (size_t k = 0; k < n; ++k)
+            for (size_t q = 0; q < 5; ++q) {
+                bad_state += differ(W[q * n + k], C.W[k][q]);
+                for (size_t a = 0; a < 3; ++a) {
+                    bad_slope += differ(slope[(5 * a + q) * n + k], C.ug[k][a][q]);
+                    bad_limited += differ(limited[(5 * a + q) * n + k], C.lg[k][a][q]);
+                }
+            }
+        CHECK(bad_state == 0);
+        CHECK(bad_slope == 0);
+        CHECK(bad_limited == 0);
+        int bad_bend = 0, bad_point = 0, bad_flux = 0, plain = 0;
+        if (t.viscous) {
+            one::WallViscousArgs v{};
+            v.t = t;
+            v.f = f;
+            v.mu = sim.ns->mu();
+            v.k_cond = sim.fluid.transport_law().thermal_conductivity(sim.ns->mu(), sim.ns->prandtl());
+            d->run(v, t.pairs);
+            one::WallMirrorArgs mirror{};
+            mirror.t = t;
+            mirror.f = f;
+            mirror.mu = v.mu;
+            mirror.k_cond = v.k_cond;
+            d->run(mirror, t.faces - t.pairs);
+            const std::vector<double> H = get(*d, f.H, 18 * n), point = get(*d, f.point, 7 * n), F = get(*d, f.visc, 5 * static_cast<size_t>(t.faces));
+            const WallTable& own = arrays.table;
+            for (size_t k = 0; k < n; ++k) {
+                for (size_t q = 0; q < 18; ++q) bad_bend += differ(H[q * n + k], C.H[k][q]);
+                const CutWall3::Cut3::ViscousPoint& p = C.vp[k];
+                const double want[7] = {p.T, p.gT[0], p.gT[1], p.gT[2], p.u[0], p.u[1], p.u[2]};
+                for (size_t q = 0; q < 7; ++q) bad_point += differ(point[q * n + k], want[q]);
+                if (own.is_cut[k]) continue;   // (the wall's own shear is added there)
+                ++plain;
+                State sum{};
+                for (size_t e = 0; e < 6 && own.band_faces[e * n + k] >= 0; ++e) {
+                    const int code = own.band_faces[e * n + k];
+                    const size_t face = static_cast<size_t>(code >> 1);
+                    for (size_t q = 0; q < 5; ++q) {
+                        const double x = F[q * static_cast<size_t>(t.faces) + face] * own.face_area[face];
+                        sum[q] = code & 1 ? sum[q] - x : sum[q] + x;
+                    }
+                }
+                for (size_t q = 0; q < 5; ++q) bad_flux += differ(sum[q], C.Rvx[k][q]);
+            }
+            CHECK(plain > 50);
+        }
+        CHECK(bad_bend == 0);
+        CHECK(bad_point == 0);
+        CHECK(bad_flux == 0);
+
+        f.moved = put(*d, rough);
+        one::WallAverageArgs mean{};
+        mean.t = t;
+        mean.f = f;
+        d->run(mean, static_cast<int>(ns));
+        one::WallInclineArgs in{};
+        in.t = t;
+        in.f = f;
+        in.margin = kCutPositiveMargin;
+        in.p_inf = sim.fluid.p_inf;
+        d->run(in, static_cast<int>(ns));
+        one::WallWriteArgs w{};
+        w.t = t;
+        w.f = f;
+        w.leaf = cells;
+        w.U = put(*d, rough);
+        w.stride = static_cast<long long>(nz);
+        d->run(w, t.writes);
+        const std::vector<double> Q = get(*d, f.average, 5 * ns), g = get(*d, f.incline, 15 * ns), u = get(*d, w.U, 5 * nz);
+        int bad_mean = 0, bad_incline = 0, bad_write = 0;
+        for (size_t i = 0; i < ns; ++i)
+            for (size_t q = 0; q < 5; ++q) {
+                bad_mean += differ(Q[q * ns + i], C.Q[i][q]);
+                for (size_t a = 0; a < 3; ++a) bad_incline += differ(g[(5 * a + q) * ns + i], C.qg[i][a][q]);
+            }
+        for (size_t c = 0; c < nz; ++c)
+            for (size_t q = 0; q < 5; ++q) bad_write += differ(u[q * nz + c], after[c][q]);
+        CHECK(bad_mean == 0);
+        CHECK(bad_incline == 0);
+        CHECK(bad_write == 0);
+        std::printf("  %s, on %s: %zu band cells, %zu small, %d faces, %d on a plane of symmetry; differences %d %d %d | %d %d %d | %d %d %d\n", name.c_str(),
+                    d->name().c_str(), n, ns, t.faces, t.faces - t.pairs, bad_state, bad_slope, bad_limited, bad_bend, bad_point, bad_flux, bad_mean, bad_incline, bad_write);
+    }
+}
+
+TEST(device_wall_kernels_in_three_dimensions_equal_the_wall_bit_for_bit) {
     struct Set {
         const char *shape, *viscous, *zside, *eos;
     };
@@ -377,141 +516,12 @@ TEST(device_wall_kernels_in_three_dimensions_equal_the_wall_bit_for_bit) {
             sp.p_inf = 0.5;
         }
         sim.setup(sp, false);
-        CutWall3& wall = flat_wall3(sim);
         const Mesh& m = sim.mesh;
         Field U(static_cast<size_t>(m.num_cells())), R;
         for (int k = 0; k < m.nz; ++k)
             for (int j = 0; j < m.ny; ++j)
                 for (int i = 0; i < m.nx; ++i) U[static_cast<size_t>(m.cell(i, j, k))] = test_state3(sim.fluid, m.xc(i), m.yc(j), m.zc(k));
         flat_residual(sim, U, R);
-        const CutWall3::Cut3& C = wall.data();
-        const WallArrays arrays(wall);
-        const Field before = C.Uz;
-        const size_t nz = C.zone.size(), n = C.band.size(), ns = C.srd.size();
-        // the redistribution of a state far from smooth
-        Field rough = before;
-        std::mt19937_64 gen(3);
-        std::uniform_real_distribution<double> r(0.6, 1.4);
-        for (State& u : rough) {
-            State w = sim.fluid.cons_to_prim(u);
-            for (double& x : w) x *= r(gen);
-            u = sim.fluid.prim_to_cons(w);
-        }
-        wall.states() = rough;
-        wall.post_stage();
-        const Field after = wall.states();
-        std::vector<int> self(nz);
-        for (size_t c = 0; c < nz; ++c) self[c] = static_cast<int>(c);
-        CHECK(n > 100 && ns > 10);
-        for (const auto& d : all_devices) {
-            void* block = nullptr;
-            size_t bytes = 0;
-            const WallTable t = arrays.on(*d, block, bytes);
-            one::WallFields f{};
-            f.zone = d->array<double>(5 * nz);
-            f.W = d->array<double>(5 * n);
-            f.slope = d->array<double>(15 * n);
-            f.limited = d->array<double>(15 * n);
-            f.H = d->array<double>(18 * n);
-            f.point = d->array<double>(7 * n);
-            f.visc = d->array<double>(5 * static_cast<size_t>(t.faces));
-            f.average = d->array<double>(5 * ns);
-            f.incline = d->array<double>(15 * ns);
-            const int* const cells = put(*d, self);
-            const auto differ = [](double a, double b) { return std::memcmp(&a, &b, sizeof(double)) != 0; };
-
-            one::WallZoneArgs z{};
-            z.leaf = cells;
-            z.U = put(*d, before);
-            z.zone = f.zone;
-            z.stride = z.count = static_cast<long long>(nz);
-            z.gas = sim.fluid.gas_law();
-            d->run(z, static_cast<int>(nz));
-            one::WallFitArgs fit{};
-            fit.t = t;
-            fit.f = f;
-            fit.gas = z.gas;
-            fit.bend_from = kCutCurvAlpha;
-            d->run(fit, static_cast<int>(n));
-            const std::vector<double> W = get(*d, f.W, 5 * n), slope = get(*d, f.slope, 15 * n), limited = get(*d, f.limited, 15 * n);
-            int bad_state = 0, bad_slope = 0, bad_limited = 0;
-            for (size_t k = 0; k < n; ++k)
-                for (size_t q = 0; q < 5; ++q) {
-                    bad_state += differ(W[q * n + k], C.W[k][q]);
-                    for (size_t a = 0; a < 3; ++a) {
-                        bad_slope += differ(slope[(5 * a + q) * n + k], C.ug[k][a][q]);
-                        bad_limited += differ(limited[(5 * a + q) * n + k], C.lg[k][a][q]);
-                    }
-                }
-            CHECK(bad_state == 0);
-            CHECK(bad_slope == 0);
-            CHECK(bad_limited == 0);
-            int bad_bend = 0, bad_point = 0, bad_flux = 0, plain = 0;
-            if (t.viscous) {
-                one::WallViscousArgs v{};
-                v.t = t;
-                v.f = f;
-                v.mu = sim.ns->mu();
-                v.k_cond = sim.fluid.transport_law().thermal_conductivity(sim.ns->mu(), sim.ns->prandtl());
-                d->run(v, t.faces);
-                const std::vector<double> H = get(*d, f.H, 18 * n), point = get(*d, f.point, 7 * n), F = get(*d, f.visc, 5 * static_cast<size_t>(t.faces));
-                const WallTable& own = arrays.table;
-                for (size_t k = 0; k < n; ++k) {
-                    for (size_t q = 0; q < 18; ++q) bad_bend += differ(H[q * n + k], C.H[k][q]);
-                    const CutWall3::Cut3::ViscousPoint& p = C.vp[k];
-                    const double want[7] = {p.T, p.gT[0], p.gT[1], p.gT[2], p.u[0], p.u[1], p.u[2]};
-                    for (size_t q = 0; q < 7; ++q) bad_point += differ(point[q * n + k], want[q]);
-                    if (own.is_cut[k]) continue;   // (the wall's own shear is added there)
-                    ++plain;
-                    State sum{};
-                    for (size_t e = 0; e < 6 && own.band_faces[e * n + k] >= 0; ++e) {
-                        const int code = own.band_faces[e * n + k];
-                        const size_t face = static_cast<size_t>(code >> 1);
-                        for (size_t q = 0; q < 5; ++q) {
-                            const double x = F[q * static_cast<size_t>(t.faces) + face] * own.face_area[face];
-                            sum[q] = code & 1 ? sum[q] - x : sum[q] + x;
-                        }
-                    }
-                    for (size_t q = 0; q < 5; ++q) bad_flux += differ(sum[q], C.Rvx[k][q]);
-                }
-                CHECK(plain > 50);
-            }
-            CHECK(bad_bend == 0);
-            CHECK(bad_point == 0);
-            CHECK(bad_flux == 0);
-
-            f.moved = put(*d, rough);
-            one::WallAverageArgs mean{};
-            mean.t = t;
-            mean.f = f;
-            d->run(mean, static_cast<int>(ns));
-            one::WallInclineArgs in{};
-            in.t = t;
-            in.f = f;
-            in.margin = kCutPositiveMargin;
-            in.p_inf = sim.fluid.p_inf;
-            d->run(in, static_cast<int>(ns));
-            one::WallWriteArgs w{};
-            w.t = t;
-            w.f = f;
-            w.leaf = cells;
-            w.U = put(*d, rough);
-            w.stride = static_cast<long long>(nz);
-            d->run(w, t.writes);
-            const std::vector<double> Q = get(*d, f.average, 5 * ns), g = get(*d, f.incline, 15 * ns), u = get(*d, w.U, 5 * nz);
-            int bad_mean = 0, bad_incline = 0, bad_write = 0;
-            for (size_t i = 0; i < ns; ++i)
-                for (size_t q = 0; q < 5; ++q) {
-                    bad_mean += differ(Q[q * ns + i], C.Q[i][q]);
-                    for (size_t a = 0; a < 3; ++a) bad_incline += differ(g[(5 * a + q) * ns + i], C.qg[i][a][q]);
-                }
-            for (size_t c = 0; c < nz; ++c)
-                for (size_t q = 0; q < 5; ++q) bad_write += differ(u[q * nz + c], after[c][q]);
-            CHECK(bad_mean == 0);
-            CHECK(bad_incline == 0);
-            CHECK(bad_write == 0);
-            std::printf("  %s, %s, z %s, %s, on %s: %zu band cells, %zu small, %d faces; differences %d %d %d | %d %d %d | %d %d %d\n", set.shape, t.viscous ? "no-slip" : "slip",
-                        set.zside, set.eos, d->name().c_str(), n, ns, t.faces, bad_state, bad_slope, bad_limited, bad_bend, bad_point, bad_flux, bad_mean, bad_incline, bad_write);
-        }
+        check_wall_kernels(sim, std::string(set.shape) + (sp.use_viscous ? ", no-slip, z " : ", slip, z ") + set.zside + ", " + set.eos);
     }
 }

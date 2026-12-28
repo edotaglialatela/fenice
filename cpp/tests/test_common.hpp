@@ -208,6 +208,8 @@ inline void flat_post_stage(Simulation& s, Field& U) {
     s.cell_engine->cut_post_stage(*s.cells, s.cells->U, 0);
     flat_rows(s, s.cells->U, U);
 }
+// Compares the graphics card's kernels of the 3-D wall with the wall, from the states of the last flat_residual (test_device.cpp).
+void check_wall_kernels(Simulation& s, const std::string& name);
 // The residual of the last flat_residual with the small cells' own viscous momentum terms implicit over dt.
 inline void flat_scale(Simulation& s, Field& R, double dt) {
     Field Rl(R.size());

@@ -731,7 +731,7 @@ private:
         return a.p;
     }
 
-    // The faces of the band cells that the wall computes: between two leaves, or on a z side of the domain.
+    // The faces of the band cells that the wall computes: between two leaves, or on a side of the domain (WallArrays::given).
     void faces_of_wall(const std::vector<int>& leaf) {
         const WallTable& t = arrays_->table;
         const size_t n = static_cast<size_t>(t.bands), leaves = static_cast<size_t>(t_.leaves);
@@ -751,7 +751,7 @@ private:
                     const int band = ghost ? -1 : band_at[static_cast<size_t>(other)];
                     if (round == (!upper && band >= 0 ? 0 : 1)) continue;
                     int& at = of[s * n + k];
-                    if (ghost && s < 4) {
+                    if (ghost && !arrays_->given[s]) {
                         at = -1 - owner;
                         continue;
                     }
@@ -873,7 +873,15 @@ private:
             a.f = fields_;
             a.mu = run_.ns->mu();
             a.k_cond = k_cond_;
-            dev_->run(a, wall_.faces);
+            dev_->run(a, wall_.pairs);
+            if (wall_.faces > wall_.pairs) {
+                one::WallMirrorArgs m{};
+                m.t = wall_;
+                m.f = fields_;
+                m.mu = a.mu;
+                m.k_cond = a.k_cond;
+                dev_->run(m, wall_.faces - wall_.pairs);
+            }
         }
         typename K::WallBalance b{};
         b.faces = wall_faces_;
