@@ -303,18 +303,36 @@ void CutWall2::band_setup() {
     }
     std::sort(cells.begin(), cells.end());
     cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-    band_.clear();
-    const double h = std::min(m.dx, m.dy);
-    int fallback = 0;
+    // the viscous pass copies the sweep's flux on the faces a band cell shares with an ordinary cell, from the cells' central
+    // differences: they must not reach the domain sides (their ghost ring)
     for (const int c : cells) {
-        BandCell b;
+        const int i = c % nx, j = c / nx;
+        if (opt_.viscous && (i < 2 || i > nx - 3 || j < 2 || j > ny - 3))
+            throw std::invalid_argument("the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides");
+    }
+    const int nb = static_cast<int>(cells.size());
+    band_.assign(cells.size(), BandCell());
+    const double h = std::min(m.dx, m.dy);
+    // the curvature of the wall at each cut cell's wall midpoint: every band cell round it reads it
+    const int ncut = static_cast<int>(g.cut.size());
+    std::vector<double> curvature(g.cut.size(), 0.0);
+#pragma omp parallel for schedule(static) if (ncut >= kOmpMinHeavyWork)
+    for (int k = 0; k < ncut; ++k) {
+        const size_t kc = static_cast<size_t>(k);
+        if (!(std::hypot(g.wall_vec[kc][0], g.wall_vec[kc][1]) > 0.0)) continue;
+        double wx, wy, bnx, bny;
+        body_.closest_wall_point(g.wall_mid[kc][0], g.wall_mid[kc][1], wx, wy, bnx, bny);
+        curvature[kc] = body_.wall_curvature(wx, wy, bnx, bny, 1.5 * h);
+    }
+    int fallback = 0, linear = 0;
+    // each cell's fit reads the geometry only
+#pragma omp parallel for schedule(static) reduction(+ : fallback, linear) if (nb >= kOmpMinHeavyWork)
+    for (int at = 0; at < nb; ++at) {
+        const int c = cells[static_cast<size_t>(at)];
+        BandCell& b = band_[static_cast<size_t>(at)];
         b.cell = c;
         pos(c, b.x, b.y);
         const int i = c % nx, j = c / nx;
-        // the viscous pass copies the sweep's flux on the faces a band cell shares with an ordinary cell, from the cells' central
-        // differences: they must not reach the domain sides (their ghost ring)
-        if (opt_.viscous && (i < 2 || i > nx - 3 || j < 2 || j > ny - 3))
-            throw std::invalid_argument("the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides");
         // the neighbours of the 3 x 3 block (fluid only: the wall rows replace the ghost values), and their normal matrix
         const auto gather = [&](bool fluid_only, double& a, double& bb, double& cc) {
             b.n = 0;
@@ -358,14 +376,12 @@ void CutWall2::band_setup() {
                 const double nxf = -g.wall_vec[k][0] / L, nyf = -g.wall_vec[k][1] / L;   // into the fluid
                 const double ddx = g.wall_mid[k][0] - b.x, ddy = g.wall_mid[k][1] - b.y;
                 const double d = std::max(std::hypot(ddx, ddy), kCutWallMinDistance * h);
-                double wx, wy, bnx, bny;
-                body_.closest_wall_point(g.wall_mid[k][0], g.wall_mid[k][1], wx, wy, bnx, bny);
                 b.wnx[b.nw] = nxf;
                 b.wny[b.nw] = nyf;
                 b.wdx[b.nw] = ddx;
                 b.wdy[b.nw] = ddy;
                 b.wv[b.nw] = 1.0 / (d * d);
-                b.wk[b.nw] = body_.wall_curvature(wx, wy, bnx, bny, 1.5 * h);
+                b.wk[b.nw] = curvature[static_cast<size_t>(k)];
                 // the walls of the cell's own control volume: its own and its linked slivers'
                 if ((di == 0 && dj == 0) || link_[m.cell(ii, jj)] == c) {
                     if (own < 0) own = b.nw;
@@ -503,13 +519,13 @@ void CutWall2::band_setup() {
                     b.qs[p0] = s;
                 }
             } else {
-                ++linear_;
+                ++linear;
             }
         }
-        band_of_[c] = static_cast<int>(band_.size());
-        band_.push_back(b);
+        band_of_[static_cast<size_t>(c)] = at;
     }
     fallback_ = fallback;
+    linear_ += linear;
     // a linked sliver evaluates its master's fit: the same position and second moments (fit and reconstruct copy the rest)
     for (BandCell& b : band_) {
         const int r = link_[b.cell];

@@ -9,6 +9,7 @@
 #include <map>
 #include <cstring>
 #include <fstream>
+#include <random>
 #include <set>
 #include <thread>
 #ifdef _OPENMP
@@ -2997,6 +2998,131 @@ TEST(cutcell_swept_apertures_make_a_translation_conserve_volume) {
             if (body.pts.size() != 4) CHECK(wt > 1e-6);   // (the defect the averages remove; a square may cross no line)
         }
     }
+}
+
+namespace {
+
+// The length of a face outside the body, read from every edge of the polygon and Polygon2D::contains: what the solver finds from the few edges
+// near the face (the face runs along `axis` from (x, y) over `len`).
+double open_length_by_scan(const Polygon2D& body, int axis, double x, double y, double len) {
+    const size_t n = body.pts.size(), a = static_cast<size_t>(axis), f = 1 - a;
+    const double fixed = axis == 0 ? y : x, start = axis == 0 ? x : y;
+    std::vector<double> ts = {0.0, 1.0};
+    std::vector<std::array<double, 2>> on;
+    for (size_t k = 0; k < n; ++k) {
+        const auto &p = body.pts[k], &q = body.pts[(k + 1) % n];
+        const double dp = p[f] - fixed, dq = q[f] - fixed;
+        if (dp == 0.0 && dq == 0.0) {
+            const double tp = (p[a] - start) / len, tq = (q[a] - start) / len;
+            on.push_back({std::min(tp, tq), std::max(tp, tq)});
+            for (const double t : {tp, tq})
+                if (t > 0.0 && t < 1.0) ts.push_back(t);
+        } else if ((dp > 0.0) != (dq > 0.0)) {
+            const double t = (p[a] + dp / (dp - dq) * (q[a] - p[a]) - start) / len;
+            if (t > 0.0 && t < 1.0) ts.push_back(t);
+        }
+    }
+    std::sort(ts.begin(), ts.end());
+    double out = 0.0;
+    for (size_t k = 0; k + 1 < ts.size(); ++k) {
+        const double tm = 0.5 * (ts[k] + ts[k + 1]);
+        bool open = ts[k + 1] > ts[k] && !body.contains(axis == 0 ? x + tm * len : x, axis == 0 ? y : y + tm * len);
+        for (const auto& w : on) open = open && !(tm > w[0] && tm < w[1]);
+        if (open) out += ts[k + 1] - ts[k];
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(cutcell_apertures_from_the_edges_near_a_face_equal_a_scan_of_every_edge_bit_for_bit) {
+    // The apertures of a geometry and those averaged over a turn (the trapezoid rule on the same poses) and over a translation (the same events)
+    // against a plain scan of the whole polygon for every face and pose: random bodies that are not convex, with vertices and whole sides on
+    // grid lines, on a mesh that does not start at the origin
+    const Mesh m = generate_cartesian_mesh(1.0, 1.2, 30, 24, -0.4, 0.3);
+    std::mt19937 rng(20261228);
+    const auto draw = [&](double a, double b) { return a + (b - a) * (static_cast<double>(rng()) / 4294967296.0); };
+    int faces = 0, partly = 0, differ = 0;
+    for (int body_no = 0; body_no < 30; ++body_no) {
+        Polygon2D body;
+        const int nv = 3 + static_cast<int>(rng() % 40);
+        const double pi = std::acos(-1.0), cx = 0.1, cy = 0.9;
+        for (int k = 0; k < nv; ++k) {
+            const double r = draw(0.12, 0.3), at = 2.0 * pi * (k + draw(0.0, 0.8)) / nv;
+            body.pts.push_back({cx + r * std::cos(at), cy + r * std::sin(at)});
+        }
+        if (body_no % 3 == 1)   // vertices on nodes: sides along grid lines and along diagonals
+            for (auto& p : body.pts) p = {m.x0 + std::floor((p[0] - m.x0) / m.dx + 0.5) * m.dx, m.y0 + std::floor((p[1] - m.y0) / m.dy + 0.5) * m.dy};
+        const double turn = draw(-0.1, 0.1), tx = body_no % 5 == 0 ? 0.0 : draw(-0.4, 0.4) * m.dx, ty = draw(-0.4, 0.4) * m.dy, px = cx + 0.05, py = cy;
+        const auto placed = [&](double s, double a) {
+            Polygon2D q = body;
+            const double ca = std::cos(s * a), sa = std::sin(s * a);
+            for (auto& p : q.pts) {
+                const double ex = p[0] - px, ey = p[1] - py;
+                if (a == 0.0) p = {p[0] + s * tx, p[1] + s * ty};
+                else p = {px + ca * ex - sa * ey + s * tx, py + sa * ex + ca * ey + s * ty};
+            }
+            return q;
+        };
+        std::vector<SweptFace> sf;
+        for (int j = 0; j < m.ny; ++j)
+            for (int i = 0; i < m.nx; ++i)
+                for (const int axis : {0, 1}) sf.push_back({axis, i, j, 0, 0.0, 0.0});   // (ends of 0: the rule takes the body's own aperture there)
+        const std::vector<double> turned = swept_apertures(m, body, tx, ty, turn, px, py, sf), moved = swept_apertures(m, body, tx, ty, 0.0, px, py, sf);
+        for (size_t k = 0; k < sf.size(); ++k) {
+            const int along = 1 - sf[k].axis;
+            const double x = m.x0 + sf[k].i * m.dx, y = m.y0 + sf[k].j * m.dy, len = along == 1 ? m.dy : m.dx;
+            const auto open = [&](double s, double a) { return open_length_by_scan(placed(s, a), along, x, y, len); };
+            double sum = 0.0, s0 = 0.0, b0 = open(0.0, turn);
+            const double last = open(1.0, turn);
+            for (int q = 1; q < kCutSweepSamples; ++q) {
+                const double s = static_cast<double>(q) / kCutSweepSamples, b = open(s, turn);
+                sum += 0.5 * (s - s0) * (b0 + b);
+                s0 = s;
+                b0 = b;
+            }
+            sum += 0.5 * (1.0 - s0) * (b0 + last);
+            // the events of the translation: a vertex crosses the face's line, an edge passes an end of the face
+            std::vector<double> ev;
+            const double d = along == 1 ? tx : ty;
+            const size_t f = along == 1 ? 0 : 1, n = body.pts.size();
+            for (size_t v = 0; v < n; ++v) {
+                const auto &a = body.pts[v], &b = body.pts[(v + 1) % n];
+                const double s = d != 0.0 ? ((f == 0 ? x : y) - a[f]) / d : 0.0;
+                if (s > 0.0 && s < 1.0) ev.push_back(s);
+                const double ex = b[0] - a[0], ey = b[1] - a[1], den = tx * ey - ty * ex, ee = ex * ex + ey * ey;
+                if (den == 0.0 || !(ee > 0.0)) continue;
+                for (const double e : {0.0, len}) {
+                    const double qx = f == 0 || e == 0.0 ? x : x + len, qy = f == 1 || e == 0.0 ? y : y + len;
+                    const double at = ((qx - a[0]) * ey - (qy - a[1]) * ex) / den;
+                    if (!(at > 0.0 && at < 1.0)) continue;
+                    const double lam = ((qx - a[0] - at * tx) * ex + (qy - a[1] - at * ty) * ey) / ee;
+                    if (lam >= -1e-12 && lam <= 1.0 + 1e-12) ev.push_back(at);
+                }
+            }
+            ev.push_back(1.0);
+            std::sort(ev.begin(), ev.end());
+            ev.erase(std::unique(ev.begin(), ev.end()), ev.end());
+            double exact = 0.0, from = 0.0;
+            for (const double s : ev) {
+                exact += (s - from) * open(0.5 * (from + s), 0.0);
+                from = s;
+            }
+            ++faces;
+            partly += turned[k] > 0.0 && turned[k] < 1.0;
+            differ += turned[k] != sum || moved[k] != exact;
+        }
+        // the geometry's own apertures: of the faces of the cut cells between two cells with fluid
+        const CutGeometry g = build_cut_geometry(m, body);
+        for (const int c : g.cut) {
+            const int i = c % m.nx, j = c / m.nx;
+            if (g.alpha[static_cast<size_t>(c - 1)] > 0.0) differ += g.beta[static_cast<size_t>(m.xface(i, j))] != open_length_by_scan(body, 1, m.x0 + i * m.dx, m.y0 + j * m.dy, m.dy);
+            if (g.alpha[static_cast<size_t>(c - m.nx)] > 0.0) differ += g.beta[static_cast<size_t>(m.yface(i, j))] != open_length_by_scan(body, 0, m.x0 + i * m.dx, m.y0 + j * m.dy, m.dx);
+        }
+    }
+    std::printf("    %d faces, %d partly open over the turn, %d differ\n", faces, partly, differ);
+    CHECK(partly > 1000);
+    CHECK(differ == 0);
 }
 
 TEST(cutcell3d_swept_apertures_account_for_the_volume_change_of_a_moving_body) {

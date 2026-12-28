@@ -46,13 +46,14 @@ std::vector<P> clip_half(const std::vector<P>& in, int axis, double c, double s)
     return out;
 }
 
-// Area of the body polygon inside the box [x0, x1] x [y0, y1] (non-convex polygons are fine: the clip window is convex), and the
-// centroid of that part (cx, cy; the box centre when the area is zero).
-double area_in_box(const std::vector<P>& poly, double x0, double x1, double y0, double y1, double& cx, double& cy) {
-    std::vector<P> p = clip_half(poly, 0, x0, -1.0);
-    p = clip_half(p, 0, x1, 1.0);
-    p = clip_half(p, 1, y0, -1.0);
-    p = clip_half(p, 1, y1, 1.0);
+// The part of a polygon between two lines across `axis` (non-convex polygons are fine: the clip window is convex). The part inside a box is
+// this along x, then along y: a column's part serves all its cells.
+std::vector<P> clip_between(const std::vector<P>& poly, int axis, double c0, double c1) {
+    return clip_half(clip_half(poly, axis, c0, -1.0), axis, c1, 1.0);
+}
+
+// Area of the body's part `p` inside the box [x0, x1] x [y0, y1], and its centroid (cx, cy; the box centre when the area is zero).
+double area_in_box(const std::vector<P>& p, double x0, double x1, double y0, double y1, double& cx, double& cy) {
     double a2 = 0.0, sx = 0.0, sy = 0.0;
     const size_t n = p.size();
     for (size_t k = 0; k < n; ++k) {   // from the box's lower corner: a cell is small next to its position
@@ -73,13 +74,9 @@ double area_in_box(const std::vector<P>& poly, double x0, double x1, double y0, 
     return std::abs(0.5 * a2);
 }
 
-// The raw second moments (integrals of x^2, x y, y^2) of the body polygon inside the box, in coordinates relative to the box's lower
+// The raw second moments (integrals of x^2, x y, y^2) of the body's part `p` inside a box, in coordinates relative to the box's lower
 // corner (x0, y0): a cell's moments are small next to its position, so they are taken locally.
-std::array<double, 3> moments_in_box(const std::vector<P>& poly, double x0, double x1, double y0, double y1) {
-    std::vector<P> p = clip_half(poly, 0, x0, -1.0);
-    p = clip_half(p, 0, x1, 1.0);
-    p = clip_half(p, 1, y0, -1.0);
-    p = clip_half(p, 1, y1, 1.0);
+std::array<double, 3> moments_in_box(const std::vector<P>& p, double x0, double y0) {
     double ixx = 0.0, ixy = 0.0, iyy = 0.0, a2 = 0.0;
     const size_t n = p.size();
     for (size_t k = 0; k < n; ++k) {
@@ -114,17 +111,104 @@ bool clip_segment(const P& a, const P& b, double x0, double x1, double y0, doubl
     return true;
 }
 
+// The edges of a polygon sorted into the rows (or columns) of a mesh they touch, in the poses `from` and `to` and any translation between them
+// (its vertices lie between their two ends: a sum and a product round in order). An edge that meets the line `q` across `axis` is in the bin
+// of q for certain, roundings included: the bin number does not decrease with the coordinate, and q lies between the edge's ends.
+class EdgeBins {
+public:
+    void build(const std::vector<P>& from, const std::vector<P>& to, int axis, double origin, double h) {
+        origin_ = origin;
+        h_ = h;
+        const size_t n = from.size();
+        double lo = from[0][axis], hi = lo;
+        for (size_t k = 0; k < n; ++k) {
+            lo = std::min(lo, std::min(from[k][axis], to[k][axis]));
+            hi = std::max(hi, std::max(from[k][axis], to[k][axis]));
+        }
+        first_ = bin(lo);
+        start_.assign(static_cast<size_t>(bin(hi) - first_ + 2), 0);
+        const auto range = [&](size_t k, int& b0, int& b1) {
+            const size_t l = k + 1 == n ? 0 : k + 1;
+            const double a = from[k][axis], b = from[l][axis], c = to[k][axis], d = to[l][axis];
+            b0 = bin(std::min(std::min(a, b), std::min(c, d))) - first_;
+            b1 = bin(std::max(std::max(a, b), std::max(c, d))) - first_;
+        };
+        int b0, b1;
+        for (size_t k = 0; k < n; ++k) {
+            range(k, b0, b1);
+            for (int b = b0; b <= b1; ++b) ++start_[static_cast<size_t>(b + 1)];
+        }
+        for (size_t b = 1; b < start_.size(); ++b) start_[b] += start_[b - 1];
+        edges_.resize(static_cast<size_t>(start_.back()));
+        std::vector<int> at(start_.begin(), start_.end() - 1);
+        for (size_t k = 0; k < n; ++k) {
+            range(k, b0, b1);
+            for (int b = b0; b <= b1; ++b) edges_[static_cast<size_t>(at[static_cast<size_t>(b)]++)] = static_cast<int>(k);
+        }
+    }
+    // The edges (k: from vertex k to the next) that may meet the line `q`, ascending: [begin, end).
+    void at(double q, const int*& begin, const int*& end) const {
+        const int b = bin(q) - first_;
+        const bool in = b >= 0 && b + 1 < static_cast<int>(start_.size());
+        begin = in ? edges_.data() + start_[static_cast<size_t>(b)] : nullptr;
+        end = in ? edges_.data() + start_[static_cast<size_t>(b + 1)] : nullptr;
+    }
+
+private:
+    int bin(double q) const { return static_cast<int>(std::floor((q - origin_) / h_)); }
+    double origin_ = 0.0, h_ = 1.0;
+    int first_ = 0;
+    std::vector<int> start_, edges_;
+};
+
+// The edges sorted by the columns and by the rows of a mesh.
+struct SortedEdges {
+    EdgeBins by[2];   // by x, by y
+    void sort(const std::vector<P>& from, const std::vector<P>& to, const Mesh& m) {
+        by[0].build(from, to, 0, m.x0, m.dx);
+        by[1].build(from, to, 1, m.y0, m.dy);
+    }
+};
+
+// A polygon and its sorted edges, so a query reads the few edges near it.
+struct SortedPolygon {
+    const std::vector<P>& pts;
+    const SortedEdges& edges;
+    // Polygon2D::contains with the edges of the row of y only (the others do not cross it): keep the two expressions the same.
+    bool contains(double x, double y) const {
+        bool in = false;
+        const int *k, *end;
+        for (edges.by[1].at(y, k, end); k != end; ++k) {
+            const P& pj = pts[static_cast<size_t>(*k)];
+            const P& pi = pts[static_cast<size_t>(*k) + 1 == pts.size() ? 0 : static_cast<size_t>(*k) + 1];
+            const double xi = pi[0], yi = pi[1], xj = pj[0], yj = pj[1];
+            if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) in = !in;
+        }
+        return in;
+    }
+};
+
+// The work arrays of outside_length, kept from call to call.
+struct SegmentWork {
+    std::vector<double> ts;
+    std::vector<std::array<double, 2>> along_edges;   // body edges lying on the segment's line: their span (in t)
+};
+
 // Length of the axis-aligned segment from (x, y) of length `len` along `axis` that lies outside the body (even-odd rule).
-double outside_length(const Polygon2D& body, int axis, double x, double y, double len, double& tmid) {
+double outside_length(const SortedPolygon& body, int axis, double x, double y, double len, double& tmid, SegmentWork& work) {
     const std::vector<P>& pts = body.pts;
     const size_t n = pts.size();
-    std::vector<double> ts = {0.0, 1.0};
+    std::vector<double>& ts = work.ts;
+    ts.assign({0.0, 1.0});
     const double fixed = axis == 0 ? y : x, start = axis == 0 ? x : y;
     const int fa = 1 - axis;   // the coordinate that is constant along the segment
-    std::vector<std::array<double, 2>> along_edges;   // body edges lying on the segment's line: their span (in t)
-    for (size_t k = 0; k < n; ++k) {
+    std::vector<std::array<double, 2>>& along_edges = work.along_edges;
+    along_edges.clear();
+    const int *e, *end;
+    for (body.edges.by[fa].at(fixed, e, end); e != end; ++e) {
+        const size_t k = static_cast<size_t>(*e);
         const P& a = pts[k];
-        const P& b = pts[(k + 1) % n];
+        const P& b = pts[k + 1 == n ? 0 : k + 1];
         const double da = a[fa] - fixed, db = b[fa] - fixed;
         if (da == 0.0 && db == 0.0) {   // collinear with the face: the overlap is wall, closed on both sides
             const double ta = (a[axis] - start) / len, tb = (b[axis] - start) / len;
@@ -146,7 +230,7 @@ double outside_length(const Polygon2D& body, int axis, double x, double y, doubl
         if (t1 <= t0) continue;
         const double tm = 0.5 * (t0 + t1);
         bool on_wall = false;
-        for (const auto& e : along_edges) on_wall = on_wall || (tm > e[0] && tm < e[1]);
+        for (const auto& w : along_edges) on_wall = on_wall || (tm > w[0] && tm < w[1]);
         if (on_wall) continue;
         const double px = axis == 0 ? x + tm * len : x, py = axis == 0 ? y : y + tm * len;
         if (!body.contains(px, py)) {
@@ -198,15 +282,18 @@ double cut_min_fraction(const Mesh& m) {
 CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w, int j0w) {
     if (m.is3d()) throw std::invalid_argument("build_cut_geometry: 2-D meshes only");
     if (body_in.pts.size() < 3) throw std::invalid_argument("build_cut_geometry: the body needs at least three vertices");
-    Polygon2D body = body_in;
-    if (signed_area(body.pts) < 0.0) std::reverse(body.pts.begin(), body.pts.end());   // counter-clockwise: the right normal points out
+    std::vector<P> pts = body_in.pts;
+    if (signed_area(pts) < 0.0) std::reverse(pts.begin(), pts.end());   // counter-clockwise: the right normal points out
     // a vertex within the roundings of its coordinates of a grid line lies on it (a circle whose extreme point touches a line, a side on
     // a line): on which side the roundings leave it would otherwise decide which cells are cut
-    for (P& q : body.pts) {
+    for (P& q : pts) {
         q[0] = on_grid_line(q[0], m.x0, m.Lx, m.dx);
         q[1] = on_grid_line(q[1], m.y0, m.Ly, m.dy);
     }
-    const std::vector<P>& pts = body.pts;
+    SortedEdges edges;
+    edges.sort(pts, pts, m);
+    const SortedPolygon body{pts, edges};
+    SegmentWork work;
     const size_t nv = pts.size();
     const int nx = m.nx, ny = m.ny;
     const double dx = m.dx, dy = m.dy, min_fraction = cut_min_fraction(m);
@@ -283,6 +370,8 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
         throw std::invalid_argument("build_cut_geometry: the body must lie inside the domain");
 
     // fractions: cut cells by area, the others fluid or solid by their centre (only cells inside the body's box can be solid)
+    std::vector<std::vector<P>> column(static_cast<size_t>(std::max(0, ci1 - ci0 + 1)));   // the body between the sides of a column, made when first asked for
+    std::vector<char> clipped(column.size(), 0);
     for (int j = cj0; j <= cj1; ++j)
         for (int i = ci0; i <= ci1; ++i) {
             const int c = m.cell(i, j);
@@ -291,7 +380,13 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
             if (crossed[kc] && wlen[kc] > 0.0) {
                 double bcx, bcy;
                 const double x1 = m.x0 + (i + i0w + 1) * dx, y1 = m.y0 + (j + j0w + 1) * dy, box = (x1 - x0) * (y1 - y0);
-                const double solid = area_in_box(pts, x0, x1, y0, y1, bcx, bcy);   // (bcx, bcy from the lower corner)
+                const size_t col = static_cast<size_t>(i - ci0);
+                if (!clipped[col]) {
+                    column[col] = clip_between(pts, 0, x0, x1);
+                    clipped[col] = 1;
+                }
+                const std::vector<P> part = clip_between(column[col], 1, y0, y1);
+                const double solid = area_in_box(part, x0, x1, y0, y1, bcx, bcy);   // (bcx, bcy from the lower corner)
                 const double a = 1.0 - solid / box;
                 if (a > min_fraction) {
                     g.alpha[c] = a;
@@ -302,7 +397,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
                     const double lx = (0.5 * (x1 - x0) * box - bcx * solid) / fa, ly = (0.5 * (y1 - y0) * box - bcy * solid) / fa;
                     fcen[kc] = {x0 + lx, y0 + ly};
                     // its second moments about the centroid: the square's minus the body part's (local coordinates)
-                    const std::array<double, 3> bm = moments_in_box(pts, x0, x1, y0, y1);
+                    const std::array<double, 3> bm = moments_in_box(part, x0, y0);
                     fmom[kc] = {(dx * dx * dx * dy / 3.0 - bm[0]) / fa - lx * lx, (dx * dx * dy * dy / 4.0 - bm[1]) / fa - lx * ly,
                                (dx * dy * dy * dy / 3.0 - bm[2]) / fa - ly * ly};
                 } else {
@@ -339,7 +434,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
                 if (nbs[s] < 0 || !in_box(nbs[s]) || !thin[K(nbs[s])]) continue;
                 const bool xf = s < 2;
                 double mid = 0.5;
-                const double w = outside_length(body, xf ? 1 : 0, fx0[s], fy0[s], xf ? dy : dx, mid) * (xf ? dy : dx);
+                const double w = outside_length(body, xf ? 1 : 0, fx0[s], fy0[s], xf ? dy : dx, mid, work) * (xf ? dy : dx);
                 if (!(w > 0.0)) continue;
                 const double px = xf ? fx0[s] : fx0[s] + mid * dx, py = xf ? fy0[s] + mid * dy : fy0[s];
                 wvec[kc][0] += nxo[s] * w;
@@ -375,7 +470,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
             if ((l >= 0 && g.alpha[l] == 0.0) || (r >= 0 && g.alpha[r] == 0.0))
                 g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
             else if (cutside)
-                g.beta[f] = outside_length(body, 1, m.x0 + (i + i0w) * dx, m.y0 + (j + j0w) * dy, dy, g.face_mid[f]);
+                g.beta[f] = outside_length(body, 1, m.x0 + (i + i0w) * dx, m.y0 + (j + j0w) * dy, dy, g.face_mid[f], work);
         }
     for (int j = cj0; j <= cj1 + 1 && j <= ny; ++j)
         for (int i = ci0; i <= ci1; ++i) {   // y-faces
@@ -385,7 +480,7 @@ CutGeometry build_cut_geometry(const Mesh& m, const Polygon2D& body_in, int i0w,
             if ((b >= 0 && g.alpha[b] == 0.0) || (t >= 0 && g.alpha[t] == 0.0))
                 g.beta[f] = 0.0;   // a face of a solid cell is closed (the cut neighbour's wall vector takes the rest)
             else if (cutside)
-                g.beta[f] = outside_length(body, 0, m.x0 + (i + i0w) * dx, m.y0 + (j + j0w) * dy, dx, g.face_mid[f]);
+                g.beta[f] = outside_length(body, 0, m.x0 + (i + i0w) * dx, m.y0 + (j + j0w) * dy, dx, g.face_mid[f], work);
         }
 
     // the wall vector of each cut cell closes its faces (minus their sum): one rounding, whatever the number of edges inside it
@@ -468,20 +563,33 @@ std::vector<double> swept_apertures(const Mesh& m, const Polygon2D& body, double
     const size_t nv = v.size();
     if (nv < 3) throw std::invalid_argument("swept_apertures: the body needs at least three vertices");
     // the polygon at s: a translation alone moves every vertex by s t (no rounding of a rotation by zero)
-    const auto placed = [&](double s, Polygon2D& q) {
-        q.pts.resize(nv);
+    const auto placed = [&](double s, std::vector<P>& q) {
+        q.resize(nv);
         if (turn == 0.0) {
-            for (size_t k = 0; k < nv; ++k) q.pts[k] = {v[k][0] + s * tx, v[k][1] + s * ty};
+            for (size_t k = 0; k < nv; ++k) q[k] = {v[k][0] + s * tx, v[k][1] + s * ty};
             return;
         }
         const double ca = std::cos(s * turn), sa = std::sin(s * turn);
         for (size_t k = 0; k < nv; ++k) {
             const double ex = v[k][0] - px, ey = v[k][1] - py;
-            q.pts[k] = {px + ca * ex - sa * ey + s * tx, py + sa * ex + ca * ey + s * ty};
+            q[k] = {px + ca * ex - sa * ey + s * tx, py + sa * ex + ca * ey + s * ty};
         }
     };
     const int n = static_cast<int>(faces.size());
     std::vector<double> out(faces.size(), 0.0);
+    // a turn samples every face at the same poses: placed and sorted once. A translation has its own poses at every face (the events), but one
+    // sort of the edges by all they sweep
+    std::vector<std::vector<P>> pose(turn == 0.0 ? 1 : kCutSweepSamples + 1);
+    std::vector<SortedEdges> edges(pose.size());
+    if (turn == 0.0) {
+        placed(1.0, pose[0]);
+        edges[0].sort(v, pose[0], m);
+    } else {
+        for (size_t k = 0; k < pose.size(); ++k) {
+            placed(static_cast<double>(k) / kCutSweepSamples, pose[k]);
+            edges[k].sort(pose[k], pose[k], m);
+        }
+    }
 #pragma omp parallel for schedule(dynamic, 8)
     for (int fi = 0; fi < n; ++fi) {
         const SweptFace& f = faces[static_cast<size_t>(fi)];
@@ -490,6 +598,7 @@ std::vector<double> swept_apertures(const Mesh& m, const Polygon2D& body, double
         const double x = m.x0 + (i0 + f.i) * m.dx, y = m.y0 + (j0 + f.j) * m.dy, len = f.axis == 0 ? m.dy : m.dx;
         const P e0 = {x, y}, e1 = {f.axis == 0 ? x : x + len, f.axis == 0 ? y + len : y};
         std::vector<double> ss;
+        SegmentWork work;
         if (turn == 0.0) {
             // the events of a translation: a vertex crosses the face's line, an edge passes an end of the face
             const double d[2] = {tx, ty};
@@ -512,18 +621,16 @@ std::vector<double> swept_apertures(const Mesh& m, const Polygon2D& body, double
             }
             std::sort(ss.begin(), ss.end());
             ss.erase(std::unique(ss.begin(), ss.end()), ss.end());
-        } else {
-            for (int k = 1; k < kCutSweepSamples; ++k) ss.push_back(static_cast<double>(k) / kCutSweepSamples);
         }
-        Polygon2D q;
         double mid = 0.5;
         if (turn == 0.0) {   // linear between the events: the middle of each interval, never an event itself (the aperture jumps when a side of
                              // the body parallel to the face crosses its line)
             double from = 0.0, sum = 0.0;
+            std::vector<P> q;
             ss.push_back(1.0);
             for (const double s : ss) {
                 placed(0.5 * (from + s), q);
-                sum += (s - from) * outside_length(q, along, x, y, len, mid);
+                sum += (s - from) * outside_length({q, edges[0]}, along, x, y, len, mid, work);
                 from = s;
             }
             out[static_cast<size_t>(fi)] = sum;
@@ -534,18 +641,12 @@ std::vector<double> swept_apertures(const Mesh& m, const Polygon2D& body, double
         // its faces closed, while the fluid cell beyond keeps its whole fluid fraction (with the closed value its swept volume would miss
         // the face's share of the step's sweep)
         double s0 = 0.0, b0 = f.b0, sum = 0.0;
-        if (b0 == 0.0) {
-            placed(0.0, q);
-            b0 = outside_length(q, along, x, y, len, mid);
-        }
+        if (b0 == 0.0) b0 = outside_length({pose.front(), edges.front()}, along, x, y, len, mid, work);
         double b1 = f.b1;
-        if (b1 == 0.0) {
-            placed(1.0, q);
-            b1 = outside_length(q, along, x, y, len, mid);
-        }
-        for (const double s : ss) {
-            placed(s, q);
-            const double b = outside_length(q, along, x, y, len, mid);
+        if (b1 == 0.0) b1 = outside_length({pose.back(), edges.back()}, along, x, y, len, mid, work);
+        for (int k = 1; k < kCutSweepSamples; ++k) {
+            const double s = static_cast<double>(k) / kCutSweepSamples;
+            const double b = outside_length({pose[static_cast<size_t>(k)], edges[static_cast<size_t>(k)]}, along, x, y, len, mid, work);
             sum += 0.5 * (s - s0) * (b0 + b);
             s0 = s;
             b0 = b;
