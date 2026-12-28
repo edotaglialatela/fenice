@@ -134,7 +134,7 @@ The rounding of `mixed` is best read against the error of the mesh (the differen
 * Where a shock crosses a refined mesh with a reconstruction, a rounding can decide which leaves are refined and where a level jump falls back to limited slopes. Single leaves
   then differ by about 1 % between `mixed` and `double`, and by as much between two runs in double precision whose initial states differ by one part in $10^{13}$. The error against the
   exact shock tube is the same within 0.1 %.
-* With a body the rounding of the drag was at most 0.05 % of the error of the mesh (cylinder up to $160\times80$ cells at low speed and $160^2$ at Mach 2, airfoil, sphere), that of the airfoil's lift 0.1 %.
+* With a body the drag of `mixed` was within 0.02 % of the one of `double` (cylinder up to $160\times80$ cells at low speed and $160^2$ at Mach 2, airfoil, sphere), the lift of the airfoil within 0.03 %.
 * In a gas like water ($p_\infty = 6\cdot10^8$ Pa) the largest difference in pressure is 0.02 to 0.04 % of its range for a pulse of 1 MPa, and about 1 % for a vortex of 1 m/s (Mach 0.0006), where it is 1.6 % of the error of the mesh.
 
 For flows slower than Mach 0.03, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
