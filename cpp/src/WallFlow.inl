@@ -269,6 +269,14 @@ inline void wall_face_item(const WallFaceArgs& a, int i) {
             to[q * a.stride] = x;
             F[q] = static_cast<double>(x) + (q == kSlot[axis] ? a.shift * a.area[axis] : 0.0);
         }
+    } else {   // (a cell beside the band reads the flux from F: the same number for both)
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) {
+            const double p = q == kSlot[axis] ? a.shift * a.area[axis] : 0.0;
+            const Real x = static_cast<Real>(F[q] - p);
+            to[q * a.stride] = x;
+            F[q] = static_cast<double>(x) + p;
+        }
     }
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.made[q * count + i] = F[q];
@@ -314,7 +322,7 @@ inline void item(const WallBalanceArgs& a, int k) {
             if (kSingle && face >= 0) flux[s][q] = a.made[q * count + face];
             else flux[s][q] = static_cast<double>(a.F[(5ll * axis + q) * a.stride + owner]) + (kSingle && q == kSlot[axis] ? a.shift * a.area[axis] : 0.0);
         }
-        if (!kSingle && a.Fv && !(face >= 0 && a.faces.parted[face]))
+        if (!kSingle && a.Fv && !(face >= 0 && a.faces.parted[face] == 1))
             FV_UNROLL
             for (int q = 0; q < 4; ++q) kept[s][q] = static_cast<double>(a.Fv[(4ll * axis + q) * a.stride + owner]);
         if (kSingle && face >= 0 && a.faces.parted[face] == 2)

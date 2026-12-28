@@ -209,6 +209,50 @@ def refined_runs(n, seed):
         yield "refined " + name, case, v
 
 
+def body_runs(n, seed):
+    """Bodies at rest: shapes, places, sizes, up to two levels of refinement, schemes, gases, sides. A body the solver refuses there is passed over."""
+    r = random.Random(f"body {seed}")
+    for i in range(n):
+        top = r.choice([0, 0, 1, 2])
+        cells = r.randint(16, 30)              # of the finest level along y, on a domain 2 x 1 x 1
+        ny = max(4, cells >> top)
+        h = 1.0 / (ny << top)
+        shape = r.choice(["Sphere", "Sphere", "Cylinder", "NACA 0012", "Surface"])
+        nz = ny if shape in ("Sphere", "Surface") else max(3, ny // r.choice([1, 2]))
+        radius = r.uniform(3 * h, 0.3)
+        place = lambda size: r.choice([0.5 * size, r.uniform(min(radius + 5 * h, 0.5 * size), max(size - radius - 5 * h, 0.5 * size))])
+        v = dict(nx=2 * ny, ny=ny, nz=nz, Lx=2.0, Ly=1.0, Lz=1.0 if nz == ny else nz / ny, max_steps=6, t_end=50, cfl=0.3, use_ibm="true", ibm_shape=shape,
+                 ibm_radius=round(radius, 4), ibm_cx=round(place(1.4), 4), ibm_cy=round(place(1.0), 4), ibm_cz=round(place(1.0), 4), ibm_chord=round(max(2 * radius, 0.4), 4))
+        if shape.startswith("NACA"):
+            v.update(ibm_aoa=r.choice([0, 4, 12]))
+        if shape == "Surface":
+            v.update(ibm_file="{REF}/brick.stl", ibm_chord=round(r.uniform(0.3, 0.5), 3), ibm_aoa=r.choice([0, 10]))
+        v["bc_xmin"], v["bc_xmax"] = r.choice([("vel_inlet", "transmissive"), ("vel_inlet", "nonreflecting"), ("massflow_inlet", "outlet"), ("periodic", "periodic")])
+        viscous = r.random() < 0.6
+        walls = ["periodic", "wall", "no_slip"] if viscous else ["periodic", "wall", "transmissive"]
+        for a in "yz":
+            v[f"bc_{a}min"], v[f"bc_{a}max"] = ("periodic", "periodic") if r.random() < 0.3 else (r.choice(walls[1:]), r.choice(walls[1:]))
+        rec = r.choice(["none", "muscl", "muscl", "weno5"])
+        schemes = ["Explicit Euler", "SSP Runge-Kutta 2", "SSP Runge-Kutta 3"]
+        v.update(reconstruction=rec, boundary_order=1 if rec == "none" else r.choice([1, 2]), time_scheme=schemes[2] if rec == "weno5" else r.choice(schemes),
+                 muscl_limiter=r.choice(["Minmod", "Van Leer", "MC"]), riemann_solver=r.choice(["HLLC", "HLLC (Low-Mach Thornber)"]), shock_blend=r.choice([0, 0.2]),
+                 use_viscous="true" if viscous else "false", mu=r.choice([0.002, 0.02]), u_in=r.choice([0.3, 1.0]), rho_in=1, p_out=r.choice([0.95, 1]))
+        if r.random() < 0.25:
+            v.update(eos_type="Stiffened Gas", gamma=2.5, p_inf=1.0)
+        if r.random() < 0.3:
+            v.update(use_bodyforce="true", gx=0.2, gy=-0.3, gz=0.1)
+        if r.random() < 0.2:
+            v.update(source_mx="0.3*sin(3*x)", source_E="0.2")
+        if top:
+            v.update(use_amr="true", amr_max_level=top, amr_refine_every=r.choice([1, 2, 3]), amr_refine_threshold=0.1, amr_derefine_threshold=0.06)
+        yield f"body {i} ({shape}, {top} levels)", "IBM Flow over Cylinder", v
+
+
+def body_against_cpu(case, values, card):
+    verdict, wrong = against_cpu(case, values, card)
+    return ("the CPU does not run it: " + wrong[-90:], "") if "the CPU run failed" in wrong else (verdict, wrong)
+
+
 def resumed(case, values, card):
     """A run stopped and resumed is the uninterrupted one."""
     for precision in ("double", "mixed"):
@@ -279,6 +323,7 @@ def main():
                  "3-D vortex, refined": ("Taylor-Green Vortex 3D", dict(nx=8, ny=8, nz=8, t_end=1.5, save_interval=6, monitor_interval=5, use_amr="true", amr_max_level=2,
                                                                         amr_refine_threshold=5, amr_derefine_threshold=3, amr_force_box="0,2,1,3,4,6.28"))}
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
+        jobs += [(n, body_against_cpu, c, v) for n, c, v in body_runs(args.random, args.seed)]
         jobs += [(n, against_cpu, c, v) for n, (c, v) in whole.items()] + [(n + ", resumed", resumed, c, v) for n, (c, v) in whole.items()]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]

@@ -253,13 +253,20 @@ TEST(device_weno_values_equal_the_solver_and_stay_finite_in_single) {
 TEST(device_refusal_knows_every_parameter) {
     const Params defaults = baseline_defaults();
     CHECK(device_refusal(SimParams::from(defaults)).empty());
-    for (const char* key : {"use_ibm", "use_les", "use_mpi"}) {
+    for (const char* key : {"use_les", "use_mpi"}) {
         Params p = defaults;
         p.set("use_viscous", "true");   // (what use_les asks for)
         p.set("nz", "4");
         p.set(key, "true");
         CHECK(device_refusal(SimParams::from(p)) == std::string(key) + " = true");
     }
+    // a body at rest is covered, one that moves is not
+    Params body = defaults;
+    body.set("use_ibm", "true");
+    body.set("nz", "4");
+    CHECK(device_refusal(SimParams::from(body)).empty());
+    body.set("ibm_vx", "0.5");
+    CHECK(device_refusal(SimParams::from(body)) == "ibm_vx = 0.5 (a moving body)");
 }
 
 // The tables of a refined mesh, by the places and sizes of the cells alone (in halves of a finest cell), whatever the codes of the engine say.
