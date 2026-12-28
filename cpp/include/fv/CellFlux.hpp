@@ -336,6 +336,14 @@ public:
     // The 2-D wall and the finest level's ghost table as they are (null: none); tests.
     const CutWall2* cut_wall2() const { return cut_wall_.get(); }
     const CutWall3* cut_wall3() const { return cut_wall3_.get(); }
+    // What the graphics card keeps of the body (DeviceFlow.cpp): the wall, the leaf of each cell of its window (-1: none), per leaf 1 for a solid one
+    // plus 2 for one inside the body (without fluxes), the entries of the ghost table as leaves (ImmersedBoundary::ghost_slots), the state of the
+    // deeper solid leaves after a step.
+    std::shared_ptr<const CutWall3> shared_wall3() const { return cut_wall3_; }
+    const std::vector<int>& wall_leaves() const { return cut_leaf_; }
+    std::vector<unsigned char> body_marks() const;
+    const std::vector<int>& ghost_leaves() const;
+    State deep_solid_state() const { return eos_.prim_to_cons({ibm_rho_ref_, 0.0, 0.0, ibm_p_ref_, 0.0}); }
     // The no-slip wall of an octree sampled on the leaves' states U: one (leaf, sample) per cut leaf this rank owns, in the cut cells' order.
     // Collective on several ranks. It overwrites the wall's working states, which every residual fills again.
     std::vector<std::pair<int, CutWall3::WallSample>> wall_samples(const Field& U);

@@ -57,6 +57,7 @@ inline void item(const GhostLeafArgs& a, int i) {
     const one_double::VEos E(a.gas);
     const long long n = a.count;
     const int c = a.leaves[i];
+    if (c < 0) return;
     double w[5] = {};
     FV_UNROLL
     for (int k = 0; k < 8; ++k) {
@@ -122,17 +123,7 @@ inline void item(const ResetArgs& a, int i) {
     for (int q = 0; q < 5; ++q) a.U[q * a.stride + a.list[i]] = a.state[q];
 }
 
-// The faces of the band cells: between two leaves, or on a z side of the domain. A face belongs to the cell below it, as in FaceCells.
-struct WallFaceTable {
-    int count;
-    const int *left, *right;         // the cells on its two sides
-    const int *fit_left, *fit_right; // the band cell whose fit gives the state of a side, -1: the reconstruction of the flow
-    const unsigned char* axis;
-    const unsigned char* parted;     // 1: the wall makes the viscous flux of this face, or there is none
-    const int* of;                   // of band cell k, side s: its face at [s bands + k], or -1 - the cell that owns it
-};
-
-// The fluxes of these faces, with the fit's states at the middle of their wetted parts (CutWall3::reconstruct, CellFluxEngine::cut_solve_faces).
+// The fluxes of the faces of the band cells, with the fit's states at the middle of their wetted parts (CutWall3::reconstruct, CellFluxEngine::cut_solve_faces).
 struct WallFaceArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallFace;
     static constexpr bool kInSingle = kSingle;
@@ -229,7 +220,7 @@ inline void wall_face_item(const WallFaceArgs& a, int i) {
     const int left = a.faces.left[i], right = a.faces.right[i], kl = a.faces.fit_left[i], kr = a.faces.fit_right[i];
     d::Face4 face, plain;
     // (not both from the fits, or the flow's flux to be replaced by the difference)
-    const bool difference = kSingle && !a.faces.parted[i], ghost = left >= a.cells.ghosts || right >= a.cells.ghosts;
+    const bool difference = kSingle && a.faces.parted[i] != 1, ghost = left >= a.cells.ghosts || right >= a.cells.ghosts;
     if (difference || ((kl < 0 || kr < 0) && !(ghost && (kl >= 0 || kr >= 0)))) plain_sides<axis>(a, left, right, plain.UL, plain.UR);
     const auto fitted = [&](int k, int side) {
         const d::Numbers<5> w = d::wall_value(a.t, a.f, k, d::numbers<3>(a.t.face_offset + 3 * side * n, n, k));
@@ -264,11 +255,16 @@ inline void wall_face_item(const WallFaceArgs& a, int i) {
     FV_UNROLL
     for (int q = 0; q < 5; ++q) F[q] *= a.area[axis];
     if (difference) {
-        // the flow's flux with its viscous part, in single: the change of the convective part is added to it, and both sides of the face take that number
+        // the flow's flux with its viscous part, in single: the change of the convective part is added to it, and both sides of the face take that number.
+        // On a side of the domain the viscous part stays alone (a cut cell weighs the two parts differently, and nobody else reads this face).
         double before[5];
         flux_of(plain, before);
         FV_UNROLL
         for (int q = 0; q < 5; ++q) {
+            if (a.faces.parted[i] == 2) {
+                to[q * a.stride] = static_cast<Real>(static_cast<double>(to[q * a.stride]) + (q == kSlot[axis] ? a.shift * a.area[axis] : 0.0) - before[q] * a.area[axis]);
+                continue;
+            }
             const Real x = static_cast<Real>(static_cast<double>(to[q * a.stride]) + (F[q] - before[q] * a.area[axis]));
             to[q * a.stride] = x;
             F[q] = static_cast<double>(x) + (q == kSlot[axis] ? a.shift * a.area[axis] : 0.0);
@@ -321,6 +317,9 @@ inline void item(const WallBalanceArgs& a, int k) {
         if (!kSingle && a.Fv && !(face >= 0 && a.faces.parted[face]))
             FV_UNROLL
             for (int q = 0; q < 4; ++q) kept[s][q] = static_cast<double>(a.Fv[(4ll * axis + q) * a.stride + owner]);
+        if (kSingle && face >= 0 && a.faces.parted[face] == 2)
+            FV_UNROLL
+            for (int q = 0; q < 4; ++q) kept[s][q] = -static_cast<double>(a.F[(5ll * axis + kSlot[q]) * a.stride + owner]);
         wet[s] = t.wet[s * n + k];
     }
     const d::VEos E(a.gas);

@@ -6,11 +6,15 @@
 #include <vector>
 
 #include "DeviceTables.hpp"
+#include "WallArrays.hpp"
+#include "fv/CutCell.hpp"
 #include "fv/ViscousBound.hpp"
 
 namespace fv {
 
 namespace {
+
+namespace one = detail::one_double;   // (the wall is computed in double whatever the precision)
 
 constexpr int kReduce = 256;   // numbers one item of LargestArgs looks at
 
@@ -20,7 +24,7 @@ class Flow : public DeviceFlow {
     static constexpr bool kMixed = sizeof(Real) != sizeof(double);
 
 public:
-    Flow(std::unique_ptr<Device> device, const Run& run) : dev_(std::move(device)), run_(run), gas_(K::Gas::counted_from(run.eos.gas_law(), kMixed ? run.pressure : 0.0)) {
+    Flow(std::unique_ptr<Device> device, const Run& run) : dev_(std::move(device)), run_(run), gas_(K::Gas::counted_from(run.eos.gas_law(), kMixed ? run.pressure : 0.0)), body_(run.engine.has_body()) {
         side_gas_.law = detail::one_double::VEos(run.eos.gas_law());
         if (run.ns) {
             k_cond_ = run.eos.transport_law().thermal_conductivity(run.ns->mu(), run.ns->prandtl());
@@ -94,8 +98,9 @@ public:
         need(F_, 5 * dim * cells);
         need(side_, run_.muscl ? 5 * jumps : 0);
         need(sum_, 5 * jumps);
+        if (body_) follow_body();
         size_t speeds = 0;
-        for (const DeviceTables::Level& L : t_.level) speeds = std::max(speeds, speeds_of(L));
+        for (int l = 0; l <= m.max_level; ++l) speeds = std::max(speeds, speeds_of(l));
         need(speed_, speeds);
         need(part_[0], speeds / kReduce + 1);
         need(part_[1], speeds / kReduce / kReduce + 1);
@@ -116,6 +121,7 @@ public:
 
     void upload(const Field& U) override {
         copy_in(U.data(), U_.p, 0, t_.leaves);
+        if (body_) return;   // (what the stencils see is made before each pass)
         typename K::Primitives w{};
         w.U = U_.p;
         w.W = W_.p;
@@ -151,7 +157,7 @@ public:
                 r.s_max = speed(0, 1);
                 r.dt = run_.scheme.step_size(r.s_max, min_delta, t, t_max, dt_max);
             }
-            update(0, st, r.dt);
+            end_of_stage(0, st, r.dt);
         }
         if (stages > 1) r.s_max = std::max(r.s_max, speed(1, static_cast<size_t>(stages) - 1));
         return r;
@@ -159,11 +165,25 @@ public:
 
     double advance(double dt, double t) override {
         pass_ = 0;
+        force_all();
         advance(0, dt, t);
         return speed(0, pass_);
     }
 
+    void solid_reset() override {
+        if (!body_) return;
+        fill_ghosts(U_.p, nullptr);
+        typename K::Reset a{};
+        a.list = deep_leaves_.p;
+        a.U = U_.p;
+        a.stride = stride_;
+        const State deep = run_.engine.deep_solid_state();
+        for (size_t q = 0; q < 5; ++q) a.state[q] = deep[q];
+        dev_->run(a, deep_);
+    }
+
     double wave_speed() override {
+        force_all();
         side_averages();
         for (int l = static_cast<int>(t_.level.size()) - 1; l >= 0; --l) means(l);
         size_t k = 0;
@@ -239,8 +259,11 @@ private:
         return g;
     }
     static int faces_of(const DeviceTables::Level& L, int axis) { return L.count + L.beside[2 * axis] + L.low_jumps[axis]; }
-    size_t speeds_of(const DeviceTables::Level& L) const {
-        size_t n = run_.ns ? static_cast<size_t>(L.count) : 0;
+    // (with the faces and the cells of the wall's band)
+    size_t speeds_of(int l) const {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        size_t n = body_ && l == t_.top ? static_cast<size_t>(wall_faces_.count) + static_cast<size_t>(wall_.bands) : 0;
+        n += run_.ns ? static_cast<size_t>(L.count) : 0;
         for (int d = 0; d < g_.dim; ++d) n += static_cast<size_t>(faces_of(L, d));
         return n;
     }
@@ -263,7 +286,7 @@ private:
                 a.stride = stride_;
                 a.rates = rates_;
                 a.first = L.first;
-                x.on = x.have && t > x.kept;
+                x.on = !body_ && x.have && t > x.kept;   // (with a body the finer levels read what the stencils saw at t)
                 if (x.on) {
                     a.R = R_.p;
                     a.per_time = 1.0 / (t - x.kept);
@@ -289,13 +312,15 @@ private:
             stage(l, tau, st == 0, st == 0, pass_);
             if (st == 0) ++pass_;
             if (l > 0) registers(l, 0.5 * weights_[static_cast<size_t>(st)]);
-            update(l, st, dt);
+            end_of_stage(l, st, dt);
         }
+        if (body_) force(l);   // for the passes of the other levels
     }
 
     // The fluxes of a stage of level l, and (`ask`) the start of the search for the largest speed. `first`: the finer leaves have moved on.
     void stage(int l, double time, bool first, bool ask, size_t k) {
         if (before_stage) before_stage(time);
+        if (body_ && (!first || t_.level.size() == 1)) force(l);   // (else it was forced at the end of the step before)
         side_averages();
         if (first) {
             int from = l;   // (with the levels between that have no leaves, whose means nobody has made)
@@ -329,7 +354,7 @@ private:
     void side_averages() {
         if (t_.averaged.empty()) return;
         typename K::Beside b{};
-        b.U = U_.p;
+        b.U = seen();
         b.list = average_list_.p;
         b.to = average_states_.p;
         b.stride = stride_;
@@ -362,7 +387,7 @@ private:
         a.count = t_.means;
         a.means = g_.means;
         a.first = L.first_mean;
-        a.U = U_.p;
+        a.U = seen();
         a.W = W_.p;
         a.stride = stride_;
         a.gas = run_.eos.gas_law();
@@ -385,7 +410,7 @@ private:
         for (int s = 0; s < 6; ++s) a.u_target[s] = u_target_[s];
         a.gas = side_gas_;
         a.shift = run_.pressure;
-        a.U = U_.p;
+        a.U = seen();
         a.W = W_.p;
         a.coarse_side = side_.p;
         a.stride = stride_;
@@ -413,7 +438,7 @@ private:
         for (int d = 0; d < 3; ++d) a.h[d] = sizes_[static_cast<size_t>(l)].h[d];   // (of a coarser leaf only the viscous state is read)
         a.gas = side_gas_;
         a.shift = run_.pressure;
-        a.U = U_.p;
+        a.U = seen();
         a.Uvisc = Uvisc_.p;
         a.W = W_.p;
         a.stride = stride_;
@@ -431,7 +456,7 @@ private:
         typename K::Gradient a{};
         a.cells = cells_of(l);
         a.list = across ? coarse_list_.p + L.first_coarse : nullptr;
-        a.U = U_.p;
+        a.U = seen();
         a.Ughost = Uvisc_.p;
         a.ghosts = t_.ghosts;
         a.W = W_.p;
@@ -442,6 +467,7 @@ private:
         a.gas = gas_;
         a.mu = law_.mu;
         a.heat = static_cast<Real>(k_cond_ * (run_.eos.gamma - 1.0));
+        a.body = body_ ? marks_.p : nullptr;
         const double length = g_.dim == 3 ? step_length_3d(h[0], h[1], h[2]) : step_length_2d(h[0], h[1]);
         a.reach = static_cast<Real>(2.0 * length * (g_.dim == 3 ? inv_h2_3d(h[0], h[1], h[2]) : inv_h2_2d(h[0], h[1])));
         dev_->run(a, across ? L.coarse : L.count);
@@ -455,7 +481,7 @@ private:
         a.cells = g_;
         a.rules = run_.sides.rules();
         a.gas = side_gas_;
-        a.U = U_.p;
+        a.U = seen();
         a.G = G_.p;
         a.F = F_.p;
         a.Fv = Fv_.p;
@@ -484,8 +510,9 @@ private:
             speed += L.count;
             if (L.coarse > 0) gradients(l, true, nullptr);
         }
-        f.U = U_.p;
+        f.U = seen();
         f.W = W_.p;
+        f.body = body_ ? marks_.p : nullptr;
         f.coarse_side = side_.p;
         f.stride = stride_;
         f.gas = gas_;
@@ -511,16 +538,19 @@ private:
                 f.Fv = Fv_.p ? Fv_.p + 4 * d * stride_ : nullptr;
                 f.law = law_;
             }
-            if (g_.refined) dev_->run(typename K::RefinedFlux{f}, faces_of(L, d));
+            if (body_ && g_.refined) dev_->run(typename K::WalledRefinedFlux{f}, faces_of(L, d));
+            else if (body_) dev_->run(typename K::WalledFlux{f}, faces_of(L, d));
+            else if (g_.refined) dev_->run(typename K::RefinedFlux{f}, faces_of(L, d));
             else dev_->run(f, faces_of(L, d));
             speed += faces_of(L, d);
         }
         if (run_.ns) side_fluxes(l);
+        if (body_ && l == t_.top) wall_fluxes(l, speed);
     }
 
     // Starts the search for the largest speed of the fluxes just made, for speed(k, 1).
     void largest(int l, size_t k) {
-        size_t count = speeds_of(t_.level[static_cast<size_t>(l)]);
+        size_t count = speeds_of(l);
         const Real* from = speed_.p;
         for (int part = 0; count > 1 || part == 0; ++part) {
             typename K::Largest r{};
@@ -559,17 +589,45 @@ private:
         dev_->run(a, L.slots * t_.per_slot);
     }
 
-    // The end of stage st of level l.
-    void update(int l, int st, double dt) {
+    // The end of stage st of level l: its new state, at the finest level round a body with the redistribution of the wall's small cells.
+    void end_of_stage(int l, int st, double dt) {
         const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        // one level alone: its first stage leaves the start of the step where it is and the new state goes to the other array
+        const bool swap = weights_.size() > 1 && st == 0 && t_.level.size() == 1;
+        const typename K::Update u = update(l, st, dt, swap);
+        if (!body_) {
+            if (u.finer) dev_->run(typename K::RefinedUpdate{u}, L.count);
+            else dev_->run(u, L.count);
+        } else {
+            typename K::WalledUpdate w{u};
+            w.finer = finer_.p;
+            w.leaf_in_body = marks_.p;
+            w.seen = V_.p;
+            const bool top = l == t_.top;
+            if (top) redistribution(w, dt);
+            dev_->run(w, L.count);
+            if (top) {
+                one::WallWriteArgs x{};
+                x.t = wall_;
+                x.f = fields_;
+                x.leaf = wall_leaves_.p;
+                x.U = u.to;
+                x.u0 = u.combine ? u.u0 : nullptr;
+                x.stride = stride_;
+                x.a = u.a;
+                x.b = u.b;
+                dev_->run(x, wall_.writes);
+            }
+        }
+        if (swap) std::swap(U_, P_);
+    }
+    typename K::Update update(int l, int st, double dt, bool swap) const {
         const Sizes& z = sizes_[static_cast<size_t>(l)];
         typename K::Update u{};
         u.cells = cells_of(l);
         u.F = F_.p;
         u.Fv = Fv_.p;
         u.U = U_.p;
-        // one level alone: its first stage leaves the start of the step where it is and the new state goes to the other array
-        const bool swap = weights_.size() > 1 && st == 0 && t_.level.size() == 1;
         u.to = swap ? P_.p : U_.p;
         u.u0 = weights_.size() > 1 && !swap ? P_.p : nullptr;
         u.source = run_.source ? source_.p : nullptr;
@@ -598,9 +656,281 @@ private:
             u.sum_visc = sum_visc_.p;
             for (int d = 0; d < 3; ++d) u.fine_area[d] = sizes_[static_cast<size_t>(l) + 1].area[d];
         }
-        if (u.finer) dev_->run(typename K::RefinedUpdate{u}, L.count);
-        else dev_->run(u, L.count);
-        if (swap) std::swap(U_, P_);
+        return u;
+    }
+
+    // ---- a body at rest ----
+
+    // What the stencils read: with a body its solid leaves are at rest or hold ghost values.
+    double* seen() const { return body_ ? V_.p : U_.p; }
+
+    // The tables of the body and its wall for the leaves of the mesh.
+    void follow_body() {
+        const CellFluxEngine& engine = run_.engine;
+        const size_t n = static_cast<size_t>(t_.leaves);
+        need(V_, 5 * static_cast<size_t>(t_.cells()));
+        const std::vector<unsigned char> mark = engine.body_marks();
+        put(marks_, mark);
+        // the ghost leaves and the other solid ones
+        const std::vector<int>& slots = engine.ghost_leaves();
+        const size_t ghosts = slots.size() / 9;
+        ghost_leaves_ = static_cast<int>(ghosts);
+        std::vector<int> by_entry(slots.size()), deep;
+        std::vector<char> made(n, 0);
+        for (size_t k = 0; k < ghosts; ++k)
+            for (size_t s = 0; s < 9; ++s) by_entry[s * ghosts + k] = slots[9 * k + s];
+        for (size_t k = 0; k < ghosts; ++k)
+            if (slots[9 * k] >= 0) made[static_cast<size_t>(slots[9 * k])] = 1;
+        for (size_t c = 0; c < n; ++c)
+            if ((mark[c] & 1) && !made[c]) deep.push_back(static_cast<int>(c));
+        put(ghost_slots_, by_entry);
+        if (const ImmersedBoundary& ib = *engine.ghost_table(); ib.ghost_table() != ghost_table_) {
+            ghost_table_ = ib.ghost_table();
+            put(ghost_numbers_, ib.ghost_numbers());
+        }
+        deep_ = static_cast<int>(deep.size());
+        put(deep_leaves_, deep);
+
+        // the wall: its own tables as long as it is the same, then the leaves of its cells
+        if (const std::shared_ptr<const CutWall3> wall = engine.shared_wall3(); wall != wall3_) {
+            wall3_ = wall;
+            arrays_ = std::make_unique<WallArrays3>(*wall);
+            wall_ = arrays_->on(*dev_, wall_block_, wall_bytes_);
+            put(outer_, arrays_->outer);
+            const size_t zone = arrays_->cells.size(), bands = static_cast<size_t>(wall_.bands), smalls = static_cast<size_t>(wall_.smalls);
+            fields_.zone = room(field_[0], 5 * zone);
+            fields_.moved = room(field_[1], 5 * zone);
+            fields_.W = room(field_[2], 5 * bands);
+            fields_.slope = room(field_[3], 15 * bands);
+            fields_.limited = room(field_[4], 15 * bands);
+            fields_.rate = room(field_[5], 5 * bands);
+            fields_.average = room(field_[6], 5 * smalls);
+            fields_.incline = room(field_[7], 15 * smalls);
+            if (run_.ns) {
+                fields_.H = room(field_[8], 18 * bands);
+                fields_.point = room(field_[9], 7 * bands);
+                fields_.visc = room(field_[10], 5 * static_cast<size_t>(wall_.faces));
+            }
+        }
+        const std::vector<int>& leaf_of = engine.wall_leaves();
+        std::vector<int> leaf(arrays_->cells.size());
+        for (size_t k = 0; k < leaf.size(); ++k) {
+            leaf[k] = leaf_of[static_cast<size_t>(arrays_->cells[k])];
+            if (leaf[k] < 0) throw std::logic_error("DeviceFlow: a cell of the wall's zone is no leaf");
+        }
+        put(wall_leaves_, leaf);
+        faces_of_wall(leaf);
+    }
+    template <class T>
+    T* room(Array<T>& a, size_t n) {
+        need(a, n);
+        return a.p;
+    }
+
+    // The faces of the band cells that the wall computes: between two leaves, or on a z side.
+    void faces_of_wall(const std::vector<int>& leaf) {
+        const WallTable3& t = arrays_->table;
+        const size_t n = static_cast<size_t>(t.bands), leaves = static_cast<size_t>(t_.leaves);
+        std::vector<int> band_at(leaves, -1), left, right, fit_left, fit_right, of(6 * n);
+        std::vector<unsigned char> axis, parted;
+        for (size_t k = 0; k < n; ++k) band_at[static_cast<size_t>(leaf[static_cast<size_t>(t.cell[k])])] = static_cast<int>(k);
+        const auto across = [&](size_t k, size_t s) { return t_.neighbour[s * leaves + static_cast<size_t>(leaf[static_cast<size_t>(t.cell[k])])]; };
+        const auto fit = [&](size_t k, size_t s) { return run_.muscl && t.wet[s * n + k] > 0.0 ? static_cast<int>(k) : -1; };
+        for (int round = 0; round < 2; ++round)   // (a lower side takes the face of the band cell below it, where there is one)
+            for (size_t k = 0; k < n; ++k)
+                for (size_t s = 0; s < 6; ++s) {
+                    const bool upper = s & 1;
+                    const int c = leaf[static_cast<size_t>(t.cell[k])], other = across(k, s), owner = upper ? c : other;
+                    const bool ghost = other >= t_.first_ghost();
+                    if (!ghost && other >= t_.leaves) throw std::logic_error("DeviceFlow: a cell of the wall beside another level");
+                    const int band = ghost ? -1 : band_at[static_cast<size_t>(other)];
+                    if (round == (!upper && band >= 0 ? 0 : 1)) continue;
+                    int& at = of[s * n + k];
+                    if (ghost && s < 4) {
+                        at = -1 - owner;
+                        continue;
+                    }
+                    if (round == 1) {
+                        at = of[(s + 1) * n + static_cast<size_t>(band)];
+                        continue;
+                    }
+                    at = static_cast<int>(left.size());
+                    left.push_back(owner);
+                    right.push_back(upper ? other : c);
+                    fit_left.push_back(upper ? fit(k, s) : -1);
+                    fit_right.push_back(upper ? (band >= 0 ? fit(static_cast<size_t>(band), s - 1) : -1) : fit(k, s));
+                    axis.push_back(static_cast<unsigned char>(s / 2));
+                    parted.push_back(arrays_->parted[s * n + k] ? 1 : ghost ? 2 : 0);
+                }
+        wall_faces_.count = static_cast<int>(left.size());
+        wall_faces_.left = put(wall_left_, left);
+        wall_faces_.right = put(wall_right_, right);
+        wall_faces_.fit_left = put(wall_fit_left_, fit_left);
+        wall_faces_.fit_right = put(wall_fit_right_, fit_right);
+        wall_faces_.axis = put(wall_axis_, axis);
+        wall_faces_.parted = put(wall_parted_, parted);
+        wall_faces_.of = put(wall_of_, of);
+        if (kMixed) need(wall_made_, 5 * left.size());
+    }
+
+    // The states the stencils see, of level l or of every level (CellFluxEngine::force_level, force_solid).
+    void force(int l) {
+        const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
+        typename K::Force a{};
+        a.U = U_.p;
+        a.seen = V_.p;
+        a.W = W_.p;
+        a.body = marks_.p;
+        a.stride = stride_;
+        a.first = L.first;
+        a.in_place = run_.engine.forced_in_place;
+        a.gas = run_.eos.gas_law();
+        a.shift = run_.pressure;
+        dev_->run(a, L.count);
+        if (l == t_.top) fill_ghosts(V_.p, W_.p);
+    }
+    void force_all() {
+        if (!body_) return;
+        for (int l = 0; l < static_cast<int>(t_.level.size()); ++l) force(l);
+    }
+    void fill_ghosts(double* to, Real* W) {
+        const ImmersedBoundary& ib = *run_.engine.ghost_table();
+        typename K::GhostLeaf a{};
+        a.leaves = ghost_slots_.p;
+        a.numbers = ghost_numbers_.p;
+        a.count = ghost_leaves_;
+        a.stride = stride_;
+        a.U = U_.p;
+        a.to = to;
+        a.W = W;
+        a.gas = run_.eos.gas_law();
+        a.shift = run_.pressure;
+        if (run_.body) {
+            a.g[0] = run_.body->gx;
+            a.g[1] = run_.body->gy;
+            a.g[2] = run_.body->gz;
+        }
+        a.gravity = a.g[0] != 0.0 || a.g[1] != 0.0 || a.g[2] != 0.0;
+        a.dim = g_.dim;
+        a.slip = ib.ghost_slip();
+        a.curved = ib.ghost_curved();
+        dev_->run(a, ghost_leaves_);
+    }
+
+    // The wall's part of a pass over the finest level (CellFluxEngine::cut3_pass): the fits, the fluxes through the faces of the band, its balances.
+    void wall_fluxes(int l, Real* speed) {
+        const Sizes& z = sizes_[static_cast<size_t>(l)];
+        one::WallZoneArgs v{};
+        v.leaf = wall_leaves_.p;
+        v.U = V_.p;
+        v.zone = fields_.zone;
+        v.stride = stride_;
+        v.count = wall_.zone;
+        v.gas = run_.eos.gas_law();
+        dev_->run(v, wall_.zone);
+        if (run_.muscl || run_.ns) {
+            one::WallFitArgs a{};
+            a.t = wall_;
+            a.f = fields_;
+            a.gas = v.gas;
+            a.bend_from = kCutCurvAlpha;
+            dev_->run(a, wall_.bands);
+        }
+        typename K::WallFace f{};
+        f.cells = cells_of(l);
+        f.faces = wall_faces_;
+        f.t = wall_;
+        f.f = fields_;
+        f.U = V_.p;
+        f.W = W_.p;
+        f.F = F_.p;
+        f.made = wall_made_.p;
+        f.smax = speed;
+        f.stride = stride_;
+        f.body = marks_.p;
+        f.rules = run_.sides.rules();
+        f.side_gas = side_gas_;
+        f.gas = v.gas;
+        f.shift = run_.pressure;
+        f.blend = run_.riemann.shock_blend();
+        f.lowmach = run_.riemann.type() == RiemannType::LowMachHLLC;
+        for (int d = 0; d < 3; ++d) f.area[d] = z.area[d];
+        f.states = FaceStates::Cells;
+        if (run_.muscl) {
+            f.limiter = run_.muscl->limiter();
+            f.states = run_.muscl->scheme() == Reconstruction::Weno5 ? FaceStates::Weno5 : FaceStates::Muscl;
+            f.weno_eps = run_.muscl->weno_eps();
+        }
+        dev_->run(f, wall_faces_.count);
+        if (run_.ns) {
+            one::WallViscousArgs a{};
+            a.t = wall_;
+            a.f = fields_;
+            a.mu = run_.ns->mu();
+            a.k_cond = k_cond_;
+            dev_->run(a, wall_.faces);
+        }
+        typename K::WallBalance b{};
+        b.faces = wall_faces_;
+        b.t = wall_;
+        b.f = fields_;
+        b.leaf = wall_leaves_.p;
+        b.U = V_.p;
+        b.source = run_.source ? source_.p : nullptr;
+        b.F = F_.p;
+        b.Fv = Fv_.p;
+        b.made = wall_made_.p;
+        b.speed = speed + wall_faces_.count;
+        b.stride = stride_;
+        b.leaves = t_.leaves;
+        b.shift = run_.pressure;
+        for (int d = 0; d < 3; ++d) b.area[d] = z.area[d];
+        b.inv_volume = 1.0 / (z.h[0] * z.h[1] * z.h[2]);
+        if (run_.body) {
+            b.body = true;
+            b.g[0] = run_.body->gx;
+            b.g[1] = run_.body->gy;
+            b.g[2] = run_.body->gz;
+        }
+        b.gas = v.gas;
+        if (run_.ns) {
+            b.mu = run_.ns->mu();
+            b.heat = k_cond_ * (run_.eos.gamma - 1.0);
+            b.reach = 2.0 * step_length_3d(z.h[0], z.h[1], z.h[2]) * inv_h2_3d(z.h[0], z.h[1], z.h[2]);
+        }
+        b.reconstructed = run_.muscl != nullptr;
+        b.lowmach = f.lowmach;
+        b.blend = f.blend;
+        dev_->run(b, wall_.bands);
+    }
+
+    // The states of the wall's zone after the flux step, and the averages and gradients of the small cells' neighbourhoods (CutWall3::post_stage).
+    void redistribution(const typename K::WalledUpdate& u, double dt) {
+        one::WallStepArgs s{};
+        s.t = wall_;
+        s.f = fields_;
+        s.leaf = wall_leaves_.p;
+        s.U = U_.p;
+        s.stride = stride_;
+        s.dt = dt;
+        s.implicit = arrays_->implicit;
+        dev_->run(s, wall_.bands);
+        typename K::BesideWall o{u};
+        o.list = outer_.p;
+        o.leaf = wall_leaves_.p;
+        o.moved = fields_.moved;
+        o.zone = wall_.zone;
+        dev_->run(o, static_cast<int>(arrays_->outer.size()));
+        one::WallAverageArgs a{};
+        a.t = wall_;
+        a.f = fields_;
+        dev_->run(a, wall_.smalls);
+        one::WallInclineArgs g{};
+        g.t = wall_;
+        g.f = fields_;
+        g.margin = kCutPositiveMargin;
+        g.p_inf = run_.eos.p_inf;
+        dev_->run(g, wall_.smalls);
     }
 
     std::unique_ptr<Device> dev_;
@@ -636,6 +966,22 @@ private:
     Array<Real> W_, F_, speed_, G_, Fv_, side_, part_[3], largest_;
     std::vector<Real> speeds_;
     std::vector<double> staging_;
+    // a body at rest
+    const bool body_;
+    Array<double> V_;                  // the states the stencils see
+    Array<unsigned char> marks_;       // CellFluxEngine::body_marks
+    unsigned long long ghost_table_ = 0;
+    int ghost_leaves_ = 0, deep_ = 0;
+    Array<int> ghost_slots_, deep_leaves_, wall_leaves_, outer_, wall_left_, wall_right_, wall_fit_left_, wall_fit_right_, wall_of_;
+    Array<unsigned char> wall_axis_, wall_parted_;
+    Array<double> ghost_numbers_, wall_made_, field_[11];
+    std::shared_ptr<const CutWall3> wall3_;
+    std::unique_ptr<WallArrays3> arrays_;
+    WallTable3 wall_{};
+    void* wall_block_ = nullptr;
+    size_t wall_bytes_ = 0;
+    one::WallFields fields_{};
+    WallFaceTable wall_faces_{};
 };
 
 }   // namespace

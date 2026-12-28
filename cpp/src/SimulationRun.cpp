@@ -856,7 +856,8 @@ void Simulation::solve_amr() {
             if (!eng.ghost_ready() || (eng.cut_wall() && !eng.cut_ready()))
                 throw std::runtime_error("The wall of the immersed body is no longer set up: the cells around the body are "
                                          "not all at the finest level after a remesh");
-            eng.solid_reset(cm, cm.U);
+            if (card) card->solid_reset();
+            else eng.solid_reset(cm, cm.U);
             if (cell_par) cell_par->exchange_solid();
         }
         t += dt;

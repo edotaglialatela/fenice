@@ -25,12 +25,19 @@ const char* const kFollowed[] = {
     "muscl_limiter", "weno_epsilon", "boundary_order", "time_scheme", "cfl", "shock_blend", "use_muscl", "t_end", "save_interval", "write_interval_time",
     "dt_max", "monitor_interval", "max_steps", "resume", "output_root", "dump_state", "vtk_format", "device", "gpu_precision", "use_hot_start",
     "use_amr", "hot_start_file", "hot_start_src_nx", "hot_start_src_ny", "n_cpus", "les_model", "turbulence_intensity", "turbulence_viscosity_ratio",
+    // (the shape and the place of a body)
+    "use_ibm", "ibm_shape", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz", "ibm_file", "ibm_chord", "ibm_aoa", "ibm_scale", "ibm_area", "ibm_method", "ibm_curvature",
+    "ibm_wall",
     // (of file meshes alone)
     "p0_in", "T0_in", "viscous_gradient"};
 // The only value covered.
 const std::pair<const char*, const char*> kFixed[] = {
     {"mesh_file", ""}, {"use_les", "false"}, {"use_channel_wall_model", "false"}, {"ibm_wall_model", "resolved"}, {"turbulence_model", "none"},
-    {"flux_quadrature", "midpoint"}, {"positivity_fallback", "false"}, {"use_ibm", "false"}, {"use_mpi", "false"}};
+    {"flux_quadrature", "midpoint"}, {"positivity_fallback", "false"}, {"use_mpi", "false"}};
+// Numbers that have to be zero, or not given: a body moves.
+const char* const kZero[] = {"ibm_vx", "ibm_vy", "ibm_vz", "ibm_omega", "ibm_omega_x", "ibm_omega_y", "ibm_omega_from", "ibm_omega_until", "ibm_mass", "ibm_inertia",
+                             "ibm_density", "ibm_cm_x", "ibm_cm_y", "ibm_stiff_x", "ibm_stiff_y", "ibm_stiff_z", "ibm_stiff_theta", "ibm_damp_x", "ibm_damp_y",
+                             "ibm_damp_z", "ibm_damp_theta"};
 
 // Below this Mach number the rounding of the fluxes in single precision comes near the error of the mesh (docs: guide/performance.md).
 constexpr double kSlowMach = 0.03;
@@ -70,13 +77,18 @@ std::string device_refusal(const SimParams& p) {
             if (flag ? p.source.flag(key) : lower_case(entry.second) != def) return key + " = " + entry.second;
             continue;
         }
-        if (starts(key, "ibm_") || starts(key, "amr_")) continue;   // (use_ibm; the leaves are chosen on the CPU)
+        if (starts(key, "amr_") || (starts(key, "ibm_") && !p.use_ibm)) continue;   // (the leaves are chosen on the CPU)
+        if (std::any_of(std::begin(kZero), std::end(kZero), [&](const char* k) { return key == k; })) {
+            if (!entry.second.empty() && p.source.num(key, 0.0) != 0.0) return key + " = " + entry.second + " (a moving body)";
+            continue;
+        }
         if (std::none_of(std::begin(kFollowed), std::end(kFollowed), [&](const char* k) { return key == k; })) {
             // (a number a case names for its expressions is no parameter of the solver)
             const auto& table = parameter_table();
             if (std::any_of(table.begin(), table.end(), [&](const ParamSpec& s) { return key == s.key; })) return key;
         }
     }
+    if (p.use_ibm && p.nz == 1) return "use_ibm = true in 2-D";
     if (p.source_unsteady) return "a source that depends on time";
     if (std::min(p.nx, p.ny) < 3 || (p.nz > 1 && p.nz < 3)) return "a mesh with fewer than three cells along an axis";
     return "";

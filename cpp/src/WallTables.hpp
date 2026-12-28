@@ -63,4 +63,14 @@ struct WallTable3 {
     }
 };
 
+// The faces of the band cells: between two leaves, or on a z side of the domain. A face belongs to the cell below it, as in FaceCells.
+struct WallFaceTable {
+    int count;
+    const int *left, *right;         // the cells on its two sides
+    const int *fit_left, *fit_right; // the band cell whose fit gives the state of a side, -1: the reconstruction of the flow
+    const unsigned char* axis;
+    const unsigned char* parted;     // 0: the viscous flux of the flow stays, 2: the same on a side of the domain; 1: the wall makes it, or there is none
+    const int* of;                   // of band cell k, side s: its face at [s bands + k], or -1 - the cell that owns it
+};
+
 }   // namespace fv

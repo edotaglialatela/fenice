@@ -40,6 +40,8 @@ public:
     virtual StepResult step(double min_delta, double t, double t_max, double dt_max) = 0;
     // One step of length dt with subcycled levels (CellAdvance::step): the largest wave speed.
     virtual double advance(double dt, double t) = 0;
+    // The end of a complete step with a body: its solid leaves made again (CellFluxEngine::solid_reset).
+    virtual void solid_reset() = 0;
     // The largest wave speed of the state as it is (CellFluxEngine::wave_speed).
     virtual double wave_speed() = 0;
     // The mesh has other leaves and its engine is built for them: upload the state and the time history after it.

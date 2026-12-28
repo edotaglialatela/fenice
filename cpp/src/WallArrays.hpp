@@ -17,6 +17,7 @@ struct WallArrays3 {
     std::vector<int> outer;       // the places in the zone outside the band whose states the redistribution reads
     std::vector<int> band_of;     // of a place in the zone: its band cell, -1
     bool implicit = false;        // some small cell has implicit viscous terms
+    std::vector<char> parted;     // of band cell k, side s at [s bands + k]: 1, its viscous flux is not the flow's (CutWall3::skipped_faces)
     // After CutWall3::implicit_setup, where the run has viscous terms.
     explicit WallArrays3(const CutWall3& wall);
     // The table on a device, in one piece of its memory: `block`, of `bytes`, made larger where it is too small.

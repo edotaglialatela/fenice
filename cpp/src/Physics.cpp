@@ -1882,6 +1882,18 @@ std::vector<int> ImmersedBoundary::ghost_slots(const CellIndex& local) const {
     return v;
 }
 
+std::vector<double> ImmersedBoundary::ghost_numbers() const {
+    const size_t n = ghost_.size();
+    std::vector<double> v(14 * n);
+    for (size_t k = 0; k < n; ++k) {
+        const Ghost& g = ghost_[k];
+        for (size_t s = 0; s < 8; ++s) v[s * n + k] = g.image.w[s];
+        const double rest[6] = {g.nx, g.ny, g.nz, g.ratio, g.kappa, g.span};
+        for (size_t s = 0; s < 6; ++s) v[(8 + s) * n + k] = rest[s];
+    }
+    return v;
+}
+
 void ImmersedBoundary::fill_ghost_cells(const std::vector<int>& slots, const Field& in, const State& missing, const std::vector<char>* only, Field& U, const EOS& eos) const {
     if (slots.size() != 9 * ghost_.size()) throw std::logic_error("ImmersedBoundary::fill_ghost_cells: not the cells of this ghost table");
     fill_ghosts(

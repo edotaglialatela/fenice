@@ -104,6 +104,15 @@ WallArrays3::WallArrays3(const CutWall3& wall) {
         }
     }
 
+    {
+        std::vector<char> skipped(static_cast<size_t>(m.num_faces()), opt.viscous ? 0 : 1);
+        if (opt.viscous)
+            for (const int f : wall.skipped_faces()) skipped[static_cast<size_t>(f)] = 1;
+        parted.resize(6 * n);
+        for (size_t k = 0; k < n; ++k)
+            for (size_t q = 0; q < 6; ++q) parted[at(q, n, k)] = skipped[static_cast<size_t>(C.band[k].fg[q])];
+    }
+
     // the viscous faces, in the order of CutWall3::viscous
     {
         std::vector<int> lower, upper, axis;

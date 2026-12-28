@@ -1480,6 +1480,24 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
     ghost_ready_ = take_ghost_leaves(m, !part);
 }
 
+const std::vector<int>& CellFluxEngine::ghost_leaves() const {
+    if (ghost_cells_.table != ghost_ib_->ghost_table() || fine_leaf_.size() != ghost_cells_.cells.size()) throw std::logic_error("CellFluxEngine: the leaves of the ghost table are not known");
+    if (ghost_slots_of_ != ghost_ib_->ghost_table()) {
+        ghost_slots_ = ghost_cells_.slots;
+        for (int& c : ghost_slots_)
+            if (c >= 0) c = fine_leaf_[static_cast<size_t>(c)];
+        ghost_slots_of_ = ghost_ib_->ghost_table();
+    }
+    return ghost_slots_;
+}
+
+std::vector<unsigned char> CellFluxEngine::body_marks() const {
+    std::vector<unsigned char> mark(static_cast<size_t>(nleaf_));
+#pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinWork)
+    for (int c = 0; c < nleaf_; ++c) mark[static_cast<size_t>(c)] = static_cast<unsigned char>((solid_[static_cast<size_t>(c)] ? 1 : 0) + (inside_body(c) ? 2 : 0));
+    return mark;
+}
+
 void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::vector<char>* only) const {
     // the ghost leaves (of `only`, if given) from the fluid leaves their image points read; the same bits as ImmersedBoundary::apply_forcing
     // In a rank's partial mesh fine_leaf_ holds only the kept leaves: a cell that is not there is not filled (the first function),
@@ -1489,13 +1507,7 @@ void CellFluxEngine::fill_ghost_leaves(const Field& U, Field& out, const std::ve
                                     std::numeric_limits<double>::quiet_NaN()};
     if (ghost_cells_.table != ghost_ib_->ghost_table() || fine_leaf_.size() != ghost_cells_.cells.size()) throw std::logic_error("CellFluxEngine: the leaves of the ghost table are not known");
     if (!(cut_moving() && static_cast<bool>(cut_allgather))) {
-        if (ghost_slots_of_ != ghost_ib_->ghost_table()) {
-            ghost_slots_ = ghost_cells_.slots;
-            for (int& c : ghost_slots_)
-                if (c >= 0) c = fine_leaf_[static_cast<size_t>(c)];
-            ghost_slots_of_ = ghost_ib_->ghost_table();
-        }
-        ghost_ib_->fill_ghost_cells(ghost_slots_, U, nan_state, only, out, eos_);
+        ghost_ib_->fill_ghost_cells(ghost_leaves(), U, nan_state, only, out, eos_);
         return;
     }
     // A moving cut-cell wall on several ranks: the table follows the body every finest substep, the halo lists do not; the cells the table

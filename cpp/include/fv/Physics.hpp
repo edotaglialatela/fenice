@@ -262,6 +262,11 @@ public:
     // one that is not there or not read): the states come from `in`, `missing` stands for one that is not there; `only`: the entries to fill (null: all).
     std::vector<int> ghost_slots(const CellIndex& local) const;
     void fill_ghost_cells(const std::vector<int>& slots, const Field& in, const State& missing, const std::vector<char>* only, Field& U_part, const EOS& eos) const;
+    // The numbers of the ghost cells of a body at rest, one array after the other: the eight weights of the image point, the wall's normal, the ratio of
+    // the distances ghost-wall and image-wall, the curvature, the distance ghost-image; and how the wall is.
+    std::vector<double> ghost_numbers() const;
+    bool ghost_slip() const { return slip_; }
+    bool ghost_curved() const { return curvature_; }
     // A number that changes whenever the ghost table is made again (its wall velocities may change without it).
     unsigned long long ghost_table() const { return ghost_table_; }
     // (ghost cell, cell it reads) pairs, the ghost cells, and every cell the ghost fill reads.

@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regression
 
 # What a refusal may name: anything else is a gap of the kernels nobody decided on
-NOT_COVERED = ("mesh_file", "use_ibm", "use_les", "use_channel_wall_model", "turbulence_model", "flux_quadrature", "positivity_fallback",
+NOT_COVERED = ("mesh_file", "use_ibm", "a moving body", "use_les", "use_channel_wall_model", "turbulence_model", "flux_quadrature", "positivity_fallback",
                "a mesh with fewer than three cells", "a source that depends on time")
 # mixed against double, of the largest value of the variable (of the momentum for its components)
 CLOSE = 1e-4
