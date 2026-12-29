@@ -179,7 +179,8 @@ TEST(sst_walls_on_every_side_are_the_same_wall) {
         const int cells[2] = {c0, c1};
         for (int q = 0; q < 2; ++q) {
             const double y = (q + 0.5) * h, nu = 0.001 / a.m.U[cells[q]][0];
-            const double want = std::hypot(6 * nu / (0.075 * y * y), std::sqrt(tau / sample.rho) / (0.3 * 0.41 * y));
+            const double u = std::max(std::sqrt(tau / sample.rho), 0.5 * std::sqrt(0.3 * a.m.T[cells[q]][0] / a.m.U[cells[q]][0]));   // (or half the velocity k has in a layer in equilibrium)
+            const double want = std::hypot(6 * nu / (0.075 * y * y), u / (0.3 * 0.41 * y));
             CHECK_NEAR(a.m.T[cells[q]][1] / a.m.U[cells[q]][0], want, 1e-12 * want);
         }
     }
@@ -1002,6 +1003,37 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(refused({{"bc_ymin", "no_slip"}, {"ny", "5"}}));
     CHECK(refused({{"turbulence_intensity", "0"}}));
     CHECK(refused({{"turbulence_model", "sst2"}}));
+}
+
+// Beside a wall without friction k alone sets omega: the eddy viscosity stays below twice that of a wall layer with this k, whatever the friction does.
+TEST(sst_omega_beside_a_wall_without_friction_follows_k) {
+    const double nu = 1e-4, y = 0.02, k = 200.0;
+    CHECK(k / SstModel::wall_omega(nu, 0.0, k, y) < 2.02 * 0.41 * y * std::sqrt(0.3 * k));
+    const double plain = SstModel::wall_omega(nu, 5.0, 0.0, y);
+    CHECK(SstModel::wall_omega(nu, 5.0, 25.0 / 0.3, y) == plain);       // in equilibrium, and up to four times its k: the friction velocity alone
+    CHECK(SstModel::wall_omega(nu, 5.0, 3.99 * 25.0 / 0.3, y) == plain);
+    CHECK(SstModel::wall_omega(nu, 5.0, 4.1 * 25.0 / 0.3, y) > plain);
+    // gas at rest above a no-slip side, above a road at rest and round a body, with k: no wall shear at all
+    SstRig side({{"nx", "20"}, {"ny", "12"}, {"Lx", "1"}, {"Ly", "0.6"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "no_slip"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-5"},
+                 {"reconstruction", "muscl"}});
+    SstRig road({{"nx", "20"}, {"ny", "12"}, {"Lx", "1"}, {"Ly", "0.6"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", "moving_wall"}, {"u_in", "0"}, {"v_in", "0"}, {"bc_ymax", "wall"},
+                 {"use_viscous", "true"}, {"mu", "1e-5"}, {"reconstruction", "muscl"}});
+    SstRig body({{"nx", "48"}, {"ny", "48"}, {"Lx", "1"}, {"Ly", "1"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}, {"use_viscous", "true"}, {"mu", "1e-5"}, {"reconstruction", "muscl"}, {"use_ibm", "true"},
+                 {"ibm_shape", "Cylinder"}, {"ibm_radius", "0.15"}, {"ibm_cx", "0.5"}, {"ibm_cy", "0.5"}});
+    for (SstRig* r : {&side, &road, &body}) {
+        for (State& u : r->m.U) u = r->rig.sim.fluid.prim_to_cons({1.0, 0.0, 0.0, 17.0, 0.0});
+        r->fill([&](double, double) { return k; }, [](double, double) { return 1e-3; });
+        r->e.sst_limit(r->m, r->m.U, 0);
+        int set = 0;
+        double largest = 0.0;
+        for (int c = 0; c < r->m.num_leaves(); ++c) {
+            if (r->fluid(c) <= 0.0 || r->m.T[c][1] < 210.0) continue;   // (the others hold the cap of the eddy viscosity, omega = 200)
+            ++set;
+            largest = std::max(largest, r->m.T[c][0] / r->m.T[c][1]);
+        }
+        CHECK(set >= 20);
+        CHECK(largest < 2.02 * 0.41 * 2.5 * (r == &body ? 1.0 / 48 : 0.05) * std::sqrt(0.3 * k));
+    }
 }
 
 // A body's forced states of every level are made before the speed is asked for, so that the answer after a change of the state is the one of the second try.

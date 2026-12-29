@@ -19,6 +19,7 @@ struct SstModel {
     static constexpr double kKappa = 0.41, kBetaStar = 0.09, kA1 = 0.31;
     static constexpr double kPrandtl = 0.9;            // turbulent Prandtl number
     static constexpr double kProductionLimit = 20.0;   // the production of k is at most this many times its destruction
+    static constexpr double kWallShare = 0.5;          // the part of k's velocity that counts beside a wall (wall_omega)
     static constexpr double kMaxRatio = 1e5;           // largest eddy viscosity over the molecular one (a floor of omega)
     // Constants of the wall layer (1) and of the outer flow (2), blended with F1.
     static constexpr double kSigmaK[2] = {0.85, 1.0}, kSigmaW[2] = {0.5, 0.856}, kBeta[2] = {0.075, 0.0828};
@@ -38,9 +39,12 @@ struct SstModel {
         omega_in = rho * k_in / (ratio * mu);
     }
 
-    // omega at the distance y from a smooth wall with the friction velocity u_tau: the sublayer's and the log layer's value, by squares.
-    static double wall_omega(double nu, double u_tau, double y) {
-        const double visc = 6.0 * nu / (kBeta[0] * y * y), log = u_tau / (std::sqrt(kBetaStar) * kKappa * y);
+    // omega at the distance y from a smooth wall with the friction velocity u_tau, in gas with the turbulent energy k: the sublayer's and the log
+    // layer's value, by squares. The log layer's velocity is u_tau, or half of the one k has in a layer in equilibrium if that is larger: where the
+    // friction vanishes under a turbulent flow, behind a blunt body, u_tau alone would leave omega near zero. An attached layer keeps u_tau.
+    static double wall_omega(double nu, double u_tau, double k, double y) {
+        const double u = std::max(u_tau, kWallShare * (std::sqrt(std::sqrt(kBetaStar)) * std::sqrt(k)));
+        const double visc = 6.0 * nu / (kBeta[0] * y * y), log = u / (std::sqrt(kBetaStar) * kKappa * y);
         return std::sqrt(visc * visc + log * log);
     }
 

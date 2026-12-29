@@ -37,7 +37,7 @@ public:
             const auto law = run.eos.transport_law();
             turbulent_heat_ = law.thermal_conductivity(1.0, SstModel::kPrandtl);
             cp_ = law.thermal_conductivity(1.0, 1.0);
-            sst_ = {m.mu, m.k_in, m.omega_in, SstModel::kBetaStar, SstModel::kA1, SstModel::kProductionLimit, SstModel::kMaxRatio, SstModel::kKappa, {}, {}, {}, {}};
+            sst_ = {m.mu, m.k_in, m.omega_in, SstModel::kBetaStar, SstModel::kA1, SstModel::kProductionLimit, SstModel::kMaxRatio, SstModel::kKappa, SstModel::kWallShare, {}, {}, {}, {}};
             for (int q = 0; q < 2; ++q) {
                 sst_.sigma_k[q] = SstModel::kSigmaK[q];
                 sst_.sigma_w[q] = SstModel::kSigmaW[q];

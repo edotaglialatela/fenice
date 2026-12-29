@@ -459,7 +459,7 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
             const double h = width(m, axis, l), rho = U[static_cast<size_t>(leaf)][0];
             const State W = eos_.cons_to_prim(U[static_cast<size_t>(sample[static_cast<size_t>(q)])]);
             const CutWall3::WallSample s = sst_wall(W, axis, NavierStokes::channel_sample_height(h));
-            t = std::max(t, rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), (w.from + 0.5) * h));
+            t = std::max(t, rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), m.T[static_cast<size_t>(leaf)][0] / rho, (w.from + 0.5) * h));
         }
         m.T[static_cast<size_t>(leaf)][1] = t;
     }
@@ -477,7 +477,7 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
             const double rho = U[static_cast<size_t>(leaf)][0];
             State W;
             const CutWall3::WallSample s = sst_road_law(r, U, W);
-            t = std::max(t, rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), (r.from + 0.5) * width(m, r.side / 2, l)));
+            t = std::max(t, rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), m.T[static_cast<size_t>(leaf)][0] / rho, (r.from + 0.5) * width(m, r.side / 2, l)));
         }
         m.T[static_cast<size_t>(leaf)][1] = t;
     }
@@ -489,7 +489,7 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
         if (b.leaf < cb || b.leaf >= ce) continue;
         const SstCut& s = sst_cut_[static_cast<size_t>(b.kc)];
         const double rho = U[static_cast<size_t>(b.leaf)][0];
-        m.T[static_cast<size_t>(b.leaf)][1] = rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), b.d);
+        m.T[static_cast<size_t>(b.leaf)][1] = rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), m.T[static_cast<size_t>(b.leaf)][0] / rho, b.d);
     }
 }
 

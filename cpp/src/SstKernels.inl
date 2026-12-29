@@ -93,6 +93,13 @@ inline void item(const SstWallLawArgs& a, int k) {
     for (int q = 0; q < 5; ++q) a.law[q * n + k] = out[q];
 }
 
+// SstModel::wall_omega
+inline double wall_omega(const SstNumbers& s, double nu, double u_tau, double k, double y) {
+    const double u = larger_of(u_tau, s.wall_share * (sqrt(sqrt(s.beta_star)) * sqrt(k)));
+    const double visc = 6.0 * nu / (s.beta[0] * y * y), outer = u / (sqrt(s.beta_star) * s.kappa * y);
+    return sqrt(visc * visc + outer * outer);
+}
+
 // omega of a leaf beside the body, from the shear of the cut cell nearest to it (the end of CellFluxEngine::sst_limit).
 struct SstNearWallArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::SstNearWall;
@@ -110,9 +117,8 @@ inline void item(const SstNearWallArgs& a, int i) {
         a.T[a.stride + c] = a.shear[k] * kNoWallLaw * 0.0;
         return;
     }
-    const double rho = a.U[c], y = a.distance[i], nu = a.law.mu / rho, friction = sqrt(a.shear[k] / a.shear[a.bands + k]);
-    const double visc = 6.0 * nu / (a.law.beta[0] * y * y), outer = friction / (sqrt(a.law.beta_star) * a.law.kappa * y);
-    a.T[a.stride + c] = rho * sqrt(visc * visc + outer * outer);
+    const double rho = a.U[c];
+    a.T[a.stride + c] = rho * wall_omega(a.law, a.law.mu / rho, sqrt(a.shear[k] / a.shear[a.bands + k]), a.T[c] / rho, a.distance[i]);
 }
 
 // The leaves at the sides with the wall law, no-slip sides and roads (CellFluxEngine::SstTables::sides), by leaf: entry e is leaf[e], `from` cells from side[e].
@@ -175,8 +181,7 @@ inline void item(const SstSideOmegaArgs& a, int i) {
             most = s.tau * kNoWallLaw * 0.0;
             break;
         }
-        const double y = a.t.distance[q], visc = 6.0 * nu / (a.law.beta[0] * y * y), outer = sqrt(s.tau / s.rho) / (sqrt(a.law.beta_star) * a.law.kappa * y);
-        most = larger_of(most, rho * sqrt(visc * visc + outer * outer));
+        most = larger_of(most, rho * wall_omega(a.law, nu, sqrt(s.tau / s.rho), a.T[c] / rho, a.t.distance[q]));
     }
     a.T[a.wall.stride + c] = most;
 }

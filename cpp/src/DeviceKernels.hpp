@@ -41,7 +41,7 @@ struct CellTable {
 
 // The constants of the SST model (SstModel), and its free stream.
 struct SstNumbers {
-    double mu, k_in, omega_in, beta_star, a1, limit, max_ratio, kappa;   // limit: SstModel::kProductionLimit
+    double mu, k_in, omega_in, beta_star, a1, limit, max_ratio, kappa, wall_share;   // limit: SstModel::kProductionLimit
     double sigma_k[2], sigma_w[2], beta[2], gamma[2];
 };
 
