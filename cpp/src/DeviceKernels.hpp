@@ -18,6 +18,7 @@ enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost,
                           WalledFlux, WalledRefinedFlux, WalledUpdate, BesideWall, Force, GhostLeaf, Reset, WallFace, WallBalance,
                           TurbulentFlux, SstLimit, SstWallLaw, SstNearWall, SstValue, SstMean, SstJump, SstBandSlope, SstBandEddy, SstCell,
                           SstFlux, SstBandFlux, SstRegister, SstUpdate, SstBeside, SstBandRate, SstWallStep, SstWallAverage, SstWallWrite, SstExtrapolate,
+                          SstSideOmega, SstSideSlope, SstSideFlux,
                           WallZone, WallFit, WallViscous, WallMirror, WallStep, WallAverage, WallIncline, WallWrite, Count };
 
 // The cells on the card (DeviceTables.hpp) and those a pass over the leaves of one level works on: the leaves, then the cells that stand for what

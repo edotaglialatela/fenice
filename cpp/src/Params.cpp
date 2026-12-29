@@ -671,11 +671,18 @@ SimParams SimParams::from(const Params& input) {
         refuse(eos != "ideal gas", "requires Ideal Gas");
         refuse(!(std::hypot(s.u_in, s.v_in) > 0.0) || !(s.rho_in > 0.0), "takes its free stream from u_in, v_in and rho_in: set them (a periodic channel: its bulk velocity and density)");
         refuse(!(s.turbulence_intensity > 0.0) || !(s.turbulence_viscosity_ratio > 0.0), "requires positive turbulence_intensity and turbulence_viscosity_ratio");
-        for (const auto& [lo, hi] : sides) refuse(parse_bc(*lo) == BCType::MovingWall || parse_bc(*hi) == BCType::MovingWall, "does not run with a moving_wall side");
+        const auto road = [&](const std::string& a) { return parse_bc(a) == BCType::MovingWall; };
+        refuse(road(s.bc_xmin) || road(s.bc_xmax) || (s.nz > 1 && (road(s.bc_zmin) || road(s.bc_zmax))), "runs with a moving_wall side in y only, a road");
+        if (road(s.bc_ymin) || road(s.bc_ymax)) {
+            const std::string raw = p.str("v_in", "0");
+            char* end = nullptr;
+            const double v = std::strtod(raw.c_str(), &end);
+            refuse(end == raw.c_str() || *end != '\0' || v != 0.0 || !p.str("v_in_table", "").empty(), "needs v_in = 0 with a moving_wall side: a road moves along x");
+        }
         const int least = 2 * (NavierStokes::kChannelSampleCell + 1);   // (the wall model samples the third cell from each no-slip side)
-        const auto no_slip = [](const std::string& a, const std::string& b) { return parse_bc(a) == BCType::NoSlip || parse_bc(b) == BCType::NoSlip; };
+        const auto no_slip = [&](const std::string& a, const std::string& b) { return parse_bc(a) == BCType::NoSlip || parse_bc(b) == BCType::NoSlip || road(a) || road(b); };
         refuse((s.nx < least && no_slip(s.bc_xmin, s.bc_xmax)) || (s.ny < least && no_slip(s.bc_ymin, s.bc_ymax)) || (s.nz > 1 && s.nz < least && no_slip(s.bc_zmin, s.bc_zmax)),
-               "requires at least 6 cells across a no_slip side");
+               "requires at least 6 cells across a no_slip or moving_wall side");
     }
     if (s.use_viscous && (!(s.mu >= 0.0) || !(s.pr > 0.0)))
         throw std::invalid_argument("mu must be >= 0 and pr > 0 with use_viscous");

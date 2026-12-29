@@ -552,6 +552,11 @@ struct FlowKernels {
     using SstWallAverage = SstWallAverageArgs;
     using SstWallWrite = SstWallWriteArgs;
     using SstExtrapolate = SstExtrapolateArgs;
+    using SideEntries = WallLawEntries;
+    using SstSideOmega = SstSideOmegaArgs;
+    using SideWall = WallLawSide;
+    using SstSideSlope = SstSideSlopeArgs;
+    using SstSideFlux = SstSideFluxArgs;
     using Law = Viscosity;
     using Gas = VEos;
 };

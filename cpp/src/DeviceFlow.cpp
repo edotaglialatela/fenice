@@ -527,7 +527,14 @@ private:
         a.k_cond = k_cond_;
         a.eddy = run_.sst ? eddy_.p : nullptr;
         a.turbulent_heat = turbulent_heat_;
+        for (int s = 0; s < 6; ++s) a.slides[s] = slides(s);
         dev_->run(a, L.ghosts);
+    }
+    // With the SST model the flow slides along a no-slip side and a road, with the wall law (CellFluxEngine::sst_slides).
+    bool slides(int side) const {
+        if (!run_.sst || side >= 2 * g_.dim) return false;
+        const BCType t = run_.sides.type(static_cast<Face>(side));
+        return t == BCType::NoSlip || t == BCType::MovingWall;
     }
 
     // The fluxes of the faces of level l and their speeds, from the state as it is.
@@ -544,6 +551,7 @@ private:
             if (L.coarse > 0) gradients(l, true, nullptr);
             if (body_ && l == t_.top) wall_fits();
             if (run_.sst) turbulence(l, speed);
+            model_speed_ = speed;
             speed += L.count;
         } else if (body_ && l == t_.top) {
             wall_fits();
@@ -567,7 +575,10 @@ private:
         f.lowmach = run_.riemann.type() == RiemannType::LowMachHLLC;
         for (int d = 0; d < g_.dim; ++d) {
             f.axis = d;
-            for (int s = 0; s < 2; ++s) f.closed[s] = closed_side(run_.sides.rules(), 2 * d + s);
+            for (int s = 0; s < 2; ++s) {
+                f.closed[s] = closed_side(run_.sides.rules(), 2 * d + s);
+                f.slides[s] = slides(2 * d + s);
+            }
             f.F = F_.p + 5 * d * stride_;
             f.smax = speed;
             f.h = static_cast<Real>(z.h[d]);
@@ -587,6 +598,7 @@ private:
             speed += faces_of(L, d);
         }
         if (run_.ns) side_fluxes(l);
+        if (run_.sst) wall_law_fluxes(l);
         if (body_ && l == t_.top) wall_fluxes(l, speed);
         if (run_.sst) turbulent_fluxes(l);
     }
@@ -610,8 +622,8 @@ private:
     double speed(size_t first, size_t count) {
         speeds_.resize(count);
         dev_->download(speeds_.data(), largest_.p + first, count * sizeof(Real));
-        if (run_.sst && body_ && std::find(speeds_.begin(), speeds_.end(), static_cast<Real>(kNoWallSpeed)) != speeds_.end())
-            throw std::runtime_error("device = gpu: the flow at the body has left the range of the wall law's table (Reynolds number of the sample below 1e7, recovery "
+        if (run_.sst && (body_ || !side_first_.empty()) && std::find(speeds_.begin(), speeds_.end(), static_cast<Real>(kNoWallSpeed)) != speeds_.end())
+            throw std::runtime_error("device = gpu: the flow at a wall has left the range of the wall law's table (Reynolds number of the sample below 1e7, recovery "
                                      "temperature at most twice its own): run it with device = cpu");
         return count ? static_cast<double>(*std::max_element(speeds_.begin(), speeds_.end())) : 0.0;
     }
@@ -737,6 +749,7 @@ private:
         std::vector<Real> away_from_walls(tables.distance->size());
         std::transform(tables.distance->begin(), tables.distance->end(), away_from_walls.begin(), [](double d) { return static_cast<Real>(d); });
         put(distance_, away_from_walls);
+        follow_sides(tables);
         if (!body_) {
             put(marks_, std::vector<unsigned char>(n, 0));
             return;
@@ -744,7 +757,7 @@ private:
         const WallTable& t = arrays_->table;
         if (!t.wall_law) throw std::logic_error("DeviceFlow: the SST model needs a wall with the option slide");
         const size_t bands = static_cast<size_t>(t.bands);
-        if (!ratios_.p) put(ratios_, CutWall3::wall_ratios());
+        need_ratios();
         need(law_of_wall_, 5 * bands);
         need(band_eddy_, bands);
         need(band_rate_, 3 * bands);
@@ -794,7 +807,83 @@ private:
         put(band_across_, across);
     }
 
-    // k and omega of level l in their range, and omega beside the body, for the state as it is (CellFluxEngine::sst_limit).
+    void need_ratios() {
+        if (!ratios_.p) put(ratios_, CutWall3::wall_ratios());
+    }
+    // The leaves at the sides with the wall law. side_first_: per level the first of them, then their number (empty: no such side).
+    void follow_sides(const CellFluxEngine::SstTables& tables) {
+        side_first_.clear();
+        if (tables.sides.empty()) return;
+        need_ratios();
+        std::vector<int> leaf, side, from, n, at;
+        std::vector<double> height, distance;
+        for (const auto& w : tables.sides) {
+            leaf.push_back(w.leaf);
+            side.push_back(w.side);
+            from.push_back(w.from);
+            n.push_back(w.n);
+            at.insert(at.end(), w.at.begin(), w.at.end());
+            height.push_back(w.height);
+            distance.push_back(w.distance);
+        }
+        for (const DeviceTables::Level& L : t_.level) side_first_.push_back(static_cast<int>(std::lower_bound(leaf.begin(), leaf.end(), L.first) - leaf.begin()));
+        side_first_.push_back(static_cast<int>(leaf.size()));
+        put(side_leaf_, leaf);
+        put(side_side_, side);
+        put(side_from_, from);
+        put(side_n_, n);
+        put(side_at_, at);
+        put(side_height_, height);
+        put(side_distance_, distance);
+        law_leaves_ = {side_leaf_.p, side_side_.p, side_from_.p, side_n_.p, side_at_.p, side_height_.p, side_distance_.p, static_cast<int>(leaf.size())};
+    }
+    int sides_of(int l) const { return side_first_.empty() ? 0 : side_first_[static_cast<size_t>(l) + 1] - side_first_[static_cast<size_t>(l)]; }
+    typename K::SideWall side_wall(const double* U) const {
+        typename K::SideWall w{};
+        w.U = U;
+        w.stride = stride_;
+        w.gas = run_.eos.gas_law();
+        w.mu = run_.ns->mu();
+        w.cp = cp_;
+        w.prandtl = run_.ns->prandtl();
+        w.u_road = run_.sides.params().u_in;
+        w.ratios = ratios_.p;
+        for (int s = 0; s < 6; ++s) w.types[s] = run_.sides.type(static_cast<Face>(s));
+        return w;
+    }
+    // The gradients of the leaves of level l beside such a side.
+    void side_slopes(int l) {
+        if (sides_of(l) == 0) return;
+        typename K::SstSideSlope a{};
+        a.cells = cells_of(l);
+        a.t = law_leaves_;
+        a.first = side_first_[static_cast<size_t>(l)];
+        a.U = seen();
+        a.G = G_.p;
+        a.stride = stride_;
+        for (int d = 0; d < 3; ++d) a.h[d] = sizes_[static_cast<size_t>(l)].h[d];
+        dev_->run(a, sides_of(l));
+    }
+    // The shear at its faces, after all other fluxes of the sides.
+    void wall_law_fluxes(int l) {
+        if (sides_of(l) == 0) return;
+        typename K::SstSideFlux a{};
+        a.cells = cells_of(l);
+        a.t = law_leaves_;
+        a.wall = side_wall(seen());
+        a.first = side_first_[static_cast<size_t>(l)];
+        a.F = F_.p;
+        a.Fv = Fv_.p;
+        a.speed = model_speed_;
+        a.stride = stride_;
+        for (int d = 0; d < 3; ++d) a.area[d] = sizes_[static_cast<size_t>(l)].area[d];
+        a.reach = reach(sizes_[static_cast<size_t>(l)].h);
+        a.k_cond = k_cond_;
+        a.gm1 = run_.eos.gamma - 1.0;
+        dev_->run(a, sides_of(l));
+    }
+
+    // k and omega of level l in their range, and omega beside the sides and the body, for the state as it is (CellFluxEngine::sst_limit).
     void limit_turbulence(int l) {
         const DeviceTables::Level& L = t_.level[static_cast<size_t>(l)];
         typename K::SstLimit a{};
@@ -804,6 +893,15 @@ private:
         a.first = L.first;
         a.law = sst_;
         dev_->run(a, L.count);
+        if (sides_of(l) > 0) {
+            typename K::SstSideOmega s{};
+            s.t = law_leaves_;
+            s.wall = side_wall(U_.p);
+            s.first = side_first_[static_cast<size_t>(l)];
+            s.T = T_.p;
+            s.law = sst_;
+            dev_->run(s, sides_of(l));
+        }
         if (!body_ || l != t_.top) return;
         wall_law(U_.p);
         typename K::SstNearWall w{};
@@ -879,6 +977,8 @@ private:
             if (run_.muscl) a.limiter = run_.muscl->limiter();
             dev_->run(a, count);
         }
+        side_slopes(l);
+        if (L.coarse > 0) side_slopes(l - 1);
         const bool wall = body_ && l == t_.top;
         if (wall) {
             typename K::SstBandSlope a{};
@@ -1393,6 +1493,11 @@ private:
     int near_ = 0, band_faces_ = 0;
     Array<int> sample_leaf_, near_leaf_, near_cut_, band_left_, band_right_, band_face_;
     Array<unsigned char> band_axis_;
+    std::vector<int> side_first_;
+    typename K::SideEntries law_leaves_{};
+    Array<int> side_leaf_, side_side_, side_from_, side_n_, side_at_;
+    Array<double> side_height_, side_distance_;
+    Real* model_speed_ = nullptr;   // the bounds of the leaves of the level in hand (SstCellArgs::speed)
     std::vector<int> wall_of_host_;   // WallFaceTable::of
     std::vector<double> staging_;
     // a body at rest

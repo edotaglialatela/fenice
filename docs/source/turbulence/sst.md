@@ -6,7 +6,7 @@ order: 10
 ---
 
 > **In short.** `turbulence_model = "sst"` computes the mean flow and models all of the turbulence with an eddy viscosity, in 2-D and 3-D, on uniform and adaptive
-> meshes, with a wall law at `no_slip` sides and at bodies.
+> meshes, with a wall law at `no_slip` sides, at bodies and at a road that moves under them.
 
 ## The equations
 
@@ -21,7 +21,7 @@ $$\partial_t(\rho\omega)+\nabla\cdot(\rho\mathbf u\omega)=\gamma\rho\Omega^2-\be
  \mu_t=\frac{\rho a_1 k}{\max(a_1\omega,\,\Omega F_2)}$$
 
 $F_1$ blends the constants of the wall layer and of the outer flow and $F_2$ limits the shear stress in the layer; both use the distance to the
-nearest `no_slip` side or body (without one it is infinite and both are zero). The eddy viscosity adds to `mu` in the stresses and, over a turbulent Prandtl
+nearest `no_slip` side, road or body (without one it is infinite and both are zero). The eddy viscosity adds to `mu` in the stresses and, over a turbulent Prandtl
 number of 0.9, to the conductivity. The term $\frac23\rho k$ of the stress is left out.
 
 ## Discretisation
@@ -42,6 +42,14 @@ $$\omega^2=\Bigl(\frac{6\nu}{0.075\,y^2}\Bigr)^2+\Bigl(\frac{u_\tau}{0.3\cdot0.4
 
 and $k$ is free, with no flux through the wall. In a channel at a friction Reynolds number of 3000 the skin friction is within 3 % of the
 resolved solution of the same model for a sample at $y^+=30$, 100 and 300.
+
+## A moving road
+
+A y side of type `moving_wall` with `v_in = 0` is a road that moves at `u_in`. It has the same wall law with the velocity relative to the road, so a stream that moves with
+the road feels no friction; the shear does work on the gas, the force times the speed of the road. The leaves over it are not kept at the finest level.
+The law reads the third cell of the leaf's own size; where the mesh has finer leaves there it reads the mean of the ones nearest to the road, and where it has a coarser
+leaf, that one. With a logarithmic profile over leaves of four sizes the friction velocity of every leaf is the profile's within 1 %.
+A body may come close to the road but not stand on it with this model.
 
 ## Bodies
 

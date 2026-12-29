@@ -405,7 +405,7 @@ struct SstLeafState {
 };
 using SstLeaves = std::map<std::array<int, 3>, SstLeafState>;
 struct SstMoving {
-    bool uniform_k = true, sources = false, walls = false;
+    bool uniform_k = true, sources = false, walls = false, road = false;   // road: a side below that moves, with the refined region over it
     const char* rec = "muscl";
     int steps = 12;
     int body = 0;   // 1: a cylinder, 2: a plate at 15 degrees
@@ -438,7 +438,7 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
     std::mutex lock;
     std::vector<std::string> error(static_cast<size_t>(std::max(ranks, 1)));
     FakeHub hub(std::max(ranks, 1));
-    const char* side = sp.walls ? "no_slip" : "periodic";
+    const char* side = sp.walls ? "no_slip" : sp.road ? "moving_wall" : "periodic";
     const char* cells = sp.flat ? "64" : "16";
     const std::string file = plate_file(), vx = std::to_string(sp.vx), vy = std::to_string(sp.vy), omega = std::to_string(sp.omega);
     const double dt = sp.body ? 0.002 : 0.004;   // (within the limits of the finest level, whose eddy viscosity is about 5 times the molecular one)
@@ -447,7 +447,7 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
     for (int r = 0; r < std::max(ranks, 1); ++r)
         rigs.push_back(std::make_unique<SstRig>(std::initializer_list<std::pair<const char*, const char*>>{
                                                     {"nx", cells}, {"ny", cells}, {"Lx", "1"}, {"Ly", "1"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_ymin", side},
-                                                    {"bc_ymax", sp.walls ? "wall" : "periodic"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", sp.rec},
+                                                    {"bc_ymax", sp.walls || sp.road ? "wall" : "periodic"}, {"u_in", "1.3"}, {"v_in", sp.road ? "0" : "0.2"}, {"use_viscous", "true"}, {"mu", "1e-3"}, {"reconstruction", sp.rec},
                                                     {"use_ibm", sp.body ? "true" : "false"}, {"ibm_shape", sp.body == 2 ? "Airfoil" : "Cylinder"}, {"ibm_file", sp.body == 2 ? file.c_str() : ""},
                                                     {"ibm_radius", "0.09"}, {"ibm_chord", "0.24"}, {"ibm_aoa", "15"}, {"ibm_cx", sp.body == 2 ? "0.5" : "0.613"}, {"ibm_cy", "0.507"},
                                                     {"ibm_vx", vx.c_str()}, {"ibm_vy", vy.c_str()}, {"ibm_omega", omega.c_str()}},
@@ -472,7 +472,7 @@ SstLeaves run_sst_moving(const SstMoving& sp, int ranks, double* area_total = nu
             const auto want = [&](const CellMesh& mm, int c, char& refine, char& join) {
                 refine = join = 0;
                 if (sp.flat) return;
-                const double x = mm.xc(c) - 0.35 - 0.005 * step, y = mm.yc(c) - 0.5, r = std::sqrt(x * x + y * y);
+                const double x = mm.xc(c) - 0.35 - 0.005 * step, y = mm.yc(c) - (sp.road ? 0.1 : 0.5), r = std::sqrt(x * x + y * y);
                 const int l = mm.level[c];
                 refine = l < 2 && r < (l == 0 ? 0.28 : 0.17);
                 join = l > 0 && r > (l == 1 ? 0.33 : 0.21);
@@ -941,11 +941,12 @@ TEST(sst_nothing_outside_a_body_reads_k_inside_it) {
 }
 
 TEST(sst_on_moving_levels_is_the_same_on_any_number_of_ranks) {
-    for (const int walls : {0, 1, 2, 3, 4, 5})   // 1: a no-slip side, 2 and 3: a body, 4 and 5: a moving one
+    for (const int walls : {0, 1, 2, 3, 4, 5, 6})   // 1: a no-slip side, 2 and 3: a body, 4 and 5: a moving one, 6: a road
         for (const char* rec : {"muscl", "weno5"}) {
             SstMoving sp;
-            sp.body = walls < 2 ? 0 : (walls - 2) % 2 + 1;
-            if (walls >= 4) {
+            sp.body = walls < 2 || walls == 6 ? 0 : (walls - 2) % 2 + 1;
+            sp.road = walls == 6;
+            if (walls == 4 || walls == 5) {
                 sp.vx = -1.2;
                 sp.vy = 0.5;
                 sp.omega = 2.0;
@@ -958,7 +959,7 @@ TEST(sst_on_moving_levels_is_the_same_on_any_number_of_ranks) {
             for (const int ranks : {1, 2, 3, 5}) {
                 const bool same = run_sst_moving(sp, ranks) == serial;
                 CHECK(same);
-                if (!same) std::printf("    %s, %s: %d ranks differ\n", rec, walls == 0 ? "periodic" : walls == 1 ? "walls" : walls < 4 ? "body" : "moving body", ranks);
+                if (!same) std::printf("    %s, %s: %d ranks differ\n", rec, walls == 0 ? "periodic" : walls == 1 ? "walls" : walls < 4 ? "body" : walls < 6 ? "moving body" : "road", ranks);
             }
         }
 }
@@ -992,8 +993,11 @@ TEST(sst_refuses_what_it_does_not_run_with) {
     CHECK(!refused({{"use_ibm", "true"}}));
     CHECK(!refused({{"use_ibm", "true"}, {"ibm_vx", "0.1"}}));
     CHECK(refused({{"u_in", "0"}}));
-    CHECK(refused({{"bc_ymax", "moving_wall"}}));
-    CHECK(refused({{"bc_ymax", "Moving Wall"}}));
+    CHECK(!refused({{"bc_ymax", "moving_wall"}}));   // a road
+    CHECK(!refused({{"bc_ymin", "Moving Wall"}, {"nz", "8"}}));
+    CHECK(refused({{"bc_ymax", "moving_wall"}, {"v_in", "0.1"}}));
+    CHECK(refused({{"bc_ymin", "moving_wall"}, {"ny", "5"}}));
+    CHECK(refused({{"bc_xmin", "moving_wall"}}));
     CHECK(refused({{"bc_ymin", "Viscous Wall (No-Slip)"}, {"ny", "5"}}));
     CHECK(refused({{"bc_ymin", "no_slip"}, {"ny", "5"}}));
     CHECK(refused({{"turbulence_intensity", "0"}}));

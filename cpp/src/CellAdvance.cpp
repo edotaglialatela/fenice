@@ -125,7 +125,8 @@ double CellAdvance::advance(int l, double dt, double t) {
         if (engine_.reconstructs() && present(l)) {   // the rate of level l over its previous step (first order: the frozen state)
             const int b = engine_.owned_begin(l), e = engine_.owned_end(l);
             // the same on every rank (not the owned range): X.on leads to the collective exchange_final of extrapolate_coarser
-            const bool rate = H.have && t > X.tp;
+            // (with a body the finer levels read the engine's forced copy, which holds level l at t: then nothing may read a later state)
+            const bool rate = H.have && t > X.tp && (!engine_.has_body() || engine_.forced_in_place);
             if (X.version != mesh_.version || X.b != b || X.n != e - b) {
                 X.b = b;
                 X.n = e - b;
@@ -184,8 +185,7 @@ double CellAdvance::advance(int l, double dt, double t) {
 }
 
 void CellAdvance::extrapolate_coarser(int l, double tau) {
-    // (with a body the engine reads the coarse leaves from its forced copy, which holds their state at t: so do k and omega)
-    const bool sst = engine_.sst_on() && (!engine_.has_body() || engine_.forced_in_place);
+    const bool sst = engine_.sst_on();
     for (int k = 0; k < l && k < static_cast<int>(ext_.size()); ++k) {
         Extrap& X = ext_[static_cast<size_t>(k)];
         if (!X.on) continue;

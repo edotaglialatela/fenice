@@ -294,7 +294,7 @@ void CutWall3::setup() {
         if (opt_.viscous && (i + off[0] < 2 || i + off[0] > opt_.domain[0] - 3 || (j + off[1] < 2 && !opt_.mirror[2]) || (j + off[1] > opt_.domain[1] - 3 && !opt_.mirror[3]) ||
                              (closed && ((k + off[2] < 2 && !opt_.mirror[4]) || (k + off[2] > opt_.domain[2] - 3 && !opt_.mirror[5])))))
             throw std::invalid_argument(closed ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides "
-                                                 "(a body at rest may reach a y or z side of type wall with no body force across it, its plane of symmetry, or a moving_wall y side with v_in = 0)"
+                                                 "(a body at rest may reach a y or z side of type wall with no body force across it, its plane of symmetry, or, without the SST model, a moving_wall y side with v_in = 0)"
                                                : "the cut-cell wall with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];

@@ -106,7 +106,7 @@ build\release\fenice.exe --case "Taylor-Green Vortex 3D" --set nx=128 --set ny=1
 
 **What it covers.** Uniform and refined meshes in 2-D and 3-D, with at least three cells of the base mesh along each axis, in one process: first order, MUSCL and WENO5-Z, every limiter, both Riemann solvers, the three time schemes, the
 viscous terms, every kind of side, also with values that change in time, body forces and steady sources, ideal and stiffened gas, and immersed bodies at rest of every shape, with slip and no-slip walls, also cut by planes of symmetry or standing on a road.
-The [SST model]({{root}}turbulence/sst.html) runs there too, without a body and with bodies in 3-D and their wall law, but not with `no_slip` sides or with a body in 2-D.
+The [SST model]({{root}}turbulence/sst.html) runs there too, with the wall law of `no_slip` sides, roads and bodies in 3-D, but not with a body in 2-D.
 Bodies that move, the other wall models, LES, mesh files, the fourth-order flux, the positivity fallback, sources that depend on time and MPI stay on the CPU: such a run stops at the
 start with an error that names the setting.
 

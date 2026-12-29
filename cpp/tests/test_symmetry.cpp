@@ -239,6 +239,8 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
                wale = {{"use_viscous", "true"}, {"use_les", "true"}, {"les_model", "wale"}},
                wall_law = {{"use_viscous", "true"}, {"use_les", "true"}, {"ibm_wall_model", "equilibrium"}},
                sst = {{"use_viscous", "true"}, {"turbulence_model", "sst"}},
+               road = {{"use_viscous", "true"}, {"turbulence_model", "sst"}, {"bc_ymin", "moving_wall"}, {"v_in", "0"}, {"ibm_cy", "0.76"}},   // (3 to 4 cells over it)
+               still = {{"use_viscous", "true"}, {"turbulence_model", "sst"}, {"bc_ymin", "no_slip"}, {"ibm_cy", "0.76"}},
                fine = {{"use_viscous", "true"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}};
     struct Row {
         const char* name;
@@ -267,6 +269,8 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
                                    {"waisted body, no slip", surface, stick}, {"waisted body, eddy viscosity", surface, les}, {"waisted body, wall law", surface, wall_law},
                                    {"waisted body, SST", surface, sst},     {"waisted body, WENO5-Z", surface, fine},  {"grooved body, slip", groove, slip},
                                    {"grooved body, no slip", groove, stick}, {"grooved body, SST", groove, sst},
+                                   {"sphere over a road, SST, diverging", sphere, road, true, true}, {"waisted body over a road, SST, diverging", surface, road, true, true},
+                                   {"sphere over a no-slip side, SST, diverging", sphere, still, true, true},
                                    {"sphere, no slip, lower", sphere, stick, false}, {"waisted body, no slip, lower", surface, stick, false},
                                    {"sphere, no slip, diverging", sphere, stick, true, true}, {"waisted body, WALE, diverging", surface, wale, true, true},
                                    {"waisted body, SST, diverging", surface, sst, true, true}, {"waisted body, diverging, lower", surface, stick, false, true},
@@ -301,6 +305,22 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
             put_eddies(h, row.planes & kZ ? plane : 1.0, row.planes & kY ? plane : 1.0);
         }
         Field R, r, U = mirror_state(w, 1.0, row.diverging, row.planes, 1.0), u = mirror_state(h, row.planes & kZ ? plane : 1.0, row.diverging, row.planes, row.planes & kY ? plane : 1.0);
+        if (w.p.bc_ymin != "wall" && !(row.planes & kY)) {
+            // over a wall no gas goes through the side: v grows from zero there, linearly (dv/dy beside a wall is one-sided on a side of the domain, taken
+            // through the wall's own value between cells: the same for a linear v)
+            const auto lift = [](const Simulation& s, Field& F, double at) {
+                for (int k = 0; k < s.mesh.nz; ++k)
+                    for (int j = 0; j < s.mesh.ny; ++j)
+                        for (int i = 0; i < s.mesh.nx; ++i) {
+                            State& c = F[static_cast<size_t>(s.mesh.cell(i, j, k))];
+                            State W = s.fluid.cons_to_prim(c);
+                            W[2] = 0.3 * s.mesh.yc(j) * std::cos(1.1 * s.mesh.xc(i)) * std::cos(1.3 * (s.mesh.zc(k) - at));
+                            c = s.fluid.prim_to_cons(W);
+                        }
+            };
+            lift(w, U, 1.0);
+            lift(h, u, plane);
+        }
         const double S = flat_residual(w, U, R), s = flat_residual(h, u, r);
         const std::array<double, 3> L = w.cell_engine->cut_loads(), l = h.cell_engine->cut_loads();
         const double diff = half_difference(w, R, r, row.upper, viscous, row.planes), eddies = model ? half_difference(w, eddy_residual(w), eddy_residual(h), row.upper, true, row.planes) : 0.0;

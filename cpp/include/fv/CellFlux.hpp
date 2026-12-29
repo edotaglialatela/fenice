@@ -250,7 +250,7 @@ public:
     void sst_prepare(const CellMesh& mesh) { sst_setup(mesh); }
     // What the graphics card needs of the model besides the wall (DeviceFlow), after sst_prepare: the distances to the walls per leaf; the leaves
     // near a body whose omega the wall law sets, with the cut cell (index in the geometry's list) and the distance it is made with; the faces of the
-    // wall's band by the wall's index of them (3-D: 6 cell + side), with their wetted fraction and the distance across them.
+    // wall's band by the wall's index of them (3-D: 6 cell + side), with their wetted fraction and the distance across them; the leaves at the sides.
     struct SstTables {
         struct Near {
             int leaf, cut;
@@ -260,9 +260,17 @@ public:
             int index;
             double wet, h;
         };
+        // A leaf below the sample of a no-slip side or a road (`from` cells from it, their distance `distance`): the `n` leaves whose mean state its wall law
+        // reads at the height `height`. By leaf.
+        struct Side {
+            int leaf, side, from, n;
+            std::array<int, 4> at;
+            double height, distance;
+        };
         const std::vector<double>* distance;
         std::vector<Near> beside;
         std::vector<BandFace> faces;
+        std::vector<Side> sides;
     };
     SstTables sst_tables(const CellMesh& mesh) const;
     // The wall model at the no-slip sides for the states U: one sample per leaf beside them that this rank owns.
@@ -869,6 +877,17 @@ private:
     std::vector<std::array<double, 4>> sst_eddy_;    // mu_t, the diffusivities of k and omega (what the faces of the leaf read) and F1
     std::vector<std::array<double, 4>> sst_rate_;    // the sources of rho k and rho omega and their destruction rates (what the update reads)
     std::vector<SstNear> sst_near_;
+    // The leaves of any level below the samples of a side that moves along itself (moving_wall, a road: it is not refined for the model), in their order: the
+    // `n` leaves whose mean state the wall law reads, at the height y over the road (n = 0: this rank does not hold them, nothing of it reads the entry).
+    struct SstRoad {
+        int leaf = -1, side = 0, from = 0, n = 0;
+        std::array<int, 4> at{};
+        double y = 0.0;
+    };
+    std::vector<SstRoad> sst_road_;
+    bool sst_slides(Face side) const { return bc_.type(side) == BCType::NoSlip || bc_.type(side) == BCType::MovingWall; }   // (with the model: a wall with the wall law)
+    SstRoad sst_road_sample(const CellMesh& m, int c, int side, int from) const;
+    CutWall3::WallSample sst_road_law(const SstRoad& r, const Field& U, State& relative) const;   // relative: the sample's velocity seen from the road
     // a body: the leaves below its samples with the cut cell nearest to them (index in the geometry's list) and their distance; per cut cell
     // what the wall law gives from the last limited state, the same on every rank
     struct SstBody {
@@ -926,7 +945,7 @@ private:
     double sst_value(const CellMesh& m, int code, int q) const;
     double sst_behind(const CellMesh& m, int code, int q, double own) const;
     void sst_virtuals(const CellMesh& m, int v0, int v1, int i0, int i1);
-    CutWall3::WallSample sst_wall(const State& W, int axis, double h) const;
+    CutWall3::WallSample sst_wall(const State& W, int axis, double y) const;
     Field src_;                                    // source terms per leaf (empty: the run has none)
     // Sides with an average: boundary faces of each side in increasing transverse position, and their weights
     // (1 << (finest level of the side - face level)), so a side with leaves of one size sums as the cells of a uniform mesh do

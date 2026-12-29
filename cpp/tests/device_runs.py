@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regression
 
 # What a refusal may name: anything else is a gap of the kernels nobody decided on
-NOT_COVERED = ("mesh_file", "a moving body", "use_les", "use_channel_wall_model", "with a no_slip side", "sst with a body in 2-D", "flux_quadrature", "positivity_fallback",
+NOT_COVERED = ("mesh_file", "a moving body", "use_les", "use_channel_wall_model", "sst with a body in 2-D", "flux_quadrature", "positivity_fallback",
                "a mesh with fewer than three cells", "a source that depends on time", "a body cut by the domain")
 # mixed against double, of the largest value of the variable (of the momentum for its components)
 CLOSE = 1e-4
@@ -319,8 +319,10 @@ def sst_runs(n, seed):
                 continue
             for a in "xyz":
                 for k in (f"bc_{a}min", f"bc_{a}max"):
-                    if v.get(k) in ("no_slip", "moving_wall"):
+                    if v.get(k) == "moving_wall" and (a != "y" or v.get(f"ibm_c{a}") in (0.0, v.get(f"L{a}", 0.0))):   # (a road is a y side, and no body stands on it)
                         v[k] = "wall"
+            if "moving_wall" in (v.get("bc_ymin"), v.get("bc_ymax")):
+                v["v_in"] = 0
             for k in ("eos_type", "gamma", "p_inf"):
                 v.pop(k, None)
             v.update(use_viscous="true", turbulence_model="sst", mu=r.choice([1e-5, 1e-4, 1e-3]), reynolds=0, turbulence_intensity=r.choice([0.01, 0.1]), turbulence_viscosity_ratio=r.choice([1, 20]))
@@ -451,6 +453,12 @@ def main():
                         ("shock", "Sod Shock Tube", dict(nx=40, ny=6, t_end=0.1, time_scheme="SSP Runge-Kutta 3")),
                         ("inlet", "Lid Driven Cavity", dict(nx=20, ny=16, t_end=0.4, bc_xmin="vel_inlet", bc_xmax="outlet", bc_ymin="wall", bc_ymax="wall", p_out=1)),
                         ("first order", "Taylor-Green Vortex", dict(nx=16, ny=16, t_end=0.4, reconstruction="none")), ("WENO5-Z", "Taylor-Green Vortex", dict(nx=16, ny=16, t_end=0.4, reconstruction="weno5", time_scheme="SSP Runge-Kutta 3"))):
+            if n in ("inlet", "3-D vortices", "WENO5-Z"):   # beside no-slip sides, and over a road
+                for name, sides in (("no-slip sides", dict(bc_ymin="no_slip", bc_ymax="no_slip")), ("a road", dict(bc_ymin="moving_wall", bc_ymax="wall", v_in=0))):
+                    beside = {**eddies, **v, **sides, "boundary_order": 2, **({"bc_zmin": "no_slip", "bc_zmax": "wall"} if "3-D" in n else {})}
+                    whole[f"SST, {n}, {name}"] = (c, beside)
+                    whole[f"SST, {n}, {name}, refined"] = (c, {**beside, "nx": max(v["nx"] // 2, 6), "ny": max(v["ny"] // 2, 6), **({"nz": 6} if "3-D" in n else {}), "use_amr": "true",
+                                                              "amr_max_level": 1 if "3-D" in n else 2, "amr_refine_every": 2, "amr_refine_threshold": 0.08, "amr_derefine_threshold": 0.05})
             whole["SST, " + n] = (c, {**eddies, **v})
             levels = 1 if "3-D" in n else 2
             whole["SST, " + n + ", refined"] = (c, {**eddies, **v, "nx": max(v["nx"] // 2, 6), "ny": max(v["ny"] // 2, 6), **({"nz": 6} if "3-D" in n else {}), "use_amr": "true", "amr_max_level": levels,
@@ -459,6 +467,11 @@ def main():
                      ("half a sphere", dict(ibm_shape="Sphere", ibm_radius=0.4, ibm_cy=0.5, ibm_cz=0)), ("half a brick on the road", dict(brick, ibm_cy=0, ibm_cz=0))):
             whole["SST, " + n] = ("IBM Flow over Cylinder", {**cut, **sst, **v})
             whole["SST, " + n + ", refined"] = ("IBM Flow over Cylinder", {**cut, **sst, **v, **tree, "nx": 20, "ny": 10, "nz": 10})
+            if n in ("a sphere", "a brick"):   # close to the side, which its band reaches
+                for name, side in (("a no-slip side", dict(bc_ymin="no_slip")), ("a road", dict(bc_ymin="moving_wall", v_in=0))):
+                    near = {**cut, **sst, **v, **side, "ibm_cy": 0.45, "boundary_order": 2}
+                    whole[f"SST, {n} over {name}"] = ("IBM Flow over Cylinder", near)
+                    whole[f"SST, {n} over {name}, refined"] = ("IBM Flow over Cylinder", {**near, **tree, "nx": 20, "ny": 10, "nz": 10})
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for make in (body_runs, cut_body_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for n, c, v in sst_runs(max(args.random // 3, 4), args.seed)]

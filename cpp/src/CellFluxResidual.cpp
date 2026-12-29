@@ -86,7 +86,7 @@ double CellFluxEngine::fluxes(const CellMesh& m, const std::vector<int>& faces, 
     // With the SST model the flow slides along a no-slip side: the velocities along it of ghost layer `layer` (0: next to the side) go on
     // linearly from the first leaf and the one behind it, instead of through zero at the wall
     const auto slide = [&](State& g, Face side, int first, int behind, int layer) {
-        if (!phys_.sst || bc_.type(side) != BCType::NoSlip) return;
+        if (!phys_.sst || !sst_slides(side)) return;
         for (int a = 0; a < dim_; ++a)
             if (const int q = kMom[a]; a != static_cast<int>(side) / 2) g[q] = W_[first][q] - (layer + 1) * (W_[behind][q] - W_[first][q]);
     };
@@ -929,7 +929,7 @@ double CellFluxEngine::viscous_fluxes(const CellMesh& m, const std::vector<int>&
                 tface(tl + 1, uhi, vhi);
                 if (sst)   // beside a no-slip side the flow slides along it: the one-sided difference
                     for (int side = tl; side < tl + 2; ++side) {
-                        if (nbr_[static_cast<size_t>(4) * c + side] != -1 || bc_.type(static_cast<Face>(side)) != BCType::NoSlip) continue;
+                        if (nbr_[static_cast<size_t>(4) * c + side] != -1 || !sst_slides(static_cast<Face>(side))) continue;
                         double &un = side == tl ? ulo : uhi, &vn = side == tl ? vlo : vhi;
                         un = 0.5 * (uL + uR) - ((side == tl ? uhi : ulo) - 0.5 * (uL + uR));
                         vn = 0.5 * (vL + vR) - ((side == tl ? vhi : vlo) - 0.5 * (vL + vR));
@@ -1180,7 +1180,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
                     }
                 }
                 for (int si = 0; sst && si < 6; ++si) {   // beside a no-slip side the flow slides along it: the one-sided difference (as in 2-D)
-                    if (si / 2 == d || nbr_[static_cast<size_t>(6) * c + si] != -1 || bc_.type(static_cast<Face>(si)) != BCType::NoSlip) continue;
+                    if (si / 2 == d || nbr_[static_cast<size_t>(6) * c + si] != -1 || !sst_slides(static_cast<Face>(si))) continue;
                     for (int a = 0; a < 3; ++a) fval[si][a] = 0.5 * (vL[a] + vR[a]) - (fval[si ^ 1][a] - 0.5 * (vL[a] + vR[a]));
                 }
                 const auto cross = [&](const int (&pr)[2]) {

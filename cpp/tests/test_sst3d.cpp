@@ -474,7 +474,7 @@ namespace {
 // A vortex ring's worth of flow through a refined region that moves, remeshed every step, three levels of an octree: the leaves with the flow, k and
 // omega after `steps` steps. ranks = 0: serial.
 struct Moving3 {
-    bool uniform_k = true, sources = false, walls = false;   // walls: no-slip sides below (z) and in front (y)
+    bool uniform_k = true, sources = false, walls = false, road = false;   // walls: no-slip sides below (z) and in front (y); road: a side that moves in y
     bool block = false;   // instead of the moving region: every leaf refined once, and all of them joined after the first step
     int* alone = nullptr;   // counts the first leaves of a group whose rank owns none of the others
     const char* rec = "muscl";
@@ -495,13 +495,14 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
     const char *low = sp.walls ? "no_slip" : "periodic", *high = sp.walls ? "wall" : "periodic";
     const double dt = sp.body ? 0.003 : 0.006;
     std::vector<std::pair<std::string, std::string>> more = {{"reconstruction", sp.rec}};
+    if (sp.road) more.push_back({"u_in", "1.3"});
     if (sp.body)
         for (const auto& kv : std::vector<std::pair<std::string, std::string>>{{"use_ibm", "true"}, {"ibm_shape", sp.body == 1 ? "Sphere" : sp.body == 2 ? "Airfoil" : "Surface"},
                                                                                {"ibm_file", moving3_file(sp.body)}, {"ibm_radius", "0.11"}, {"ibm_chord", "0.24"}, {"ibm_aoa", sp.body == 2 ? "15" : "0"},
                                                                                {"ibm_scale", "1"}, {"ibm_cx", sp.body == 2 ? "0.44" : "0.507"}, {"ibm_cy", "0.493"}, {"ibm_cz", "0.511"}})
             more.push_back(kv);
     std::vector<std::unique_ptr<Rig3>> rigs;   // (set up one after the other: a Simulation has global state)
-    for (int r = 0; r < R; ++r) rigs.push_back(std::make_unique<Rig3>(Laid{{8, 8, 8}, {1, 1, 1}, {"periodic", "periodic", low, high, low, high}, more, 2}));
+    for (int r = 0; r < R; ++r) rigs.push_back(std::make_unique<Rig3>(Laid{{8, 8, 8}, {1, 1, 1}, {"periodic", "periodic", sp.road ? "moving_wall" : low, sp.road ? "wall" : high, sp.road ? "wall" : low, sp.road ? "wall" : high}, more, 2}));
     const auto body = [&](int rank) {
         try {
             Rig3& s = *rigs[static_cast<size_t>(rank)];
@@ -648,14 +649,15 @@ TEST(sst3d_uniform_k_and_the_totals_through_jumps_and_remeshes) {
 }
 
 TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
-    for (const int kind : {0, 1, 2, 3, 4})   // 1: no-slip sides, 2 to 4: a sphere, an extruded plate, a box
+    for (const int kind : {0, 1, 2, 3, 4, 5})   // 1: no-slip sides, 2 to 4: a sphere, an extruded plate, a box, 5: a road under the refined ball
         for (const char* rec : {"muscl", "weno5"}) {
             const bool walls = kind == 1;
             Moving3 sp;
             sp.uniform_k = false;
             sp.sources = true;
             sp.walls = walls;
-            sp.body = std::max(kind - 1, 0);
+            sp.road = sp.corner = kind == 5;
+            sp.body = kind == 5 ? 0 : std::max(kind - 1, 0);
             sp.steps = sp.body ? 4 : 8;
             sp.rec = rec;
             const Leaves3 serial = run_moving3(sp, 0);
@@ -1106,4 +1108,156 @@ TEST(sst_blocks_without_inner_faces_equal_the_face_list_bit_for_bit) {
 #endif
                 }
     CHECK(n == 72);
+}
+
+// --- a road: a y side that moves along x (moving_wall) ---
+
+namespace {
+
+// A mesh over a road, refined at random so that every pair of levels meets on it.
+void refine_over_road(Rig3& r, unsigned seed) {
+    std::mt19937 rng(seed);
+    r.refine([&](int, const std::array<double, 3>& x) { return x[1] < 0.5 && rng() % 100 < 30; });
+}
+
+}   // namespace
+
+TEST(sst_road_seen_from_another_frame_is_the_same_wall) {
+    // a flow without change along x, rough across it: beside a no-slip side, and the same seen by someone who moves at -V, for whom the side is a road at V.
+    // Every balance is that of the other frame: the momentum's gains V times the mass's, the energy's V times the momentum's and V^2 / 2 times the mass's.
+    const double V = 0.9;
+    for (const int dim : {2, 3})
+        for (const bool below : {true, false})
+            for (const char* rec : {"none", "muscl", "weno5"}) {
+                const auto laid = [&](const char* wall) {
+                    Laid c{{6, 14, dim == 3 ? 7 : 1}, {0.6, 1.1, 0.8}, {"periodic", "periodic", below ? wall : "wall", below ? "wall" : wall, "periodic", "periodic"},
+                           {{"reconstruction", rec}, {"boundary_order", std::string(rec) == "none" ? "1" : "2"}, {"u_in", "0.9"}, {"v_in", "0"}}};
+                    if (std::string(rec) == "weno5") c.more.push_back({"time_scheme", "SSP Runge-Kutta 3"});
+                    return c;
+                };
+                Rig3 still(laid("no_slip")), road(laid("moving_wall"));
+                const auto flow = [&](double shift) {
+                    return [=](const std::array<double, 3>& x) {
+                        const double Y = 9.0 * x[1], Z = dim == 3 ? kTurn * x[2] / 0.8 : 0.4;
+                        return std::array<double, 7>{1.0 + 0.2 * std::sin(3.1 * Y + Z), 0.7 + 0.5 * std::sin(2.3 * Y - Z) + shift, 0.2 * std::sin(1.7 * Y) * std::cos(Z), dim == 3 ? 0.3 * std::cos(Y + Z) : 0.0,
+                                                     2.0 + 0.3 * std::cos(2.7 * Y + 2 * Z), 0.02 * (1.3 + std::sin(2 * Y + Z)), 5.0 * (1.4 + std::cos(3 * Y - Z))};
+                    };
+                };
+                still.fill(flow(0.0));
+                road.fill(flow(V));
+                const Rows a = still.pass(), b = road.pass();
+                double size[9] = {}, worst = 0.0;
+                Rows want = a;
+                for (auto& [key, r] : want) {
+                    r[4] += V * r[1] + 0.5 * V * V * r[0];
+                    r[1] += V * r[0];
+                    for (size_t q = 0; q < 9; ++q) size[q] = std::max(size[q], std::abs(r[q]));
+                }
+                size[1] = size[2] = size[3] = std::max({size[1], size[2], size[3]});
+                for (const auto& [key, r] : b)
+                    for (size_t q = 0; q < 9; ++q) worst = std::max(worst, std::abs(r[q] - want.at(key)[q]) / size[q]);
+                const double mark = std::string(rec) == "weno5" ? 1e-6 : 1e-12;   // (its smoothness indicators are weighed against the values themselves: not the same from another frame)
+                CHECK(worst < mark);
+                if (!(worst < mark)) std::printf("    %d-D, %s, %s: %.2e\n", dim, rec, below ? "below" : "above", worst);
+            }
+}
+
+TEST(sst_road_at_rest_is_a_no_slip_side_bit_for_bit) {
+    for (const int dim : {2, 3})
+        for (const char* rec : {"none", "muscl", "weno5"}) {
+            const auto laid = [&](const char* wall) {
+                Laid c{{12, 10, dim == 3 ? 8 : 1}, {1.2, 1.0, 0.8}, {"vel_inlet", "outlet", wall, "wall", "wall", "wall"}, {{"reconstruction", rec}, {"u_in", "0"}, {"v_in", "0"}}};
+                if (std::string(rec) == "weno5") c.more.push_back({"time_scheme", "SSP Runge-Kutta 3"});
+                return c;
+            };
+            Rig3 a(laid("no_slip")), b(laid("moving_wall"));
+            const auto flow = [&](const std::array<double, 3>& x) {
+                return std::array<double, 7>{near_one(7 * x[0] + 5 * x[1]), 0.5 + 0.4 * std::sin(6 * x[1] + 3 * x[2]), 0.2 * std::cos(5 * x[0]), dim == 3 ? 0.2 * std::sin(4 * x[0] + 7 * x[1]) : 0.0,
+                                             2.0 + 0.2 * std::sin(8 * x[1]), 0.02 * near_one(9 * x[1]), 5.0 * near_one(6 * x[0])};
+            };
+            a.fill(flow);
+            b.fill(flow);
+            Field Ra, Rb;
+            const double Sa = a.e.residual(a.m, a.m.U, Ra), Sb = b.e.residual(b.m, b.m.U, Rb);
+            CHECK(Sa == Sb && bits_equal(Ra, Rb) && bits_equal(a.m.T, b.m.T));
+            CHECK(std::memcmp(a.e.sst_residual().data(), b.e.sst_residual().data(), a.e.sst_residual().size() * sizeof a.e.sst_residual()[0]) == 0);
+        }
+}
+
+TEST(sst_road_does_nothing_to_a_stream_at_its_speed) {
+    for (const int dim : {2, 3}) {
+        Rig3 r(Laid{{8, 6, dim == 3 ? 6 : 1}, {1.2, 0.9, 0.9}, {"periodic", "periodic", "moving_wall", "wall", "wall", "wall"}, {{"boundary_order", "2"}, {"u_in", "0.8"}, {"v_in", "0"}}, 2});
+        refine_over_road(r, 11);
+        r.fill([](const std::array<double, 3>&) { return std::array<double, 7>{1.1, 0.8, 0.0, 0.0, 2.0, 0.02, 5.0}; });
+        int on = 0;
+        for (const auto& [leaf, w] : r.e.sst_wall_samples(r.m, r.m.U)) {
+            CHECK(w.tau <= 1e-28);
+            ++on;
+        }
+        CHECK(on > 8);
+        double worst = 0.0;
+        for (const auto& [key, v] : r.pass()) worst = std::max({worst, std::abs(v[0]), std::abs(v[1]), std::abs(v[2]), std::abs(v[3]), std::abs(v[4])});
+        CHECK(worst < 1e-11);
+        if (!(worst < 1e-11)) std::printf("    %d-D: %.2e\n", dim, worst);
+    }
+}
+
+TEST(sst_road_gives_its_force_and_its_work) {
+    // a closed box over a road under leaves of every level: the mass stays, the gas takes the wall law's force and that force times the road's speed
+    const double V = 1.4;
+    for (const int dim : {2, 3})
+        for (const bool below : {true, false}) {
+            Rig3 r(Laid{{8, 6, dim == 3 ? 6 : 1}, {1.2, 0.9, 0.9}, {"wall", "wall", below ? "moving_wall" : "wall", below ? "wall" : "moving_wall", "wall", "wall"},
+                        {{"boundary_order", "2"}, {"u_in", "1.4"}, {"v_in", "0"}}, 2});
+            std::mt19937 rng(5);
+            r.refine([&](int, const std::array<double, 3>& x) { return (below ? x[1] : 0.9 - x[1]) < 0.5 && rng() % 100 < 30; });
+            r.fill([&](const std::array<double, 3>& x) {
+                return std::array<double, 7>{near_one(7 * x[0] + 5 * x[1]), 0.5 + 0.4 * std::sin(6 * x[1] + 3 * x[2] + 2 * x[0]), 0.2 * std::cos(5 * x[0]), dim == 3 ? 0.2 * std::sin(4 * x[0] + 7 * x[1]) : 0.0,
+                                             2.0 + 0.2 * std::sin(8 * x[1]), 0.02 * near_one(9 * x[1]), 5.0 * near_one(6 * x[0])};
+            });
+            Field R;
+            r.e.residual(r.m, r.m.U, R);
+            double mass = 0.0, energy = 0.0, size = 0.0;
+            for (int q = 0; q < r.m.num_leaves(); ++q) {
+                const double v = r.m.volume(q);
+                mass += R[q][0] * v;
+                energy += R[q][3] * v;
+                size += (std::abs(R[q][0]) + std::abs(R[q][3])) * v;
+            }
+            double force = 0.0;
+            for (const auto& [leaf, w] : r.e.sst_wall_samples(r.m, r.m.U)) force += w.tx * r.m.volume(leaf) / r.m.dy(r.m.level[leaf]);
+            CHECK(std::abs(mass) < 1e-12 * size && std::abs(force) > 1e-6);
+            CHECK(std::abs(energy - V * force) < 1e-12 * size);
+            if (!(std::abs(energy - V * force) < 1e-12 * size)) std::printf("    %d-D: mass %.2e, energy %.6e, force x speed %.6e, size %.2e\n", dim, mass, energy, V * force, size);
+        }
+}
+
+TEST(sst_road_under_leaves_of_any_size_reads_the_same_law) {
+    // a velocity that grows as the logarithm of the height, given at the leaves' centres: the friction velocity of every leaf on the road is the profile's, whatever lies
+    // over it (a third cell of its size, finer leaves, a coarser one)
+    const double ut = 0.05, mu = 1e-5, V = 1.0;
+    for (const int dim : {2, 3}) {
+        int kinds[3] = {}, on = 0;
+        double worst = 0.0;
+        for (const unsigned seed : {3u, 4u, 5u}) {
+            Rig3 r(Laid{{8, 8, dim == 3 ? 6 : 1}, {1.0, 1.0, 0.75}, {"periodic", "periodic", "moving_wall", "wall", "periodic", "periodic"}, {{"mu", "0.00001"}, {"u_in", "1"}, {"v_in", "0"}}, 3});
+            refine_over_road(r, seed);
+            const auto law = [&](double y) { return ut * (std::log(y * ut / mu) / 0.41 + 5.0); };
+            r.fill([&](const std::array<double, 3>& x) { return std::array<double, 7>{1.0, V - law(x[1]), 0.0, 0.0, 60.0, 0.003, 5.0}; });
+            const CellMesh& m = r.m;
+            std::map<int, double> tau;
+            for (const auto& [leaf, w] : r.e.sst_wall_samples(m, m.U)) tau[leaf] = w.tau;
+            for (int c = 0; c < m.num_leaves(); ++c) {
+                if (m.cj[c] != 0) continue;
+                ++on;
+                CHECK(tau.count(c) == 1);
+                const int l = m.level[c], i = m.ci[c], k = dim == 3 ? m.ck[c] : 0;
+                const bool own = m.find(l, i, 1, k) >= 0, third = m.find(l, i, 2, k) >= 0;
+                ++kinds[own && third ? 0 : own && m.covering(l, i, 2, k) >= 0 ? 2 : 1];
+                worst = std::max(worst, std::abs(std::sqrt(tau[c]) / ut - 1.0));
+            }
+        }
+        std::printf("    %d-D: %d leaves on the road, %d read a cell of their size, %d finer leaves, %d a coarser one: friction velocity within %.1f %%\n", dim, on, kinds[0], kinds[1], kinds[2], 100 * worst);
+        CHECK(kinds[0] > 10 && kinds[1] > 5 && kinds[2] > 5 && worst < 0.05);
+    }
 }

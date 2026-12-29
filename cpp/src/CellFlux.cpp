@@ -1103,6 +1103,11 @@ void CellFluxEngine::mark_face(const CellMesh& m, int f, const Mark& mark) const
         if ((phys_.ns && phys_.ns->channel_wall_model() && face.axis == 1) ||
             (sst_on() && bc_.type(face.side) == BCType::NoSlip && m.level[static_cast<size_t>(c)] == m.max_level))
             mark(channel_sample_leaf(c, face.side));   // (the SST model: the side's leaves are at the finest level once the first mesh is refined, sst_setup)
+        if (sst_on() && bc_.type(face.side) == BCType::MovingWall && !(m.level[static_cast<size_t>(c)] == m.max_level && sst_solid(c))) {
+            const SstRoad r = sst_road_sample(m, c, static_cast<int>(face.side), 0);
+            if (r.n == 0) mark_code(kOutside, mark);   // (throws)
+            for (int k = 0; k < r.n; ++k) mark(r.at[static_cast<size_t>(k)]);
+        }
         return;
     }
     for (int k = 0; k < 4; ++k) mark_code(stencil_[static_cast<size_t>(f)][k], mark);

@@ -267,15 +267,17 @@ TEST(device_refusal_knows_every_parameter) {
     CHECK(device_refusal(SimParams::from(body)).empty());
     body.set("ibm_vx", "0.5");
     CHECK(device_refusal(SimParams::from(body)) == "ibm_vx = 0.5 (a moving body)");
-    // the SST model: without a no-slip side, and with a body in 3-D
+    // the SST model: beside a no-slip side and a road too, and with a body in 3-D
     Params sst = defaults;
     for (const auto& [key, value] : {std::pair<const char*, const char*>{"use_viscous", "true"}, {"mu", "1e-4"}, {"u_in", "1"}, {"rho_in", "1"}, {"nx", "16"}, {"ny", "16"},
                                      {"turbulence_model", "sst"}, {"bc_xmin", "vel_inlet"}, {"bc_xmax", "outlet"}, {"bc_ymin", "wall"}, {"bc_ymax", "wall"}})
         sst.set(key, value);
     CHECK(device_refusal(SimParams::from(sst)).empty());
     sst.set("bc_ymax", "no_slip");
-    CHECK(device_refusal(SimParams::from(sst)) == "turbulence_model = sst with a no_slip side (bc_ymax)");
+    sst.set("bc_ymin", "moving_wall");
+    CHECK(device_refusal(SimParams::from(sst)).empty());
     sst.set("bc_ymax", "wall");
+    sst.set("bc_ymin", "wall");
     sst.set("use_ibm", "true");
     CHECK(device_refusal(SimParams::from(sst)) == "turbulence_model = sst with a body in 2-D");
 }

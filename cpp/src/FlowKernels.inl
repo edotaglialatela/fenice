@@ -115,6 +115,7 @@ struct FluxArgs {
     Viscosity law;
     const Real* eddy;     // with the SST model (TurbulentFluxArgs): SstCellArgs::eddy, and the conductivity of a unit eddy viscosity
     Real turbulent_heat;
+    bool slides[2];       // with the SST model: the flow slides along the lower and the upper side of this axis, which have the wall law
     Real h, area, jump_h; // jump_h: the distance of the velocities on the two sides of a face to a coarser leaf
     const unsigned char* body;   // as in ForceArgs (WalledFluxArgs, WalledRefinedFluxArgs)
 };
@@ -145,7 +146,16 @@ inline void flux_item(const FluxArgs& a, int i) {
         if (!f.side || f.layered) {
             // (behind a jump cell there is nothing to read: its side of the face is made already)
             const int i0 = refined && f.jump < 0 ? f.left : outward<lo>(a.cells, f.left), i3 = refined && f.jump > 0 ? f.right : outward<hi>(a.cells, f.right);
-            const Vec5 c0 = read5(a.W, a.stride, i0), c3 = read5(a.W, a.stride, i3);
+            Vec5 c0 = read5(a.W, a.stride, i0), c3 = read5(a.W, a.stride, i3);
+            // beside a side with the wall law the velocities along it go on linearly from the first leaf and the one behind it (`slide` in CellFluxEngine::fluxes)
+            const auto slide = [&](Vec5& ghost, const Vec5& first, const Vec5& behind, double layers) {
+                FV_UNROLL
+                for (int u = 0; u < dim; ++u)
+                    if (u != axis) ghost.q[kSlot[u]] = sub(first.q[kSlot[u]], mul(set1(layers), sub(behind.q[kSlot[u]], first.q[kSlot[u]])));
+            };
+            const bool slides_lo = turbulent && !f.side && a.slides[0], slides_hi = turbulent && !f.side && a.slides[1];
+            if (slides_lo && i0 >= a.cells.ghosts) slide(c0, c1, c2, 1.0);
+            if (slides_hi && i3 >= a.cells.ghosts) slide(c3, c2, c1, 1.0);
             if (a.states == FaceStates::Muscl) {
                 const V half = set1(0.5);
                 FV_UNROLL
@@ -167,7 +177,9 @@ inline void flux_item(const FluxArgs& a, int i) {
                 const int j0 = six ? outward<lo>(a.cells, i0) : i0, j3 = six ? outward<hi>(a.cells, i3) : i3;
                 six = six && plain_cell(j0) && plain_cell(j3);
                 if (six) {
-                    const Vec5 d0 = read5(a.W, a.stride, j0), d3 = read5(a.W, a.stride, j3);
+                    Vec5 d0 = read5(a.W, a.stride, j0), d3 = read5(a.W, a.stride, j3);
+                    if (slides_lo && j0 >= a.cells.ghosts) i0 >= a.cells.ghosts ? slide(d0, c1, c2, 2.0) : slide(d0, c0, c1, 1.0);
+                    if (slides_hi && j3 >= a.cells.ghosts) i3 >= a.cells.ghosts ? slide(d3, c2, c1, 2.0) : slide(d3, c3, c2, 1.0);
                     FV_UNROLL
                     for (int q = 0; q < 5; ++q) {
                         if (kSingle && q == 3) {
@@ -667,6 +679,7 @@ struct SideFluxArgs {
     double h[3], area[3], mu, k_cond;
     const Real* eddy;     // as in FluxArgs (null: none)
     double turbulent_heat;
+    bool slides[6];       // as in FluxArgs, of every side: the flux of its faces is SstSideFluxArgs'
 };
 template <int dim, int d>
 inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
@@ -708,6 +721,11 @@ inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
             FV_UNROLL
             for (int u = 0; u < dim; ++u) fval[hi][u] = 0.5 * (wg[kSlot[u]] + wi[kSlot[u]]);
         }
+        FV_UNROLL
+        for (int hi = 0; hi < 2; ++hi)   // (the flow slides along that side: the one-sided difference)
+            if (a.slides[2 * b + hi] && a.cells.neighbour[static_cast<long long>(2 * b + hi) * n + c] >= a.cells.ghosts)
+                FV_UNROLL
+                for (int u = 0; u < dim; ++u) fval[hi][u] = 0.5 * (vL[u] + vR[u]) - (fval[hi ^ 1][u] - 0.5 * (vL[u] + vR[u]));
         Gc[b][b] = (fval[1][b] - fval[0][b]) / (2.0 * a.h[b]);
         Gc[d][b] = (fval[1][d] - fval[0][d]) / (2.0 * a.h[b]);
     }
@@ -729,7 +747,7 @@ inline void side_flux_item(const SideFluxArgs& a, int i, int s) {
 }
 inline void item(const SideFluxArgs& a, int k) {
     const int i = a.first + k, s = a.cells.ghost_kind[i] & 7;
-    if (a.cells.ghost_kind[i] >> 3) return;
+    if (a.cells.ghost_kind[i] >> 3 || a.slides[s]) return;
     if (a.cells.dim == 2) {
         if (s < 2) side_flux_item<2, 0>(a, i, s);
         else side_flux_item<2, 1>(a, i, s);

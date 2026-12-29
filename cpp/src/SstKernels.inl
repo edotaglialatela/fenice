@@ -115,6 +115,152 @@ inline void item(const SstNearWallArgs& a, int i) {
     a.T[a.stride + c] = rho * sqrt(visc * visc + outer * outer);
 }
 
+// The leaves at the sides with the wall law, no-slip sides and roads (CellFluxEngine::SstTables::sides), by leaf: entry e is leaf[e], `from` cells from side[e].
+struct WallLawEntries {
+    const int *leaf, *side, *from, *n, *at;   // at: the leaves the law reads, at [4 e + q]
+    const double *height, *distance;
+    int count;
+};
+// The wall law of an entry from the states U (CellFluxEngine::sst_wall, sst_road_law): what CutWall3::channel_sample gives of it, and the velocity along the side.
+struct SideLaw {
+    double tau, rho, v[2];   // rho: at the wall; v: along the lower and the upper of the other axes
+};
+struct WallLawSide {
+    const double* U;
+    long long stride;
+    GasLaw gas;
+    double mu, cp, prandtl, u_road;
+    const double* ratios;
+    BCType types[6];
+};
+inline SideLaw side_law(const WallLawEntries& t, const WallLawSide& a, int e) {
+    const one_double::VEos E(a.gas);
+    const auto of = [&](int q, int slot) { return a.U[slot * a.stride + t.at[4 * e + q]]; };
+    one_double::Vec5 u;
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q)
+        u.q[q] = one_double::number(t.n[e] == 1 ? of(0, q) : (t.n[e] == 2 ? 0.5 * (of(0, q) + of(1, q)) : 0.25 * ((of(0, q) + of(1, q)) + (of(2, q) + of(3, q)))));
+    u = E.cons_to_prim(u);
+    double W[5];
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) W[q] = u.q[q].x;
+    if (a.types[t.side[e]] == BCType::MovingWall) W[1] -= a.u_road;
+    const int axis = t.side[e] >> 1;
+    SideLaw s;
+    s.v[0] = axis == 0 ? W[2] : W[1];
+    s.v[1] = axis == 2 ? W[2] : W[4];
+    const double speed = sqrt(s.v[0] * s.v[0] + s.v[1] * s.v[1]), T = W[3] / W[0], root = cbrt(a.prandtl);
+    s.tau = tabulated_shear(a.ratios, speed, t.height[e], W[0], T, a.mu, root * speed * speed / (2.0 * a.cp));
+    s.rho = W[3] / (T + root * speed * speed / (2 * a.cp));
+    return s;
+}
+// omega of a leaf below the samples of the sides, the largest where it is near two of them (CellFluxEngine::sst_limit).
+struct SstSideOmegaArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::SstSideOmega;
+    static constexpr bool kInSingle = kSingle;
+    WallLawEntries t;
+    WallLawSide wall;
+    int first;               // item i: entry first + i, which does those of its leaf if it is the first of them
+    double* T;
+    SstNumbers law;
+};
+inline void item(const SstSideOmegaArgs& a, int i) {
+    const int e = a.first + i, c = a.t.leaf[e];
+    if (e > 0 && a.t.leaf[e - 1] == c) return;
+    const double rho = a.wall.U[c], nu = a.law.mu / rho;
+    double most = 0.0;
+    for (int q = e; q < a.t.count && a.t.leaf[q] == c; ++q) {
+        const SideLaw s = side_law(a.t, a.wall, q);
+        if (s.tau >= kNoWallLaw) {   // no number: the run stops
+            most = s.tau * kNoWallLaw * 0.0;
+            break;
+        }
+        const double y = a.t.distance[q], visc = 6.0 * nu / (a.law.beta[0] * y * y), outer = sqrt(s.tau / s.rho) / (sqrt(a.law.beta_star) * a.law.kappa * y);
+        most = larger_of(most, rho * sqrt(visc * visc + outer * outer));
+    }
+    a.T[a.wall.stride + c] = most;
+}
+// The velocity gradients of a leaf beside such a side are those of a flow that slides along it (the first part of CellFluxEngine::sst_cells).
+struct SstSideSlopeArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::SstSideSlope;
+    static constexpr bool kInSingle = kSingle;
+    CellTable cells;
+    WallLawEntries t;
+    int first;
+    const double* U;
+    Real* G;
+    long long stride;
+    double h[3];             // of the level of the entries
+};
+inline void item(const SstSideSlopeArgs& a, int i) {
+    const int e = a.first + i, c = a.t.leaf[e], s = a.t.side[e], axis = s >> 1;
+    if (a.t.from[e] != 0) return;
+    const int in = a.cells.neighbour[static_cast<long long>(s ^ 1) * a.cells.cells + c];
+    const double sign = s & 1 ? -1.0 : 1.0;
+    const auto velocity = [&](int k, int q) { return a.U[q * a.stride + k] / a.U[k]; };
+    FV_UNROLL
+    for (int u = 0; u < 3; ++u)
+        if (u != axis && u < a.cells.dim) a.G[(3 * u + axis) * a.stride + c] = static_cast<Real>(sign * (velocity(in, kSlot[u]) - velocity(c, kSlot[u])) / a.h[axis]);
+}
+// The shear of the wall law at the faces of such a side, the work of a road, and what they say on the time step (CellFluxEngine::sst_wall_fluxes): to Fv, in single
+// off the flux of FluxArgs, which goes before.
+struct SstSideFluxArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::SstSideFlux;
+    static constexpr bool kInSingle = kSingle;
+    CellTable cells;
+    WallLawEntries t;
+    WallLawSide wall;
+    int first;
+    Real *F, *Fv;            // as in SideFluxArgs
+    Real* speed;             // SstCellArgs::speed of the level
+    long long stride;
+    double area[3], reach, k_cond, gm1;   // reach: as in GradientArgs
+};
+// The shear over the speed along the side.
+inline double side_drag(const SstSideFluxArgs& a, int e, const SideLaw& w) {
+    const double speed = a.cells.dim == 3 ? sqrt(w.v[0] * w.v[0] + w.v[1] * w.v[1]) : fabs(w.v[0]);
+    return speed != 0.0 ? w.tau / speed : a.wall.mu / a.t.height[e];
+}
+// The bound of the speed of entry e's leaf.
+inline Real side_speed(const SstSideFluxArgs& a, int e, const SideLaw& w) {
+    if (w.tau >= kNoWallLaw) return static_cast<Real>(kNoWallSpeed);
+    const int c = a.t.leaf[e];
+    const one_double::VEos E(a.wall.gas);
+    one_double::Vec5 u;
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) u.q[q] = one_double::number(a.wall.U[q * a.wall.stride + c]);
+    u = E.cons_to_prim(u);
+    const double rho = u.q[0].x, mu = larger_of(a.wall.mu, side_drag(a, e, w) * a.t.height[e]);
+    double fast = larger_of(fabs(u.q[1].x), fabs(u.q[2].x));
+    if (a.cells.dim == 3) fast = larger_of(fast, fabs(u.q[4].x));
+    const double nu = larger_of(4.0 / 3.0 * (mu / rho), a.k_cond * a.gm1 / rho) + 1e-12;
+    return static_cast<Real>(fast + E.sound_speed(u.q[3], u.q[0]).x + a.reach * nu);
+}
+inline void item(const SstSideFluxArgs& a, int i) {
+    const int e = a.first + i, c = a.t.leaf[e], s = a.t.side[e], axis = s >> 1;
+    if (a.t.from[e] != 0) return;
+    const bool low = !(s & 1);
+    const int owner = low ? a.cells.neighbour[static_cast<long long>(s) * a.cells.cells + c] : c;
+    const SideLaw w = side_law(a.t, a.wall, e);
+    const double drag = side_drag(a, e, w), sign = low ? 1.0 : -1.0;
+    double out[4] = {};      // momentum along x, y, z and energy
+    out[axis == 0 ? 1 : 0] = sign * drag * w.v[0] * a.area[axis];
+    if (a.cells.dim == 3) out[axis == 2 ? 1 : 2] = sign * drag * w.v[1] * a.area[axis];
+    if (a.wall.types[s] == BCType::MovingWall) out[3] = a.wall.u_road * out[0];
+    FV_UNROLL
+    for (int k = 0; k < 4; ++k) {
+        if (kSingle) a.F[(5 * axis + kSlot[k]) * a.stride + owner] -= static_cast<Real>(out[k]);
+        else a.Fv[(4 * axis + k) * a.stride + owner] = static_cast<Real>(out[k]);
+    }
+    // the leaf's bound, which it holds once: at an edge of the domain its first entry takes those of all its sides (two items must not write one number)
+    for (int q = e - 1; q >= 0 && a.t.leaf[q] == c; --q)
+        if (a.t.from[q] == 0) return;
+    Real most = greatest(a.speed[c - a.cells.first], side_speed(a, e, w));
+    for (int q = e + 1; q < a.t.count && a.t.leaf[q] == c; ++q)
+        if (a.t.from[q] == 0) most = greatest(most, side_speed(a, q, side_law(a.t, a.wall, q)));
+    a.speed[c - a.cells.first] = most;
+}
+
 // k and omega of leaf first + i for a pass (CellFluxEngine::sst_divide). U: as the stencils see it.
 struct SstValueArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::SstValue;
@@ -245,6 +391,7 @@ struct SstBandEddyArgs {
 };
 inline void item(const SstBandEddyArgs& a, int k) { a.to[k] = static_cast<double>(a.eddy[a.leaf[a.t.cell[k]]]); }
 
+inline bool is_wall(BCType t) { return t == BCType::NoSlip || t == BCType::MovingWall; }   // (CellFluxEngine::sst_slides)
 inline bool is_inlet(BCType t) { return t == BCType::VelInlet || t == BCType::MassflowInlet || t == BCType::TotalInlet; }
 
 // The model at a cell (SstModel::evaluate, CellFluxEngine::sst_cells): the eddy viscosity and the diffusivities of k and omega, and of a leaf of the level the
@@ -297,6 +444,13 @@ inline void sst_cell_item(const SstCellArgs& a, int i) {
                 kn[e] = a.values[code];
                 wn[e] = a.values[m + code];
             }
+        }
+        FV_UNROLL
+        for (int e = 0; e < 2; ++e) {   // a wall gives the one-sided difference
+            const int s = 2 * d + e;
+            if (!is_wall(a.types[s]) || a.cells.neighbour[s * n + c] < a.cells.ghosts) continue;
+            kn[e] = Real(2) * k - kn[e ^ 1];
+            wn[e] = Real(2) * w - wn[e ^ 1];
         }
         const Real part = (kn[1] - kn[0]) / a.two_h[d] * ((wn[1] - wn[0]) / a.two_h[d]);
         grad = d == 0 ? part : grad + part;

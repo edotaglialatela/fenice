@@ -882,7 +882,11 @@ void Simulation::print_halo_reach(const char* when) const {
 void Simulation::fill_turbulence() {
     CellMesh& m = *cells;
     const size_t n = static_cast<size_t>(m.num_leaves());
+    // A run on the graphics card goes on from the k and omega its checkpoint holds: set again beside the walls here they would differ in the last digit, since
+    // log and exp round differently there. (On the CPU the same bits come out.)
+    const bool as_left = p.device == "gpu" && start_step > 0 && (flat() ? !turbulence.empty() : turbulence_read_);
     const auto settle = [&] {   // into range, and set beside the walls
+        if (as_left) return;
         for (int l = 0; l <= m.max_level; ++l) {
             cell_engine->sst_limit(m, m.U, l);
             if (cell_par) cell_par->exchange_final(l, m.T);

@@ -91,10 +91,6 @@ std::string device_refusal(const SimParams& p) {
     if (p.sst()) {
         const std::string model = "turbulence_model = " + p.turbulence_model;
         if (p.use_ibm && p.nz == 1) return model + " with a body in 2-D";
-        const std::pair<const char*, const std::string*> sides[] = {{"bc_xmin", &p.bc_xmin}, {"bc_xmax", &p.bc_xmax}, {"bc_ymin", &p.bc_ymin},
-                                                                    {"bc_ymax", &p.bc_ymax}, {"bc_zmin", &p.bc_zmin}, {"bc_zmax", &p.bc_zmax}};
-        for (int s = 0; s < (p.nz > 1 ? 6 : 4); ++s)
-            if (parse_bc(*sides[s].second) == BCType::NoSlip) return model + " with a no_slip side (" + sides[s].first + ")";
     }
     if (p.source_unsteady) return "a source that depends on time";
     if (std::min(p.nx, p.ny) < 3 || (p.nz > 1 && p.nz < 3)) return "a mesh with fewer than three cells along an axis";
