@@ -111,9 +111,6 @@ int z_order(int r, int* out) {
     return n;
 }
 
-// Two centroids closer than the root of this (in cells) are the same point but for rounding.
-constexpr double kSamePlace = 1e-20;
-
 }  // namespace
 
 void CutWall3::setup() {
@@ -724,15 +721,15 @@ void CutWall3::setup() {
             }
         }
         // the gradient of a neighbourhood: least squares over the neighbourhoods of the fluid cells of the 3 x 3 x 3 block, widened to five
-        // cells in a direction they do not reach half a cell in; dropped (first order) if that does not do either
+        // cells in a direction they do not reach kCutFitReach cells in; dropped (first order) if they do not reach half a cell then
         for (Srd3& e : C.srd) {
             int i, j, k;
             ijk(C.zone[static_cast<size_t>(e.slot)], i, j, k);
             double A[6] = {}, ext[3] = {0.0, 0.0, 0.0};
             for (int pass = 0, r3[3] = {1, 1, 1}; pass < 2; ++pass) {
                 if (pass == 1) {
-                    if (ext[0] > 0.5 * m.dx && ext[1] > 0.5 * m.dy && ext[2] > 0.5 * m.dz) break;
-                    for (int a = 0; a < 3; ++a) r3[a] = ext[a] > 0.5 * hd[a] ? 1 : 2;
+                    if (ext[0] > kCutFitReach * m.dx && ext[1] > kCutFitReach * m.dy && ext[2] > kCutFitReach * m.dz) break;
+                    for (int a = 0; a < 3; ++a) r3[a] = ext[a] > kCutFitReach * hd[a] ? 1 : 2;
                     e.nk = 0;
                     for (double& v : A) v = 0.0;
                     ext[0] = ext[1] = ext[2] = 0.0;
@@ -755,7 +752,7 @@ void CutWall3::setup() {
                             offset(xs, im, i + di, j + dj, k + dk, i, j, k, e.xr, dd);
                             e.kf[e.nk] = im.flip;
                             const double d2 = dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2];
-                            if (!(d2 > kSamePlace * h * h)) continue;   // (two small cells sharing with each other: one neighbourhood, seen twice)
+                            if (!(d2 > kCutSamePlace * h * h)) continue;   // (two small cells sharing with each other: one neighbourhood, seen twice)
                             e.k[e.nk] = sn;
                             for (int a = 0; a < 3; ++a) {
                                 e.d[e.nk][a] = dd[a];

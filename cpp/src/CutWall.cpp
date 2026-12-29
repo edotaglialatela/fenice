@@ -1132,16 +1132,16 @@ void CutWall2::srd_setup() {
         e.y = sy / e.vhat;
     }
     // the gradient of a neighbourhood: least squares over the neighbourhoods of the fluid cells of the 3 x 3 block round the small cell,
-    // about the weighted centroids; where they do not reach half a cell from it in a direction the block is widened to five cells in
-    // that direction, and the gradient is dropped (first order) if that does not do either
+    // about the weighted centroids; where they do not reach kCutFitReach cells from it in a direction the block is widened to five cells
+    // in that direction, and the gradient is dropped (first order) if they do not reach half a cell then
     for (Srd& e : srd_) {
         const int i = e.cell % nx, j = e.cell / nx;
         double a = 0.0, b = 0.0, cc = 0.0, ex = 0.0, ey = 0.0;
         for (int rx = 1, ry = 1, pass = 0; pass < 2; ++pass) {
         if (pass == 1) {
-            if (ex > 0.5 * m.dx && ey > 0.5 * m.dy) break;
-            rx = ex > 0.5 * m.dx ? 1 : 2;
-            ry = ey > 0.5 * m.dy ? 1 : 2;
+            if (ex > kCutFitReach * m.dx && ey > kCutFitReach * m.dy) break;
+            rx = ex > kCutFitReach * m.dx ? 1 : 2;
+            ry = ey > kCutFitReach * m.dy ? 1 : 2;
             e.nk = 0;
             a = b = cc = ex = ey = 0.0;
         }
@@ -1158,7 +1158,7 @@ void CutWall2::srd_setup() {
                     pos(k, x, y);
                 }
                 const double ddx = x - e.x, ddy = y - e.y, d2 = ddx * ddx + ddy * ddy;
-                if (!(d2 > 0.0)) continue;
+                if (!(d2 > kCutSamePlace * area)) continue;   // (two small cells sharing with each other: one neighbourhood, seen twice)
                 e.k[e.nk] = k;
                 e.dx[e.nk] = ddx;
                 e.dy[e.nk] = ddy;

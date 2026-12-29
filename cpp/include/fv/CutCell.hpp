@@ -28,6 +28,13 @@ constexpr double kCutTie = 1e-12;
 // A cut cell with less fluid than this fraction is a sliver (under a wall that runs nearly along a grid line): it is linked to its
 // partner (root) as one control volume, one state and one fit, its own faces and wall kept; fixed.
 constexpr double kCutLinkFraction = 0.05;
+// The slope of a small cell's neighbourhood is fitted over five cells in a direction in which the 3-cell block reaches less than this many
+// cells from the neighbourhood's centroid. Across a wall along the grid the block reaches 0.5 to 0.75 when the cut cell holds 0.366 to 0.5 of
+// fluid: one row of cells, and a slope through it alone gives the small cell its own value back, however wrong; fixed.
+constexpr double kCutFitReach = 0.8;
+// Two centroids closer than the root of this (in cells) are the same point but for rounding: two small cells that share with each other have
+// one neighbourhood, and the fit of the slope must not take it as a second point; fixed.
+constexpr double kCutSamePlace = 1e-20;
 // The band fit with the wall (fixed constants): a wall row's weight is 1 / max(d, kCutWallMinDistance h)^2; a block whose fluid neighbours
 // do not span the space (relative determinant below kCutWellPosed) keeps the ghost-value stencil; the curvature balance fades out from
 // |u_n| = kCutCurvAlpha |u_t|; a quadratic velocity fit whose pivots fall below kCutQuadWellPosed of the largest keeps the linear one.

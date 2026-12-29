@@ -2014,6 +2014,43 @@ TEST(cutcell3d_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     }
 }
 
+TEST(cutcell_redistribution_in_a_narrow_slot_does_not_follow_the_rounding_of_the_coordinates) {
+    // A block with a slot that leans and opens a little, narrower than a cell: two small cells beside each other in it share with each other, so their
+    // neighbourhoods are the same and their centroids the same point but for rounding. Such a pair says nothing about a slope: the same block
+    // on a mesh with another origin (other rounding) must give the same states.
+    Simulation s;
+    s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
+                                                   {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
+            false);
+    const std::array<std::pair<int, double>, 4> slots = {{{4, 0.1}, {5, 0.1}, {3, 0.2}, {4, 0.2}}};   // its place and width, and how far it opens (cells)
+    for (const auto& [t, open] : slots) {
+        Field first;
+        double worst = 0.0;
+        for (const double origin : {0.0, 0.7, 1.3, 3.1}) {
+            const Mesh m = generate_cartesian_mesh(1.0, 1.0, 24, 24, origin, origin);
+            const double h = m.dx, w = 0.1 + 0.02 * t, x0 = (12.0 - w * (0.02 + 0.021 * t)) * h, x1 = x0 + 1.3 * w * h;
+            Polygon2D block;
+            block.pts = {{0.2011, 0.2011}, {0.8011, 0.2011}, {0.8011, 0.6511}, {x1 + (1.5 + open) * h, 0.6511},
+                         {x1, 0.4033},     {x0, 0.4033},     {x0 + 1.5 * h, 0.6511}, {0.2011, 0.6511}};
+            for (auto& q : block.pts)
+                for (int a = 0; a < 2; ++a) q[a] += origin;
+            const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(m, block));
+            CutWall2 wall(m, g, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options);
+            Field U(static_cast<size_t>(m.num_cells()));
+            for (int c = 0; c < m.num_cells(); ++c) {
+                const int i = c % m.nx, j = c / m.nx;
+                U[c] = s.fluid.prim_to_cons({1.0 + 0.1 * std::sin(1.7 * i + 0.9 * j), 0.2 * std::sin(1.1 * i), 0.3 * std::cos(0.8 * j), 1.0 + 0.1 * std::cos(1.3 * i - j), 0.0});
+            }
+            wall.redistribute(U);
+            if (first.empty()) first = U;
+            for (int c = 0; c < m.num_cells(); ++c)
+                for (int q = 0; q < kNVar; ++q) worst = std::max(worst, std::abs(U[c][q] - first[c][q]));
+        }
+        std::printf("    slot %d, opening %.1f: states differ by at most %.2e\n", t, open, worst);
+        CHECK(worst < 1e-9);
+    }
+}
+
 TEST(cutcell_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
     // The 2-D wall's redistribution on the state of the 3-D test below (an in-plane momentum along a flat wall, linear in the distance
     // from it and zero on it): reproduced at every cell it touches next to that wall
@@ -2022,7 +2059,7 @@ TEST(cutcell_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
     s.setup(params_for("IBM Flow over Cylinder", {{"ibm_wall", "cut"}, {"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"},
                                                    {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
             false);
-    for (const double fluid : {0.15, 0.25, 0.35}) {
+    for (const double fluid : {0.15, 0.25, 0.35, 0.40, 0.45, 0.48}) {
         const double xw = (12.0 + fluid) * m.dx;
         Polygon2D slab;   // (a block, three cells from the sides: its other walls are not the one tested)
         slab.pts = {{xw, 0.1501}, {0.8501, 0.1501}, {0.8501, 0.8501}, {xw, 0.8501}};
@@ -2048,11 +2085,22 @@ TEST(cutcell_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
                     tested, worst);
         CHECK(tested > 5);
         CHECK(worst < 1e-12);
+        // the cells the wall cuts at 0.6 of their velocity: the slope must not give this error back whole (a fit through one row of cells does)
+        const auto beside = [&](int c) { return gsh->cut_index(c) >= 0 && std::abs(m.xc(c % m.nx) - xw) < m.dx && std::abs(m.yc(c / m.nx) - 0.5) < 0.25; };
+        U = U0;
+        for (int c = 0; c < m.num_cells(); ++c)
+            if (gsh->cut_index(c) >= 0) U[c] = s.fluid.prim_to_cons({1.0, 0.0, 0.6 * U0[c][kMom[1]], 1.0, 0.0});
+        wall.redistribute(U);
+        double left = 0.0;
+        for (int c = 0; c < m.num_cells(); ++c)
+            if (beside(c)) left = std::max(left, std::abs(U[c][kMom[1]] / U0[c][kMom[1]] - 1.0) / 0.4);
+        std::printf("    fluid fraction %.2f: %.3f of an error of the cut cells left\n", fluid, left);
+        CHECK(left < 1.0 - 0.5 * (0.5 - fluid));   // (at half a cell of fluid it is no longer redistributed)
     }
 }
 
 TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall) {
-    // A flat wall across the grid (z periodic) cutting its row of cells to fluid fractions 0.15 .. 0.35 (small cells, redistributed), and a
+    // A flat wall across the grid (z periodic) cutting its row of cells to fluid fractions 0.15 .. 0.48 (small cells, redistributed), and a
     // momentum along the wall that is linear in the distance from it and zero on it. The wall's zero momentum is a value of the limiter's
     // range, so the redistribution reproduces this state at every cell it touches (the cells' states alone leave the wall side outside
     // the range: the slope of the limited reconstruction was zero there, a first-order cut)
@@ -2060,7 +2108,7 @@ TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall)
     const RiemannSolver rs(eos, RiemannType::HLLC, 0.2);
     const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 0.2, 24, 24, 4);
     const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, m.nx, m.ny, m.x0, m.y0);
-    for (const double fluid : {0.15, 0.25, 0.35}) {
+    for (const double fluid : {0.15, 0.25, 0.35, 0.40, 0.45, 0.48}) {
         const double xw = (12.0 + fluid) * m.dx;
         Polygon2D slab;
         slab.pts = {{xw, 0.1501}, {0.8501, 0.1501}, {0.8501, 0.8501}, {xw, 0.8501}};   // (a block, three cells from the sides)
@@ -2101,6 +2149,18 @@ TEST(cutcell3d_redistribution_keeps_a_no_slip_profile_that_vanishes_at_the_wall)
                     tested, worst);
         CHECK(tested > 20);
         CHECK(worst < 1e-12);
+        // the cells the wall cuts at 0.6 of their velocity: the slope must not give this error back whole (a fit through one row of cells does)
+        for (size_t t = 0; t < wall.zone().size(); ++t)
+            wall.states()[t] = g.cut_index(wall.zone()[t]) >= 0 ? eos.prim_to_cons({1.0, 0.0, 0.6 * ref[t][kMom[1]], 1.0, 0.0}) : ref[t];
+        wall.post_stage();
+        double left = 0.0;
+        for (const int c : wall.touched_cells()) {
+            if (g.cut_index(c) < 0 || std::abs(m.xc(c % m.nx) - xw) > m.dx || std::abs(m.yc((c / m.nx) % m.ny) - 0.5) > 0.25) continue;
+            const size_t t = static_cast<size_t>(wall.slot(c));
+            left = std::max(left, std::abs(wall.states()[t][kMom[1]] / ref[t][kMom[1]] - 1.0) / 0.4);
+        }
+        std::printf("    fluid fraction %.2f: %.3f of an error of the cut cells left\n", fluid, left);
+        CHECK(left < 1.0 - 0.5 * (0.5 - fluid));   // (at half a cell of fluid it is no longer redistributed)
     }
 }
 
