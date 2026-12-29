@@ -2029,11 +2029,10 @@ TEST(cutcell_redistribution_in_a_narrow_slot_does_not_follow_the_rounding_of_the
         for (const double origin : {0.0, 0.7, 1.3, 3.1}) {
             const Mesh m = generate_cartesian_mesh(1.0, 1.0, 24, 24, origin, origin);
             const double h = m.dx, w = 0.1 + 0.02 * t, x0 = (12.0 - w * (0.02 + 0.021 * t)) * h, x1 = x0 + 1.3 * w * h;
+            const double corners[8][2] = {{0.2011, 0.2011}, {0.8011, 0.2011}, {0.8011, 0.6511}, {x1 + (1.5 + open) * h, 0.6511},
+                                          {x1, 0.4033},     {x0, 0.4033},     {x0 + 1.5 * h, 0.6511}, {0.2011, 0.6511}};
             Polygon2D block;
-            block.pts = {{0.2011, 0.2011}, {0.8011, 0.2011}, {0.8011, 0.6511}, {x1 + (1.5 + open) * h, 0.6511},
-                         {x1, 0.4033},     {x0, 0.4033},     {x0 + 1.5 * h, 0.6511}, {0.2011, 0.6511}};
-            for (auto& q : block.pts)
-                for (int a = 0; a < 2; ++a) q[a] += origin;
+            for (const auto& q : corners) block.pts.push_back({q[0] + origin, q[1] + origin});
             const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(m, block));
             CutWall2 wall(m, g, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options);
             Field U(static_cast<size_t>(m.num_cells()));
