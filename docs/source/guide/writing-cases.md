@@ -78,7 +78,8 @@ state = { rho = "rho_in", u = "u_in", v = 0.0, p = "p_out" }   # start from the 
   ([Units]({{root}}guide/parameters.html#units)), then starts from its own flow. Where one of them is an expression of `t`, the start
   state reads its value at `t = 0`.
 - **Reynolds number.** With an immersed body, `reynolds = 100` sets `mu = rho_in * u_in * L / reynolds` (`L` the diameter, or the chord
-  of an airfoil). Without a body, give `mu` from `Re = rho u L / mu` yourself.
+  of an airfoil). Without a body, give `mu` from `Re = rho u L / mu` yourself. Where 1.5 Ma / Re comes near 0.01 the gas is no longer a
+  continuum for the solver: see the [range of validity]({{root}}modules/overview.html#range-of-validity).
 - **Angle of attack.** An airfoil takes `ibm_aoa` in degrees; the stream stays along x.
 
 The [channel and body-in-flow templates](#starter-templates) use both.
