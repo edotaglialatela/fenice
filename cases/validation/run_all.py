@@ -109,7 +109,7 @@ GROUPS = {
         "ibm_flutter": (["features/ibm_flutter.py"], "medium", None),   # pitch and plunge of a sprung airfoil against the inviscid flutter boundary (reported, not gated)
         "ibm_pitch_response": (["features/ibm_pitch_response.py"], "medium", None),   # a sprung airfoil released in the flow: damping and the divergence boundary against the static polar
         "ibm_spin_down": (["features/ibm_spin_down.py"], "medium", None),   # a cylinder released with a spin: the driven rotation against the exact transient
-        "ibm_spin_sphere": (["features/ibm_spin_sphere.py"], "medium", None),   # a sphere spun up in a gas at rest: torque against the exact transient, the three axes
+        "ibm_spin_sphere": (["features/ibm_spin_sphere.py"], "medium", None),   # a sphere spun up in a gas at rest: torque against the exact transient at 20 cells per diameter, the three axes
         "ibm_falling_sphere": (["features/ibm_falling_sphere.py"], "medium", None),   # a sphere falling to its terminal speed in a viscous stratified gas, on an octree
     },
 }

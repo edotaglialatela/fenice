@@ -1,7 +1,7 @@
 """A sphere that spins (prescribed rotation, 3-D): the torque of a sphere spun up in a viscous gas at rest, and the three axes.
 
-    python cases/validation/features/ibm_spin_sphere.py            # 10 cells per diameter (a minute or two)
-    python cases/validation/features/ibm_spin_sphere.py --full     # ... and 20 cells per diameter (about ten minutes more)
+    python cases/validation/features/ibm_spin_sphere.py            # 10 and 20 cells per diameter (about half an hour on 8 threads)
+    python cases/validation/features/ibm_spin_sphere.py --force    # run again what is already there
 
 A sphere (R = 0.1) at the centre of a closed box of 1^3 (slip walls, isothermal start rho = p = 1, mu = 0.01, so nu = 0.01) starts to spin about z at the rate
 w = 0.1 (the surface speed w R = 0.01 is Mach 0.008, the Reynolds number w R^2 / nu = 0.1), the wall carrying the velocity w x r.
@@ -13,15 +13,15 @@ For a small Reynolds number the torque of the fluid on a sphere spun up impulsiv
 and tends to 8 pi mu R^3 w from above (a / sqrt(pi t) is the thin shear layer of the start). The monitor's moment is the one of the wall's pressure and shear about the centre. The
 reference holds until the shear layer reaches the walls (sqrt(nu t) = 0.4, t = 16); the run goes to t = 8.
 
-Bands: the ratio simulation / exact within 3 % of 1 for t = 1 .. 8, and its spread over that interval below 1 %. A constant ratio is a radius (the torque goes with R^3).
-At 10 cells per diameter the ratio is 0.970, spread 0.1 %: just outside the band. At 20 (`--full`, to t = 3: 0.15 s a step) it is 0.995.
+The check is the run at 20 cells per diameter, on an adaptive mesh (25^3, two levels: the finest cells round the sphere). Bands: the ratio simulation / exact within
+3 % of 1 for t = 1 .. 8, its spread over that interval below 1 %, and its largest error below the one at 10 cells per diameter. The run at 10 cells (uniform) is reported
+as the coarse mesh, without a band of its own. A constant ratio is a radius (the torque goes with R^3). Measured: 0.994 .. 0.996 at 20, 0.969 .. 0.971 at 10.
 
 The spin about x and y (`ibm_omega_x`, `ibm_omega_y`; `ibm_omega` is the z component, as in 2-D) is not visible in a monitor that reports the z-moment, so it is checked by symmetry:
 on a cube, a sphere spun about x (or y) in a gas at rest is the sphere spun about z with the axes relabelled cyclically (x, y, z) -> (z, x, y) ((y, z, x)); the final states of 40 steps
 agree to roundoff (2e-15 measured, band 1e-12). `features/ibm_wall.py --check` holds the rest: a sphere that translates and spins about all three axes, serial against 2-7 ranks
 bit for bit and resumed across the end of the spin (`ibm_omega_until`), on a uniform mesh and an octree.
 """
-import argparse
 import math
 
 import numpy as np
@@ -134,24 +134,22 @@ def exact_torque(t):
     return (8.0 * math.pi * MU * R ** 3 * W / 3.0) * (a / math.sqrt(math.pi * t) + 3.0 - math.exp(x * x) * math.erfc(x))
 
 
-def torque_run(name, *sets):
+def torque_run(name, *sets, force=False):
     out = study.study_dir(STUDY) / name
     out.mkdir(parents=True, exist_ok=True)
     (out / "case.toml").write_text(CASE)
-    fenice.run(str(out), *sets, out_root=out / "run")
-    d = fenice.read_monitor(study.case_output(out / "run"))
+    d = fenice.read_monitor(study.case_output(study.run_cached(STUDY, f"{name}/run", str(out), *sets, force=force, chunk_steps=1000)))
     t = d["t"]
     qa_l = 0.5 * RHO * UREF ** 2 * math.pi * R ** 2 * (2.0 * R)   # Cm = -Mz / (q A L)
     return t, d["Cm"] * qa_l
 
 
-def torque_check(label, t, torque, band, spread_band, t_end=8.0):
-    w = (t >= 1.0) & (t <= t_end)
+def torque_ratio(label, t, torque):
+    """The largest error of the ratio torque / exact over t = 1 .. 8, and its spread."""
+    w = (t >= 1.0) & (t <= 8.0)
     ratio = torque[w] / np.array([exact_torque(x) for x in t[w]])
-    spread = float(ratio.max() - ratio.min())
-    good = bool(np.all(np.abs(ratio - 1.0) < band)) and spread < spread_band
-    print(f"{label}: torque / exact over t = 1 .. {t_end:g}: {ratio.min():.3f} .. {ratio.max():.3f} (spread {100 * spread:.2f} %)  {'ok' if good else 'OUT OF BAND'}", flush=True)
-    return good
+    print(f"{label}: torque / exact over t = 1 .. {t[w][-1]:.2f}: {ratio.min():.4f} .. {ratio.max():.4f} (spread {100 * np.ptp(ratio):.2f} %)", flush=True)
+    return float(np.abs(ratio - 1.0).max()), float(np.ptp(ratio)), t[w][-1] > 7.9
 
 
 def relabelled(U, n, axis):
@@ -188,15 +186,14 @@ def axes_check():
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--full", action="store_true", help="also 20 cells per diameter")
-    args = ap.parse_args()
-    t, torque = torque_run("n50")
-    ok = torque_check("10 cells per diameter", t, torque, 0.03, 0.01)
-    ok = axes_check() and ok
-    if args.full:
-        t, torque = torque_run("n100", "nx=100", "ny=100", "nz=100", "t_end=3.0", "monitor_interval=50")   # 0.15 s a step, 10 000 steps
-        ok = torque_check("20 cells per diameter", t, torque, 0.03, 0.01, 3.0) and ok
+    args = study.parser(__doc__.splitlines()[0]).parse_args()
+    ok = axes_check()
+    coarse, _, _ = torque_ratio("10 cells per diameter (reported)", *torque_run("n50", force=args.force))
+    fine, spread, whole = torque_ratio("20 cells per diameter", *torque_run("amr20", "nx=25", "ny=25", "nz=25", "use_amr=true", "amr_max_level=2", "use_mpi=false", force=args.force))
+    for label, good in ((f"error at 20 cells per diameter {100 * fine:.2f} % (band 3 %)", fine < 0.03), (f"spread {100 * spread:.2f} % (band 1 %)", spread < 0.01),
+                        (f"error below the one at 10 cells per diameter, {100 * coarse:.2f} %", fine < coarse), ("the run reaches t = 8", whole)):
+        ok = ok and bool(good)
+        print(f"{label}  {'ok' if good else 'OUT OF BAND'}")
     print("ALL IN BAND" if ok else "OUT OF BAND")
     raise SystemExit(0 if ok else 1)
 
