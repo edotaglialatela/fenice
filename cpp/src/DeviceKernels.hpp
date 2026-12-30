@@ -17,9 +17,9 @@ namespace fv {
 enum class DeviceKernel { Primitives, Riemann, Muscl, Beside, Mean, Jump, Ghost, Flux, RefinedFlux, Gradient, SideFlux, Largest, Register, Update, RefinedUpdate, Keep, Extrapolate,
                           WalledFlux, WalledRefinedFlux, WalledUpdate, BesideWall, Force, GhostLeaf, Reset, WallFace, WallBalance,
                           TurbulentFlux, SstLimit, SstWallLaw, SstNearWall, SstValue, SstMean, SstJump, SstBandSlope, SstBandEddy, SstCell,
-                          SstFlux, SstBandFlux, SstRegister, SstUpdate, SstBeside, SstBandRate, SstWallStep, SstWallAverage, SstWallWrite, SstExtrapolate,
+                          SstFlux, SstBandFlux, SstRegister, SstUpdate, SstBeside, SstBandRate, SstWallStep, SstWallAverage, SstWallIncline, SstWallWrite, SstExtrapolate,
                           SstSideOmega, SstSideSlope, SstSideFlux,
-                          WallZone, WallFit, WallViscous, WallMirror, WallStep, WallAverage, WallIncline, WallWrite, Count };
+                          WallZone, WallFit, WallViscous, WallMirror, WallStep, WallChange, WallAverage, WallIncline, WallGive, WallGuard, WallWrite, Count };
 
 // The cells on the card (DeviceTables.hpp) and those a pass over the leaves of one level works on: the leaves, then the cells that stand for what
 // the leaves see across a jump of the level and beyond the sides of the domain.

@@ -720,7 +720,7 @@ inline void item(const SstUpdateArgs& a, int i) {
 struct SstBesideArgs : SstUpdateArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::SstBeside;
     const int *list, *leaf;
-    double* moved;           // rho k and rho omega of the zone after the flux step
+    double *start, *moved;   // rho k and rho omega of the zone before and after the flux step
     long long zone;
 };
 inline void item(const SstBesideArgs& a, int k) {
@@ -729,7 +729,10 @@ inline void item(const SstBesideArgs& a, int k) {
     if (a.cells.dim == 2) sst_leaf_next<2>(a, a.leaf[slot], T, next);
     else sst_leaf_next<3>(a, a.leaf[slot], T, next);
     FV_UNROLL
-    for (int q = 0; q < 2; ++q) a.moved[q * a.zone + slot] = next[q];
+    for (int q = 0; q < 2; ++q) {
+        a.start[q * a.zone + slot] = T[q];
+        a.moved[q * a.zone + slot] = next[q];
+    }
 }
 
 // The balances of rho k, rho omega and the density of a band cell, on its own fluid volume.
@@ -768,7 +771,7 @@ struct SstWallStepArgs {
     const int* leaf;
     const double *balance, *T, *seen;   // balance: SstBandRateArgs::to; seen: the flow as the stencils see it
     const Real* rate;
-    double* moved;
+    double *start, *moved;   // as in SstBesideArgs
     long long stride, leaves;
     double dt;
 };
@@ -801,42 +804,115 @@ inline void item(const SstWallStepArgs& a, int k) {
     for (int q = 0; q < 4; ++q) rate[q] = static_cast<double>(a.rate[q * a.leaves + c]);
     sst_next(T, a.seen[c], R, rate, a.dt, next);
     FV_UNROLL
-    for (int q = 0; q < 2; ++q) a.moved[q * static_cast<long long>(t.zone) + slot] = next[q];
+    for (int q = 0; q < 2; ++q) {
+        a.start[q * static_cast<long long>(t.zone) + slot] = T[q];
+        a.moved[q * static_cast<long long>(t.zone) + slot] = next[q];
+    }
 }
 
-// k and omega of a small cell's neighbourhood: what it holds of them over its mass (CutWall3::post_stage).
+// rho k and rho omega of the redistribution (CutWall3::redistribute_change): their change is shared as the flow's, and a neighbourhood that is low gives its cells
+// mass with its mean k and omega instead.
+struct SstShared {
+    const double *start, *moved;     // SstBesideArgs
+    double *mean;                    // of a neighbourhood: what it holds of them over its mass
+    double *average, *incline;       // of their change: variable q along axis a at 2 a + q
+    double change(long long zone, int q, int c) const { return moved[q * zone + c] - start[q * zone + c]; }
+};
 struct SstWallAverageArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::SstWallAverage;
     static constexpr bool kInSingle = kSingle;
     WallTable t;
-    const double *density, *moved;   // WallFields::moved, SstBesideArgs::moved
-    double* average;
+    SstShared f;
+    const double* density;   // WallFields::moved
 };
 inline void item(const SstWallAverageArgs& a, int i) {
     const WallTable& t = a.t;
     const long long s = t.smalls, z = t.zone;
     const int own = t.small_cell[i], m = t.members[i];
-    double mass = t.share_self[i] * a.density[own], sum[2];
+    double mass = t.share_self[i] * a.density[own], sum[2], change[2];
     FV_UNROLL
-    for (int q = 0; q < 2; ++q) sum[q] = t.share_self[i] * a.moved[q * z + own];
+    for (int q = 0; q < 2; ++q) {
+        sum[q] = t.share_self[i] * a.f.moved[q * z + own];
+        change[q] = t.share_self[i] * a.f.change(z, q, own);
+    }
     for (int e = 0; e < m; ++e) {
         const double v = t.share[e * s + i];
         const int c = t.member[e * s + i];
         mass += v * a.density[c];
         FV_UNROLL
-        for (int q = 0; q < 2; ++q) sum[q] += v * a.moved[q * z + c];
+        for (int q = 0; q < 2; ++q) {
+            sum[q] += v * a.f.moved[q * z + c];
+            change[q] += v * a.f.change(z, q, c);
+        }
     }
     FV_UNROLL
-    for (int q = 0; q < 2; ++q) a.average[q * s + i] = sum[q] / mass;
+    for (int q = 0; q < 2; ++q) {
+        a.f.mean[q * s + i] = sum[q] / mass;
+        a.f.average[q * s + i] = change[q] / t.total[i];
+    }
 }
-// The end of a stage for a cell of the wall: the redistributed rho k and rho omega go with the mass (WallWriteArgs).
+// The limited slopes of the change (WallInclineArgs without the wall and without a bound to keep positive).
+struct SstWallInclineArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::SstWallIncline;
+    static constexpr bool kInSingle = kSingle;
+    WallTable t;
+    SstShared f;
+};
+inline void item(const SstWallInclineArgs& a, int i) {
+    const WallTable& t = a.t;
+    const long long s = t.smalls, z = t.zone;
+    double g[6] = {};
+    if (t.sloped[i]) {
+        double Q[2], lo[2], hi[2];
+        FV_UNROLL
+        for (int q = 0; q < 2; ++q) Q[q] = lo[q] = hi[q] = a.f.average[q * s + i];
+        one_double::PairSum<6> sum;
+        const int count = t.around[i];
+        for (int e = 0; e < count; ++e) {
+            const long long at = e * s + i;
+            const int from = t.nearby[at];
+            double o[6];
+            FV_UNROLL
+            for (int q = 0; q < 2; ++q) {
+                const double u = from >= 0 ? a.f.change(z, q, from) : a.f.average[q * s - 1 - from], dq = u - Q[q];
+                FV_UNROLL
+                for (int d = 0; d < 3; ++d) o[2 * d + q] = t.nearby_pull[(3 * e + d) * s + i] * dq;
+                lo[q] = smaller_of(lo[q], u);
+                hi[q] = larger_of(hi[q], u);
+            }
+            sum.add(o, t.nearby_mark[at] & 1);
+        }
+        const one_double::Numbers<6> inv = one_double::numbers<6>(t.inv_small, s, i);
+        const int m = t.members[i];
+        FV_UNROLL
+        for (int q = 0; q < 2; ++q) {
+            const double r[3] = {sum.sum[q], sum.sum[2 + q], sum.sum[4 + q]};
+            double y[3], phi = 1.0;
+            one_double::apply_sym(inv.q, r, y);
+            for (int e = 0; e <= m; ++e) {
+                const one_double::Numbers<3> off = e == 0 ? one_double::numbers<3>(t.self_offset, s, i) : one_double::numbers<3>(t.member_offset + 3ll * (e - 1) * s, s, i);
+                double dq = 0.0;
+                FV_UNROLL
+                for (int d = 0; d < 3; ++d) dq += y[d] * off.q[d];
+                if (dq > 0.0) phi = smaller_of(phi, (hi[q] - Q[q]) / dq);
+                else if (dq < 0.0) phi = smaller_of(phi, (lo[q] - Q[q]) / dq);
+            }
+            FV_UNROLL
+            for (int d = 0; d < 3; ++d) g[2 * d + q] = y[d] * phi;
+        }
+    }
+    FV_UNROLL
+    for (int q = 0; q < 6; ++q) a.f.incline[q * s + i] = g[q];
+}
+// The end of a stage for a cell of the wall: its redistributed rho k and rho omega (WallGiveArgs and WallWriteArgs in one).
 struct SstWallWriteArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::SstWallWrite;
     static constexpr bool kInSingle = kSingle;
     WallTable t;
     one_double::WallFields f;
+    SstShared share;
     const int* leaf;
-    const double *moved, *average, *T0;
+    const double* T0;
     double* T;
     long long stride;
     double a, b;
@@ -847,24 +923,39 @@ inline void item(const SstWallWriteArgs& a, int i) {
     const int from = t.source[i], c = a.leaf[t.write[i]];
     double u[2];
     FV_UNROLL
-    for (int q = 0; q < 2; ++q) u[q] = a.moved[q * z + from];
+    for (int q = 0; q < 2; ++q) u[q] = a.share.moved[q * z + from];
     if (t.touched[i]) {
-        const auto density = [&](int n, const one_double::Numbers<3>& off) {   // of neighbourhood n at an offset from its centroid
-            double v = a.f.average[n];
+        // a linear value of neighbourhood n at an offset from its centroid: variable q of `vars`
+        const auto linear = [&](const double* average, const double* incline, int vars, int q, int n, const one_double::Numbers<3>& off) {
+            double v = average[q * s + n];
             FV_UNROLL
-            for (int d = 0; d < 3; ++d) v += a.f.incline[5 * d * s + n] * off.q[d];
+            for (int d = 0; d < 3; ++d) v += incline[(vars * d + q) * s + n] * off.q[d];
             return v;
         };
-        const int own = t.own[i];
-        const double rho = own >= 0 ? density(own, one_double::numbers<3>(t.self_offset, s, own)) : 0.0;
+        double change[2];
         FV_UNROLL
-        for (int q = 0; q < 2; ++q) u[q] = t.keep[i] * (own >= 0 ? rho * a.average[q * s + own] : u[q]);
-        for (int e = t.share_begin[i]; e < t.share_begin[i + 1]; ++e) {
-            const int n = t.share_of[e];
-            const double part = t.share_weight[e] * density(n, one_double::numbers<3>(t.share_offset, t.shares, e));
-            FV_UNROLL
-            for (int q = 0; q < 2; ++q) u[q] += part * a.average[q * s + n];
+        for (int q = 0; q < 2; ++q) {
+            change[q] = a.share.change(z, q, from);
+            u[q] = t.keep[i] * change[q];
         }
+        bool first = t.own[i] >= 0;
+        one_double::each_share<true>(t, i, [&](int n, double weight, const one_double::Numbers<3>& off, int) {
+            FV_UNROLL
+            for (int q = 0; q < 2; ++q) {
+                const double given = weight * linear(a.share.average, a.share.incline, 2, q, n, off);
+                u[q] = first ? given : u[q] + given;
+            }
+            first = false;
+        });
+        FV_UNROLL
+        for (int q = 0; q < 2; ++q) u[q] = a.share.start[q * z + from] + u[q];
+        one_double::each_share<false>(t, i, [&](int n, double weight, const one_double::Numbers<3>& off, int) {
+            if (!a.f.low[n]) return;
+            const double rho = linear(a.f.average, a.f.incline, 5, 0, n, off);
+            FV_UNROLL
+            for (int q = 0; q < 2; ++q)
+                u[q] += weight * (rho * a.share.mean[q * s + n] - a.share.moved[q * z + from]) - weight * (linear(a.share.average, a.share.incline, 2, q, n, off) - change[q]);
+        });
     }
     FV_UNROLL
     for (int q = 0; q < 2; ++q) a.T[q * a.stride + c] = a.a * a.T0[q * a.stride + c] + a.b * u[q];

@@ -78,6 +78,7 @@ void WallArrays::written(const std::vector<int>& link, const std::vector<int>& o
         own[i] = own_of[from];
         keep[i] = keep_of[from];
         touched[i] = touched_of[from] ? 1 : 0;
+        if (touched_of[static_cast<size_t>(list[i])] && from != static_cast<size_t>(list[i])) throw std::logic_error("WallArrays: the redistribution changes a linked sliver");
         begin[i] = static_cast<int>(e);
         for (const auto& s : shares[from]) {
             of[e] = static_cast<int>(s.first);

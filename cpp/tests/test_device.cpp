@@ -453,7 +453,7 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
     const WallArrays arrays(wall);
     const Field before = C.Uz;
     const size_t nz = C.zone.size(), n = C.band.size(), ns = C.srd.size();
-    // the redistribution of a state far from smooth
+    // the redistribution of the change to a state far from smooth, which empties some cells
     Field rough = before;
     std::mt19937_64 gen(3);
     std::uniform_real_distribution<double> r(0.6, 1.4);
@@ -462,9 +462,13 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
         for (double& x : w) x *= r(gen);
         u = sim.fluid.prim_to_cons(w);
     }
+    for (size_t i = 0; i < ns; i += 9)
+        for (int e = 0; e < C.srd[i].nm; ++e)
+            for (double& x : rough[static_cast<size_t>(C.srd[i].mem[e])]) x *= 0.02;
     wall.states() = rough;
-    wall.post_stage();
+    wall.post_stage(nullptr, nullptr, &before);
     const Field after = wall.states();
+    CHECK(wall.num_whole() > 0 && wall.num_whole() < static_cast<int>(ns) / 2);
     std::vector<int> self(nz);
     for (size_t c = 0; c < nz; ++c) self[c] = static_cast<int>(c);
     CHECK(n > 100 && ns > 10);
@@ -482,6 +486,11 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
         f.visc = d->array<double>(5 * static_cast<size_t>(t.faces));
         f.average = d->array<double>(5 * ns);
         f.incline = d->array<double>(15 * ns);
+        f.change = d->array<double>(5 * nz);
+        f.change_average = d->array<double>(5 * ns);
+        f.change_incline = d->array<double>(15 * ns);
+        f.given = d->array<double>(5 * nz);
+        f.low = d->array<unsigned char>(ns);
         const int* const cells = put(*d, self);
         const auto differ = [](double a, double b) { return std::memcmp(&a, &b, sizeof(double)) != 0; };
 
@@ -554,15 +563,44 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
         CHECK(bad_flux == 0);
 
         f.moved = put(*d, rough);
-        one::WallAverageArgs mean{};
-        mean.t = t;
-        mean.f = f;
-        d->run(mean, static_cast<int>(ns));
+        one::WallChangeArgs change{};
+        change.t = t;
+        change.f = f;
+        change.leaf = cells;
+        change.seen = z.U;
+        change.stride = static_cast<long long>(nz);
+        d->run(change, static_cast<int>(nz));
         one::WallInclineArgs in{};
         in.t = t;
-        in.f = f;
         in.margin = kCutPositiveMargin;
         in.p_inf = sim.fluid.p_inf;
+        const auto average = [&](const double* from, double* to) {
+            one::WallAverageArgs mean{};
+            mean.t = t;
+            mean.from = in.from = from;
+            mean.average = to;
+            in.average = to;
+            d->run(mean, static_cast<int>(ns));
+        };
+        average(f.change, f.change_average);
+        in.incline = f.change_incline;
+        d->run(in, static_cast<int>(ns));
+        one::WallGiveArgs give{};
+        give.t = t;
+        give.f = f;
+        give.leaf = cells;
+        give.seen = z.U;
+        give.stride = change.stride;
+        d->run(give, t.writes);
+        average(f.moved, f.average);
+        one::WallGuardArgs guard{};
+        guard.t = t;
+        guard.f = f;
+        guard.margin = in.margin;
+        guard.p_inf = in.p_inf;
+        d->run(guard, static_cast<int>(ns));
+        in.incline = f.incline;
+        in.only = f.low;
         d->run(in, static_cast<int>(ns));
         one::WallWriteArgs w{};
         w.t = t;
@@ -571,20 +609,23 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
         w.U = put(*d, rough);
         w.stride = static_cast<long long>(nz);
         d->run(w, t.writes);
-        const std::vector<double> Q = get(*d, f.average, 5 * ns), g = get(*d, f.incline, 15 * ns), u = get(*d, w.U, 5 * nz);
+        const std::vector<double> Q = get(*d, f.average, 5 * ns), g = get(*d, f.incline, 15 * ns), u = get(*d, w.U, 5 * nz), Qc = get(*d, f.change_average, 5 * ns),
+                                  gc = get(*d, f.change_incline, 15 * ns), low = get(*d, f.low, ns);
+        CHECK(std::count(low.begin(), low.end(), 1.0) == wall.num_whole());
         int bad_mean = 0, bad_incline = 0, bad_write = 0;
         for (size_t i = 0; i < ns; ++i)
             for (size_t q = 0; q < 5; ++q) {
-                bad_mean += differ(Q[q * ns + i], C.of_states.Q[i][q]);
-                for (size_t a = 0; a < 3; ++a) bad_incline += differ(g[(5 * a + q) * ns + i], C.of_states.g[i][a][q]);
+                bad_mean += differ(Qc[q * ns + i], C.of_change.Q[i][q]) + (low[i] > 0.0 && differ(Q[q * ns + i], C.of_states.Q[i][q]));
+                for (size_t a = 0; a < 3; ++a)
+                    bad_incline += differ(gc[(5 * a + q) * ns + i], C.of_change.g[i][a][q]) + (low[i] > 0.0 && differ(g[(5 * a + q) * ns + i], C.of_states.g[i][a][q]));
             }
         for (size_t c = 0; c < nz; ++c)
             for (size_t q = 0; q < 5; ++q) bad_write += differ(u[q * nz + c], after[c][q]);
         CHECK(bad_mean == 0);
         CHECK(bad_incline == 0);
         CHECK(bad_write == 0);
-        std::printf("  %s, on %s: %zu band cells, %zu small, %d faces, %d on a plane of symmetry; differences %d %d %d | %d %d %d | %d %d %d\n", name.c_str(),
-                    d->name().c_str(), n, ns, t.faces, t.faces - t.pairs, bad_state, bad_slope, bad_limited, bad_bend, bad_point, bad_flux, bad_mean, bad_incline, bad_write);
+        std::printf("  %s, on %s: %zu band cells, %zu small (%d exchange the whole states), %d faces, %d on a plane of symmetry; differences %d %d %d | %d %d %d | %d %d %d\n", name.c_str(),
+                    d->name().c_str(), n, ns, wall.num_whole(), t.faces, t.faces - t.pairs, bad_state, bad_slope, bad_limited, bad_bend, bad_point, bad_flux, bad_mean, bad_incline, bad_write);
     }
 }
 

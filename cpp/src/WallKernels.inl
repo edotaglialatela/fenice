@@ -45,6 +45,9 @@ inline void mirror(Numbers<5>& u, int axes) {
     if (axes & kMirrorZ) u.q[4] = -u.q[4];
 }
 
+// The part of a state's energy that is pressure: p + p_inf over gamma - 1.
+inline double energy_of_pressure(const double* u, double p_inf) { return u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] - p_inf; }
+
 // The fields of the wall's last pass (the arrays of CutWall3::Cut3), per band cell or neighbourhood.
 struct WallFields {
     double *zone;            // the primitive states of the zone
@@ -52,7 +55,12 @@ struct WallFields {
     double *visc;            // the fluxes of the viscous faces
     double *rate;            // the balances of the band cells
     double *moved;           // the states of the zone after the flux step, before the redistribution
-    double *average, *incline;                 // of the small cells' neighbourhoods
+    double *average, *incline;                 // of the small cells' neighbourhoods, from `moved`; the slopes only of those that are `low`
+    // the redistribution takes the change of the stage alone (CutWall2::redistribute_change)
+    double *change;          // `moved` less the states the stage began with, of the zone
+    double *change_average, *change_incline;
+    double *given;           // the states of the written cells with it, in the zone
+    unsigned char *low;      // of a neighbourhood: this leaves one of its cells nearly empty, so it exchanges the whole states instead
 };
 
 // The primitive states of listed cells.
@@ -544,46 +552,68 @@ inline void item(const WallStepArgs& a, int k) {
     for (int q = 0; q < 5; ++q) a.f.moved[q * static_cast<long long>(t.zone) + slot] = u.q[q] + a.dt * r.q[q];
 }
 
+// The change of a cell of the zone over the stage, which began with the states the stencils see.
+struct WallChangeArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::WallChange;
+    static constexpr bool kInSingle = false;
+    WallTable t;
+    WallFields f;
+    const int* leaf;         // of the zone
+    const double* seen;
+    long long stride;
+};
+inline void item(const WallChangeArgs& a, int i) {
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) {
+        const long long at = q * static_cast<long long>(a.t.zone) + i;
+        a.f.change[at] = a.f.moved[at] - a.seen[q * a.stride + a.leaf[i]];
+    }
+}
+
 // The average of a small cell's neighbourhood.
 struct WallAverageArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallAverage;
     static constexpr bool kInSingle = false;
     WallTable t;
-    WallFields f;
+    const double* from;      // WallFields::moved or change
+    double* average;
 };
 inline void item(const WallAverageArgs& a, int i) {
     const WallTable& t = a.t;
     const long long s = t.smalls, z = t.zone;
-    Numbers<5> sum = numbers<5>(a.f.moved, z, t.small_cell[i]);
+    Numbers<5> sum = numbers<5>(a.from, z, t.small_cell[i]);
     FV_UNROLL
     for (int q = 0; q < 5; ++q) sum.q[q] = t.share_self[i] * sum.q[q];
     const int m = t.members[i];
     for (int e = 0; e < m; ++e) {
         const double v = t.share[e * s + i];
-        Numbers<5> u = numbers<5>(a.f.moved, z, t.member[e * s + i]);
+        Numbers<5> u = numbers<5>(a.from, z, t.member[e * s + i]);
         mirror(u, t.member_mark[e * s + i]);
         FV_UNROLL
         for (int q = 0; q < 5; ++q) sum.q[q] += v * u.q[q];
     }
     FV_UNROLL
-    for (int q = 0; q < 5; ++q) a.f.average[q * s + i] = sum.q[q] / t.total[i];
+    for (int q = 0; q < 5; ++q) a.average[q * s + i] = sum.q[q] / t.total[i];
 }
 
-// Its limited gradient (CutWall3::post_stage, cut_positive_scale).
+// Its limited gradient (CutWall3::srd_linear, cut_positive_scale).
 struct WallInclineArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallIncline;
     static constexpr bool kInSingle = false;
     WallTable t;
-    WallFields f;
+    const double *from, *average;   // as in WallAverageArgs
+    double* incline;
+    const unsigned char* only;      // of the whole states: the neighbourhoods wanted (WallFields::low); null: of the change, all, and nothing to keep positive
     double margin;           // kCutPositiveMargin
     double p_inf;            // of a stiffened gas
 };
 inline void item(const WallInclineArgs& a, int i) {
     const WallTable& t = a.t;
     const long long s = t.smalls, z = t.zone;
+    if (a.only && !a.only[i]) return;
     double g[15] = {};
     if (t.sloped[i]) {
-        const Numbers<5> Q = numbers<5>(a.f.average, s, i);
+        const Numbers<5> Q = numbers<5>(a.average, s, i);
         Numbers<5> lo = Q, hi = Q;
         if (t.viscous)       // the momentum of the gas at a no-slip wall (with a wall law its layer slows down towards it)
             FV_UNROLL
@@ -597,7 +627,7 @@ inline void item(const WallInclineArgs& a, int i) {
         for (int e = 0; e < count; ++e) {
             const long long at = e * s + i;
             const int from = t.nearby[at], mark = t.nearby_mark[at];
-            Numbers<5> u = from >= 0 ? numbers<5>(a.f.moved, z, from) : numbers<5>(a.f.average, s, -1 - from);
+            Numbers<5> u = from >= 0 ? numbers<5>(a.from, z, from) : numbers<5>(a.average, s, -1 - from);
             mirror(u, mark >> 1);
             double o[15], wd[3];
             FV_UNROLL
@@ -645,34 +675,120 @@ inline void item(const WallInclineArgs& a, int i) {
         for (int d = 0; d < 3; ++d)
             FV_UNROLL
             for (int q = 0; q < 5; ++q) g[5 * d + q] = g[5 * d + q] * phi.q[q];
-        // density and pressure stay above a part of the average's
-        const auto energy = [&](const double* u) { return u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] - a.p_inf; };
-        double scale = 0.0;
-        const double e0 = Q.q[0] > 0.0 ? energy(Q.q) : 0.0;
-        if (e0 > 0.0) {
-            double mass = 1.0, pressure = 1.0;
-            for (int e = 0; e <= m; ++e) {
-                const double c = change(offset(e), 0);
-                if (Q.q[0] + c < a.margin * Q.q[0]) mass = smaller_of(mass, (1.0 - a.margin) * Q.q[0] / -c);
+        if (a.only) {        // density and pressure stay above a part of the average's
+            double scale = 0.0;
+            const double e0 = Q.q[0] > 0.0 ? energy_of_pressure(Q.q, a.p_inf) : 0.0;
+            if (e0 > 0.0) {
+                double mass = 1.0, pressure = 1.0;
+                for (int e = 0; e <= m; ++e) {
+                    const double c = change(offset(e), 0);
+                    if (Q.q[0] + c < a.margin * Q.q[0]) mass = smaller_of(mass, (1.0 - a.margin) * Q.q[0] / -c);
+                }
+                for (int e = 0; e <= m; ++e) {
+                    const Numbers<3> off = offset(e);
+                    double v[5];
+                    FV_UNROLL
+                    for (int q = 0; q < 5; ++q) v[q] = Q.q[q] + mass * change(off, q);
+                    const double x = energy_of_pressure(v, a.p_inf);
+                    if (x < a.margin * e0) pressure = smaller_of(pressure, (1.0 - a.margin) * e0 / (e0 - x));
+                }
+                scale = mass * pressure;
             }
-            for (int e = 0; e <= m; ++e) {
-                const Numbers<3> off = offset(e);
-                double v[5];
-                FV_UNROLL
-                for (int q = 0; q < 5; ++q) v[q] = Q.q[q] + mass * change(off, q);
-                const double x = energy(v);
-                if (x < a.margin * e0) pressure = smaller_of(pressure, (1.0 - a.margin) * e0 / (e0 - x));
-            }
-            scale = mass * pressure;
+            FV_UNROLL
+            for (int q = 0; q < 15; ++q) g[q] *= scale;
         }
-        FV_UNROLL
-        for (int q = 0; q < 15; ++q) g[q] *= scale;
     }
     FV_UNROLL
-    for (int q = 0; q < 15; ++q) a.f.incline[q * s + i] = g[q];
+    for (int q = 0; q < 15; ++q) a.incline[q * s + i] = g[q];
 }
 
-// The end of a stage for a cell of the wall, after the flow's own update of it: the redistributed state, or a u0 + b times it (TimeScheme.cpp).
+// A neighbourhood's linear state at an offset from its centroid.
+inline Numbers<5> linear_state(const WallTable& t, const double* average, const double* incline, int n, const Numbers<3>& off) {
+    const long long s = t.smalls;
+    Numbers<5> v = numbers<5>(average, s, n);
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q)
+        FV_UNROLL
+        for (int d = 0; d < 3; ++d) v.q[q] += incline[(5 * d + q) * s + n] * off.q[d];
+    return v;
+}
+// f(n, weight, offset, axes a member is mirrored along) for every neighbourhood n that the source of written cell i is in, in their order: its own (`own_first`:
+// before all others) with the weight `keep`.
+template <bool own_first, class F>
+inline void each_share(const WallTable& t, int i, F&& f) {
+    const int own = t.own[i];
+    bool open = own >= 0;
+    const auto its_own = [&] {
+        f(own, t.keep[i], numbers<3>(t.self_offset, t.smalls, own), 0);
+        open = false;
+    };
+    if (own_first && open) its_own();
+    for (int e = t.share_begin[i]; e < t.share_begin[i + 1]; ++e) {
+        const int n = t.share_of[e];
+        if (!own_first && open && own <= n) its_own();
+        f(n, t.share_weight[e], numbers<3>(t.share_offset, t.shares, e), static_cast<int>(t.share_mark[e]));
+    }
+    if (open) its_own();
+}
+
+// The state of a written cell with the redistributed change of the stage (CutWall3::srd_sums).
+struct WallGiveArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::WallGive;
+    static constexpr bool kInSingle = false;
+    WallTable t;
+    WallFields f;
+    const int* leaf;         // of the zone
+    const double* seen;      // as in WallChangeArgs
+    long long stride;
+};
+inline void item(const WallGiveArgs& a, int i) {
+    const WallTable& t = a.t;
+    const long long z = t.zone;
+    const int from = t.source[i];
+    Numbers<5> u = numbers<5>(a.f.moved, z, from);
+    if (t.touched[i]) {
+        const Numbers<5> start = numbers<5>(a.seen, a.stride, a.leaf[from]), change = numbers<5>(a.f.change, z, from);
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) u.q[q] = t.keep[i] * change.q[q];
+        bool first = t.own[i] >= 0;   // (then its own neighbourhood's value stands in the place of its change)
+        each_share<true>(t, i, [&](int n, double weight, const Numbers<3>& off, int axes) {
+            Numbers<5> v = linear_state(t, a.f.change_average, a.f.change_incline, n, off);
+            mirror(v, axes);
+            FV_UNROLL
+            for (int q = 0; q < 5; ++q) u.q[q] = first ? weight * v.q[q] : u.q[q] + weight * v.q[q];
+            first = false;
+        });
+        FV_UNROLL
+        for (int q = 0; q < 5; ++q) u.q[q] = start.q[q] + u.q[q];
+    }
+    FV_UNROLL
+    for (int q = 0; q < 5; ++q) a.f.given[q * z + t.write[i]] = u.q[q];
+}
+
+// Whether that leaves a cell of a neighbourhood nearly empty (CutWall3::redistribute_change).
+struct WallGuardArgs {
+    static constexpr DeviceKernel kKernel = DeviceKernel::WallGuard;
+    static constexpr bool kInSingle = false;
+    WallTable t;
+    WallFields f;
+    double margin, p_inf;    // as in WallInclineArgs
+};
+inline void item(const WallGuardArgs& a, int i) {
+    const WallTable& t = a.t;
+    const long long s = t.smalls, z = t.zone;
+    const Numbers<5> Q = numbers<5>(a.f.average, s, i);
+    const double least_rho = a.margin * Q.q[0], least_p = a.margin * energy_of_pressure(Q.q, a.p_inf);
+    bool low = false;
+    const int m = t.members[i];
+    for (int e = -1; e < m; ++e) {
+        const Numbers<5> u = numbers<5>(a.f.given, z, e < 0 ? t.small_cell[i] : t.member[e * s + i]);
+        if (!(u.q[0] > least_rho) || !(energy_of_pressure(u.q, a.p_inf) > least_p)) low = true;
+    }
+    a.f.low[i] = low ? 1 : 0;
+}
+
+// The end of a stage for a cell of the wall, after the flow's own update of it: the redistributed state, or a u0 + b times it (TimeScheme.cpp). Of the
+// neighbourhoods that are low the exchange of the change is taken back, that of the whole states put in its place.
 struct WallWriteArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallWrite;
     static constexpr bool kInSingle = false;
@@ -686,29 +802,18 @@ struct WallWriteArgs {
 };
 inline void item(const WallWriteArgs& a, int i) {
     const WallTable& t = a.t;
-    const long long s = t.smalls;
+    const long long z = t.zone;
     const int from = t.source[i], c = a.leaf[t.write[i]];
-    Numbers<5> u = numbers<5>(a.f.moved, t.zone, from);
-    if (t.touched[i]) {
-        // neighbourhood n's linear state at an offset from its centroid
-        const auto at = [&](int n, const Numbers<3>& off) {
-            Numbers<5> v = numbers<5>(a.f.average, s, n);
+    Numbers<5> u = numbers<5>(a.f.given, z, t.write[i]);
+    if (t.touched[i])
+        each_share<false>(t, i, [&](int n, double weight, const Numbers<3>& off, int axes) {
+            if (!a.f.low[n]) return;
+            Numbers<5> whole = linear_state(t, a.f.average, a.f.incline, n, off), change = linear_state(t, a.f.change_average, a.f.change_incline, n, off);
+            mirror(whole, axes);
+            mirror(change, axes);
             FV_UNROLL
-            for (int q = 0; q < 5; ++q)
-                FV_UNROLL
-                for (int d = 0; d < 3; ++d) v.q[q] += a.f.incline[(5 * d + q) * s + n] * off.q[d];
-            return v;
-        };
-        if (t.own[i] >= 0) u = at(t.own[i], numbers<3>(t.self_offset, s, t.own[i]));
-        FV_UNROLL
-        for (int q = 0; q < 5; ++q) u.q[q] = t.keep[i] * u.q[q];
-        for (int e = t.share_begin[i]; e < t.share_begin[i + 1]; ++e) {
-            Numbers<5> v = at(t.share_of[e], numbers<3>(t.share_offset, t.shares, e));
-            mirror(v, t.share_mark[e]);
-            FV_UNROLL
-            for (int q = 0; q < 5; ++q) u.q[q] += t.share_weight[e] * v.q[q];
-        }
-    }
+            for (int q = 0; q < 5; ++q) u.q[q] += weight * (whole.q[q] - a.f.moved[q * z + from]) - weight * (change.q[q] - a.f.change[q * z + from]);
+        });
     FV_UNROLL
     for (int q = 0; q < 5; ++q) a.U[q * a.stride + c] = a.u0 ? a.a * a.u0[q * a.stride + c] + a.b * u.q[q] : u.q[q];
 }

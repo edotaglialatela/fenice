@@ -472,6 +472,13 @@ def main():
                     near = {**cut, **sst, **v, **side, "ibm_cy": 0.45, "boundary_order": 2}
                     whole[f"SST, {n} over {name}"] = ("IBM Flow over Cylinder", near)
                     whole[f"SST, {n} over {name}, refined"] = ("IBM Flow over Cylinder", {**near, **tree, "nx": 20, "ny": 10, "nz": 10})
+        # a start at Mach 3: small cells in the lee that the change of a stage alone would empty exchange their whole states (cylinders: supersonic_ibm)
+        fast = {**cut, "u_in": 3.0, "p_out": 1 / 1.4, "cfl": 0.6, "t_end": 0.06, "reconstruction": "muscl"}
+        for n, v in (("a sphere", dict(ibm_shape="Sphere", ibm_radius=0.25, ibm_cy=0.5, ibm_cz=0.5)), ("half a sphere", dict(ibm_shape="Sphere", ibm_radius=0.3, ibm_cy=0.5, ibm_cz=0)),
+                     ("a brick on the road", dict(brick, ibm_chord=0.4, ibm_cy=0, ibm_cz=0.5))):
+            for name, model in (("", {"use_viscous": "false"}), ("SST, ", {**sst, "u_in": 2.0, "cfl": 0.9})):   # (at Mach 3 the wall is hotter than the card's wall law knows)
+                whole[name + n + " in a fast flow"] = ("IBM Flow over Cylinder", {**fast, **v, **model})
+                whole[name + n + " in a fast flow, refined"] = ("IBM Flow over Cylinder", {**fast, **v, **model, **tree, "nx": 20, "ny": 10, "nz": 10})
         jobs = [(n, against_cpu, c, v) for n, (c, v) in regression.CASES.items()] + [(n, against_cpu, c, v) for make in (random_runs, refined_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for make in (body_runs, cut_body_runs) for n, c, v in make(args.random, args.seed)]
         jobs += [(n, body_against_cpu, c, v) for n, c, v in sst_runs(max(args.random // 3, 4), args.seed)]

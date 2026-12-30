@@ -762,7 +762,13 @@ private:
         need(band_eddy_, bands);
         need(band_rate_, 3 * bands);
         need(sst_moved_, 2 * static_cast<size_t>(t.zone));
-        need(sst_average_, 2 * static_cast<size_t>(t.smalls));
+        need(sst_start_, 2 * static_cast<size_t>(t.zone));
+        const size_t smalls = static_cast<size_t>(t.smalls);
+        shared_.start = sst_start_.p;
+        shared_.moved = sst_moved_.p;
+        shared_.mean = room(sst_mean_, 2 * smalls);
+        shared_.average = room(sst_average_, 2 * smalls);
+        shared_.incline = room(sst_incline_, 6 * smalls);
         std::vector<int> leaf, cut, left, right, face;
         std::vector<double> away, wet, across;
         std::vector<unsigned char> axis;
@@ -1111,6 +1117,7 @@ private:
             s.T = T_.p;
             s.seen = V_.p;
             s.rate = rate_.p;
+            s.start = sst_start_.p;
             s.moved = sst_moved_.p;
             s.stride = stride_;
             s.leaves = t_.leaves;
@@ -1120,6 +1127,7 @@ private:
             static_cast<typename K::SstUpdate&>(o) = a;
             o.list = outer_.p;
             o.leaf = wall_leaves_.p;
+            o.start = sst_start_.p;
             o.moved = sst_moved_.p;
             o.zone = wall_.zone;
             dev_->run(o, static_cast<int>(arrays_->outer.size()));
@@ -1130,16 +1138,18 @@ private:
     void redistribute_turbulence(const typename K::Update& u) {
         typename K::SstWallAverage a{};
         a.t = wall_;
+        a.f = shared_;
         a.density = fields_.moved;
-        a.moved = sst_moved_.p;
-        a.average = sst_average_.p;
         dev_->run(a, wall_.smalls);
+        typename K::SstWallIncline g{};
+        g.t = wall_;
+        g.f = shared_;
+        dev_->run(g, wall_.smalls);
         typename K::SstWallWrite w{};
         w.t = wall_;
         w.f = fields_;
         w.leaf = wall_leaves_.p;
-        w.moved = sst_moved_.p;
-        w.average = sst_average_.p;
+        w.share = shared_;
         w.T0 = T0_.p;
         w.T = T_.p;
         w.stride = stride_;
@@ -1198,6 +1208,11 @@ private:
             fields_.rate = room(field_[5], 5 * bands);
             fields_.average = room(field_[6], 5 * smalls);
             fields_.incline = room(field_[7], 15 * smalls);
+            fields_.change = room(field_[11], 5 * zone);
+            fields_.given = room(field_[12], 5 * zone);
+            fields_.change_average = room(field_[13], 5 * smalls);
+            fields_.change_incline = room(field_[14], 15 * smalls);
+            fields_.low = room(low_, smalls);
             if (run_.ns) {
                 fields_.H = room(field_[8], 18 * bands);
                 fields_.point = room(field_[9], 7 * bands);
@@ -1423,7 +1438,8 @@ private:
         dev_->run(b, wall_.bands);
     }
 
-    // The states of the wall's zone after the flux step, and the averages and gradients of the small cells' neighbourhoods (CutWall3::post_stage).
+    // The states of the wall's zone after the flux step, and with the redistributed change of the stage; then the neighbourhoods that exchange the whole states
+    // instead (CutWall3::redistribute_change, whose last part WallWriteArgs is). The stage began with what the stencils see, V_.
     void redistribution(const typename K::WalledUpdate& u, double dt) {
         one::WallStepArgs s{};
         s.t = wall_;
@@ -1441,15 +1457,44 @@ private:
         o.moved = fields_.moved;
         o.zone = wall_.zone;
         dev_->run(o, static_cast<int>(arrays_->outer.size()));
-        one::WallAverageArgs a{};
-        a.t = wall_;
-        a.f = fields_;
-        dev_->run(a, wall_.smalls);
+        one::WallChangeArgs c{};
+        c.t = wall_;
+        c.f = fields_;
+        c.leaf = wall_leaves_.p;
+        c.seen = V_.p;
+        c.stride = stride_;
+        dev_->run(c, wall_.zone);
         one::WallInclineArgs g{};
         g.t = wall_;
-        g.f = fields_;
         g.margin = kCutPositiveMargin;
         g.p_inf = run_.eos.p_inf;
+        const auto average = [&](const double* from, double* to) {
+            one::WallAverageArgs a{};
+            a.t = wall_;
+            a.from = g.from = from;
+            a.average = to;
+            g.average = to;
+            dev_->run(a, wall_.smalls);
+        };
+        average(fields_.change, fields_.change_average);
+        g.incline = fields_.change_incline;
+        dev_->run(g, wall_.smalls);
+        one::WallGiveArgs give{};
+        give.t = wall_;
+        give.f = fields_;
+        give.leaf = wall_leaves_.p;
+        give.seen = V_.p;
+        give.stride = stride_;
+        dev_->run(give, wall_.writes);
+        average(fields_.moved, fields_.average);
+        one::WallGuardArgs l{};
+        l.t = wall_;
+        l.f = fields_;
+        l.margin = g.margin;
+        l.p_inf = g.p_inf;
+        dev_->run(l, wall_.smalls);
+        g.incline = fields_.incline;
+        g.only = fields_.low;
         dev_->run(g, wall_.smalls);
     }
 
@@ -1488,7 +1533,8 @@ private:
     // the SST model
     SstNumbers sst_{};
     double turbulent_heat_ = 0.0, cp_ = 0.0;   // turbulent_heat_: the conductivity of a unit eddy viscosity
-    Array<double> T_, T0_, sst_sum_, ratios_, law_of_wall_, band_eddy_, band_rate_, sst_moved_, sst_average_, near_distance_, band_wet_, band_across_;
+    Array<double> T_, T0_, sst_sum_, ratios_, law_of_wall_, band_eddy_, band_rate_, sst_start_, sst_moved_, sst_mean_, sst_average_, sst_incline_, near_distance_, band_wet_, band_across_;
+    typename K::SstShare shared_{};
     Array<Real> values_, eddy_, rate_, sst_flux_, sst_side_, distance_;   // values_: k and omega
     int near_ = 0, band_faces_ = 0;
     Array<int> sample_leaf_, near_leaf_, near_cut_, band_left_, band_right_, band_face_;
@@ -1507,8 +1553,8 @@ private:
     unsigned long long ghost_table_ = 0;
     int ghost_leaves_ = 0, deep_ = 0;
     Array<int> ghost_slots_, deep_leaves_, wall_leaves_, outer_, wall_left_, wall_right_, wall_fit_left_, wall_fit_right_, wall_of_;
-    Array<unsigned char> wall_axis_, wall_parted_;
-    Array<double> ghost_numbers_, wall_made_, field_[11];
+    Array<unsigned char> wall_axis_, wall_parted_, low_;
+    Array<double> ghost_numbers_, wall_made_, field_[15];
     std::shared_ptr<const void> wall_made_of_;
     std::unique_ptr<WallArrays> arrays_;
     WallTable wall_{};

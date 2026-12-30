@@ -549,7 +549,9 @@ struct FlowKernels {
     using SstBeside = SstBesideArgs;
     using SstBandRate = SstBandRateArgs;
     using SstWallStep = SstWallStepArgs;
+    using SstShare = SstShared;
     using SstWallAverage = SstWallAverageArgs;
+    using SstWallIncline = SstWallInclineArgs;
     using SstWallWrite = SstWallWriteArgs;
     using SstExtrapolate = SstExtrapolateArgs;
     using SideEntries = WallLawEntries;

@@ -1628,14 +1628,17 @@ void CutWall3::redistribute_change(const Field& start, const Held& keep, Field* 
     for (int si = 0; si < ns; ++si) {
         if (!grad_on[static_cast<size_t>(si)]) continue;
         const Srd3& e = C.srd[static_cast<size_t>(si)];
-        State Q{};
-        for (int t = -1; t < e.nm; ++t) {
+        State Q;
+        const size_t own = slot_of(e, -1);
+        for (int q = 0; q < kNVar; ++q) Q[q] = C.srd_alpha[own] * C.lalpha[own] * V * C.Uz[own][q];
+        for (int t = 0; t < e.nm; ++t) {
             const size_t c = slot_of(e, t);
-            const double v = (t < 0 ? C.srd_alpha[c] : e.beta / C.srd_count[c]) * C.lalpha[c] * V;
+            const double v = e.beta * C.lalpha[c] * V / C.srd_count[c];
             State u = C.Uz[c];
-            if (t >= 0) mirror_state(u, e.mf[t]);
-            for (int q = 0; q < kNVar; ++q) Q[q] += v * u[q] / e.vhat;
+            mirror_state(u, e.mf[t]);
+            for (int q = 0; q < kNVar; ++q) Q[q] += v * u[q];
         }
+        for (int q = 0; q < kNVar; ++q) Q[q] /= e.vhat;
         const double least_rho = kCutPositiveMargin * Q[0], least_p = kCutPositiveMargin * pressure(Q);
         for (int t = -1; t < e.nm; ++t) {
             const State& u = C.acc[static_cast<size_t>(C.touched_slot[slot_of(e, t)])];

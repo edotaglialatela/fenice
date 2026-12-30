@@ -82,6 +82,7 @@ protected:
                                         {loop<d::SstBandRateArgs>, loop<s::SstBandRateArgs>},
                                         {loop<d::SstWallStepArgs>, loop<s::SstWallStepArgs>},
                                         {loop<d::SstWallAverageArgs>, loop<s::SstWallAverageArgs>},
+                                        {loop<d::SstWallInclineArgs>, loop<s::SstWallInclineArgs>},
                                         {loop<d::SstWallWriteArgs>, loop<s::SstWallWriteArgs>},
                                         {loop<d::SstExtrapolateArgs>, loop<s::SstExtrapolateArgs>},
                                         {loop<d::SstSideOmegaArgs>, loop<s::SstSideOmegaArgs>},
@@ -92,8 +93,11 @@ protected:
                                         {loop<d::WallViscousArgs>, nullptr},
                                         {loop<d::WallMirrorArgs>, nullptr},
                                         {loop<d::WallStepArgs>, nullptr},
+                                        {loop<d::WallChangeArgs>, nullptr},
                                         {loop<d::WallAverageArgs>, nullptr},
                                         {loop<d::WallInclineArgs>, nullptr},
+                                        {loop<d::WallGiveArgs>, nullptr},
+                                        {loop<d::WallGuardArgs>, nullptr},
                                         {loop<d::WallWriteArgs>, nullptr}};
         static_assert(sizeof(loops) / sizeof(loops[0]) == static_cast<size_t>(DeviceKernel::Count), "a loop per kernel");
         loops[static_cast<int>(kernel)][single ? 1 : 0](args, count);
