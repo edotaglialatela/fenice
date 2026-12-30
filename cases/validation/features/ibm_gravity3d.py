@@ -11,12 +11,8 @@ the incompressible added mass of a sphere (the compressible correction is of ord
 3 (sinks), 1 (neutral: must stay) and 0.5 (rises). Acceleration from the quadratic fit y = y0 + a t^2 / 2 over t = 0.25 .. 0.8.
 
 Bands fixed BEFORE the first run (at 64^3): sinking within 5 %, rising within 10 %, neutral displaced at most 5 % of the sinking body's displacement.
-Result at 96^3: sinking +1.1 %, rising +7.5 %, neutral 0.4 % of the sinking displacement. The ghost pressure follows the hydrostatic gradient of the gas
-(`use_bodyforce`): before it, the wall gave a start-up pulse of the vertical load (a held body saw a load above the buoyancy that decayed within a few sound
-crossing times), a kick upwards for every released body, and the rising body measured +12.7 % at 96^3 (+16.6 % at 64^3, +15.4 % with the CFL number cut to 0.1),
-the sinking one -0.3 % and the neutral one drifted by 1.8 %. What is left of the rising offset is mostly the reference: a constant added mass for a start from rest.
-The exact response of a sphere to a force step in a compressible gas, `m_a(s) = rho V (x + 1) / (x^2 + 2 x + 2)` with `x = s R / c` in
-`Y(s) = F0 / (s^3 (m + m_a(s)))` inverted numerically, is +1.2 % (sinking) and +5..8 % (rising, t = 0.2 .. 0.8) from the runs.
+Measured at 96^3: sinking -0.8 %, rising -0.9 %, neutral 0.2 % of the sinking displacement. The ghost pressure follows the hydrostatic gradient of the gas
+(`use_bodyforce`): without it the start would give every released body a kick upwards. The reference takes a constant added mass, also for a start from rest.
 """
 import math
 

@@ -21,7 +21,7 @@ rms error within 10 %; at 40 cells per diameter the frequency within 1 % and the
 1 and 0.3); no divergence at any mass ratio; the whole time-step error (fluid scheme and coupling together: the same run at CFL 0.4 and 0.1) at most
 2 % of the amplitude; time outputs that clamp a step move the trajectory by at most 1 %. On the adaptive mesh (60^2 base cells and two levels, the
 finest level the same 240^2 mesh): frequency within 2 %, amplitude within 4 %, rms error within 12 %, within 5 % of the uniform run.
-Measured at 20 cells per diameter, mass ratios 10 / 1 / 0.3: frequency +0.04 / +0.20 / +0.32 %, rms error 0.2 / 1.1 / 1.5 %.
+Measured at 20 cells per diameter, mass ratios 10 / 1 / 0.3: frequency +0.04 / +0.20 / +0.30 %, rms error 0.2 / 1.1 / 1.4 %.
 """
 import argparse
 import math

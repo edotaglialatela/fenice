@@ -16,7 +16,7 @@ hydrostatic state is not exactly balanced by the scheme (a transient of the seco
 
 Bands, set after the exploratory runs against the exact response (20 cells per diameter) and before the study runs: the displacement at t = 0.6, 0.9 and 1.2 within 2 % of the exact one for the
 sinking body and within 5 % for the rising one; the neutral body displaced at most 5 % of the sinking body's displacement at t = 1.2. Measured:
-within 0.33 % (sinking) and 0.56 % (rising) of the exact response.
+within 0.40 % (sinking) and 0.70 % (rising) of the exact response.
 """
 import argparse
 import math

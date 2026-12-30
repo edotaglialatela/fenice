@@ -15,10 +15,10 @@ It has no history force and no compressibility, and the correlation itself scatt
 
 What the study measures, with bands set AFTER the sizing runs (the first runs were at 10, 20 and 40 cells per diameter and a box twice as wide, see below):
 
-* the terminal speed (mean of the speed over t = 34 .. 44) within 10 % of the reference's (measured -6.6 %: 0.1516 against 0.1626);
-* the whole fall: the speed within 15 % of the reference's from t = 6 on (measured -7 .. -13 %, the early excess drag of an accelerating body);
+* the terminal speed (mean of the speed over t = 34 .. 44) within 10 % of the reference's (measured -5.4 %: 0.1536 against 0.1624);
+* the whole fall: the speed within 15 % of the reference's from t = 6 on (measured -5 .. -11 %, the early excess drag of an accelerating body);
 * the coupling: a sphere prescribed at the measured terminal speed in the same gas carries the weight, mean load over t = 20 .. 30 within 3 % of the mean load
-  of the free fall over t = 34 .. 50 (measured 0.6 %). The monitored `Fy` is the surface load, which reads 4 % below the weight at terminal speed (the load that drives
+  of the free fall over t = 34 .. 50 (measured 1.0 %). The monitored `Fy` is the surface load, which reads 4 % below the weight at terminal speed (the load that drives
   the body is the wall's sum of pressure and shear); both runs have the same offset, which is what the check compares.
 
 Measured while sizing (not gated): the fall at 10 / 20 / 40 cells per diameter is within 0.7 % in distance at t = 20 (speed over the reference 0.918 / 0.924 / 0.917);
