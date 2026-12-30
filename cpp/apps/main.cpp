@@ -362,9 +362,18 @@ int main(int argc, char** argv) {
 
     int rank = 0, size = 1;
 #ifdef FV_USE_MPI
-    MPI_Init(&argc, &argv);
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &size);
+#ifdef _WIN32
+    // Initializing MPI opens a listening socket even for a standalone run.
+    const bool start_mpi = under_mpi;
+#else
+    // Other launchers may supply no environment marker we recognise.
+    constexpr bool start_mpi = true;
+#endif
+    if (start_mpi) {
+        MPI_Init(&argc, &argv);
+        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+        MPI_Comm_size(MPI_COMM_WORLD, &size);
+    }
     // only rank 0 writes to the console (errors still go to stderr)
     if (rank > 0 && !std::freopen(FV_NULL_DEVICE, "w", stdout))
         std::fprintf(stderr, "[MPI] rank %d: the console output could not be silenced\n", rank);
@@ -412,7 +421,7 @@ int main(int argc, char** argv) {
     }
     std::fflush(stdout);   // (after a run on a graphics card what is still in the buffer at the end of the process is sometimes lost)
 #ifdef FV_USE_MPI
-    MPI_Finalize();
+    if (start_mpi) MPI_Finalize();
 #endif
     return rc;
 }

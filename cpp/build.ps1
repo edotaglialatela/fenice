@@ -6,6 +6,8 @@
 #   .\cpp\build.ps1 -Config Debug        # unoptimised build in build\debug
 #   .\cpp\build.ps1 -MpiSdk "C:\Program Files (x86)\Microsoft SDKs\MPI"
 #   .\cpp\build.ps1 -NoMpi               # OpenMP only
+#   .\cpp\build.ps1 -SigningThumbprint <thumbprint>  # sign fenice.exe with a personal certificate
+#   .\cpp\build.ps1 -SigningThumbprint ""  # skip the signing default for this checkout
 #   .\cpp\build.ps1 -Config Package    # what cpp\package.ps1 ships: no MPI, no tests, build\package
 #   .\cpp\build.ps1 -Gpu                 # with the kernels of the graphics card (needs the CUDA toolkit; runs need the driver alone)
 #   .\cpp\build.ps1 -Werror              # compiler warnings are errors (what CI builds)
@@ -16,12 +18,23 @@ param(
     [switch]$NoMpi,
     [switch]$Werror,
     [switch]$Gpu,
-    [switch]$Test
+    [switch]$Test,
+    [string]$SigningThumbprint = ""
 )
 $ErrorActionPreference = "Continue"   # native tools write warnings to stderr; exit codes are checked
 $root   = Split-Path $PSScriptRoot -Parent
 $preset = $Config.ToLower()
 $build  = Join-Path $root "build\$preset"
+if (-not $PSBoundParameters.ContainsKey('SigningThumbprint')) {
+    # Each checkout has its own opt-in under the current user's account.
+    $SigningThumbprint = [Microsoft.Win32.Registry]::GetValue(
+        'HKEY_CURRENT_USER\Software\Fenice\Signing', $root, '')
+}
+if ($SigningThumbprint) {
+    $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction Stop |
+        Where-Object { $_.Thumbprint -eq $SigningThumbprint -and $_.HasPrivateKey }
+    if (-not $cert) { throw "No matching code-signing certificate with a private key in CurrentUser\My" }
+}
 
 # Import the Visual Studio x64 developer environment (cl, cmake, ninja)
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -56,4 +69,11 @@ if ($Test) {
     & (Join-Path $build "fenice_tests.exe")
     if ($LASTEXITCODE -ne 0) { throw "Unit tests failed" }
 }
-Write-Host "Built: $(Join-Path $build 'fenice.exe')"
+$exe = Join-Path $build 'fenice.exe'
+if ($SigningThumbprint) {
+    $signature = Set-AuthenticodeSignature -LiteralPath $exe -Certificate $cert -HashAlgorithm SHA256 -ErrorAction Stop
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+        throw "Signature verification failed: $($signature.StatusMessage)"
+    }
+}
+Write-Host "Built: $exe"
