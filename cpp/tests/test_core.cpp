@@ -2904,7 +2904,7 @@ TEST(ibm_closest_wall_point_skips_far_sides_and_finds_the_same_point) {
             pose.x = angle;
             pose.angle = angle;
             ib.set_pose(m, pose);
-            const auto pts = ib.boundary_polygon().pts;
+            const auto pts = ib.boundary_polygon(m.dx).pts;
             const size_t n = pts.size();
             std::vector<std::array<double, 2>> at;
             for (int j = 0; j < 60; ++j)

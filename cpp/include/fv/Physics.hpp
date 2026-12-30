@@ -215,8 +215,9 @@ public:
     // Replace the solid mask (dense, same mesh) before enable_ghost_cells: the cut-cell wall makes solid only the cells with no fluid
     // in them, so the ghost fill and the solid reset never overwrite a cell the wall crosses.
     void set_mask(const std::vector<char>& mask);
-    // The boundary of a 2-D body as a closed polygon: the polygon itself, or the regular polygon of a circle (circle_polygon).
-    Polygon2D boundary_polygon() const;
+    // The boundary of a 2-D body as a closed polygon: the polygon itself, or the regular polygon of a circle, with sides
+    // that follow the cell size h of the mesh the wall lives on (circle_sides).
+    Polygon2D boundary_polygon(double h) const;
     // Solid mask, one entry per cell (1 = solid).
     const std::vector<char>& mask() const { return mask_; }
 

@@ -35,6 +35,38 @@ double outside_circle_vertical(double x0, double y0, double L, double cx, double
 
 }  // namespace
 
+TEST(cutcell_a_circle_has_no_side_longer_than_a_cell) {
+    // The number of sides of a circle follows the mesh: never below kCutCircleSides (coarse meshes keep their bits), a side never longer than
+    // a cell, the vertices of a coarser polygon among those of a finer one; and the wall of a run is built with them.
+    CHECK(circle_sides(1.0, 1.0 / 40.0) == 256);
+    CHECK(circle_sides(1.0, 1.0 / 41.0) == 512);
+    CHECK(circle_sides(1.0, 1.0 / 160.0) == 1024);
+    CHECK(circle_sides(1.0, 1.0 / 320.0) == 2048);
+    for (const int k : {3, 40, 41, 81, 82, 200, 700}) {
+        const int n = circle_sides(1.0, 1.0 / k);
+        const auto P = circle_polygon(0.3, -0.2, 1.0, n).pts;
+        CHECK(static_cast<int>(P.size()) == n);
+        CHECK(std::hypot(P[1][0] - P[0][0], P[1][1] - P[0][1]) <= 1.0 / k);
+        CHECK(n == 256 || 2.0 * std::acos(-1.0) * k > n / 2);   // (no more than needed)
+    }
+    const auto a = circle_polygon(0.3, -0.2, 1.0).pts, b = circle_polygon(0.3, -0.2, 1.0, 1024).pts;
+    bool same = true;
+    for (size_t q = 0; q < a.size(); ++q) same = same && a[q] == b[4 * q];
+    CHECK(same);
+    // a radius of 96 cells on the uniform mesh: 1024 sides, and the wall's fluid areas are those of that polygon
+    Simulation s;
+    s.setup(params_for("IBM Flow over Cylinder", {{"Lx", "4"}, {"Ly", "4"}, {"nx", "256"}, {"ny", "256"}, {"ibm_radius", "1.5"}, {"ibm_cx", "2"},
+                                                   {"ibm_cy", "2"}, {"use_mpi", "false"}}),
+            false);
+    const Mesh& m = s.mesh;
+    CHECK(static_cast<int>(s.ibm->boundary_polygon(m.dx).pts.size()) == 1024);
+    const CutGeometry g = build_cut_geometry(m, circle_polygon(2.0, 2.0, 1.5, 1024));
+    const std::vector<double> alpha = flat_alpha(s);
+    bool equal = alpha.size() == g.alpha.size();
+    for (size_t c = 0; equal && c < alpha.size(); ++c) equal = alpha[c] == g.alpha[c];
+    CHECK(equal);
+}
+
 TEST(cutcell_fluid_centroids_and_second_moments_match_a_sampling) {
     // The fluid part of each cut cell sampled on a 400 x 400 grid of points (the polygon's own inside test): its centroid and its second
     // moments about the centroid against the clipped polygon's (an independent check of the moments the quadratic fit uses)
@@ -246,8 +278,8 @@ TEST(cutcell_viscous_wall_is_exact_for_a_shear_along_a_straight_wall) {
                                                        {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
         const Mesh& m = s.mesh;
-        const CutGeometry g = build_cut_geometry(m, s.ibm->boundary_polygon());   // (on the whole mesh: the wall's window's numbers)
-        const auto& P = s.ibm->boundary_polygon().pts;
+        const CutGeometry g = build_cut_geometry(m, s.ibm->boundary_polygon(std::min(m.dx, m.dy)));   // (on the whole mesh: the wall's window's numbers)
+        const auto& P = s.ibm->boundary_polygon(std::min(m.dx, m.dy)).pts;
         const double ax = P[0][0], ay = P[0][1], ex = P[1][0] - ax, ey = P[1][1] - ay, len = std::hypot(ex, ey);
         tx = ex / len;
         ty = ey / len;
@@ -317,7 +349,7 @@ TEST(cutcell_state_redistribution_conserves_and_keeps_uniform_and_linear_states)
             false);
     const Mesh& m = s.mesh;
     // the wall on the whole mesh (a run's lies on a window round the body: its post stage below)
-    const auto gsh = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon()));
+    const auto gsh = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon(std::min(m.dx, m.dy))));
     const CutGeometry& g = *gsh;
     CutWall2 wall(m, gsh, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options);
     CHECK(wall.num_small() > 0);
@@ -409,7 +441,7 @@ TEST(cutcell_state_redistribution_keeps_density_and_pressure) {
                                                        {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}),
                 false);
         const Mesh& m = s.mesh;
-        const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon()));
+        const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon(std::min(m.dx, m.dy))));
         CutWall2 wall(m, g, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options);
         CHECK(wall.num_small() > 0);
         long long bad = 0;
@@ -465,7 +497,7 @@ TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
         s.setup(params_for(name, {{"ibm_wall", "cut"}, {"nx", airfoil ? "192" : "160"}, {"ny", airfoil ? "96" : "80"}, {"use_mpi", "false"}}),
                 false);
         const Mesh& m = s.mesh;
-        const Polygon2D poly = s.ibm->boundary_polygon();
+        const Polygon2D poly = s.ibm->boundary_polygon(std::min(m.dx, m.dy));
         const auto gh = std::make_shared<const CutGeometry>(build_cut_geometry(m, poly));   // the whole mesh
         const CutGeometry& g = *gh;
         int i0 = 0, j0 = 0;
@@ -567,7 +599,7 @@ TEST(cutcell_moving_wall_does_not_depend_on_its_window) {
             pose.omega = 0.7;
             flat_place(s, pose);
             const ImmersedBoundary& body = *s.cell_engine->ghost_table();   // the body (and its ghost table) at the pose
-            const Polygon2D poly = body.boundary_polygon();
+            const Polygon2D poly = body.boundary_polygon(std::min(m.dx, m.dy));
             CutWall2::Options opt = s.cell_physics.cut_options;
             opt.moving = true;
             opt.round = s.cell_physics.cut_round;
@@ -612,7 +644,7 @@ TEST(cutcell_moving_wall_does_not_depend_on_its_window) {
             next.angle += airfoil ? 0.11 * m.dx / s.ibm->rotation_reach() : 0.0;
             ImmersedBoundary moved = body;
             moved.set_pose(m, next, false);   // (its boundary only: the ghost table of the engine has no mask over the mesh)
-            const Polygon2D poly2 = moved.boundary_polygon();
+            const Polygon2D poly2 = moved.boundary_polygon(std::min(m.dx, m.dy));
             struct Out {
                 std::map<int, std::array<double, 12>> geo;   // per global cell: alpha, root, beta and face_mid of its left and bottom faces, cut data
                 std::vector<int> zone, band, touched;
@@ -1286,7 +1318,7 @@ TEST(cutcell_moving_wall_window_and_mask_follow_the_body) {
                 prev_i0 = g.i0;
                 prev_j0 = g.j0;
             }
-            const Polygon2D poly = body.boundary_polygon();
+            const Polygon2D poly = body.boundary_polygon(std::min(m.dx, m.dy));
             int a0 = 0, b0 = 0;
             const Mesh need = cut_window(m, poly, a0, b0);
             const Mesh& w = flat_wall2(s).mesh();

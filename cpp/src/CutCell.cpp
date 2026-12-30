@@ -249,12 +249,19 @@ int CutGeometry::cut_index(int c) const {
     return (it != cut.end() && *it == c) ? static_cast<int>(it - cut.begin()) : -1;
 }
 
-Polygon2D circle_polygon(double cx, double cy, double r) {
+int circle_sides(double r, double h) {
+    if (!(r > 0.0) || !(h > 0.0)) throw std::invalid_argument("circle_sides: the radius and the cell size must be positive");
+    int n = kCutCircleSides;
+    while (2.0 * std::acos(-1.0) * r > n * h && n < (1 << 24)) n *= 2;
+    return n;
+}
+
+Polygon2D circle_polygon(double cx, double cy, double r, int sides) {
     Polygon2D p;
-    p.pts.reserve(kCutCircleSides);
+    p.pts.reserve(static_cast<size_t>(sides));
     const double pi = std::acos(-1.0);
-    for (int k = 0; k < kCutCircleSides; ++k) {
-        const double a = 2.0 * pi * k / kCutCircleSides;
+    for (int k = 0; k < sides; ++k) {
+        const double a = 2.0 * pi * k / sides;
         p.pts.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
     }
     return p;

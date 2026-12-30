@@ -62,7 +62,7 @@ void CellFluxEngine::cut3_setup(const CellMesh& m) {
         g = build_cut_geometry3(fine, b.mesh(), &win);
     } else {   // a section extruded along z: the 2-D window of a layer (a moving one: with the slack, as in 2-D), every layer of the level
         const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, NX, NY, m.x0, m.y0);
-        const Polygon2D poly = cut_body_->boundary_polygon();
+        const Polygon2D poly = cut_body_->boundary_polygon(std::min(layer.dx, layer.dy));
         int i0 = 0, j0 = 0;
         const Mesh lw = cut_moving() ? cut_move_window(m, poly, i0, j0) : cut_window(layer, poly, i0, j0);
         win = {i0, j0, 0, lw.nx, lw.ny, NZ};
@@ -243,8 +243,8 @@ void CellFluxEngine::cut3_move(const CellMesh& m, Field& U, double dt, const std
     const CutGeometry3* from = &og;
     // an extruded section: its 2-D window and the layer's geometries of the two poses (lw: the window of a layer; a2 old, g2 new)
     const Mesh layer = generate_cartesian_mesh(m.Lx, m.Ly, NX, NY, m.x0, m.y0);
-    const Polygon2D old_poly = closed ? Polygon2D{} : old_body->boundary_polygon();
-    const Polygon2D poly = closed ? Polygon2D{} : now.boundary_polygon();
+    const Polygon2D old_poly = closed ? Polygon2D{} : old_body->boundary_polygon(std::min(layer.dx, layer.dy));
+    const Polygon2D poly = closed ? Polygon2D{} : now.boundary_polygon(std::min(layer.dx, layer.dy));
     std::shared_ptr<const CutGeometry> a2 = cut3_layer_, g2;
     Mesh lw;
     TriMesh body;

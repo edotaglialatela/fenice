@@ -1224,8 +1224,8 @@ void ImmersedBoundary::rebuild_with_mask(const Mesh& m, const std::vector<char>&
     build_ghosts(m, slip_, curvature_, nullptr);
 }
 
-Polygon2D ImmersedBoundary::boundary_polygon() const {
-    if (shape_ == Shape::Circle) return circle_polygon(cx_, cy_, r_);
+Polygon2D ImmersedBoundary::boundary_polygon(double h) const {
+    if (shape_ == Shape::Circle) return circle_polygon(cx_, cy_, r_, circle_sides(r_, h));
     if (shape_ == Shape::Polygon) return poly_;
     throw std::logic_error("ImmersedBoundary::boundary_polygon: a 2-D body built from its geometry (circle or polygon)");
 }

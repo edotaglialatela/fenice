@@ -41,7 +41,7 @@ M_z = -\oint_\Gamma (\mathbf x-\mathbf x_{\rm ref})\times\bigl(p\,\mathbf n - \b
 
 ## Bodies
 
-* **Circle / sphere.** In 2-D `Cylinder` and `Sphere` are the same circle, whose polygon is its regular 256-gon. In 3-D, `Sphere` is a ball centred at
+* **Circle / sphere.** In 2-D `Cylinder` and `Sphere` are the same circle, whose polygon is regular: 256 sides, doubled until none is longer than a finest cell. In 3-D, `Sphere` is a ball centred at
   (`ibm_cx`, `ibm_cy`, `ibm_cz`), and `Cylinder` is a circular cylinder running through the whole depth along z.
 * **Airfoil.** A closed polygon (`Geometry.hpp`): a `NACA dddd` section from the 4-digit formulas (closed trailing edge, 200 cosine-spaced points per surface), or
   `Airfoil` read from `ibm_file` in the Selig or Lednicer format of the UIUC database. The section is normalised to unit chord, scaled to `ibm_chord`, rotated by

@@ -56,7 +56,7 @@ void CellFluxEngine::cut_setup(const CellMesh& m) {
     }
     const int M = m.max_level;
     const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, m.nx_at(M), m.ny_at(M), m.x0, m.y0);
-    const Polygon2D poly = cut_body_->boundary_polygon();
+    const Polygon2D poly = cut_body_->boundary_polygon(std::min(fine.dx, fine.dy));
     int i0 = 0, j0 = 0;
     const Mesh win = cut_moving() ? cut_move_window(m, poly, i0, j0) : cut_window(fine, poly, i0, j0);
     cut_geo_ = std::make_shared<const CutGeometry>(build_cut_geometry(win, poly, i0, j0));
@@ -377,7 +377,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     // the window: kept while the new pose's window lies in it, else the window of the new pose (and the old geometry built again on it: the
     // geometry does not depend on its window)
     const Mesh fine = generate_cartesian_mesh(m.Lx, m.Ly, NX, m.ny_at(M), m.x0, m.y0);
-    const Polygon2D poly = now.boundary_polygon();
+    const Polygon2D poly = now.boundary_polygon(std::min(fine.dx, fine.dy));
     int ni0 = 0, nj0 = 0;
     const Mesh need = cut_window(fine, poly, ni0, nj0);
     const auto inside = [](int a0, int b0, const Mesh& a, int c0, int d0, const Mesh& b) {
@@ -389,7 +389,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
     if (!inside(ni0, nj0, need, i0, j0, win)) {
         win = cut_move_window(m, poly, i0, j0);
         int oi0 = 0, oj0 = 0;
-        const Polygon2D old_poly = old_body->boundary_polygon();
+        const Polygon2D old_poly = old_body->boundary_polygon(std::min(fine.dx, fine.dy));
         const Mesh old_need = cut_window(fine, old_poly, oi0, oj0);
         if (!inside(oi0, oj0, old_need, i0, j0, win)) throw std::logic_error("cut-cell wall: the new window does not hold the old pose");
         from = std::make_shared<const CutGeometry>(build_cut_geometry(win, old_poly, i0, j0));
@@ -417,7 +417,7 @@ void CellFluxEngine::cut_move(const CellMesh& m, Field& U, double dt, const std:
                 add(win.yface(i, j), 1, i, j);
                 add(win.yface(i, j + 1), 1, i, j + 1);
             }
-        const std::vector<double> avg = swept_apertures(win, old_body->boundary_polygon(), pn.x - po.x, pn.y - po.y,
+        const std::vector<double> avg = swept_apertures(win, old_body->boundary_polygon(std::min(fine.dx, fine.dy)), pn.x - po.x, pn.y - po.y,
                                                         phys_.cut_round ? 0.0 : pn.angle - po.angle, px, py, sf, i0, j0);
         for (size_t k = 0; k < bfaces.size(); ++k) bbar[static_cast<size_t>(bfaces[k])] = avg[k];
     }

@@ -77,11 +77,15 @@ struct CutGeometry {
     int cut_index(int c) const;
 };
 
-// Number of sides of the polygon a circle of radius r is replaced by (the area error is far below the truncation error of any mesh used).
+// Smallest number of sides of the polygon a circle is replaced by.
 constexpr int kCutCircleSides = 256;
 
-// The regular polygon of a circle (counter-clockwise, kCutCircleSides vertices on the circle).
-Polygon2D circle_polygon(double cx, double cy, double r);
+// Number of sides for a circle of radius r on cells of size h: kCutCircleSides, doubled until no side is longer than a cell (beside a slip
+// wall the flow sees longer ones, and the error grows as the mesh is refined).
+int circle_sides(double r, double h);
+
+// The regular polygon of a circle (counter-clockwise, `sides` vertices on the circle).
+Polygon2D circle_polygon(double cx, double cy, double r, int sides = kCutCircleSides);
 
 // Cut-cell geometry of the body bounded by `body` (closed polygon, either orientation) on the uniform 2-D mesh `m`. Throws if a small
 // cut cell has no route to a cell that is not small (a sliver of fluid surrounded by the body). On a window (cut_window): `m` has the
