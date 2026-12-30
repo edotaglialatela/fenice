@@ -442,7 +442,7 @@ class SetupDialog(QDialog):
         for field in (self.input_u_in, self.input_amr_force_box):
             mark_invalid(field, id(field) in bad)
         if self.combo_device.currentText() == "gpu":
-            self._card_timer.start()
+            self._ask_card_soon()
         changes = self.changes()
         for name in self._case_values:
             widget = getattr(self, name)
@@ -1106,8 +1106,12 @@ class SetupDialog(QDialog):
             self.combo_device.setEnabled(card or not mpi)
         self.check_mpi.setEnabled(mpi or not card)
         if card:
-            self._say_card("Asking the solver whether the card can take this run...", "ink_soft")
-            self._card_timer.start()
+            self._ask_card_soon()
+
+    def _ask_card_soon(self) -> None:
+        self._card_asked += 1   # an answer still under way is about the set-up before this change
+        self._say_card("Asking the solver whether the card can take this run...", "ink_soft")
+        self._card_timer.start()
 
     def _say_card(self, text: str, colour: str) -> None:
         self.label_card.setText(text)

@@ -283,10 +283,10 @@ def open_sides_crossed(p: dict, tri: np.ndarray) -> list[str]:
         force = on["use_bodyforce"] and number("g" + axis) != 0.0
         road = axis == "y" and on["use_viscous"] and number("v_in") == 0.0 and not str(p.get("v_in_table", "")).strip()
         kinds = ("wall", "moving_wall") if road and str(p.get("turbulence_model", "none")).lower() != "sst" else ("wall",)
-        if len(sides) == 2 or axis == "x" or moves or force:
-            crossed += sides
-        else:
-            crossed += [side for side in sides if str(p.get(f"bc_{side}", "")) not in kinds]
+        if axis == "x" or moves or force:
+            kinds = ()
+        closed = [side for side in sides if str(p.get(f"bc_{side}", "")).lower() not in kinds]
+        crossed += closed or (sides if len(sides) == 2 else [])
     return crossed
 
 

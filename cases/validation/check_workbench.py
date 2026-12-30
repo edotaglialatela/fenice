@@ -14,7 +14,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from PyQt6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QSpinBox  # noqa: E402
 
@@ -270,6 +270,7 @@ dialog.close()
 
 # ---- the 3-D view of the geometry node
 import numpy as np  # noqa: E402
+import fenice  # noqa: E402
 from fenice import geometry  # noqa: E402
 
 
@@ -600,17 +601,32 @@ ok(form.check_source.isChecked() and not {k for k in form.peek_params() if k.sta
 form.check_source.setChecked(False)
 ok({v for k, v in form.peek_params().items() if k.startswith("source_")} == {"0"}, "unticked, they are off")
 form.combo_testcase.setCurrentText("Example Turbulent Airfoil")
-force = form.input_amr_force_box.text()
-kept = form.peek_params()
-form.input_dt_max.setText("")
-form.input_write_interval_time.setText("")
 form.input_max_steps.setText("7")
-now = form.peek_params()
-ok(now["max_steps"] == 7 and float(now.get("write_interval_time", 0)) == 0.0 and now["amr_force_box"] == force, "an emptied snapshot time is off, a step limit is sent")
+ok(form.peek_params()["max_steps"] == 7, "a step limit is sent")
 form.input_amr_force_box.setText("0 1 2")
 ok(form.peek_params() is None and "Always refined box" in form.invalid_fields()[0][1], "a box that is not one is named")
 form.input_amr_force_box.setText("0, 1, 0, 1")
-ok(not [m for level, m in check_run(form.peek_params()) if level == "error"], "the solver accepts the refined box")
+ok(form.peek_params()["amr_force_box"] == "0, 1, 0, 1" and not [m for level, m in check_run(form.peek_params()) if level == "error"], "the solver accepts the refined box")
+
+for name, key, edit in (("IBM Sphere", "write_interval_time", form.input_write_interval_time), ("IBM Airfoil Pitch", "ibm_omega", form.input_ibm_omega)):
+    form.combo_testcase.setCurrentText(name)
+    had = form.peek_params()[key]
+    edit.setText("")
+    ok(float(had) != 0.0 and str(form.peek_params().get(key)) == baseline_defaults()[key], f"{key} emptied is the solver's default, not the case's {had}")
+with tempfile.TemporaryDirectory() as tmp:   # a case of one's own with a time table and a box
+    text = (fenice.ROOT / "cases" / "example_turbulent_airfoil" / "case.toml").read_text(encoding="utf-8")
+    text = text.replace("Example Turbulent Airfoil", "My Table").replace("[amr]", '[amr]\namr_force_box = "0 1 0 1"').replace("[boundaries]", '[boundaries]\np_out_table = "p.csv"')
+    (Path(tmp) / "case.toml").write_text(text, encoding="utf-8")
+    (Path(tmp) / "p.csv").write_text("t,value\n0,1\n1,1\n")
+    form.combo_testcase.addItem(tmp)
+    form.combo_testcase.setCurrentText(tmp)
+    mine = form.peek_params()
+    ok(form.check_tables.isChecked() and form.input_p_out_table.text().endswith("p.csv") and "p_out_table" not in mine and mine["amr_force_box"] == "0 1 0 1", "a case's own table and box are shown")
+    form.input_p_out_table.setText("")
+    form.input_amr_force_box.setText("")
+    mine = form.peek_params()
+    ok(mine["p_out_table"] == "" and mine["amr_force_box"] == "", "emptied, they are off")
+    form.combo_testcase.setCurrentText("Sod Shock Tube")
 
 # the graphics card: the solver says before the run what it does not take
 form.combo_testcase.setCurrentText("Sod Shock Tube")
@@ -631,8 +647,22 @@ def card_says():
 
 card = card_says()
 ok("can take this run" in card or "cannot take this run: this program" in card or "cannot take this run: " in card, f"the solver's word on the card is shown ({card[:70]})")
+form.combo_testcase.setCurrentText("Taylor-Green Vortex 3D")
+form.combo_device.setCurrentText("gpu")
+pump(0.1)
+first = card_says()
+form.check_les.setChecked(True)
+pump(0.1)
+ok("Asking" in form.label_card.text() and "Asking" not in first, "a change takes the last answer away")
+ok("use_les" in card_says(), f"LES is refused with the card already chosen ({form.label_card.text()[:70]})")
+form.check_les.setChecked(False)
+form._set_recon("weno5")
+form.combo_quadrature.setCurrentText("fourth")
+pump(0.1)
+ok("flux_quadrature" in card_says(), f"... and the fourth-order flux ({form.label_card.text()[:70]})")
 form.combo_testcase.setCurrentText("IBM Airfoil Pitch")
 form.combo_device.setCurrentText("gpu")
+pump(0.1)
 ok("a moving body" in card_says(), f"a moving body is refused before the run ({form.label_card.text()[:90]})")
 ok(any("a moving body" in m for level, m in check_run(form.peek_params()) if level == "error"), "... and by Run")
 old = {k: v for k, v in form.save_ui_state().items() if not k.startswith(("combo_device", "combo_precision", "combo_vtk", "input_source", "input_v_in", "input_nrbc", "check_source",
@@ -685,6 +715,34 @@ def wait_for(condition, seconds=60):
         pump(0.05)
     return bool(condition())
 
+
+# a surface on a side: the geometry's warning follows the physics as it stands in the linked solver
+bench = Workbench()
+ids2 = bench.build_workflow("Example STL Wind Tunnel")
+tunnel, geo = bench.editors[ids2["solver"]], bench.editors[ids2["geometry"]]
+geo.refresh()
+
+def warns(viscous, model, **push):
+    tunnel.check_viscous.setChecked(viscous)
+    tunnel.combo_turbulence.setCurrentText(model)
+    geo._push({k: str(v) for k, v in push.items()}) if push else QApplication.sendEvent(geo, QEvent(QEvent.Type.WindowActivate))
+    return "reaches the side" in geo.warn.text()
+
+ok(not warns(False, "none"), "a model in the middle of the tunnel is no trouble")
+ok(warns(False, "none", ibm_cy=0.0, bc_ymin="moving_wall", bc_ymax="wall"), "a model on a moving road needs viscosity")
+ok(not warns(True, "none"), "... with it the road is accepted")
+ok(warns(True, "sst"), "... but not with the mean-flow model")
+tunnel.combo_turbulence.setCurrentText("none")
+geo._push({"amr_force_box": "0.1 0.3 0.1 0.3 0.1 0.3"})
+ok(tunnel.peek_params()["amr_force_box"] == "0.1 0.3 0.1 0.3 0.1 0.3", "the box typed in the geometry reaches the solver")
+verdict = [m for level, m in check_run(tunnel.peek_params()) if level == "error"]
+ok(not verdict, f"the solver accepts that set-up ({verdict})")
+tunnel.combo_device.setCurrentText("gpu")
+ok(wait_for(lambda: "can" in tunnel.label_card.text() and "Asking" not in tunnel.label_card.text(), 20), "the solver answers for the linked solver")
+geo._push({"ibm_vx": "1.0"})
+ok(wait_for(lambda: "a moving body" in tunnel.label_card.text(), 20), "a body set in motion in the geometry changes the answer")
+tunnel.combo_device.setCurrentText("cpu")
+bench.close()
 
 asked = []
 QMessageBox.information = staticmethod(lambda _parent, _title, text, *a: asked.append(text))

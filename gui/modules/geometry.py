@@ -16,7 +16,7 @@ def _make(project=None):
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
     from matplotlib.collections import LineCollection
     from matplotlib.figure import Figure
-    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtCore import QEvent, Qt, QTimer
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                  QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -549,26 +549,7 @@ def _make(project=None):
                 i = cb.findText(by_name.get(p.get(f"bc_{side}", ""), ""))
                 cb.setCurrentIndex(max(i, 0) if choices else -1)
                 cb.blockSignals(False)
-            pairs = [("xmin", "xmax"), ("ymin", "ymax")] + ([("zmin", "zmax")] if nz > 1 else [])
-            bad = [f"{a} / {b}" for a, b in pairs if (str(p.get(f"bc_{a}")) == "periodic") != (str(p.get(f"bc_{b}")) == "periodic")]
-            msgs = ["Periodic must be set on both sides of a pair (" + ", ".join(bad) + "): the solver will refuse the run until it is."] if bad else []
-            if flag(p, "use_amr"):
-                if not any(t in self.amr_ind for t in tokens):
-                    msgs.append("Tick at least one AMR indicator variable.")
-                try:
-                    force_box(p.get("amr_force_box", ""), nz > 1)
-                except ValueError as exc:
-                    msgs.append(f"The always refined box must be {exc}.")
-                try:
-                    if float(p["amr_derefine_threshold"]) > float(p["amr_refine_threshold"]):
-                        msgs.append("The join threshold must not exceed the refine threshold.")
-                except (KeyError, ValueError):
-                    pass
-            if self.tri is not None and self.body is None:   # (an extruded body meets the z sides, a surface must stay inside)
-                if crossed := geometry.open_sides_crossed(p, self.tri):
-                    msgs.append(f"The body's surface reaches the side {', '.join(crossed)}: the solver will refuse the run. A body at rest may be cut by one y and one z "
-                                "side of type slip wall, its planes of symmetry; along y also by a moving wall, a road.")
-            self.warn.setText("  ".join(msgs))
+            self._show_warnings()
 
         def _push(self, values: dict) -> None:
             self._touched = True
@@ -663,6 +644,40 @@ def _make(project=None):
             self.chk_gpu.blockSignals(False)
             self.chk_gpu.setEnabled(False)
             self.chk_gpu.setToolTip(f"No graphics card to draw with ({text}): the processor draws")
+
+        def _show_warnings(self) -> None:
+            """What the solver would refuse, by the geometry here and the physics as it now stands in the linked solvers."""
+            p = self.p
+            nz = int(p.get("nz", "1"))
+            tokens = [t.strip() for t in str(p.get("amr_indicator", "")).split("+")]
+            pairs = [("xmin", "xmax"), ("ymin", "ymax")] + ([("zmin", "zmax")] if nz > 1 else [])
+            bad = [f"{a} / {b}" for a, b in pairs if (str(p.get(f"bc_{a}")) == "periodic") != (str(p.get(f"bc_{b}")) == "periodic")]
+            msgs = ["Periodic must be set on both sides of a pair (" + ", ".join(bad) + "): the solver will refuse the run until it is."] if bad else []
+            if flag(p, "use_amr"):
+                if not any(t in self.amr_ind for t in tokens):
+                    msgs.append("Tick at least one AMR indicator variable.")
+                try:
+                    force_box(p.get("amr_force_box", ""), nz > 1)
+                except ValueError as exc:
+                    msgs.append(f"The always refined box must be {exc}.")
+                try:
+                    if float(p["amr_derefine_threshold"]) > float(p["amr_refine_threshold"]):
+                        msgs.append("The join threshold must not exceed the refine threshold.")
+                except (KeyError, ValueError):
+                    pass
+            if self.tri is not None and self.body is None:   # (an extruded body meets the z sides, a surface must stay inside)
+                flows = [self._from_solver(project.editor, project) for project in self.projects if project.editor is not None and project.current_params()]
+                shared = {key: p[key] for key in _GEOMETRY_KEYS + tuple(k for k, *_ in BODY_KEYS) if key in p}
+                crossed = {side for flow in flows or [p] if flow for side in geometry.open_sides_crossed({**flow, **shared}, self.tri)}
+                if crossed:
+                    msgs.append(f"The body's surface reaches the side {', '.join(sorted(crossed))}: the solver will refuse the run. A body at rest may be cut by one y and one z "
+                                "side of type slip wall, its planes of symmetry; along y also by a moving wall, a road (viscous, v_in = 0, without the SST model).")
+            self.warn.setText("  ".join(msgs))
+
+        def event(self, e):
+            if e.type() == QEvent.Type.WindowActivate and self.p is not None and not self.warn.isHidden():
+                self._show_warnings()   # the physics may have been changed in a solver's window meanwhile
+            return super().event(e)
 
         def _force_box(self) -> list | None:
             """The box that stays at the finest level, None if there is none (or it cannot be read)."""

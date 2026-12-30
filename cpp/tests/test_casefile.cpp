@@ -121,6 +121,21 @@ TEST(check_case_flags_keys_without_effect_and_restated_defaults) {
         CHECK(!mentions(findings(half), "ibm_radius", CaseFinding::Warning));
         CHECK(mentions(findings(with("bc_zmin", "transmissive")), "ibm_radius", CaseFinding::Warning));
         CHECK(mentions(findings(with("ibm_cx", "0.05")), "ibm_radius", CaseFinding::Warning));
+        CHECK(mentions(findings(with("ibm_vx", "1.0")), "ibm_radius", CaseFinding::Warning));
+        CHECK(mentions(findings(with("bc_zmin", "moving_wall")), "ibm_radius", CaseFinding::Warning));   // a road is a y side
+        CHECK(mentions(findings(with("ibm_radius", "2.0")), "ibm_radius", CaseFinding::Warning));        // both z sides
+        auto viscous = with("use_viscous", "true");
+        CHECK(!mentions(findings(viscous), "ibm_radius", CaseFinding::Warning));
+        viscous["ibm_cz"] = "0.05";   // off its plane of symmetry
+        CHECK(mentions(findings(viscous), "ibm_radius", CaseFinding::Warning));
+        std::map<std::string, std::string> wheel = {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"nz", "50"}, {"ibm_cz", "0.5"}, {"ibm_cy", "0"}, {"bc_ymin", "moving_wall"}, {"bc_ymax", "wall"},
+                                                    {"use_viscous", "true"}, {"u_in", "1"}};
+        CHECK(!mentions(findings(wheel), "ibm_radius", CaseFinding::Warning));
+        for (const auto& [key, value] : {std::pair<const char*, const char*>{"use_viscous", "false"}, {"v_in", "0.1"}, {"turbulence_model", "sst"}}) {
+            auto refused = wheel;
+            refused[key] = value;
+            CHECK(mentions(findings(refused), "ibm_radius", CaseFinding::Warning));
+        }
     }
     // the graphics card: what a run on it does not cover is an error before the run
     CHECK(mentions(findings({{"device", "gpu"}, {"use_mpi", "true"}}), "device", CaseFinding::Error));

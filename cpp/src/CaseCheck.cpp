@@ -152,16 +152,26 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
         const double r = round_body ? number_or_nan(run, "ibm_radius") : 0.0;
         auto outside = [&](double c, double L) { return c < 0.0 || c > L; };
         auto across = [&](double c, double L) { return c - r < 0.0 || c + r > L; };
-        // a sphere may be cut by a y or z side that is its plane of symmetry, or the road it stands on
-        auto cut = [&](double c, double L, const std::string& side) {
-            auto plane = [&](const std::string& at) { return shape == "sphere" && three_d && (lower(run.str(at)) == "wall" || lower(run.str(at)) == "moving_wall"); };
-            return (c - r < 0.0 && !plane(side + "min")) || (c + r > L && !plane(side + "max"));
+        // a sphere at rest may be cut by one y and one z side: its plane of symmetry, or along y the road it stands on (symmetry_plane, road_side in Simulation.cpp)
+        auto is_zero = [&](const char* key) { return number_or_nan(run, key) == 0.0; };
+        bool at_rest = true;
+        for (const char* key : {"ibm_vx", "ibm_vy", "ibm_vz", "ibm_omega", "ibm_omega_x", "ibm_omega_y", "ibm_mass", "ibm_inertia"}) at_rest = at_rest && is_zero(key);
+        const bool viscous = run.flag("use_viscous");
+        const bool road = viscous && is_zero("v_in") && run.str("v_in_table").empty() && lower(run.str("turbulence_model")) != "sst";
+        auto cut = [&](double c, double L, char axis) {
+            const bool low = c - r < 0.0, high = c + r > L;
+            if (!low && !high) return false;
+            const std::string side = lower(run.str(std::string("bc_") + axis + (low ? "min" : "max")));
+            const bool plane = side == "wall" || (side == "moving_wall" && axis == 'y' && road);
+            const bool force = run.flag("use_bodyforce") && !is_zero(axis == 'y' ? "gy" : "gz");
+            const bool centred = !viscous || std::abs(c - (low ? 0.0 : L)) <= 1e-12 * L;
+            return !(shape == "sphere" && three_d && at_rest && low != high && plane && !force && centred);
         };
         if (shape == "surface")
             ;   // (its file's origin may lie anywhere: the run checks the placed surface)
         else if (outside(cx, Lx) || outside(cy, Ly) || (three_d && outside(cz, Lz)))
             out.push_back({CaseFinding::Warning, "ibm_cx", "the immersed body is centred outside the domain (ibm_cx, ibm_cy, ibm_cz)"});
-        else if (round_body && (across(cx, Lx) || cut(cy, Ly, "bc_y") || (three_d && cut(cz, Lz, "bc_z"))))
+        else if (round_body && (across(cx, Lx) || cut(cy, Ly, 'y') || (three_d && cut(cz, Lz, 'z'))))
             out.push_back({CaseFinding::Warning, "ibm_radius", "the immersed body crosses the domain edge: shrink ibm_radius or move the centre"});
         if (round_body && r > 0.0) {
             double h = Lx / run.integer("nx");   // cell size at the finest level around the body
