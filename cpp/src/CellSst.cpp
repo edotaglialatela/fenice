@@ -285,7 +285,12 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
             sst_bgeom_[k] = {wet, h};
         }
     }
-    std::vector<int> near(static_cast<size_t>(nleaf_), -1);
+    // Only the finest leaves use the body's wall law. Keep their geometric distance from the parallel
+    // search below. The model distance may include a closer domain wall or come from a supplied function.
+    const int first_fine = finest ? m.level_begin[m.max_level] : nleaf_;
+    const size_t nfine = static_cast<size_t>(nleaf_ - first_fine);
+    std::vector<int> near(nfine, -1);
+    std::vector<double> body_distance(nfine);
     const double clear = 1.01 * kSample * std::max({wm.dx, wm.dy, three ? wm.dz : 0.0});   // (farther than this is not beside the wall: the test below)
 #pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinHeavyWork)
     for (int c = 0; c < nleaf_; ++c) {
@@ -303,6 +308,8 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
         if (m.level[static_cast<size_t>(c)] != m.max_level) continue;
         const double hn = length((at[0] - on[0]) * wm.dx, (at[1] - on[1]) * wm.dy, (at[2] - on[2]) * wm.dz);   // (times d)
         if (wc < 0 && !(d * d < kSample * hn)) continue;
+        const size_t slot = static_cast<size_t>(c - first_fine);
+        body_distance[slot] = d;
         // the cut cell of the closest wall point: the nearest one of those round it
         const int i = static_cast<int>(std::floor((on[0] - wm.x0) / wm.dx)) - first[0], j = static_cast<int>(std::floor((on[1] - wm.y0) / wm.dy)) - first[1];
         const int kz = three ? static_cast<int>(std::floor((on[2] - wm.z0) / wm.dz)) - first[2] : 0;
@@ -316,16 +323,14 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
                     const double e = length(mid[0] - on[0], mid[1] - on[1], three ? mid[2] - on[2] : 0.0);
                     if (e >= best) continue;
                     best = e;
-                    near[static_cast<size_t>(c)] = k;
+                    near[slot] = k;
                 }
-        if (near[static_cast<size_t>(c)] < 0 && wc >= 0) near[static_cast<size_t>(c)] = -2;
+        if (near[slot] < 0 && wc >= 0) near[slot] = -2;
     }
-    for (int c = 0; c < nleaf_; ++c) {
-        if (near[static_cast<size_t>(c)] == -2) throw std::logic_error("the SST model: no cut cell near the wall point of a leaf beside the wall");
-        if (near[static_cast<size_t>(c)] >= 0) {
-            const std::array<double, 3> at = sst_position(m, c), on = sst_wall_point(at);
-            sst_body_.push_back({c, near[static_cast<size_t>(c)], length(at[0] - on[0], at[1] - on[1], at[2] - on[2])});
-        }
+    for (int c = first_fine; c < nleaf_; ++c) {
+        const size_t slot = static_cast<size_t>(c - first_fine);
+        if (near[slot] == -2) throw std::logic_error("the SST model: no cut cell near the wall point of a leaf beside the wall");
+        if (near[slot] >= 0) sst_body_.push_back({c, near[slot], body_distance[slot]});
     }
     sst_kept_.clear();
     sst_wall_of_ = phys_.sst->distance ? nullptr : cut_body_;   // (whose distances these are)

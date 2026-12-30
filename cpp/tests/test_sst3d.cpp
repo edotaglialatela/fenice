@@ -674,6 +674,25 @@ TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
         }
 }
 
+TEST(sst3d_body_wall_law_keeps_its_geometric_distance_with_a_supplied_model_distance) {
+    Rig3 r({{24, 24, 24}, {1, 1, 1}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
+            {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.2"}, {"ibm_cx", "0.507"}, {"ibm_cy", "0.491"}, {"ibm_cz", "0.513"}}});
+    r.e.sst_prepare(r.m);
+    const auto reference = r.e.sst_tables(r.m).beside;
+    CHECK(!reference.empty());
+    r.model.distance = [](double, double, double) { return 1.0; };
+    r.again();
+    r.e.sst_prepare(r.m);
+    const auto tables = r.e.sst_tables(r.m);
+    CHECK(tables.beside.size() == reference.size());
+    for (size_t i = 0; i < reference.size() && i < tables.beside.size(); ++i) {
+        const auto& b = tables.beside[i];
+        CHECK(b.leaf == reference[i].leaf && b.cut == reference[i].cut);
+        CHECK((*tables.distance)[static_cast<size_t>(b.leaf)] == 1.0);
+        CHECK(b.distance == reference[i].distance && b.distance < 1.0);
+    }
+}
+
 TEST(sst3d_wall_distances_kept_through_remeshes) {
     // (run_moving3 compares them with those of a new engine after every step)
     for (const int body : {1, 2, 3}) {
