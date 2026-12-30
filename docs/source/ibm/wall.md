@@ -202,7 +202,7 @@ $$\mathbf F_f = \sum_{c\ \rm cut}\bigl(p_w\,\mathbf L_c - \boldsymbol\tau_w\math
 M_z = \sum_{c\ \rm cut}(\mathbf x_w-\mathbf x_{\rm ref})\times\bigl(p_w\,\mathbf L_c - \boldsymbol\tau_w\mathbf L_c\bigr),$$
 
 with $\mathbf x_{\rm ref}$ = (`ibm_cx`, `ibm_cy`), carried with the body if it moves. Since the same terms leave the gas, the loads are exactly the momentum the
-fluid loses through the wall; on the Re = 40 cylinder they agree with a control-volume momentum balance of the field to 1 %. With `monitor_interval` the monitor
+fluid loses through the wall; on the Re = 40 cylinder they agree with a control-volume momentum balance of the field to 0.1 %. With `monitor_interval` the monitor
 gets $F_x$, $F_y$ and $C_d = F_x/(q A)$, $C_l = F_y/(q A)$, $C_m = -M_z/(q A L)$ (nose-up positive), with $q = \tfrac12\rho_{\rm in}u_{\rm in}^2$, $L$ the chord or
 diameter and $A = L$ per unit depth in 2-D ($L L_z$ in 3-D, $\pi r^2$ for a sphere). Under MPI every rank holds the whole sum, added in the serial order.
 
@@ -412,13 +412,13 @@ the only wall), any other value stops the run with a message.
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ |
 | square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.4e-3, 9.4e-4, 6.2e-4; 1.4e-3, 9.1e-4, 6.2e-4; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 1.8, 1.8; at 0.2 the error is the same to four digits at CFL 0.5 and 0.25); turned 30 degrees 3.4e-3, 2.2e-4, 1.5e-3 (not a steady fall) |
 | square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 3.6e-3, 2.3e-3, 1.5e-3; 3.0e-3, 1.8e-3, 1.2e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 2.0, 2.2); turned 30 degrees 6.0e-3, 1.3e-3, 2.7e-3 (not a steady fall) |
-| Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.891, 1.895 (0.2 % apart, so no order is read); the control-volume balance of the field 1.88 |
+| Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.883, 1.883 (no order is read); the control-volume balance of the field 1.882-1.883, 1.883 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
 | sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter (mean over $t = 25$-30, settled to 0.5 %) | 3.458, 3.510; two meshes, so no observed order |
 | separated turbulent flow (SST, 2-D): a body 0.288 m thick at 68 m/s whose sides slope inwards by 30 degrees at the rear, finest cells 6.25 mm, mean over $t$ = 0.10-0.15 s: CFL 0.4 against 0.2 | the drag moves by 0.4 % (0.2475, 0.2465), the separation (0.019 m behind the corner) and the reversed part of the slope (89 %) do not; with the states redistributed in place of their change the drag moves by 9.8 % and the separation by 16 mm. Not converged in the mesh: at 3.1 mm the drag is 0.188 and 78 % of the slope is reversed |
 | adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body |
 | adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) |
-| adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.898, 1.914 (means over the last time unit; +0.4 %, +1.0 % against the uniform mesh) |
+| adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.885, 1.884 (means over $t = 25$-30 from a cold start; +0.2 %, +0.4 % against the uniform mesh over the same time) |
 | adaptive mesh: Mach 2 and Mach 10 cylinders, four schemes | every run finishes with $\rho, p > 0$ |
 | octree: sphere in a closed box (base $16^3$, finest $32^3$ and $64^3$, remeshes), slip walls | mass and energy at the roundoff of the same box without a body |
 | octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.462, 3.517; at 40 cells per diameter (base $60\times30\times30$, two levels) 3.519 (the uniform mesh 3.458, 3.510) |
@@ -444,9 +444,7 @@ the only wall), any other value stops the run with a message.
 | adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
 | adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | against the exact linear responses: frequency +0.05, +0.23, +0.35 %, amplitude +0.06, 0.00, +0.25 %, within 0.06, 0.36, 0.62 % of the amplitude of the uniform mesh's trajectory; displacement of the sinking and the rising body within 0.38 %, 0.45 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) |
 
-On the Re = 40 cylinder the drag converges at first order in $h$, as conservative cut-cell walls do on this flow. Its steady state does not depend on the time step: a shortened last step
-leaves $C_d$ where it was. On the adaptive mesh the drag moves by 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field, not the
-wall. On the octree the sphere's drag is within 0.2 % of the uniform mesh's.
+On the Re = 40 cylinder the shortened last step of a run leaves $C_d$ where it was. On the adaptive mesh its drag is 0.2-0.4 % above that of the uniform mesh of the finest spacing. On the octree the sphere's drag is within 0.2 % of the uniform mesh's.
 
 **Open.** On the Mach 2 wedge the wall makes an entropy spike in the first eight or so cells from the sharp nose, where the attached shock forms (about 1 % in
 $\ln(p/\rho^\gamma)$ next to the wall, the same strength on every mesh). The flow along the inclined face crosses grid lines and spreads it over more cells as the mesh
