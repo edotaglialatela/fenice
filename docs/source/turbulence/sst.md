@@ -58,7 +58,7 @@ An [immersed body]({{root}}ibm/wall.html) is treated the same way, in 2-D and in
 Each cut cell reads the wall law in the fluid cell
 about $2.5$ cells out along its normal and puts that shear on its piece of wall, without heat flux, and the flow slides along the wall.
 The leaves closer than two cells take $\omega$ from the formula above with their own $k$ and the friction velocity of the nearest cut cell. $k$ and $\omega$ do not
-cross the wall, and the small cells are redistributed with their mass, so the totals of $\rho k$ and $\rho\omega$ are conserved. A wall along the
+cross the wall, and their change in the small cells is redistributed like the flow's (with the mass where a neighbourhood exchanges its states), so the totals of $\rho k$ and $\rho\omega$ are conserved. A wall along the
 grid lines has the same friction as a `no_slip` side. A wall at an angle to the grid needs a finer mesh: on a flat plate at a Reynolds number of 5 million per unit length,
 0.97 behind the nose, the friction is 3 % above the reference along the grid and 6 % and 12 % (the two sides) below it at 15 degrees with 25 cells across the layer, and 1 % above, 1 % and 6 % below with 50.
 

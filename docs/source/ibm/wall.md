@@ -66,7 +66,7 @@ Each residual evaluation does five things on top of the regular scheme:
    the open fraction $\beta$ of each face, and its wall vector $\mathbf L_c$.
 2. **States next to the wall.** The cut cells and their neighbours are reconstructed from where their averages really sit, with the wall condition in the fit.
 3. **Fluxes.** Each cut cell sums the fluxes through the open parts of its faces and the pressure (and shear) of its piece of wall.
-4. **Small cells.** The update of the cells with less than half their volume is shared with their neighbours, so the whole mesh keeps the time step of a whole cell.
+4. **Small cells.** What a stage changes in the cells with less than half their volume is shared with their neighbours, so the whole mesh keeps the time step of a whole cell.
 5. **Loads.** The force and moment on the body are the sums of the wall terms of step 3.
 
 The body's own cells take no part in the balance. Those that a reconstruction stencil can reach hold ghost values (below), so the regular scheme can run
@@ -89,7 +89,7 @@ the length of the wall times its normal out of the fluid, so every cut cell clos
 midpoint $\mathbf x_w$ is the length-weighted midpoint of the clipped body edges. A polygon edge that lies on a grid line belongs to the fluid side. A vertex
 closer to a grid line than the roundings of a coordinate (64 of them) lies on it, so a body that touches a line does not cross it, at any scale and place.
 
-* **Small cells** ($\alpha < 1/2$) take the full time step through a weighted state redistribution (below); with viscosity their own-cell momentum terms are implicit.
+* **Small cells** ($\alpha < 1/2$) take the full time step through a weighted redistribution of their change (below); with viscosity their own-cell momentum terms are implicit.
 * **Slivers** ($\alpha < 0.05$: a thin film of fluid under a wall that runs nearly along a grid line) are linked to the neighbour across their most wetted face
   that is not small. The pair is one control volume: one state, one residual (the volume-weighted mean of the two, in which the shared face cancels) and one
   fit, while the sliver keeps its own faces and its true wall segment.
@@ -140,25 +140,36 @@ the run (30 repair passes), the band cells of the wall taking first-order states
 
 <img src="{{root}}img/ibm_cut_redistribution.svg">
 
-*A small cell borrows the volume it lacks from its neighbours toward the fluid. Its update is averaged over that neighbourhood and given back with a limited slope,
+*A small cell borrows the volume it lacks from its neighbours toward the fluid. Its change in a stage is averaged over that neighbourhood and given back with a limited slope,
 so the gas it holds is kept exactly and the time step stays that of a whole cell.*
 
-Every Runge-Kutta stage's forward-Euler part $\hat{\mathbf U} = \mathbf U + \Delta t\,\mathbf R$ is redistributed before the stage's combination
-(weighted state redistribution after Berger and Giuliani). A small cell's neighbourhood is itself and the neighbours toward the fluid along its wall normal (the
+Every Runge-Kutta stage's change $\mathbf D = \Delta t\,\mathbf R$, which takes the state $\mathbf U$ the stage begins with to $\hat{\mathbf U} = \mathbf U + \mathbf D$, is
+redistributed before the stage's combination, with the neighbourhoods and weights of the weighted state redistribution of Berger and Giuliani. A small cell's neighbourhood is itself and the neighbours toward the fluid along its wall normal (the
 nearer direction first, then the other and the diagonal, a $2\times2$ block; the $3\times3$ block where those do not reach half a cell). The cell keeps a weight
 $\alpha_i$ in its own neighbourhood, the others enter with $\beta_i = \min\bigl(1,\ (V_t - V_i)/\sum_r V_r/N_r\bigr)$, $V_t$ half a cell and $N_r$ the number of
-neighbourhoods cell $r$ belongs to. Each neighbourhood gets its weighted average and a limited least-squares slope about its weighted centroid. The slope is fitted over the neighbourhoods of the
+neighbourhoods cell $r$ belongs to. Each neighbourhood gets the weighted average of the change and a limited least-squares slope about its weighted centroid. The slope is fitted over the neighbourhoods of the
 $3\times3$ block, and over five cells in a direction in which that block reaches less than 0.8 cells from the centroid: across a wall it would otherwise rest on
-one row of cells, and a slope through one row gives the small cell its own value back, however far off. The wider fit has its price: a wall along the grid that leaves its
-cells less than half full of fluid has 3 to 5 times the error of one that leaves them 0.8 full, at the same order (Evidence, below). Every cell is
-set to $\alpha$ times its own neighbourhood's linear state plus $\beta/N$ times each other one's, at its own centroid. The components are limited one by one, and in
-a fast gas the pressure is a small difference of large energies, so the slopes of a neighbourhood are then scaled, all components by one factor, until density and
-pressure ($p + p_\infty$ for a stiffened gas) at every member's position stay above half of the neighbourhood average's: a neighbourhood whose average has density and
-pressure hands no cell a state without them. The factor is one unless one of the two changes by more than half across a neighbourhood (strong shocks and
-expansions at the wall). The update is conservative to roundoff, keeps uniform states (and linear ones where the factor is one), and lets the small cells take the
-time step of a whole cell. On a no-slip wall the slope's limit (no value at a member's position leaves the range of
-the neighbouring states) also counts the wall's own momentum in that range, the density of the neighbourhood times the rigid velocity at the wall point (zero for a
+one row of cells, and a slope through one row gives the small cell its own value back, however far off. Every cell's change is
+$\alpha$ times its own neighbourhood's linear one plus $\beta/N$ times each other one's, at its own centroid. The update is conservative to roundoff and lets the
+small cells take the time step of a whole cell.
+
+**Why the change and not the state.** Where a flow is steady there is no change, and nothing is mixed. Redistributing the states $\hat{\mathbf U}$ themselves would average
+neighbouring cells again in every stage, also in a steady flow: a diffusion next to the wall that grows as the time step gets shorter, large enough to move the
+separation of a turbulent flow (Evidence, below).
+
+**Nearly empty cells.** Sharing the change puts no bound on density and pressure. Where it would leave a cell of a neighbourhood with half the density or the pressure
+($p + p_\infty$ for a stiffened gas) of the neighbourhood's average or less, that neighbourhood exchanges its states $\hat{\mathbf U}$ in the same way instead of their change. The components of a
+slope are limited one by one, and in a fast gas the pressure is a small difference of large energies, so the slopes of the states are then scaled, all components by one factor,
+until density and pressure at every member's position stay above half of the average's. The choice is made once per stage. In the subsonic flows tried it never falls on the states, in supersonic
+ones mostly while an impulsive start lasts. It makes strong expansions run, but it is not a proof of positive states: neighbourhoods overlap, and in jets that leave a body in near vacuum a
+run may still need `positivity_fallback` or end with an error. There the loads of a coarse mesh (12 cells per diameter) also carry single steps of up to 2 % of the peak load, which fade as the mesh is refined.
+
+On a no-slip wall the slope's limit (no value at a member's position leaves the range of
+the neighbouring values) also counts the wall's own momentum in that range, the density of the neighbourhood (of its change) times the rigid velocity at the wall point (zero for a
 fixed body): a profile that falls to zero at a no-slip wall keeps its slope there instead of being cut to first order.
+
+**A moving wall.** After every step the cells the wall has covered or uncovered are remapped, and the small cells of the new pose exchange their states once. The dependence on the time step
+that a fixed body does not have is thus not wholly gone for a moving one.
 
 **Viscous terms of a small cell.** On a no-slip wall the shear acts on the momentum of a cell of fluid fraction $f$ with a rate that grows as $1/f^2$ (the volume
 and the distance to the wall both shrink with $f$), and the redistribution holds that stiffness only in part: with the viscous terms explicit, a small cell grows
@@ -167,8 +178,7 @@ with its own fit, $d$ is the derivative of its momentum residual with respect to
 faces between band cells from the fits and those to ordinary cells from the regular viscous flux. It depends on the geometry and the viscosity only, so the wall finds it once
 by unit responses of its own fit and viscous pass (a moving body again at each pose), and it is clamped to $d \le 0$. Each stage divides the cell's complete momentum residual
 (sources and links included) by $1 - \Delta t\,d/\rho$ before the forward-Euler update that the redistribution then takes. Density and energy stay explicit, so mass and
-energy stay conserved to roundoff and a moving wall's energy change is still its work. A zero residual stays zero, but in a steady state the redistribution leaves the small
-cells a nonzero residual, so the steady state moves slightly with the time step (the square duct's error at fluid fraction 0.2 by 14 % between CFL 0.5 and 0.25). An
+energy stay conserved to roundoff and a moving wall's energy change is still its work. A zero residual stays zero, so the implicit part does not move a steady state. An
 equilibrium wall model keeps its small cells explicit, and inviscid runs have no such term.
 
 **Time step.** It is that of the regular cells, except that a cut cell between half and a whole cell (not redistributed) counts its convective and viscous speeds
@@ -396,14 +406,16 @@ the only wall), any other value stops the run with a message.
 |---|---|
 | closed $2\times2$ box, slip walls, cylinder of radius 0.15, inviscid, Mach 0.17 at the start, $t = 4$ | mass $1.5\times10^{-13}$, energy $1.8\times10^{-12}$ at $320^2$ (roundoff, as without a body); a gas at rest stays exactly at rest |
 | the same box, viscous ($\mu = 2\times10^{-3}$), no-slip walls | mass and energy at the roundoff of the box without a body |
-| Mach 2 wedge, exact oblique shock (`verification/ibm_wedge.py`), pressure error 2.5-5 cells above the face at 50, 100, 200, 400 cells per unit | 6.2e-4, 1.3e-4, 5.2e-5, 2.7e-5 (orders 1.3, 0.95: the nose's entropy spike, below); at a fixed distance 0.05-0.10 from the face second order (5.6e-6 at 400) |
+| Mach 2 wedge, exact oblique shock (`verification/ibm_wedge.py`), pressure error 2.5-5 cells above the face at 50, 100, 200, 400 cells per unit | 5.7e-4, 1.2e-4, 4.9e-5, 2.6e-5 (orders 2.2, 1.3, 0.9: the nose's entropy spike, below); at a fixed distance 0.05-0.10 from the face second order (5.7e-6 at 400) |
+| supersonic vortex round a cylinder, exact, slip wall (`verification/ibm_vortex.py`), pressure error 2.5-5 cells from the wall at 40, 80, 160 cells per radius | RMS 3.1e-3, 2.3e-3, 1.3e-3; signed mean 1.1e-3, 5.0e-4, 2.3e-4 (order 1.1: the wall is first order beside a curved surface) |
 | Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 |
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ |
-| square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 9.7e-3, 6.0e-3, 4.1e-3; 7.0e-3, 4.3e-3, 3.0e-3; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 1.8, 1.8; at 0.2 the error moves by 14 % with the time step); turned 30 degrees 2.9e-3, 1.5e-3, 1.2e-3 (fitted order 1.9) |
-| square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.4e-2, 8.7e-3, 5.7e-3; 8.2e-3, 5.1e-3, 3.3e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 1.9, 2.2); turned 30 degrees 5.9e-3, 2.8e-3, 2.6e-3 (fitted order 1.7) |
+| square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.4e-3, 9.4e-4, 6.2e-4; 1.4e-3, 9.1e-4, 6.2e-4; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 1.8, 1.8; at 0.2 the error is the same to four digits at CFL 0.5 and 0.25); turned 30 degrees 3.4e-3, 2.2e-4, 1.5e-3 (errors of both signs, not a steady fall) |
+| square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 3.6e-3, 2.3e-3, 1.5e-3; 3.0e-3, 1.8e-3, 1.2e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 2.0, 2.2); turned 30 degrees 6.0e-3, 1.3e-3, 2.7e-3 (not a steady fall) |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.891, 1.895 (0.2 % apart, so no order is read); the control-volume balance of the field 1.88 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
-| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter (mean over $t = 25$-30, settled to 0.04 %) | 3.555, 3.575 (a control-volume balance of the field 3.52-3.57); two meshes, so no observed order; the wall's load of a shortened last step is off the steady value, so read a mean, not the last step |
+| sphere, Re = 20, Mach 0.3, in a channel (`features/ibm_sphere.py`), $C_d$ at 10, 20 cells per diameter (mean over $t = 25$-30, settled to 0.5 %) | 3.458, 3.510; two meshes, so no observed order |
+| separated turbulent flow (SST, 2-D): a body 0.288 m thick at 68 m/s whose sides slope inwards by 30 degrees at the rear, finest cells 6.25 mm, mean over $t$ = 0.10-0.15 s: CFL 0.4 against 0.2 | the drag moves by 0.4 % (0.2475, 0.2465), the separation (0.019 m behind the corner) and the reversed part of the slope (89 %) do not; with the states redistributed in place of their change the drag moves by 9.8 % and the separation by 16 mm. Not converged in the mesh: at 3.1 mm the drag is 0.188 and 78 % of the slope is reversed |
 | adaptive mesh: the closed box (base $40^2$, finest $160^2$ and $320^2$, remeshes), slip, and viscous with no-slip walls | mass and energy at the roundoff of the same box without a body |
 | adaptive mesh: Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 finest cells per diameter | 2.0e-3, 9.0e-4 (the uniform mesh 2.0e-3, 8.9e-4) |
 | adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.898, 1.914 (means over the last time unit; +0.4 %, +1.0 % against the uniform mesh) |
@@ -414,27 +426,26 @@ the only wall), any other value stops the run with a message.
 | octree: Mach 2 sphere, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
 | moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) |
 | moving: a sphere, and a tilted block from an STL file, and the gas moving together (`ibm_free_stream.py`: $32^3$ over $2^3$, 0.6 diameters; uniform and octree) | slip $1.4\times10^{-13}$, no-slip $1.0\times10^{-13}$ at most (roundoff) |
-| moving: a sphere from an STL file against the built-in one, moving and spinning; then both carried off by the flow (`ibm_surface.py`, uniform and octree) | force: largest difference $3\times10^{-4}$ (no-slip) and $5\times10^{-4}$ (slip) of the largest force; path: $5\times10^{-10}$ and $8\times10^{-8}$ of its length |
+| moving: a sphere from an STL file against the built-in one, moving and spinning; then both carried off by the flow (`ibm_surface.py`, uniform and octree) | force: largest difference $3\times10^{-4}$ (no-slip) and $5\times10^{-4}$ (slip) of the largest force; path: $5\times10^{-10}$ and $1.3\times10^{-7}$ of its length |
 | free: a sphere from an STL file with a density against the built-in one with its mass and inertia, thrown with a spin (uniform and octree) | path within $3.4\times10^{-4}$ of its length, angular velocity within $1.7\times10^{-4}$ of the largest, while the gas takes 77 % of the spin |
-| free: a brick from an STL file thrown with a spin in a closed box: its loss of kinetic energy against the energy the gas gets | 3.3 % apart at $\Delta t=0.002$, 2.0 % at 0.001, 1.1 % at 0.0005 (uniform; the explicit coupling is first order in it); the built-in sphere 1.5, 0.75, 0.37 % |
+| free: a brick from an STL file thrown with a spin in a closed box: its loss of kinetic energy against the energy the gas gets | 4.2 % apart at $\Delta t=0.002$, 2.3 % at 0.001, 1.2 % at 0.0005 (uniform; the explicit coupling is first order in it) |
 | moving: a turning cube from an STL file in a closed box (uniform and octree, 250 steps) | mass $2\times10^{-14}$ and 0; energy = work of the wall to $3\times10^{-13}$ of the total |
 | moving: a cylinder (2-D) or sphere moving in a closed box | mass at the roundoff of the box without a body; the energy changes by the work of the wall to $10^{-12}$ |
 | moving: Re = 40 cylinder (20 cells per diameter) and Re = 20 sphere (10 per diameter) moving through a gas at rest, against the same body at rest in the stream (periodic along the motion) | moving / at rest: $C_d$ 1.833 / 1.800 (+1.9 %) and 2.801 / 2.788 (+0.46 %) |
 | moving: Mach 2 cylinder and sphere started through a gas at rest | every run finishes with $\rho, p > 0$ |
 | moving, extruded along z (two layers of cubic cells, periodic z) against the 2-D run: spring cylinder (10 per diameter), translating and turning airfoil, pitch and plunge airfoil; uniform and octree | every layer the 2-D fluid fractions bit for bit, no z momentum; body histories within 0.9 % of the largest displacement (octree 0.8 %), airfoil $C_d$, $C_l$ within 2.4 %; octree closed box: energy = work of the wall to $3\times10^{-14}$ |
-| driven: a cylinder on a spring (`features/ibm_spring.py`) against the exact linear response of its impulsive start, frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.04, +0.20, +0.32 % (+0.02, +0.11, +0.17 % at 40 per diameter); rms error of the trajectory 0.2, 1.1, 1.5 % of the amplitude (0.1, 0.8, 1.1 %) |
-| driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), displacement of the sinking and the rising body at $t$ = 0.6, 0.9, 1.2 against the exact linear response | within 0.33 %, 0.56 % |
+| driven: a cylinder on a spring (`features/ibm_spring.py`) against the exact linear response of its impulsive start, frequency at mass ratios 10, 1, 0.3 (20 per diameter) | +0.04, +0.20, +0.30 % (+0.02, +0.11, +0.17 % at 40 per diameter); rms error of the trajectory 0.2, 1.1, 1.4 % of the amplitude (0.1, 0.8, 1.1 %) |
+| driven: a cylinder released in a stratified gas (`features/ibm_gravity.py`), displacement of the sinking and the rising body at $t$ = 0.6, 0.9, 1.2 against the exact linear response | within 0.40 %, 0.70 % |
 | driven: a heavy cylinder (mass ratio 1000) in harmonic motion on a spring, the added mass from the in-phase wall force against the exact 1.0535 $\rho\pi R^2$ at 10, 20, 40, 80 per diameter | −1.39, −0.89, −0.47, −0.21 % (first order) |
-| driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.024 from $t = 0.01$ |
+| driven: a cylinder released with a spin in a viscous gas (`features/ibm_spin_down.py`) | within 0.008 of $\omega_0$ from $t = 0.1$, 0.030 from $t = 0.01$ |
 | adaptive mesh, moving: a cylinder or sphere moving in a closed box (2 levels) | 2-D: mass at the roundoff of the box without a body, energy = work of the wall to $2\times10^{-13}$; octree: mass $3\times10^{-14}$, energy = work to $10^{-12}$ |
 | adaptive mesh, moving: a cylinder and the gas moving together (as above, base $40^2$ and $80^2$) | no-slip $5\times10^{-12}$, $1.3\times10^{-11}$; slip $2\times10^{-9}$, $1.2\times10^{-11}$ (roundoff) |
 | adaptive mesh, moving: Re = 40 cylinder through a gas at rest, 2 levels | $C_d$ 1.8334 (the uniform mesh 1.8331) |
 | adaptive mesh, moving: Mach 2 cylinder, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
-| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | against the exact linear responses: frequency +0.04, +0.22, +0.34 %, amplitude +0.05, −0.06, +0.06 %, within 0.10, 0.53, 0.86 % of the amplitude of the uniform mesh's trajectory; displacement of the sinking and the rising body within 0.38 %, 0.45 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) |
+| adaptive mesh, driven: spring at mass ratios 10, 1, 0.3; a cylinder released in a stratified gas; spin-down | against the exact linear responses: frequency +0.05, +0.23, +0.35 %, amplitude +0.06, 0.00, +0.25 %, within 0.06, 0.36, 0.62 % of the amplitude of the uniform mesh's trajectory; displacement of the sinking and the rising body within 0.38 %, 0.45 %; spin-down within 0.005, 0.005, 0.008 of $\omega_0$ from $t = 0.1$ (heavy, neutral, light disk) |
 
-On the Re = 40 cylinder the drag converges at first order in $h$, as conservative cut-cell walls do on this flow. The steady state of the redistribution depends slightly
-on the time step: the shortened last step of a run moves $C_d$ by 0.5-0.7 %. On the sphere the drag rises from 10 to 20 and falls from 20 to 40 cells per diameter (not
-yet in the range of a steady order). On the adaptive mesh the drag moves by 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field, not the
+On the Re = 40 cylinder the drag converges at first order in $h$, as conservative cut-cell walls do on this flow. Its steady state does not depend on the time step: a shortened last step
+leaves $C_d$ where it was. On the adaptive mesh the drag moves by 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field, not the
 wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
 
 **Open.** On the Mach 2 wedge the wall makes an entropy spike in the first eight or so cells from the sharp nose, where the attached shock forms (about 1 % in
@@ -444,8 +455,7 @@ converges at order 2.5. The shock blend of the wall pressure at the nose makes 2
 at the nose do not change it. The radiation damping fitted on the heavy cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40
 and 80 per diameter). With `positivity_fallback`, a moving body in jets like those above (speed about 80) can still end single
 steps with a few cells without pressure at wall speeds of 10 and more (the run goes on and ends normally), and can fail at a high CFL number: a
-cylinder at wall speeds of 10 and 30 at 0.9 (as the fixed body in the same relative flow does), one moving against the $x$ axis at speed 30 already at 0.8,
-and a sphere at speed 30 at 0.8 or 0.9, depending on its direction. None of the runs tried failed at CFL 0.6. At 0.5 the cylinder still had one such step, at speed 30. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
+cylinder at wall speeds of 10 and 30, either way along the $x$ axis, did at 0.9. None of the runs tried failed at CFL 0.8 or less. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
 and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
 a fixed sphere's.
 
