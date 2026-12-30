@@ -86,6 +86,7 @@ def vortex_case(n):
 
 
 def pressure_error(run_dir, cells_per_radius):
+    """Mean and RMS of the relative pressure error of the cells 2.5 to 5 cells from the wall."""
     n = int(L * cells_per_radius)
     h = 1.0 / cells_per_radius
     x = (np.arange(n) + 0.5) * h - C
@@ -95,7 +96,8 @@ def pressure_error(run_dir, cells_per_radius):
     _, _, _, p = fenice.primitive(fenice.read_dump(run_dir / "final.npz")["U"])
     pe = exact(X, Y)[3]
     sel = (r - R > 2.5 * h) & (r - R < 5.0 * h)
-    return float(np.mean(p[sel] / pe[sel] - 1.0))
+    e = p[sel] / pe[sel] - 1.0
+    return float(np.mean(e)), float(np.sqrt(np.mean(e * e)))
 
 
 def standoff(run_dir, nx, ny, h):
@@ -116,12 +118,15 @@ def main():
     args = ap.parse_args()
     sizes = (40, 80, 160)
     out = {"sizes": list(sizes), "t": T_END}
-    errs = []
+    errs, rms = [], []
     for k in sizes:
         d = study.run_cached(STUDY, f"wall_{k}", vortex_case(int(L * k)), mpi=args.mpi, force=args.force)
-        errs.append(pressure_error(d, k))
-    out["wall"] = errs
+        mean, r = pressure_error(d, k)
+        errs.append(mean)
+        rms.append(r)
+    out["wall"], out["rms"] = errs, rms
     print(f"mean relative pressure error at {sizes} cells per radius: " + "  ".join(f"{e:+.3e}" for e in errs))
+    print("RMS of the same cells (no band; errors of both signs cancel in the mean): " + "  ".join(f"{e:.3e}" for e in rms))
     order = math.log2(abs(errs[-2]) / abs(errs[-1]))
     out["order"] = order
     out["pass_error"] = bool(abs(errs[-1]) <= BAND_ERR)

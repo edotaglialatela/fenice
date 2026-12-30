@@ -10,12 +10,12 @@ fluid fraction 0.6 and the gas outside it starts at rest: it is not measured, an
 are unstable on their own. Error: RMS of w over the cells farther than
 0.125 from the wall (the same region on every grid), over the largest velocity 0.1. The duct aligned with the grid has its half
 width moved with the mesh, so that the row of cells the wall cuts has the same fluid fraction f on 40, 52 and 64 cells: the fitted
-order is an order, and f < 1/2 (small cells, redistributed every stage) is read against f = 0.8 (not redistributed). The duct turned
+order is an order, and f < 1/2 (small cells, whose change is redistributed) is read against f = 0.8 (not redistributed). The duct turned
 30 degrees and the pipe cut their cells at every fraction. 3-D (4 cells along z), HLLC, MUSCL, SSP-RK2, CFL 0.5, mu = 0.1.
 
 Bands, fixed before the first run of this script: the aligned duct's fitted order between 1.5 and 2.5 at each f; its error at
 64 cells with f = 0.2 and 0.45 at most 6 times that with f = 0.8; the fitted order of the turned duct, and of the pipe, at least 1.5.
-Reported without a band: f = 0.2 at 52 cells with CFL 0.25 (the steady state depends on the time step where cells are redistributed).
+Reported without a band: f = 0.2 at 52 cells with CFL 0.25 (the steady state must not depend on the time step).
 The duct meshes are too small to gain from threads: --jobs of their runs go at once, one thread each. The pipe runs on 8 threads.
 """
 from concurrent.futures import ThreadPoolExecutor

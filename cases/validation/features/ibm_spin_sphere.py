@@ -4,18 +4,17 @@
     python cases/validation/features/ibm_spin_sphere.py --full     # ... and 20 cells per diameter (about ten minutes more)
 
 A sphere (R = 0.1) at the centre of a closed box of 1^3 (slip walls, isothermal start rho = p = 1, mu = 0.01, so nu = 0.01) starts to spin about z at the rate
-w = 0.1 (the surface speed w R = 0.01 is Mach 0.008, the Reynolds number w R^2 / nu = 0.1), the wall of the ghost-cell method carrying the velocity w x r.
+w = 0.1 (the surface speed w R = 0.01 is Mach 0.008, the Reynolds number w R^2 / nu = 0.1), the wall carrying the velocity w x r.
 For a small Reynolds number the torque of the fluid on a sphere spun up impulsively is exact (Stokes; the Laplace image of the torque is
 (8 pi mu R^3 w / 3) (x^2 + 3 x + 3) / (s (x + 1)) with x = R sqrt(s / nu)), which inverts to
 
     T(t) = (8 pi mu R^3 w / 3) [ a / sqrt(pi t) + 3 - exp(t / a^2) erfc(sqrt(t) / a) ],        a = R / sqrt(nu),
 
-and tends to 8 pi mu R^3 w from above (a / sqrt(pi t) is the thin shear layer of the start). The monitor's moment is the one of the solid cells about the centre. The
+and tends to 8 pi mu R^3 w from above (a / sqrt(pi t) is the thin shear layer of the start). The monitor's moment is the one of the wall's pressure and shear about the centre. The
 reference holds until the shear layer reaches the walls (sqrt(nu t) = 0.4, t = 16); the run goes to t = 8.
 
-Bands, set after the first run (10 cells per diameter: the ratio simulation / exact is 0.984 at every time from t = 0.5 to 8, spread 0.1 %): the ratio within 3 % of 1
-for t = 1 .. 8, and its spread over that interval below 1 %. A constant ratio is a radius: the wall of the method sits within half a per cent of R (the torque goes with R^3). At 20 cells per diameter (`--full`, to t = 3: 0.15 s a step) the ratio is
-0.991 at every time, the error halved: first order in the wall position.
+Bands: the ratio simulation / exact within 3 % of 1 for t = 1 .. 8, and its spread over that interval below 1 %. A constant ratio is a radius (the torque goes with R^3).
+At 10 cells per diameter the ratio is 0.970, spread 0.1 %: just outside the band. At 20 (`--full`, to t = 3: 0.15 s a step) it is 0.995.
 
 The spin about x and y (`ibm_omega_x`, `ibm_omega_y`; `ibm_omega` is the z component, as in 2-D) is not visible in a monitor that reports the z-moment, so it is checked by symmetry:
 on a cube, a sphere spun about x (or y) in a gas at rest is the sphere spun about z with the axes relabelled cyclically (x, y, z) -> (z, x, y) ((y, z, x)); the final states of 40 steps

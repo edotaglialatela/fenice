@@ -23,7 +23,7 @@ per unit length, up to t = 0.5.
 * A brick of three different sides, free (`ibm_density`) in the closed box of gas at rest, thrown with a spin: its kinetic energy, from the columns of the
   monitor and an inertia tensor summed here, must change by the work the gas does on it, up to the first-order error of the explicit coupling (the gas
   sees the velocities of the start of each step): the difference must fall by at least 30 % when the time step is halved. (The band set before the first
-  run, 2 % at the first time step, was missed: 3.3 % uniform, 2.01 % octree. With 3.3, 2.0 and 1.1 % at three halved steps the gap goes to zero with the time
+  run, 2 % at the first time step, was missed: 3.3 % uniform, 2.01 % octree. With 4.2, 2.3 and 1.2 % at three halved steps the gap goes to zero with the time
   step, so the criterion was replaced by its fall.)
 * The cube translating and turning about a tilted axis: the run must end.
 * The cube on the same path in a closed box of gas at rest (no-slip walls): bands, set before the first run: the mass of the gas constant and its energy
