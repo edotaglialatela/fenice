@@ -37,10 +37,10 @@ The flow field at 80 cells per diameter is in the figure of the next section.</f
 
 | $C_d$, 10 cells / D | $C_d$, 20 cells / D | change |
 |---:|---:|---:|
-| 3.514 | 3.553 | 0.039 (1.1 %) |
+| 3.458 | 3.510 | 0.052 (1.5 %) |
 
-* Both runs are settled ($|\Delta C_d| / C_d < 10^{-3}$ over the last rows).
-* The drag still moves upward with refinement, by 1.1 %. Two meshes are not a convergence proof: a third mesh would be needed to
+* The means over $t = 20$-25 and 25-30 differ by 0.2 % and 0.5 %: the drag still settles slowly.
+* The drag still moves upward with refinement, by 1.5 %. Two meshes are not a convergence proof: a third mesh would be needed to
   say where it is going. The study's band (a change of at most 3 %) is a regression guard set after the run.
 * The serial and distributed runs of the sphere agree bit for bit (`ibm_wall.py --check`, 2 to 7 ranks).
 
