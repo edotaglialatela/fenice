@@ -161,15 +161,15 @@ build\release\fenice.exe --case "IBM Airfoil Pitch" --set ibm_omega=0.1 --set ib
 
 | $K$ | behaviour | period | peak ratio per half period | $\zeta$ | $K_{\rm eff}$ |
 |---:|---|---:|---:|---:|---:|
-| 0.05 | statically divergent: settles at 9° | | | | |
-| 0.1 | one overshoot, creeps back: 0.9° at $t = 35$ to 40 | | | | |
-| 0.3 | damped oscillation | 7.3 (8.8) | 0.38 (0.28) | 0.29 (0.38) | 0.41 (0.30) |
-| 1 | damped oscillation | 4.72 (4.74) | 0.73 (0.70) | 0.10 (0.11) | 0.90 (0.89) |
+| 0.05 | statically divergent: settles at 8.9° | | | | |
+| 0.1 | creeps back and stops at 1.7° (0.9°) | | | | |
+| 0.3 | damped oscillation | 7.5 (9.2) | 0.41 (0.31) | 0.27 (0.35) | 0.38 (0.27) |
+| 1 | damped oscillation | 4.73 (4.74) | 0.72 (0.70) | 0.11 (0.11) | 0.89 (0.89) |
 
 (Two levels in brackets.) At $K=1$ the two meshes agree within 1 % in the period. At $K=0.3$ they do not (18 % apart, outside the 5 % the study asks for): the motion is
 nearly gone after two swings, and the period rests on peaks of a few hundredths of a degree. With no structural damping all of the damping is aerodynamic: the pitch is damped by the flow, with $\zeta \approx 0.1$ at $K = 1$ and more at the lower frequency. The flow also has a stiffness, destabilising: from the static polar above
-($C_m = +0.0079$ at 3°) $K_a = -\mathrm{d}C_m/\mathrm{d}\theta \cdot q c^2 = -0.075$, and the response at $K = 1$ gives $K_{\rm eff} - K = -0.10$ ($-0.11$ on the finer mesh). A spring weaker than $0.075$ cannot hold the airfoil at 0°: $K = 0.05$ leaves it at 9°, $K = 0.1$
-brings it slowly back (`features/ibm_pitch_response.py` checks both against the polar and the two meshes).
+($C_m = +0.0079$ at 3°) $K_a = -\mathrm{d}C_m/\mathrm{d}\theta \cdot q c^2 = -0.075$, and the response at $K = 1$ gives $K_{\rm eff} - K = -0.11$ on both meshes. A spring weaker than $0.075$ cannot hold the airfoil at 0°: $K = 0.05$ leaves it at 8.9°. $K = 0.1$ is so near
+that boundary that a small moment decides where the airfoil stops: 1.7° on the coarse mesh, outside the 1° the study asks for, and 0.9° on the finer one (`features/ibm_pitch_response.py`).
 
 **This is not flutter.** One pitch degree of freedom about the quarter chord is damped by the flow; flutter needs the pitch to be coupled to a plunge ([below](#pitch-and-plunge-flutter)). A run at 15° with the same spring is a stall-driven problem and needs the three levels of the results above: on a $30$-cells-per-chord base mesh with one level the static 15° airfoil itself fails (an unphysical load at about $t = 50$), so no response at that angle is reported here.
 
