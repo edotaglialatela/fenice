@@ -1613,9 +1613,10 @@ void CutWall3::redistribute_change(const Field& start, const Held& keep, Field* 
             for (int q = 0; q < kNVar; ++q) C.acc[t][q] = start[static_cast<size_t>(C.touched[t])][q] + C.acc[t][q];
     std::vector<State> turb;   // rho k and rho omega of the touched cells
     if (scalars) {
-        C.DT.assign(scalars->size(), State{});
-        for (size_t t = 0; t < C.DT.size(); ++t)
-            for (size_t q = 0; q < 2; ++q) C.DT[t][q] = (*scalars)[t][q] - (*start_scalars)[t][q];
+        C.DT.resize(scalars->size());   // (its other variables stay zero)
+#pragma omp parallel for schedule(static) if (nz >= kOmpMinCellWork)
+        for (int t = 0; t < nz; ++t)
+            for (size_t q = 0; q < 2; ++q) C.DT[static_cast<size_t>(t)][q] = (*scalars)[static_cast<size_t>(t)][q] - (*start_scalars)[static_cast<size_t>(t)][q];
         srd_linear(SrdOf::Scalars, C.DT, nullptr, grad_on, avg_on, C.of_scalars);
         srd_sums(C.of_scalars, C.DT, nullptr, cell_on, grad_on, turb, none);
         for (size_t t = 0; t < C.touched.size(); ++t)
