@@ -1,4 +1,4 @@
-"""Solver module: the setup dialog (case, physics, numerics, AMR, output, MPI) as the editor of a solver node.
+"""Solver module: the setup dialog (case, physics, numerics, output, processor or graphics card, MPI) as the editor of a solver node.
 
 The geometry (domain, mesh, immersed body, the boundary condition of each side) is not edited here: it belongs to the Geometry node,
 which writes into the hidden fields of each connected Solver page, or to the Mesh file node, which gives it an unstructured mesh. A shared Geometry node can write the same geometry into several
@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (QDialogButtonBox, QHBoxLayout, QLabel, QMessageBox,
 
 from gui.modules import ModuleSpec, Port
 from gui.project import IDLE, RUNNING
+from gui.solver import force_box
 from gui.theme import COLORS
 
 LOW_MACH, PLAIN = "HLLC (Low-Mach Thornber)", "HLLC"
@@ -122,6 +123,10 @@ def _make(project):
                     kind(v[key])
                 except ValueError:
                     return f"The geometry has an invalid value: {key} = '{v[key]}'. Correct it in the Geometry node."
+            try:
+                force_box(v["amr_force_box"], self._is_3d())
+            except ValueError as exc:
+                return f"The always refined box '{v['amr_force_box']}' is not {exc}. Correct it in the Geometry node."
             return None
 
         def validate_and_accept(self):
@@ -173,11 +178,24 @@ def _face(project, page):
     spin.setSpecialValueText("case")
     spin.setFixedWidth(78)
     spin.setToolTip("Write the monitor file (residuals, averages, loads) every N steps in the next run; 'case' keeps the case's own "
-                    "monitor_interval. Each record costs one extra residual evaluation.")
+                    "monitor_interval. Each record costs one extra residual evaluation, on the processor also when the "
+                    "steps run on the graphics card: record less often there.")
     rec.addWidget(spin)
     rec.addWidget(QLabel("steps"))
     rec.addStretch(1)
     lay.addLayout(rec)
+    place = QLabel()
+    place.setToolTip("Where the time steps run: Setup, Numerics and output, Processor or graphics card")
+    lay.addWidget(place)
+
+    def show_place(*_):
+        card, mpi = page.combo_device.currentText() == "gpu", page.check_mpi.isChecked()
+        place.setText("Runs on: " + (f"graphics card ({page.combo_precision.currentText()})" if card
+                                     else f"{page.spin_ncpus.value()} processes (MPI)" if mpi else "processor"))
+
+    for signal in (page.combo_device.currentTextChanged, page.combo_precision.currentTextChanged, page.check_mpi.toggled, page.spin_ncpus.valueChanged):
+        signal.connect(show_place)
+    show_place()
 
     combo = page.combo_riemann
     syncing = [False]
@@ -227,4 +245,4 @@ MODULE = ModuleSpec("solver", "Solver", _make, order=20, requires=("PyQt6",), ow
                     inputs=(Port("geometry", "geometry", label="geometry"),),
                     outputs=(Port("run", "run", multi=True, label="run"), Port("results", "results", multi=True, label="results")),
                     summary="Case, physics and numerics",
-                    description="Case, physics, numerics, AMR, output and MPI; Run, Stop and the Low-Mach switch. Needs a linked geometry.")
+                    description="Case, physics, numerics, output, processor or graphics card, MPI; Run, Stop and the Low-Mach switch. Needs a linked geometry.")

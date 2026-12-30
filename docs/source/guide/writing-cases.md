@@ -96,8 +96,8 @@ unused: gx is set (--set) but has no effect: use_bodyforce is false
 
 | Level | Meaning | Examples |
 |---|---|---|
-| `error` | The run cannot work as written | a 3-D case on a mesh with `nz = 1` |
-| `warning` | Probably not what was meant | a `vel_inlet` with `u_in = v_in = 0`, a body centred outside the domain or across its edge, `cfl` above 1, a case made for Navier-Stokes run with `use_viscous = false` |
+| `error` | The run cannot work as written | a 3-D case on a mesh with `nz = 1`, `device = gpu` with a setting the graphics card does not cover or on a machine without one |
+| `warning` | Probably not what was meant | a `vel_inlet` with `u_in = v_in = 0`, a body centred outside the domain or across its edge (but for a sphere cut by its plane of symmetry), `cfl` above 1, a case made for Navier-Stokes run with `use_viscous = false` |
 | `unused` | A key with no effect: its switch is off, or another key overrides it | `mu` without `use_viscous`, `amr_*` without `use_amr`, the z keys in a 2-D run, `muscl_limiter` without `reconstruction = "muscl"`, `mu` next to `reynolds` |
 | `note` | Information | a key set to its baseline default (it can be left out); a body spanning fewer than 10 cells per diameter |
 

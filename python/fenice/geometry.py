@@ -263,6 +263,33 @@ def body_triangles(p: dict, root: str | Path) -> np.ndarray | None:
     return place_surface(_stl_cache[key], float(p.get("ibm_scale", 1.0)), float(p.get("ibm_aoa", 0.0)), (cx, cy, cz))
 
 
+def open_sides_crossed(p: dict, tri: np.ndarray) -> list[str]:
+    """The sides of the domain (xmin ... zmax) that the surface `tri` reaches and that cannot cut it, as the solver sees it: a body at rest may be cut by one y
+    side and one z side that is its plane of symmetry (type wall, no body force across it) or, along y with use_viscous, a road (moving_wall, v_in = 0)."""
+    def number(key):
+        try:
+            return float(p.get(key) or 0.0)
+        except ValueError:   # an expression
+            return float("nan")
+
+    on = {key: str(p.get(key, "")).strip().lower() in ("1", "true", "yes", "on") for key in ("use_viscous", "use_bodyforce")}
+    moves = any(number(k) != 0.0 for k in ("ibm_vx", "ibm_vy", "ibm_vz", "ibm_omega", "ibm_omega_x", "ibm_omega_y", "ibm_mass", "ibm_inertia", "ibm_density"))
+    points = np.asarray(tri, dtype=float).reshape(-1, 3)
+    lo, hi = points.min(0), points.max(0)
+    snap = 1e-6 * float(np.linalg.norm(hi - lo))
+    crossed = []
+    for d, (axis, length) in enumerate(zip("xyz", ("Lx", "Ly", "Lz"))):
+        sides = [f"{axis}{end}" for end, reached in (("min", lo[d] <= snap), ("max", hi[d] >= number(length) - snap)) if reached]
+        force = on["use_bodyforce"] and number("g" + axis) != 0.0
+        road = axis == "y" and on["use_viscous"] and number("v_in") == 0.0 and not str(p.get("v_in_table", "")).strip()
+        kinds = ("wall", "moving_wall") if road and str(p.get("turbulence_model", "none")).lower() != "sst" else ("wall",)
+        if len(sides) == 2 or axis == "x" or moves or force:
+            crossed += sides
+        else:
+            crossed += [side for side in sides if str(p.get(f"bc_{side}", "")) not in kinds]
+    return crossed
+
+
 def solid_window(body: Body, Lx: float, Ly: float, nx: int, ny: int):
     """Solid cells of `body` on the mesh, only in the window that holds the body: (mask, (i0, i1, j0, j1)) with mask[j - j0, i - i0];
     cells outside the window are never solid. The mesh has its origin at (0, 0)."""

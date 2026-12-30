@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from PyQt6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QSpinBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QLabel, QSpinBox  # noqa: E402
 
 from gui.theme import apply_theme  # noqa: E402
 from gui.modules.setup import Switch  # noqa: E402
@@ -311,7 +311,11 @@ with tempfile.TemporaryDirectory() as tmp:
     geo5.restore_state(state)
     ok(view.camera() == held, "the camera is saved with the node")
     geo5._push({"ibm_shape": "Surface", "ibm_cx": "0.1"})
-    ok("out of the domain" in geo5.warn.text(), "a surface that leaves the domain is reported")
+    ok("reaches the side xmin" in geo5.warn.text(), "a surface that leaves the domain is reported")
+    geo5._push({"ibm_cx": "1.0", "ibm_cz": "0.0", "bc_zmin": "wall", "bc_zmax": "wall"})
+    ok("reaches" not in geo5.warn.text(), "a surface cut by its plane of symmetry is not")
+    geo5._push({"bc_zmin": "transmissive"})
+    ok("reaches the side zmin" in geo5.warn.text(), "... and is, where that side is open")
 geo5.restore_state({"parameters": dict(base, ibm_shape="Surface", ibm_file="missing.stl"), "view_3d": True})
 ok(view.body_picture() is None and "missing.stl" in geo5.info.text(), "a missing surface file is named")
 geo5.restore_state({"parameters": dict(base, ibm_shape="Sphere"), "view_3d": True, "touched": True})
@@ -565,6 +569,87 @@ ok(not page4.combo_turbulence.isEnabled(), "LES greys the turbulence model")
 page4.check_les.setChecked(False)
 page4.check_viscous.setChecked(False)
 
+# ---- every parameter of the solver can be set in the form, or is named here with its reason
+from gui.setup_dialog import SetupDialog  # noqa: E402
+from gui.solver import baseline_defaults  # noqa: E402
+
+form = SetupDialog()
+form.combo_testcase.setCurrentText("Example STL Wind Tunnel")
+case = form.peek_params()
+for box in (form.check_source, form.check_tables, form.check_viscous, form.check_ibm):
+    box.setChecked(True)
+form.check_blend.setChecked(False)
+form._set_recon("weno5")
+form.input_output_root.setText("elsewhere")
+form.input_ibm_file.setText("other.stl")
+for _key, edit in form._text_edits():
+    edit.setText("0.5*x")
+for edit in (form.input_ibm_cm_x, form.input_ibm_cm_y):
+    edit.setText("0.1")
+sent = set(form.peek_params() or {})
+without = {"mesh_file": "the Mesh file node", "p0_in": "the Mesh file node", "T0_in": "the Mesh file node", "viscous_gradient": "the Mesh file node",
+           "monitor_interval": "the node's face", "dump_state": "regression tests only", "use_muscl": "retired", "ibm_method": "retired",
+           "ibm_curvature": "retired", "ibm_wall": "retired", "amr_refine_ibm": "retired"}
+ok(set(baseline_defaults()) - sent == set(without), f"every parameter has its field ({sorted(set(baseline_defaults()) - sent ^ set(without)) or 'none missing'})")
+form.reset_changes()
+ok(dict(form.peek_params(), output_root="") == dict(case, output_root=""), "reset gives the case's parameters back")
+
+# an emptied field is the solver's default, not silently the case's value; a case's sources and tables stay unless they are changed
+form.combo_testcase.setCurrentText("LES Turbulent Channel")
+ok(form.check_source.isChecked() and not {k for k in form.peek_params() if k.startswith("source_")}, "a case's source terms are shown and left as they are")
+form.check_source.setChecked(False)
+ok({v for k, v in form.peek_params().items() if k.startswith("source_")} == {"0"}, "unticked, they are off")
+form.combo_testcase.setCurrentText("Example Turbulent Airfoil")
+force = form.input_amr_force_box.text()
+kept = form.peek_params()
+form.input_dt_max.setText("")
+form.input_write_interval_time.setText("")
+form.input_max_steps.setText("7")
+now = form.peek_params()
+ok(now["max_steps"] == 7 and float(now.get("write_interval_time", 0)) == 0.0 and now["amr_force_box"] == force, "an emptied snapshot time is off, a step limit is sent")
+form.input_amr_force_box.setText("0 1 2")
+ok(form.peek_params() is None and "Always refined box" in form.invalid_fields()[0][1], "a box that is not one is named")
+form.input_amr_force_box.setText("0, 1, 0, 1")
+ok(not [m for level, m in check_run(form.peek_params()) if level == "error"], "the solver accepts the refined box")
+
+# the graphics card: the solver says before the run what it does not take
+form.combo_testcase.setCurrentText("Sod Shock Tube")
+ok(form.label_card.isHidden() and form.combo_precision.isHidden(), "the precision is asked for on the card only")
+form.check_mpi.setChecked(True)
+ok(not form.combo_device.isEnabled(), "several processes grey the card")
+form.check_mpi.setChecked(False)
+form.combo_device.setCurrentText("gpu")
+ok(not form.check_mpi.isEnabled() and not form.label_card.isHidden(), "the card greys the several processes")
+
+
+def card_says():
+    t = time.time()
+    while ("Asking" in form.label_card.text() or not form.label_card.text()) and time.time() - t < 20:
+        pump(0.05)
+    return form.label_card.text()
+
+
+card = card_says()
+ok("can take this run" in card or "cannot take this run: this program" in card or "cannot take this run: " in card, f"the solver's word on the card is shown ({card[:70]})")
+form.combo_testcase.setCurrentText("IBM Airfoil Pitch")
+form.combo_device.setCurrentText("gpu")
+ok("a moving body" in card_says(), f"a moving body is refused before the run ({form.label_card.text()[:90]})")
+ok(any("a moving body" in m for level, m in check_run(form.peek_params()) if level == "error"), "... and by Run")
+old = {k: v for k, v in form.save_ui_state().items() if not k.startswith(("combo_device", "combo_precision", "combo_vtk", "input_source", "input_v_in", "input_nrbc", "check_source",
+                                                                         "check_tables", "input_max_steps", "input_amr_force", "input_u_in_t", "input_rho_in_t", "input_p_out_t"))}
+older = SetupDialog()
+older.restore_ui_state(old)
+ok(older.peek_params() == dict(form.peek_params(), device="cpu"), "a workflow saved before these fields opens with the case's values")
+older.close()
+form.combo_precision.setCurrentText("double")
+form.input_v_in.setText("0.1*sin(t)")
+state = form.save_ui_state()
+other_form = SetupDialog()
+other_form.restore_ui_state(state)
+ok(other_form.peek_params() == form.peek_params() and other_form.peek_params()["v_in"] == "0.1*sin(t)", "a saved workflow keeps them")
+other_form.close()
+form.close()
+
 # ---- the plots redraw when the monitor file is denser than the progress lines (an exception in a slot would end the program)
 import numpy as np  # noqa: E402
 
@@ -664,6 +749,20 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     sid = ids["solver"]
     form, project, node = b.editors[sid], b.projects[sid], b.items[sid]
     ok(node.status.endswith("Sod Shock Tube"), "the solver node names its case")
+
+    # the graphics card, if this solver and this machine have one: a run started from the node
+    card = dict(form.peek_params(), device="gpu", max_steps=20, output_root=str(Path(folder) / "card"))
+    place = lambda: next(t.text() for t in node.face.widget().findChildren(QLabel) if t.text().startswith("Runs on"))   # noqa: E731
+    form.combo_device.setCurrentText("gpu")
+    ok(place() == "Runs on: graphics card (mixed)", "the node says where the run goes")
+    form.combo_device.setCurrentText("cpu")
+    refused = [m for level, m in check_run(card) if level == "error"]
+    if refused:
+        print("no card to run on:", refused[0])
+    else:
+        project.start_run(card)
+        ok(wait_for(lambda: project.outcome != "") and project.outcome == "finished" and any("[GPU] Time steps on" in line for line in project.log_history), "a run on the card")
+        project.outcome = ""
 
     # settings: errors by name, changes from the case, reset
     ok(form.changes() == {} and form.btn_reset.isHidden(), "a freshly chosen case has no changes")

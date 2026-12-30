@@ -23,7 +23,7 @@ def _make(project=None):
     import fenice
     from fenice import geometry
     from gui.setup_dialog import SetupDialog
-    from gui.solver import BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, available_cases, case_defaults, shape_key_shown
+    from gui.solver import BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, available_cases, case_defaults, force_box, shape_key_shown
     from gui.theme import COLORS
     from gui.view3d import DomainView
 
@@ -54,7 +54,7 @@ def _make(project=None):
             self.cb_view = QComboBox()
             self.cb_view.addItems(["Section", "3-D"])
             self.cb_view.setToolTip("The x-y plane, or the whole domain of a 3-D mesh (drag: turn, right button: move, wheel: zoom, double click: all)")
-            self.chk_gpu = QCheckBox("GPU")
+            self.chk_gpu = QCheckBox("Draw on the card")
             self.chk_gpu.setToolTip("Draw the body of the 3-D view on the graphics card (off: on the processor)")
             self.view3d = DomainView()
             self.tri = None   # the body's triangles on a 3-D mesh
@@ -83,10 +83,10 @@ def _make(project=None):
                 e.editingFinished.connect(lambda k=key: self._push({k: self.fields[k].text()}))
             self.amr_fields: dict[str, QLineEdit] = {}   # solver key -> edit: the adaptive mesh
             for key in ("amr_max_level", "amr_init_levels", "amr_criterion", "amr_refine_threshold", "amr_derefine_threshold",
-                        "amr_diffusion", "amr_refine_every"):
+                        "amr_diffusion", "amr_refine_every", "amr_force_box"):
                 self.amr_fields[key] = e = QLineEdit()
                 e.setMinimumWidth(86)
-                e.setMaximumWidth(120)
+                e.setMaximumWidth(240 if key == "amr_force_box" else 120)
                 e.editingFinished.connect(lambda k=key: self._push({k: self.amr_fields[k].text()}))
             self.chk_amr = QCheckBox("AMR")
             self.chk_amr.setToolTip("Adaptive mesh refinement (quadtree in 2-D, octree in 3-D): leaves are refined where a chosen variable jumps across a face")
@@ -101,14 +101,16 @@ def _make(project=None):
                         "amr_refine_threshold": "Refine a leaf where the indicator reaches this value",
                         "amr_derefine_threshold": "Join four siblings when their parent's indicator is below this value (not above the refine threshold)",
                         "amr_diffusion": "Smoothing iterations of the refinement flags",
-                        "amr_refine_every": "Remesh every N steps"}
+                        "amr_refine_every": "Remesh every N steps",
+                        "amr_force_box": "x0 x1 y0 y1, in 3-D also z0 z1 (four values span every z): the leaves in this box stay at the finest level, "
+                                         "for example round a body and its wake. Empty: none"}
             for key, tip in amr_tips.items():
                 self.amr_fields[key].setToolTip(tip)
             self.domain_labels_amr: dict[str, QLabel] = {}
             for key, text in (("amr_max_level", "Maximum level"), ("amr_init_levels", "Initial levels"),
                               ("amr_criterion", "Variation criterion"), ("amr_refine_threshold", "Refine at"),
                               ("amr_derefine_threshold", "Join below"), ("amr_diffusion", "Smoothing passes"),
-                              ("amr_refine_every", "Remesh every (steps)")):
+                              ("amr_refine_every", "Remesh every (steps)"), ("amr_force_box", "Always refined box")):
                 self.domain_labels_amr[key] = QLabel(text)
             self.domain_labels_amr["indicator"] = QLabel("Refine on")
             self.chk_body = QCheckBox("Immersed body")
@@ -161,6 +163,9 @@ def _make(project=None):
                 self.bc_combos[side] = cb
                 lbl = QLabel(side[0] + " " + side[1:])
                 cb._label = lbl
+                cb.setToolTip("A 3-D body at rest may be cut by this side: a slip wall is its plane of symmetry (half a body gives the whole flow)"
+                              + (", or a road the body stands on; a moving wall is a road that moves with the stream" if side[0] == "y" else "")
+                              if side[0] != "x" else "")
                 bc_form.addRow(lbl, cb)
 
             domain_group = QGroupBox("Domain")
@@ -196,7 +201,7 @@ def _make(project=None):
             amr_layout.addLayout(indicator_row)
             amr_form = QFormLayout()
             for key in ("amr_max_level", "amr_init_levels", "amr_criterion", "amr_refine_threshold",
-                        "amr_derefine_threshold", "amr_diffusion", "amr_refine_every"):
+                        "amr_derefine_threshold", "amr_diffusion", "amr_refine_every", "amr_force_box"):
                 amr_form.addRow(self.domain_labels_amr[key], self.amr_fields[key])
             amr_layout.addLayout(amr_form)
             bc_group = QGroupBox("Boundary conditions")
@@ -551,14 +556,18 @@ def _make(project=None):
                 if not any(t in self.amr_ind for t in tokens):
                     msgs.append("Tick at least one AMR indicator variable.")
                 try:
+                    force_box(p.get("amr_force_box", ""), nz > 1)
+                except ValueError as exc:
+                    msgs.append(f"The always refined box must be {exc}.")
+                try:
                     if float(p["amr_derefine_threshold"]) > float(p["amr_refine_threshold"]):
                         msgs.append("The join threshold must not exceed the refine threshold.")
                 except (KeyError, ValueError):
                     pass
             if self.tri is not None and self.body is None:   # (an extruded body meets the z sides, a surface must stay inside)
-                points = self.tri.reshape(-1, 3)
-                if (points.min(0) <= 0.0).any() or (points.max(0) >= [float(p[k]) for k in ("Lx", "Ly", "Lz")]).any():
-                    msgs.append("The body's surface reaches out of the domain: the solver will refuse the run.")
+                if crossed := geometry.open_sides_crossed(p, self.tri):
+                    msgs.append(f"The body's surface reaches the side {', '.join(crossed)}: the solver will refuse the run. A body at rest may be cut by one y and one z "
+                                "side of type slip wall, its planes of symmetry; along y also by a moving wall, a road.")
             self.warn.setText("  ".join(msgs))
 
         def _push(self, values: dict) -> None:
@@ -584,9 +593,11 @@ def _make(project=None):
                     for key in ("amr_criterion", "amr_refine_threshold", "amr_derefine_threshold"):
                         if key in new:
                             float(new[key])
+                    if "amr_force_box" in new:
+                        force_box(new["amr_force_box"], int(self.p.get("nz", "1")) > 1)
                     self.p.update(new)
             except ValueError:
-                self.warn.setText("A value is not a valid number.")
+                self.warn.setText("A value cannot be read.")
                 return
             self.refresh(reset_view=False)
 
@@ -600,7 +611,6 @@ def _make(project=None):
                 self.warn.setText("nx and ny must be at least 1.")
                 return
             self._push({"nx": nx, "ny": ny} | ({} if nz is None else {"nz": nz}))
-            self._warn_mpi(nx, ny)
 
         def _mesh_typed(self) -> None:
             """nx or ny typed and left without the button: a run must not go on with the old mesh."""
@@ -614,13 +624,6 @@ def _make(project=None):
             nx, ny = int(self.p["nx"]), int(self.p["ny"])
             nz = int(self.p.get("nz", "1"))   # one layer is a 2-D run: it stays one, and a 3-D run keeps at least two
             self._set_mesh(str(max(1, round(nx * factor))), str(max(1, round(ny * factor))), max(2, round(nz * factor)) if nz > 1 else None)
-
-        def _warn_mpi(self, nx: int, ny: int) -> None:
-            for project in self.projects:
-                cur = project.current_params()
-                if cur and str(cur.get("use_mpi")).lower() in ("true", "1") and int(cur.get("n_cpus", 1)) > max(nx, ny):
-                    self.warn.setText("The number of MPI processes exceeds max(nx, ny): Setup will refuse the run.")
-                    return
 
         def _set_bc(self, side: str) -> None:
             name = self._choices()[self.bc_combos[side].currentText()]
@@ -661,16 +664,19 @@ def _make(project=None):
             self.chk_gpu.setEnabled(False)
             self.chk_gpu.setToolTip(f"No graphics card to draw with ({text}): the processor draws")
 
+        def _force_box(self) -> list | None:
+            """The box that stays at the finest level, None if there is none (or it cannot be read)."""
+            try:
+                return force_box(self.p.get("amr_force_box", ""), int(self.p.get("nz", "1")) > 1) if flag(self.p, "use_amr") else None
+            except ValueError:
+                return None
+
         def _draw_3d(self) -> None:
             p, level = self.p, max(self.cb_level.currentIndex(), 0)
             size = [float(p[k]) for k in ("Lx", "Ly", "Lz")]
             box = None
-            if flag(p, "use_amr"):
-                try:
-                    box = [float(v) for v in str(p.get("amr_force_box", "")).replace(",", " ").split()]
-                except ValueError:
-                    box = []
-                box = box + [0.0, size[2]] if len(box) == 4 else box if len(box) == 6 else None
+            if held := self._force_box():
+                box = held + [0.0, size[2]] if len(held) == 4 else held
             shape = str(p.get("ibm_shape", "")).strip().lower()
             self.view3d.set_scene(size, [int(p[k]) << level for k in ("nx", "ny", "nz")], {s: p.get(f"bc_{s}", "") for s in OPPOSITE}, self.tri,
                                   self.body.outline if self.body is not None and shape != "sphere" else None, box, self.chk_grid.isChecked())
@@ -711,6 +717,8 @@ def _make(project=None):
                         solid = "too many cells to count at this level"
                     o = np.vstack([self.body.outline, self.body.outline[:1]])
                     ax.plot(o[:, 0], o[:, 1], color=COLORS["route_geometry"], lw=1.6, zorder=3)
+                if box := self._force_box():
+                    ax.plot([box[0], box[1], box[1], box[0], box[0]], [box[2], box[2], box[3], box[3], box[2]], "--", color=COLORS["primary"], lw=1.2, zorder=3)
                 if view is None:
                     ax.set_xlim(0.0, Lx)
                     ax.set_ylim(0.0, Ly)
@@ -860,7 +868,7 @@ def _make(project=None):
 
 _GEOMETRY_KEYS = ("Lx", "Ly", "Lz", "nx", "ny", "nz", "use_ibm", "ibm_shape", "ibm_radius", "ibm_cx", "ibm_cy", "ibm_cz",
                   "bc_xmin", "bc_xmax", "bc_ymin", "bc_ymax", "bc_zmin", "bc_zmax", "use_amr", "amr_indicator", "amr_max_level",
-                  "amr_init_levels", "amr_criterion", "amr_refine_threshold", "amr_derefine_threshold", "amr_diffusion", "amr_refine_every")
+                  "amr_init_levels", "amr_criterion", "amr_refine_threshold", "amr_derefine_threshold", "amr_diffusion", "amr_refine_every", "amr_force_box")
 
 MODULE = ModuleSpec("geometry", "Geometry", _make, order=10, standalone=True, requires=("PyQt6", "matplotlib", "numpy"),
                     outputs=(Port("geometry", "geometry", multi=True, label="geometry"),),

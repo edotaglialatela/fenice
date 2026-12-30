@@ -35,7 +35,7 @@ geometry is shared: edits and case-default reloads from any linked Solver update
 
 <figure>
 <img src="{{root}}img/gui_workflow.png">
-<figcaption>The workbench with a full workflow: Geometry feeds a Solver, whose run output feeds a Monitor (plots and console in the bottom half) and whose results feed Postprocessing and Analysis Tools. The solver node carries Run and Stop, the Low-Mach slider and the recording interval.</figcaption>
+<figcaption>The workbench with a full workflow: Geometry feeds a Solver, whose run output feeds a Monitor (plots and console in the bottom half) and whose results feed Postprocessing and Analysis Tools. The solver node carries Run and Stop, the Low-Mach slider, the recording interval and where the run goes.</figcaption>
 </figure>
 
 **Find...** (*Ctrl+K*) lists every action, module, case and setting that has the words typed; choosing a setting opens its editor there.
@@ -72,13 +72,13 @@ scrollable control column beside a larger mesh preview.
 * **3-D view.** On a mesh with `nz` > 1 the box beside *Mesh level* chooses between the x-y section and the whole domain in 3-D, which
   follows every edit: the side conditions, the mesh of the chosen level on the far sides, the body and, dashed, a refined region
   (`amr_force_box`). A drag turns it, a drag with the right button moves it, the wheel zooms about the pointer, a double click shows the whole domain and
-  *Zoom to body* the body. The processor draws it; with a graphics card, *GPU* hands the body to it, which turns a file of many
-  triangles more smoothly. Without a card the box switches itself off and the processor goes on.
+  *Zoom to body* the body. The processor draws it; with a graphics card, *Draw on the card* hands the body to it, which turns a file of many
+  triangles more smoothly. Without a card the box switches itself off and the processor goes on. The box is about the picture only: where a run goes is a setting of the [Solver](#processor-or-graphics-card).
 * **Body.** A cylinder, a sphere (cut through its centre in the section), a `NACA dddd` section, an airfoil file or, in the 3-D view only, a surface from an STL file,
   placed and rotated as the solver does; the cells whose centre is inside the body are drawn solid, and the *Mesh level* box shows
   the same body on the finer levels of an AMR run (cells across the chord or diameter, solid cells, the finest cell).
 * **What is edited here.** The domain
-  (`Lx`, `Ly`, `nz`, `Lz`), the adaptive mesh (AMR on or off, the finest and the initial levels, density/velocity/pressure indicators, criterion, refine and join thresholds, smoothing and remesh interval), the base mesh (`nx`, `ny`, typed, or with *2×* and *½×*: each doubles or halves `nx` and `ny`, four times
+  (`Lx`, `Ly`, `nz`, `Lz`), the adaptive mesh (AMR on or off, the finest and the initial levels, density/velocity/pressure indicators, criterion, refine and join thresholds, smoothing, remesh interval and an *Always refined box*, `x0 x1 y0 y1` and in 3-D also `z0 z1`, drawn dashed), the base mesh (`nx`, `ny`, typed, or with *2×* and *½×*: each doubles or halves `nx` and `ny`, four times
   or a quarter of the cells in 2-D), the body (shape, radius, centre; the file of an airfoil or a surface; chord and angle of attack), its motion and the side conditions.
 * **Body motion.** Prescribed velocities and angular velocity (with the times between which the rotation runs), or a body driven by the
   flow: a mass frees the translation, a moment of inertia the rotation, with springs, dampers and the centre of mass off the pivot
@@ -86,7 +86,9 @@ scrollable control column beside a larger mesh preview.
   [Moving bodies]({{root}}ibm/moving-bodies.html) describes each key.
 * **AMR fields.** Like every other field they start from the case's values, or the solver's defaults where the case sets none,
   so a case run from the GUI uses the same mesh settings as from the command line.
-* **Side conditions.** Choosing *Periodic* on a side sets the opposite side too.
+* **Side conditions.** Choosing *Periodic* on a side sets the opposite side too. A sphere or a surface at rest may be cut by one y side and one z side: a *Slip Wall* is
+  its plane of symmetry ([half a body]({{root}}ibm/wall.html#half-a-symmetric-body)) or a road without friction, a *Moving Wall* on a y side a road that moves with the stream.
+  A surface that reaches any other side is named under the preview.
 
 **Linking.** The edits are written into the
 fields of its linked solvers, which each run reads. The node holds its shared geometry (initially from a case's defaults) and can be
@@ -125,12 +127,12 @@ The Postprocessing viewer draws the cells of the mesh; a volume mesh is shown on
 ### Solver
 
 Input: geometry; outputs: run, results. The setup dialog described below, without the geometry: case, thermodynamics,
-physics, numerical scheme, output, MPI and hot start (the adaptive mesh is the geometry's). It does not run without a linked geometry.
+physics, source terms, numerical scheme, output, processor or graphics card, MPI and hot start (the adaptive mesh is the geometry's). It does not run without a linked geometry.
 
 With viscous fluxes on, **Turbulence model (mean flow)** offers the [k-omega SST model]({{root}}turbulence/sst.html); its
 two stream values appear with it. The mean-flow model and LES exclude each other: the one that is on greys the other.
 
-The inlet, moving-wall and outlet values that the sides need are on the page **Inlet and outlet values**, shown when a side needs one.
+The inlet, moving-wall and outlet values are on the page **Inlet and outlet values**, shown when a side, an immersed body or the mean-flow model needs one.
 The run goes to `results/<case>` unless **Results folder** (under Numerics and output) names another parent folder. Two solvers cannot
 run the same case into the same folder; a duplicated solver gets a folder of its own.
 
@@ -143,7 +145,8 @@ The node itself carries:
 * **The Low-Mach slider** (inactive / active; a click moves it): the Riemann solver of the dialog, `HLLC` or `HLLC (Low-Mach Thornber)`; it is
   disabled when another Riemann solver is chosen in the dialog, and leaves that choice alone.
 * **Record every** *N* steps: the
-  `monitor_interval` of the next run; *case* keeps the case's own value; each record costs one extra residual evaluation.
+  `monitor_interval` of the next run; *case* keeps the case's own value; each record costs one extra residual evaluation, on the processor also when the steps run on the graphics card.
+* **Runs on**: the processor, a number of processes, or the graphics card with its precision.
 
 A
 solver is its own project, so several solvers can sit on the canvas and run at the same time; a running solver cannot be deleted or
@@ -216,7 +219,7 @@ sections remain scrollable.
 
 <figure>
 <img src="{{root}}img/gui_run_setup.png" class="w-90">
-<figcaption>The run setup dialog (Sod shock tube): navigation rail on the left, the three Configuration pages as tabs, and Run, Save case and Cancel at the bottom.</figcaption>
+<figcaption>The run setup dialog on the page Numerics and output, with a run on the graphics card: navigation rail on the left, the three Configuration pages as tabs, the change from the case marked, and Run, Save case, Check case and Cancel at the bottom.</figcaption>
 </figure>
 
 Run the setup dialog on its own with:
@@ -229,9 +232,9 @@ It validates the selected parameters, writes a temporary config file and runs `f
 output streams there. Ctrl+C reaches the solver, which writes its checkpoint and `.pvd` before exiting.
 
 * **Configuration.** Test case, mesh, thermodynamics (ideal / stiffened gas), viscous
-  fluxes, body forces, boundary conditions, numerical schemes (spatial reconstruction: 1st order, MUSCL with a limiter, WENO5-Z, and the order of the
+  fluxes, body forces, [source terms](#sources-and-values-that-change-in-time), boundary conditions, numerical schemes (spatial reconstruction: 1st order, MUSCL with a limiter, WENO5-Z, and the order of the
   faces on the physical boundaries; the face flux, midpoint or fourth order; the positivity fallback; Riemann solver,
-  time integration; the WENO regularisation under WENO5-Z and the largest time step), output (end time, steps between snapshots, snapshot times), and MPI rank count. Choosing a WENO reconstruction sets the time integration
+  time integration; the WENO regularisation under WENO5-Z and the largest time step), output (end time, steps between snapshots, snapshot times, a largest number of steps for a short trial, binary or text snapshot files), and [where the run goes](#processor-or-graphics-card). Choosing a WENO reconstruction sets the time integration
   to SSP Runge-Kutta 3 and colours, with a tooltip, the integrators that do not suit it; a combination the solver refuses
   (WENO with SSP Runge-Kutta 2, the fourth-order face flux without WENO, with a body or under MPI with a mass-flow inlet or non-reflecting outlet,
   the positivity fallback without WENO) is explained under the list and
@@ -244,8 +247,22 @@ output streams there. Ctrl+C reaches the solver, which writes its checkpoint and
 * **Hot start.** Solution mapping from a checkpoint `.npz`. The source grid size is read
   from the file; legacy files without metadata ask for Nx / Ny.
 * **Adaptive mesh.** Refinement levels, indicator variables (check boxes: density, velocity, pressure), the relative variation that flags a cell, the
-  refine and join thresholds, smoothing iterations, remesh interval and initial levels. AMR can run on MPI ranks
-  (the leaves are distributed over them; on one node OpenMP threads are usually faster), and it requires Nz = 1.
+  refine and join thresholds, smoothing iterations, remesh interval, initial levels and a box that is always refined. AMR runs in 2-D and 3-D, also on MPI ranks
+  (the leaves are distributed over them; on one node OpenMP threads are usually faster).
+
+### Processor or graphics card
+
+The group **Processor or graphics card**, on the page *Numerics and output*, chooses where the time steps run: on the processor, alone or as several MPI processes, or on an NVIDIA
+[graphics card]({{root}}guide/performance.html#graphics-card), which needs a solver built for it. With the card chosen, the solver is asked at every change whether it can take the
+run, and its answer stands under the choice: that it can, or what it does not cover (a body that moves, LES, a source that depends on time...). **Run** refuses such a set-up with the same words.
+**Precision on the card** is *Mixed*, the fast one, or *Double*, with the results of the processor.
+Snapshots and the rows of the monitor are made by the processor; on a card *Record every* 10 steps made a run on $128^3$ cells 60 % longer, every 100 steps 5 %.
+
+### Sources and values that change in time
+
+**Add source terms** opens a field for each balance: numbers or expressions of x, y, z, t and the numbers of the case ([source terms]({{root}}guide/parameters.html#source-terms)). **Values that change in time, from files**, on the page
+*Inlet and outlet values*, takes a CSV file with the columns `t,value` in place of a velocity, the density or the outlet pressure. A case's own expressions and files are shown, and go back to the solver only when they are changed.
+The weights of the non-reflecting outlet appear with such a side.
 
 ### Air in SI units
 
@@ -259,7 +276,7 @@ With an immersed body **Reynolds number** sets the viscosity from the inlet's de
 A case whose start state is written in numbers keeps it; with an inlet **Run** then warns that the two are in different units
 ([Units]({{root}}guide/parameters.html#units)).
 
-A value that cannot be read gets a red border, and **Run** names it. A setting that differs from the selected case is marked at its left edge
+An emptied optional field stands for the solver's default. A value that cannot be read gets a red border, and **Run** names it. A setting that differs from the selected case is marked at its left edge
 and listed at the bottom; **Back to the case** resets them all.
 
 ## Postprocessing viewer
@@ -341,7 +358,7 @@ Below the cases, the test-case list offers the [starter templates]({{root}}guide
 "Template: ..." (a shock tube, a periodic box, a channel, a body in a stream, a 3-D box). Pick one, change the form, and use
 **Save case…** to keep it as a case of your own.
 
-**Check case** lists what is probably wrong with the form (a `vel_inlet` with no inflow, a body across the domain edge, `cfl` above 1) by
+**Check case** lists what is probably wrong with the form (a `vel_inlet` with no inflow, a body across the domain edge, `cfl` above 1, a run the graphics card cannot take) by
 running `fenice --check-case` on it. **Run simulation** does the same first and asks before it starts if there is anything to report.
 The inlet speed field also takes an expression of the other parameters, such as `0.3*sqrt(gamma*p_out/rho_in)` for Mach 0.3.
 

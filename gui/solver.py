@@ -85,6 +85,23 @@ def case_defaults(name: str) -> dict[str, str]:
     return dict(line.split(" = ", 1) for line in out.splitlines() if " = " in line)
 
 
+@functools.lru_cache(maxsize=None)
+def baseline_defaults() -> dict[str, str]:
+    """{parameter: the solver's own default} of every parameter, in the solver's order (``fenice --print-parameters``)."""
+    rows = (line.split("\t") for line in _run("--print-parameters").splitlines() if "\t" in line)
+    return {row[0]: row[2] if len(row) > 2 else "" for row in rows}
+
+
+def force_box(text: str, three_d: bool) -> list[float] | None:
+    """The refined box of ``amr_force_box`` as [x0, x1, y0, y1] or, in 3-D, also z0, z1; None if the text is empty. ValueError if it is not one."""
+    values = [float(v) for v in str(text).replace(",", " ").split()]
+    if not values:
+        return None
+    if len(values) not in ((4, 6) if three_d else (4,)) or any(a >= b for a, b in zip(values[::2], values[1::2])):
+        raise ValueError("x0 x1 y0 y1" + (" (and z0 z1)" if three_d else "") + ", each lower bound below the upper one")
+    return values
+
+
 # The immersed body's keys beyond its shape, centre and radius, as the setup forms show them: (key, label, tooltip, 3-D only,
 # may be empty). Empty fields are not sent: the solver's default applies (parameters.md has the full description of each key).
 BODY_SHAPE_KEYS = (
@@ -96,7 +113,7 @@ BODY_SHAPE_KEYS = (
 BODY_MOTION_KEYS = (
     ("ibm_vx", "Velocity x", "Prescribed velocity of the body [m/s] (with a mass: its initial velocity)", False, False),
     ("ibm_vy", "Velocity y", "Prescribed velocity of the body [m/s] (with a mass: its initial velocity)", False, False),
-    ("ibm_vz", "Velocity z", "Prescribed velocity of a sphere [m/s] (with a mass: its initial velocity)", True, False),
+    ("ibm_vz", "Velocity z", "Prescribed velocity of a sphere or a surface [m/s] (with a mass or a density: its initial velocity)", True, False),
     ("ibm_omega", "Angular velocity", "Prescribed angular velocity [rad/s], counter-clockwise about the centre (the quarter chord of "
      "an airfoil; a sphere: about z); with an inertia the initial one", False, False),
     ("ibm_omega_x", "Angular velocity x", "Sphere, Surface: angular velocity about the x axis through its centre (a surface: its file's origin) [rad/s]", True, False),
@@ -109,10 +126,10 @@ BODY_MOTION_KEYS = (
     ("ibm_density", "Density", "Surface: above zero the body is free to move and turn; mass, centre of mass and inertia come from its shape [kg/m^3]", True, False),
     ("ibm_stiff_x", "Spring x", "Spring pulling the driven body back to its placement [N/m per unit depth in 2-D]", False, False),
     ("ibm_stiff_y", "Spring y", "Spring pulling the driven body back to its placement [N/m per unit depth in 2-D]", False, False),
-    ("ibm_stiff_z", "Spring z", "Spring pulling the driven sphere back to its placement [N/m]", True, False),
+    ("ibm_stiff_z", "Spring z", "Spring pulling the driven sphere or surface back to its placement [N/m]", True, False),
     ("ibm_damp_x", "Damper x", "Damping of the driven body [N s/m per unit depth in 2-D]", False, False),
     ("ibm_damp_y", "Damper y", "Damping of the driven body [N s/m per unit depth in 2-D]", False, False),
-    ("ibm_damp_z", "Damper z", "Damping of the driven sphere [N s/m]", True, False),
+    ("ibm_damp_z", "Damper z", "Damping of the driven sphere or surface [N s/m]", True, False),
     ("ibm_stiff_theta", "Torsional spring", "Pulls the driven angle back to zero [N m/rad per unit depth]", False, False),
     ("ibm_damp_theta", "Torsional damper", "Damps the driven rotation [N m s/rad per unit depth]", False, False),
     ("ibm_cm_x", "Centre of mass x", "2-D, translation and rotation both driven: centre of mass relative to the pivot in the body frame [m] "
@@ -122,15 +139,26 @@ BODY_MOTION_KEYS = (
 )
 BODY_KEYS = BODY_SHAPE_KEYS + BODY_MOTION_KEYS
 
-# Optional numbers of the numerics and output boxes: (key, label, tooltip). An empty field is not sent: the case's value, or the
-# solver's default, applies.
+# Optional numbers of the numerics, side and output boxes: (key, label, tooltip). An empty field stands for the solver's default.
 OPTIONAL_KEYS = (
     ("dt_max", "Max time step [s]", "Largest physical time step (0 or empty: only the CFL limit and the output times)"),
     ("write_interval_time", "Snapshot every [s]", "Snapshots and checkpoints at exact multiples of this time (0 or empty: off); "
      "steps are clipped to land on them"),
     ("weno_epsilon", "WENO epsilon", "WENO smoothness regularisation relative to the data of the stencil (default 1e-6); "
      "larger weighs the stencils closer to the linear ones"),
+    ("nrbc_sigma", "Outlet pull towards p_out (nrbc_sigma)", "Non-reflecting outlet: relaxation of the pressure towards p_out (default 0.28; 0: none)"),
+    ("nrbc_beta", "Outlet transverse terms (nrbc_beta)", "Non-reflecting outlet: the transverse terms count with the weight 1 - beta, beta from 0 (full) to 1 (none); "
+     "negative (the default): the Mach number averaged over the side"),
+    ("max_steps", "Stop after N steps", "The run ends after this many steps, whatever its end time (0 or empty: no limit). For a short trial"),
 )
+
+# Source terms: (key, label, 3-D only). Expressions of x, y, z, t and the numbers of the case.
+SOURCE_KEYS = (
+    ("source_rho", "Mass [kg/m\u00b3/s]", False), ("source_mx", "Momentum x [N/m\u00b3]", False), ("source_my", "Momentum y [N/m\u00b3]", False),
+    ("source_mz", "Momentum z [N/m\u00b3]", True), ("source_E", "Energy [W/m\u00b3]", False),
+)
+# Side values that change in time, from a file: (key, label)
+TABLE_KEYS = (("u_in_table", "u_in from a file"), ("v_in_table", "v_in from a file"), ("rho_in_table", "rho_in from a file"), ("p_out_table", "p_out from a file"))
 
 
 def is_airfoil(shape: str) -> bool:

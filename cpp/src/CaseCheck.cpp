@@ -9,6 +9,10 @@
 #include <map>
 #include <set>
 
+#include "Device.hpp"
+#include "fv/Simulation.hpp"
+#include "fv/Switches.hpp"
+
 namespace fv {
 
 namespace {
@@ -69,6 +73,15 @@ const std::vector<Dependency>& dependencies() {
          "reconstruction is none (first order: boundary faces always keep the ghost states)"},
     };
     return d;
+}
+
+// Why the graphics card cannot take this run, as the run itself would say it at its start; empty if it can.
+std::string card_problem(const Params& run) {
+    try {
+        if (const std::string what = device_refusal(SimParams::from(run)); !what.empty()) return "device = gpu does not cover " + what + ": run it with device = cpu";
+        if (std::string why; !switch_on("FENICE_GPU_ON_CPU") && !Device::card(why)) return "device = gpu: " + why;
+    } catch (const std::exception& e) { return e.what(); }
+    return "";
 }
 
 // A numeric parameter, or NaN when it is an expression (or unset).
@@ -139,11 +152,16 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
         const double r = round_body ? number_or_nan(run, "ibm_radius") : 0.0;
         auto outside = [&](double c, double L) { return c < 0.0 || c > L; };
         auto across = [&](double c, double L) { return c - r < 0.0 || c + r > L; };
+        // a sphere may be cut by a y or z side that is its plane of symmetry, or the road it stands on
+        auto cut = [&](double c, double L, const std::string& side) {
+            auto plane = [&](const std::string& at) { return shape == "sphere" && three_d && (lower(run.str(at)) == "wall" || lower(run.str(at)) == "moving_wall"); };
+            return (c - r < 0.0 && !plane(side + "min")) || (c + r > L && !plane(side + "max"));
+        };
         if (shape == "surface")
             ;   // (its file's origin may lie anywhere: the run checks the placed surface)
         else if (outside(cx, Lx) || outside(cy, Ly) || (three_d && outside(cz, Lz)))
             out.push_back({CaseFinding::Warning, "ibm_cx", "the immersed body is centred outside the domain (ibm_cx, ibm_cy, ibm_cz)"});
-        else if (round_body && (across(cx, Lx) || across(cy, Ly) || (three_d && across(cz, Lz))))
+        else if (round_body && (across(cx, Lx) || cut(cy, Ly, "bc_y") || (three_d && cut(cz, Lz, "bc_z"))))
             out.push_back({CaseFinding::Warning, "ibm_radius", "the immersed body crosses the domain edge: shrink ibm_radius or move the centre"});
         if (round_body && r > 0.0) {
             double h = Lx / run.integer("nx");   // cell size at the finest level around the body
@@ -155,6 +173,9 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
                                    " cells per diameter at the finest level; the validation cases use 20 or more"});
         }
     }
+
+    if (lower(run.str("device", "cpu")) == "gpu")
+        if (const std::string problem = card_problem(run); !problem.empty()) out.push_back({CaseFinding::Error, "device", problem});
 
     // reynolds sets mu: an explicit mu next to it is overridden
     if (run.num("reynolds", 0.0) > 0.0 && run.flag("use_viscous") && param_origin(layers, "mu") != "baseline") {

@@ -114,6 +114,18 @@ TEST(check_case_flags_keys_without_effect_and_restated_defaults) {
         l.case_file.set("bc_xmin", "wall");
         CHECK(!mentions(check_case(l), "rho_in", CaseFinding::Warning));
     }
+    // a sphere cut by its plane of symmetry or on the road is meant; one cut by an open side is not, nor a cylinder across a side
+    {
+        const std::map<std::string, std::string> half = {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"nz", "50"}, {"ibm_cz", "0"}, {"bc_zmin", "wall"}, {"bc_zmax", "wall"}};
+        auto with = [&](const char* key, const char* value) { auto keys = half; keys[key] = value; return keys; };
+        CHECK(!mentions(findings(half), "ibm_radius", CaseFinding::Warning));
+        CHECK(mentions(findings(with("bc_zmin", "transmissive")), "ibm_radius", CaseFinding::Warning));
+        CHECK(mentions(findings(with("ibm_cx", "0.05")), "ibm_radius", CaseFinding::Warning));
+    }
+    // the graphics card: what a run on it does not cover is an error before the run
+    CHECK(mentions(findings({{"device", "gpu"}, {"use_mpi", "true"}}), "device", CaseFinding::Error));
+    CHECK(mentions(findings({{"device", "gpu"}, {"source_rho", "t"}}), "device", CaseFinding::Error));
+    CHECK(!mentions(findings({{"use_mpi", "true"}, {"source_rho", "t"}}), "device", CaseFinding::Error));
     // --set is examined too, and the origin of each value is reported
     CHECK(mentions(findings({}, {{"gx", "1"}}), "gx", CaseFinding::Unused));
     ParamLayers layers;

@@ -4,7 +4,7 @@ Collects every simulation parameter in four tabs and validates them; the result
 (:attr:`SetupDialog.sim_params`) is written as a config file for the C++ solver
 by :mod:`gui.run`.
 
-* **Configuration** - mesh, thermodynamics, BCs, numerical schemes, output, MPI.
+* **Configuration** - mesh, thermodynamics, BCs, sources, numerical schemes, output, processor or graphics card, MPI.
 * **Immersed Boundaries** - IBM cylinder / sphere geometry.
 * **Solution Mapping** - hot start from a checkpoint ``.npz`` (grid metadata is
   read from the file; legacy files without it ask for the source Nx / Ny).
@@ -14,6 +14,7 @@ The test-case list and each case's defaults come from the solver itself
 (:func:`gui.solver.case_defaults`).
 """
 import os
+import threading
 
 import numpy as np
 from fenice import air
@@ -24,8 +25,8 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QSpinBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from gui.names import RENAMED_CASES, NamedCombo
-from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, available_cases, available_templates,
-                        case_defaults, check_run, save_case, shape_key_shown)
+from gui.solver import (OPTIONAL_KEYS, BODY_KEYS, BODY_MOTION_KEYS, BODY_SHAPE_KEYS, ROOT_DIR, SOURCE_KEYS, TABLE_KEYS, available_cases,
+                        available_templates, baseline_defaults, case_defaults, check_run, force_box, save_case, shape_key_shown, solver_exe)
 from gui.theme import COLORS, brand_icon, mark_invalid
 
 _BOOL_KEYS = {"use_viscous", "use_les", "use_channel_wall_model", "use_bodyforce", "resume", "use_mpi", "use_ibm", "use_hot_start", "use_amr"}
@@ -175,6 +176,7 @@ class AirDialog(QDialog):
 
 
 class SetupDialog(QDialog):
+    _card_answer = pyqtSignal(int, str)   # question number, what the solver says of a run on the graphics card ("": it can take it)
     file_mesh_changed = pyqtSignal()   # a file mesh was linked, changed or unlinked (set_file_mesh)
 
     """PyQt6 dialog for configuring a simulation run.
@@ -291,6 +293,15 @@ class SetupDialog(QDialog):
         self.check_viscous.toggled.connect(self._toggle_viscous_inputs)
         self.check_bodyforce.toggled.connect(self._toggle_bodyforce_inputs)
         self.check_mpi.toggled.connect(self._toggle_mpi_inputs)
+        self.combo_device.currentTextChanged.connect(self._update_device_inputs)
+        self.check_source.toggled.connect(self._update_source_inputs)
+        self.check_tables.toggled.connect(self._update_bc_inputs)
+        self._card_timer = QTimer(self)   # asks the solver whether the card can take the run, once the edits have settled
+        self._card_timer.setSingleShot(True)
+        self._card_timer.setInterval(500)
+        self._card_timer.timeout.connect(self._ask_card)
+        self._card_asked = 0
+        self._card_answer.connect(self._show_card_answer)
         self.check_ibm.toggled.connect(self._toggle_ibm_inputs)
         
         self.eos_combo.currentTextChanged.connect(self._update_eos_ui)
@@ -341,8 +352,8 @@ class SetupDialog(QDialog):
         for field in (self.input_src_nx, self.input_src_ny):
             yield field, True, True
         for rows in (self._body_rows, self._optional_rows):
-            for _label, field in rows.values():
-                yield field, False, True
+            for key, (_label, field) in rows.items():
+                yield field, key == "max_steps", True
 
     def invalid_fields(self) -> list:
         """[(field, what is wrong)] of the inputs that cannot be read as they stand."""
@@ -358,6 +369,10 @@ class SetupDialog(QDialog):
                 bad.append((field, f"{self.label_of(field)}: {what}"))
         if not self.input_u_in.text().strip():   # a number or an expression
             bad.append((self.input_u_in, f"{self.label_of(self.input_u_in)}: is empty"))
+        try:
+            force_box(self.input_amr_force_box.text(), self._is_3d())
+        except ValueError as exc:
+            bad.append((self.input_amr_force_box, f"{self.label_of(self.input_amr_force_box)}: {exc}"))
         return bad
 
     def label_of(self, widget) -> str:
@@ -365,9 +380,10 @@ class SetupDialog(QDialog):
         if isinstance(widget, QCheckBox):
             return widget.text()
         for form in self.findChildren(QFormLayout):
-            label = form.labelForField(widget)
-            if label is not None and hasattr(label, "text") and label.text():
-                return label.text().rstrip(":")
+            for field in (widget, widget.parentWidget()):   # (a field with a button beside it stands in a widget of its own)
+                label = form.labelForField(field) if field is not None else None
+                if label is not None and hasattr(label, "text") and label.text():
+                    return label.text().rstrip(":")
         return "A field"
 
     def _follows_case(self, name: str) -> bool:
@@ -423,7 +439,10 @@ class SetupDialog(QDialog):
         bad = {id(field) for field, _ in self.invalid_fields()}
         for field, *_ in self._number_fields():
             mark_invalid(field, id(field) in bad)
-        mark_invalid(self.input_u_in, id(self.input_u_in) in bad)
+        for field in (self.input_u_in, self.input_amr_force_box):
+            mark_invalid(field, id(field) in bad)
+        if self.combo_device.currentText() == "gpu":
+            self._card_timer.start()
         changes = self.changes()
         for name in self._case_values:
             widget = getattr(self, name)
@@ -569,7 +588,7 @@ class SetupDialog(QDialog):
         self.combo_turbulence = NamedCombo()
         self.combo_turbulence.addItems(["none", "sst"])
         self.combo_turbulence.setToolTip("sst: the k-omega SST model, for the steady or unsteady mean flow, with a wall law at no-slip sides and at a body. "
-                                         "It excludes LES. In 3-D a body must be fixed")
+                                         "It excludes LES. A moving wall on a y side is a road. In 3-D a body must be fixed and may not stand on a moving road")
         self.label_intensity = QLabel("Turbulence intensity of the stream:")
         self.input_intensity = QLineEdit("0.00052")
         self.input_intensity.setToolTip("Fluctuations over the speed of the incoming stream (0.001 is 0.1 %)")
@@ -605,6 +624,23 @@ class SetupDialog(QDialog):
         g2c.setLayout(f2c)
         add_group("Case and physics", g2c)
 
+        self.group_source = g2d = QGroupBox("Source terms")
+        f2d = QFormLayout()
+        self.check_source = QCheckBox("Add source terms")
+        self.check_source.setToolTip("Added to the balance of every cell. Numbers or expressions of x, y, z, t and the numbers of the case, "
+                                     "e.g. 0.1*sin(2*pi*x/Lx); an empty field is 0")
+        f2d.addRow("", self.check_source)
+        self._source_rows = {}
+        for key, text, _three_d in SOURCE_KEYS:
+            edit, label = QLineEdit(), QLabel(text + ":")
+            edit.setMaxLength(1_000_000)   # a manufactured solution's source is long
+            edit.setToolTip(f"{key}: a number or an expression of x, y, z, t and the numbers of the case")
+            setattr(self, f"input_{key}", edit)
+            self._source_rows[key] = (label, edit)
+            f2d.addRow(label, edit)
+        g2d.setLayout(f2d)
+        add_group("Case and physics", g2d)
+
         # 5. Boundary Conditions
         g3 = QGroupBox("Boundary conditions")
         f3 = QFormLayout()
@@ -621,16 +657,46 @@ class SetupDialog(QDialog):
         self.bc_zmax = QComboBox(); self.bc_zmax.addItems(bc_opts)
         self.label_bc_zmin = QLabel("z min (front):"); self.label_bc_zmax = QLabel("z max (back):")
         f3.addRow(self.label_bc_zmin, self.bc_zmin); f3.addRow(self.label_bc_zmax, self.bc_zmax)
-        self.label_u_in = QLabel("Inlet Velocity (u_in) [m/s]:"); self.input_u_in = QLineEdit("0.0")
-        self.label_rho_in = QLabel("Inlet Density (rho_in) [kg/m³]:"); self.input_rho_in = QLineEdit("1.0")
+        self.label_u_in = QLabel("Velocity x of the stream or moving wall (u_in) [m/s]:"); self.input_u_in = QLineEdit("0.0")
+        self.label_v_in = QLabel("Velocity y of the stream or moving wall (v_in) [m/s]:"); self.input_v_in = QLineEdit("0.0")
+        self.label_rho_in = QLabel("Density of the stream (rho_in) [kg/m³]:"); self.input_rho_in = QLineEdit("1.0")
         self.label_p_out = QLabel("Pressure at the start and outlet (p_out) [Pa]:"); self.input_p_out = QLineEdit("1.0")
-        f3.addRow(self.label_u_in, self.input_u_in); f3.addRow(self.label_rho_in, self.input_rho_in)
+        for field in (self.input_u_in, self.input_v_in):
+            field.setToolTip("At a velocity inlet, a moving wall and a body's reference stream. A number, or an expression that may use the time t")
+        f3.addRow(self.label_u_in, self.input_u_in); f3.addRow(self.label_v_in, self.input_v_in); f3.addRow(self.label_rho_in, self.input_rho_in)
         self.input_p0_in = QLineEdit("1.0")
         self.input_T0_in = QLineEdit("1.0")
         f3.addRow("Stagnation pressure (p0_in)", self.input_p0_in)
         f3.addRow("Stagnation temperature (T0_in, p/rho)", self.input_T0_in)
         self.reservoir_form = f3
         f3.addRow(self.label_p_out, self.input_p_out)
+        self._optional_rows = {}
+        for key, text, tip in OPTIONAL_KEYS:
+            edit, label = QLineEdit(), QLabel(text + ":")
+            edit.setToolTip(tip)
+            label.setToolTip(tip)
+            setattr(self, f"input_{key}", edit)
+            self._optional_rows[key] = (label, edit)
+        f3.addRow(*self._optional_rows["nrbc_sigma"])
+        f3.addRow(*self._optional_rows["nrbc_beta"])
+        self.check_tables = QCheckBox("Values that change in time, from files")
+        self.check_tables.setToolTip("A CSV file with the columns t,value takes the place of the number above it: linear between the rows, the "
+                                     "first and the last value held outside them. A name without a folder is looked for beside the case")
+        f3.addRow("", self.check_tables)
+        self._table_rows = {}
+        for key, text in TABLE_KEYS:
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            edit, browse, label = QLineEdit(), QPushButton("Browse…"), QLabel(text + ":")
+            edit.setToolTip(self.check_tables.toolTip())
+            browse.clicked.connect(lambda _, e=edit: self._browse_table(e))
+            line.addWidget(edit, 1)
+            line.addWidget(browse)
+            setattr(self, f"input_{key}", edit)
+            self._table_rows[key] = (label, edit, row)
+            f3.addRow(label, row)
+        self._case_text = {}   # key -> what the selected case puts into a source or a table field: such a field is sent only when it differs
         g3.setLayout(f3)
         add_group("Domain and boundaries", g3)
         self.form_bc = f3   # rows of the sides: the workbench hides them (the geometry node sets the sides)
@@ -690,13 +756,6 @@ class SetupDialog(QDialog):
         f4.addRow("Time integration:", self.combo_time)
         f4.addRow("", self.label_scheme_warning)
         f4.addRow("CFL number:", self.input_cfl)
-        self._optional_rows = {}
-        for key, text, tip in OPTIONAL_KEYS:
-            edit, label = QLineEdit(), QLabel(text + ":")
-            edit.setToolTip(tip)
-            label.setToolTip(tip)
-            setattr(self, f"input_{key}", edit)
-            self._optional_rows[key] = (label, edit)
         f4.addRow(*self._optional_rows["weno_epsilon"])
         f4.addRow(*self._optional_rows["dt_max"])
         g4.setLayout(f4)
@@ -717,6 +776,11 @@ class SetupDialog(QDialog):
         f5.addRow("End time [s]:", self.input_t_end)
         f5.addRow("Save every N steps:", self.input_save_interval)
         f5.addRow(*self._optional_rows["write_interval_time"])
+        f5.addRow(*self._optional_rows["max_steps"])
+        self.combo_vtk = NamedCombo()
+        self.combo_vtk.addItems(["binary", "ascii"])
+        self.combo_vtk.setToolTip("Numbers in the snapshot files: binary is about half the size and faster to write; text can be read by eye")
+        f5.addRow("Snapshot files:", self.combo_vtk)
         folder_row = QHBoxLayout()
         folder_row.addWidget(self.input_output_root, 1)
         folder_row.addWidget(self.btn_output_root)
@@ -725,11 +789,25 @@ class SetupDialog(QDialog):
         g5.setLayout(f5)
         add_group("Numerics and output", g5)
 
-        # 8. Parallel Computation (MPI)
-        g6 = QGroupBox("Parallel computation (MPI)")
+        # 8. Where the time steps run: the processor, alone or as several MPI processes, or the graphics card
+        g6 = QGroupBox("Processor or graphics card")
         f6 = QFormLayout()
-        self.check_mpi = QCheckBox("Enable MPI Domain Decomposition")
-        self.label_ncpus = QLabel("Number of CPUs (Ncpus):")
+        self.combo_device = NamedCombo()
+        self.combo_device.addItems(["cpu", "gpu"])
+        self.combo_device.setToolTip("Where the time steps run. The graphics card needs a solver built for it (cpp/build.ps1 -Gpu) and an NVIDIA card. It takes "
+                                     "runs in one process, on uniform and refined meshes, with bodies at rest; the solver says below what it does not take")
+        self.combo_precision = NamedCombo()
+        self.combo_precision.addItems(["mixed", "double"])
+        self.combo_precision.setToolTip("Mixed: the fluxes in single precision, the state and its update in double. Double: everything in double, with the "
+                                        "processor's results, several times slower on most cards; for slow flows (Mach below 0.03) and to check a mixed run")
+        self.label_precision = QLabel("Precision on the card:")
+        self.label_card = QLabel("")
+        self.label_card.setWordWrap(True)
+        f6.addRow("Time steps run on:", self.combo_device)
+        f6.addRow(self.label_precision, self.combo_precision)
+        f6.addRow(self.label_card)
+        self.check_mpi = QCheckBox("Several processes (MPI)")
+        self.label_ncpus = QLabel("Number of processes:")
         self.spin_ncpus = QSpinBox(); self.spin_ncpus.setRange(2, 512); self.spin_ncpus.setValue(2)
         f6.addRow("", self.check_mpi)
         f6.addRow(self.label_ncpus, self.spin_ncpus)
@@ -883,6 +961,9 @@ class SetupDialog(QDialog):
         self.input_amr_diffusion     = QLineEdit("2")
         self.input_amr_refine_every  = QLineEdit("3")
         self.input_amr_init_levels   = QLineEdit("0")
+        self.input_amr_force_box     = QLineEdit()
+        self.input_amr_force_box.setToolTip("x0 x1 y0 y1, in 3-D also z0 z1 (four values span every z): the leaves in this box stay at the finest level, "
+                                            "for example round a body and its wake. Empty: none")
         self.input_amr_indicator.setToolTip("Refine where the variation across a face of any ticked variable exceeds the criterion")
 
         self.lbl_amr_max_level    = QLabel("Max refinement levels:")
@@ -893,6 +974,7 @@ class SetupDialog(QDialog):
         self.lbl_amr_diffusion    = QLabel("Smoothing iterations:")
         self.lbl_amr_refine_every = QLabel("Remesh every N coarse steps:")
         self.lbl_amr_init_levels  = QLabel("Initial uniform levels:")
+        self.lbl_amr_force_box    = QLabel("Always refined box:")
 
         self._amr_rows = [
             (self.lbl_amr_max_level,     self.input_amr_max_level),
@@ -903,6 +985,7 @@ class SetupDialog(QDialog):
             (self.lbl_amr_diffusion,     self.input_amr_diffusion),
             (self.lbl_amr_refine_every,  self.input_amr_refine_every),
             (self.lbl_amr_init_levels,   self.input_amr_init_levels),
+            (self.lbl_amr_force_box,     self.input_amr_force_box),
         ]
         for lbl, widget in self._amr_rows:
             f.addRow(lbl, widget)
@@ -937,9 +1020,22 @@ class SetupDialog(QDialog):
             bcs = [labels.get(condition, condition) for condition in patches.values()]
         for field in (self.input_p0_in, self.input_T0_in):
             self.reservoir_form.setRowVisible(field, "total_inlet" in bcs)
-        needs_uin   = ("Velocity Inlet" in bcs) or ("Mass Flow Inlet" in bcs) or ("Moving Wall" in bcs)
-        needs_rhoin = ("Mass Flow Inlet" in bcs) or ("Velocity Inlet" in bcs)
-        needs_pout  = ("Pressure Outlet" in bcs) or ("Velocity Inlet" in bcs)   # with an inlet it is the pressure the run starts from
+        # a body and the mean-flow turbulence model read the stream too, whatever the sides are (the loads' coefficients, k and omega)
+        stream = self.check_ibm.isChecked() or (self.check_viscous.isChecked() and self.combo_turbulence.currentText() == "sst")
+        needs_vin   = stream or ("Velocity Inlet" in bcs) or ("Moving Wall" in bcs)
+        needs_uin   = needs_vin or ("Mass Flow Inlet" in bcs)
+        needs_rhoin = stream or ("Mass Flow Inlet" in bcs) or ("Velocity Inlet" in bcs)
+        needs_pout  = (stream or ("Pressure Outlet" in bcs) or ("Non-Reflecting Outlet" in bcs)
+                       or ("Velocity Inlet" in bcs))   # with an inlet it is the pressure the run starts from
+        shown = {"u_in_table": needs_uin, "v_in_table": needs_vin, "rho_in_table": needs_rhoin, "p_out_table": needs_pout}
+        self.check_tables.setVisible(any(shown.values()))
+        for key, (label, _edit, row) in self._table_rows.items():
+            for w in (label, row):
+                w.setVisible(shown[key] and self.check_tables.isChecked())
+        for key in ("nrbc_sigma", "nrbc_beta"):
+            for w in self._optional_rows[key]:
+                w.setVisible("Non-Reflecting Outlet" in bcs)
+        self.label_v_in.setVisible(needs_vin); self.input_v_in.setVisible(needs_vin)
         self.label_u_in.setVisible(needs_uin); self.input_u_in.setVisible(needs_uin)
         self.label_rho_in.setVisible(needs_rhoin); self.input_rho_in.setVisible(needs_rhoin)
         self.label_p_out.setVisible(needs_pout); self.input_p_out.setVisible(needs_pout)
@@ -959,6 +1055,7 @@ class SetupDialog(QDialog):
             w.setVisible(three_d)
         body = three_d and self.check_bodyforce.isChecked()
         self.label_gz.setVisible(body); self.input_gz.setVisible(body)
+        self._update_source_inputs()
         ibm = three_d and self.check_ibm.isChecked()
         self.l_cz.setVisible(ibm); self.input_cz.setVisible(ibm)
         from_file = self.check_ibm.isChecked() and self.combo_shape.currentText().strip().lower() in ("airfoil", "surface")
@@ -993,6 +1090,61 @@ class SetupDialog(QDialog):
         if self.file_mesh is None:
             self.combo_turbulence.setEnabled(on or not les)
             self.check_les.setEnabled(not on)
+        self._update_bc_inputs()   # the model reads the stream's values
+
+    def _update_source_inputs(self, *_):
+        for key, _text, only_3d in SOURCE_KEYS:
+            for w in self._source_rows[key]:
+                w.setVisible(self.check_source.isChecked() and (self._is_3d() or not only_3d))
+
+    def _update_device_inputs(self, *_):
+        """The graphics card and MPI exclude each other: the one that is on greys the other. The precision is a choice on the card only."""
+        card, mpi = self.combo_device.currentText() == "gpu", self.check_mpi.isChecked()
+        for w in (self.label_precision, self.combo_precision, self.label_card):
+            w.setVisible(card)
+        if self.file_mesh is None:
+            self.combo_device.setEnabled(card or not mpi)
+        self.check_mpi.setEnabled(mpi or not card)
+        if card:
+            self._say_card("Asking the solver whether the card can take this run...", "ink_soft")
+            self._card_timer.start()
+
+    def _say_card(self, text: str, colour: str) -> None:
+        self.label_card.setText(text)
+        self.label_card.setStyleSheet(f"color: {COLORS[colour]};")
+
+    def _ask_card(self) -> None:
+        """The solver's own look at the run (``--check-case``), beside the form: it knows the card, its own build and what the card covers."""
+        if self.combo_device.currentText() != "gpu":
+            return
+        self._card_asked += 1
+        params, number = self.peek_params(), self._card_asked
+        if params is None:
+            self._say_card("Whether the card can take this run is known once every value can be read.", "warning")
+            return
+
+        def ask():
+            try:
+                solver_exe()
+                errors = [message for level, message in check_run(params) if level == "error"]
+                answer = next((m for m in errors if m.startswith("device = gpu")), f"?{errors[0]}" if errors else "")
+            except Exception as exc:   # noqa: BLE001 - whatever stops the question, the form goes on
+                answer = f"?{exc}"
+            try:
+                self._card_answer.emit(number, answer)
+            except RuntimeError:   # the form was closed meanwhile
+                pass
+        threading.Thread(target=ask, daemon=True).start()
+
+    def _show_card_answer(self, number: int, answer: str) -> None:
+        if number != self._card_asked or self.combo_device.currentText() != "gpu":
+            return   # an older question
+        if not answer:
+            self._say_card("The card can take this run. Snapshots and recorded rows are made by the processor: record every 100 steps rather than every 10.", "success")
+        elif answer.startswith("?"):
+            self._say_card(f"Not known yet, the solver refuses the setup: {answer[1:]}", "warning")
+        else:
+            self._say_card("The card cannot take this run: " + answer.removeprefix("device = gpu").lstrip(": ").strip().replace(": run it with device = cpu", ". Choose Processor, or change that."), "error")
 
     def _update_viscosity_inputs(self, *_):
         """The Reynolds number is asked with a body (its length); above 0 it sets the viscosity, whose field is then greyed."""
@@ -1077,6 +1229,7 @@ class SetupDialog(QDialog):
 
     def _toggle_mpi_inputs(self, checked):
         self.label_ncpus.setVisible(checked); self.spin_ncpus.setVisible(checked)
+        self._update_device_inputs()
 
     def _toggle_ibm_inputs(self, checked):
         self.l_shape.setVisible(checked); self.combo_shape.setVisible(checked)
@@ -1180,6 +1333,11 @@ class SetupDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "Body file", str(ROOT_DIR), "Body files (*.dat *.txt *.csv *.stl);;All files (*)")
         if path:
             self.input_ibm_file.setText(path)
+
+    def _browse_table(self, edit):
+        path, _ = QFileDialog.getOpenFileName(self, "Values in time (columns t,value)", str(ROOT_DIR), "Tables (*.csv);;All files (*)")
+        if path:
+            edit.setText(path)
 
     def _browse_output_root(self):
         path = QFileDialog.getExistingDirectory(self, "Results folder", self.input_output_root.text() or os.path.join(ROOT_DIR, "results"))
@@ -1306,6 +1464,15 @@ class SetupDialog(QDialog):
             self._optional_rows[key][1].setText(str(defaults.get(key, "")))
         self._ibm_file_case = str(defaults.get("ibm_file", ""))
         self.input_ibm_file.setText(self._ibm_file_case)
+        self.input_v_in.setText(str(defaults.get("v_in", "0.0")))
+        self.input_amr_force_box.setText(str(defaults.get("amr_force_box", "")))
+        for key, combo, value in (("device", self.combo_device, "cpu"), ("gpu_precision", self.combo_precision, "mixed"), ("vtk_format", self.combo_vtk, "binary")):
+            combo.setCurrentText(str(defaults.get(key, value)).lower())
+        for key, edit in self._text_edits():
+            edit.setText(str(defaults.get(key, "")))
+            self._case_text[key] = edit.text()
+        self.check_source.setChecked(any(self._case_text[key].strip() not in ("", "0", "0.0") for key, *_ in SOURCE_KEYS))
+        self.check_tables.setChecked(any(self._case_text[key].strip() for key, _ in TABLE_KEYS))
         if 'reconstruction' in defaults:   # one drop-down: none is the 1st-order choice
             self._set_recon(defaults['reconstruction'])
         # the list has no "auto": show the integrator it stands for, not the one of the case selected before
@@ -1355,7 +1522,8 @@ class SetupDialog(QDialog):
             "hot_start_src_nx": self.input_src_nx, "hot_start_src_ny": self.input_src_ny,
             "turbulence_intensity": self.input_intensity, "turbulence_viscosity_ratio": self.input_viscosity_ratio,
         }
-        text_fields.update({key: self._body_rows[key][1] for key, *_ in BODY_KEYS})
+        text_fields.update(self._body_edits() + self._optional_edits() + self._text_edits())
+        text_fields.update({"v_in": self.input_v_in, "amr_force_box": self.input_amr_force_box})
         for key, widget in text_fields.items():
             if key in values:
                 widget.setText(str(values[key]))
@@ -1372,6 +1540,7 @@ class SetupDialog(QDialog):
                         "bc_ymax": self.bc_ymax, "bc_zmin": self.bc_zmin, "bc_zmax": self.bc_zmax,
                         "riemann_solver": self.combo_riemann, "time_scheme": self.combo_time, "muscl_limiter": self.combo_limiter, "les_model": self.combo_les,
                         "turbulence_model": self.combo_turbulence, "ibm_wall_model": self.combo_wall_model, "viscous_gradient": self.combo_gradient,
+                        "device": self.combo_device, "gpu_precision": self.combo_precision, "vtk_format": self.combo_vtk,
                         "ibm_shape": self.combo_shape}
         for key, combo in combo_fields.items():
             if key in values:
@@ -1399,6 +1568,10 @@ class SetupDialog(QDialog):
             self.input_amr_indicator.setText(str(values["amr_indicator"]))
         if values.get("output_root"):
             self.input_output_root.setText(str(values["output_root"]))
+        if any(key in values for key, *_ in SOURCE_KEYS):
+            self.check_source.setChecked(any(str(values.get(key, "0")).strip() not in ("", "0", "0.0") for key, *_ in SOURCE_KEYS))
+        if any(key in values for key, _ in TABLE_KEYS):
+            self.check_tables.setChecked(any(str(values.get(key, "")).strip() for key, _ in TABLE_KEYS))
         if "n_cpus" in values:
             self.spin_ncpus.setValue(int(values["n_cpus"]))
         self._toggle_viscous_inputs(self.check_viscous.isChecked())
@@ -1502,10 +1675,11 @@ class SetupDialog(QDialog):
                 setter(value)
         # AMR and the immersed body belong to the Geometry node's mesh (their tabs are hidden in the workbench)
         for box in (self.check_amr, self.check_ibm, self.check_les, self.check_bodyforce, self.check_hot_start,
-                    self.check_positivity):
+                    self.check_positivity, self.check_source):
             put(box.isChecked, box.setChecked, False)
         put(self.combo_turbulence.currentText, self.combo_turbulence.setCurrentText, "none")
         put(self.combo_quadrature.currentText, self.combo_quadrature.setCurrentText, "midpoint")
+        put(self.combo_device.currentText, self.combo_device.setCurrentText, "cpu")
         # A file mesh runs the symmetric limiters only (one coefficient per cell and variable)
         for name in ("Koren", "Superbee"):
             item = self.combo_limiter.model().item(self.combo_limiter.findText(name))
@@ -1519,7 +1693,8 @@ class SetupDialog(QDialog):
         item = self.combo_recon.model().item(self.combo_recon.findText(texts["weno5"]))
         item.setEnabled(False)
         self._mesh_saved.insert(0, lambda: item.setEnabled(True))   # before the choice that needs it comes back
-        for widget in (self.check_les, self.combo_turbulence, self.group_bodyforce, self.check_positivity, self.combo_quadrature):
+        for widget in (self.check_les, self.combo_turbulence, self.group_bodyforce, self.group_source, self.check_positivity, self.combo_quadrature,
+                       self.combo_device):
             note(widget)
         hot = self.tabs.indexOf(self.hotstart_tab)
         self.tabs.setTabEnabled(hot, False)
@@ -1572,6 +1747,10 @@ class SetupDialog(QDialog):
     def _body_edits(self) -> tuple:
         return tuple((key, self._body_rows[key][1]) for key, *_ in BODY_KEYS)
 
+    def _text_edits(self) -> tuple:
+        """The sources and the time tables: the fields sent only when they differ from the case (a relative file name belongs to the case)."""
+        return tuple((key, self._source_rows[key][1]) for key, *_ in SOURCE_KEYS) + tuple((key, self._table_rows[key][1]) for key, _ in TABLE_KEYS)
+
     def _optional_edits(self) -> tuple:
         return tuple((key, self._optional_rows[key][1]) for key, *_ in OPTIONAL_KEYS)
 
@@ -1579,7 +1758,7 @@ class SetupDialog(QDialog):
         return (("amr_max_level", self.input_amr_max_level), ("amr_init_levels", self.input_amr_init_levels),
                 ("amr_criterion", self.input_amr_criterion), ("amr_refine_threshold", self.input_amr_refine_thr),
                 ("amr_derefine_threshold", self.input_amr_derefine_thr), ("amr_diffusion", self.input_amr_diffusion),
-                ("amr_refine_every", self.input_amr_refine_every))
+                ("amr_refine_every", self.input_amr_refine_every), ("amr_force_box", self.input_amr_force_box))
 
     def bc_values(self) -> dict:
         """The boundary conditions as the fields hold them now (solver names), valid or not."""
@@ -1673,7 +1852,13 @@ class SetupDialog(QDialog):
                 'amr_diffusion':          int(self.input_amr_diffusion.text()),
                 'flux_quadrature':        self.combo_quadrature.currentText(),
                 'positivity_fallback':    self.check_positivity.isChecked(),
+                'amr_force_box':          self.input_amr_force_box.text().strip(),
+                'v_in':                   _number_or_expression(self.input_v_in.text().strip() or "0"),
+                'device':                 self.combo_device.currentText(),
+                'gpu_precision':          self.combo_precision.currentText(),
+                'vtk_format':             self.combo_vtk.currentText(),
             }
+            force_box(self.sim_params['amr_force_box'], self._is_3d())
             # Ticked, the threshold is the case's or the solver's "auto" (it depends on the mesh and the reconstruction).
             if not self.check_blend.isChecked():
                 self.sim_params['shock_blend'] = 0.0
@@ -1681,14 +1866,21 @@ class SetupDialog(QDialog):
                 self.sim_params['shock_blend'] = "auto"
             if self.sim_params['reynolds'] > 0.0:   # it sets the viscosity: the solver remarks on a mu beside it
                 del self.sim_params['mu']
-            for key, *_ in BODY_KEYS:   # an empty field is not sent: the solver's default applies
-                text = self._body_rows[key][1].text().strip()
-                if text:
-                    self.sim_params[key] = float(text)
-            for key, *_ in OPTIONAL_KEYS:
-                text = self._optional_rows[key][1].text().strip()
+            # an empty field stands for the solver's default, which is sent only where the case sets another value
+            case = case_defaults(self.sim_params["test_case"])
+            for key, edit in self._body_edits() + self._optional_edits():
+                text, default = edit.text().strip(), baseline_defaults().get(key, "")
                 if text and not (key == "weno_epsilon" and self._recon_value() != "weno5"):
-                    self.sim_params[key] = float(text)
+                    self.sim_params[key] = int(text) if key == "max_steps" else float(text)
+                elif not text and case.get(key, default) != default:
+                    self.sim_params[key] = default
+            tables = {key for key, _ in TABLE_KEYS}
+            for key, edit in self._text_edits():
+                on = self.check_tables if key in tables else self.check_source
+                none = "" if key in tables else "0"
+                text = edit.text().strip() if on.isChecked() else none
+                if (text or none) != (self._case_text.get(key, "").strip() or none):
+                    self.sim_params[key] = text or none
             if self.input_output_root.text().strip():
                 self.sim_params["output_root"] = self.input_output_root.text().strip()
             file_name = self.input_ibm_file.text().strip()
@@ -1715,17 +1907,10 @@ class SetupDialog(QDialog):
             if scheme_errors and self.file_mesh is None:
                 self._error("Config Error", "\n".join(scheme_errors))
                 return False
-            if self.sim_params['nz'] > 1 and self.sim_params['use_amr'] and self.sim_params.get('use_hot_start'):
-                self._error( "Config Error", "A 3-D AMR run cannot start from a hot start yet: disable one of them.")
-                return False
             for a, b in (('bc_xmin', 'bc_xmax'), ('bc_ymin', 'bc_ymax'), ('bc_zmin', 'bc_zmax')):
                 if (self.sim_params[a] == 'periodic') != (self.sim_params[b] == 'periodic'):
                     self._error( "Config Error",
                                          f"{a} / {b}: periodic must be set on both sides or neither.")
-                    return False
-            if self.sim_params['use_mpi'] and self.file_mesh is None:
-                if self.sim_params['n_cpus'] > max(self.sim_params['nx'], self.sim_params['ny']):
-                    self._error( "Config Error", "Ncpus cannot exceed max(Nx, Ny).")
                     return False
             if self.sim_params['use_hot_start']:
                 hs_path = self.sim_params['hot_start_file']

@@ -7,6 +7,7 @@ _NAMES = {
     "viridis": "Viridis", "turbo": "Turbo", "coolwarm": "Cool-warm", "magma": "Magma", "gray": "Gray", "Spectral_r": "Spectral (blue to red)",
     # settings
     "none": "None", "sst": "k-omega SST", "smagorinsky": "Smagorinsky", "wale": "WALE", "dmm1": "Dynamic mixed (DMM-1, experimental)", "resolved": "Resolved", "equilibrium": "Equilibrium",
+    "cpu": "Processor", "gpu": "Graphics card", "mixed": "Mixed (fast)", "double": "Double", "binary": "Binary", "ascii": "Text",
     "linear": "Linear", "quadratic": "Quadratic", "midpoint": "Midpoint", "fourth": "Fourth order",
     # fields of a snapshot
     "Temperature_nondim": "Temperature", "|Velocity|": "Speed", "Velocity_x": "Velocity x", "Velocity_y": "Velocity y",
