@@ -168,8 +168,8 @@ On a no-slip wall the slope's limit (no value at a member's position leaves the 
 the neighbouring values) also counts the wall's own momentum in that range, the density of the neighbourhood (of its change) times the rigid velocity at the wall point (zero for a
 fixed body): a profile that falls to zero at a no-slip wall keeps its slope there instead of being cut to first order.
 
-**A moving wall.** After every step the cells the wall has covered or uncovered are remapped, and the small cells of the new pose exchange their states once. The dependence on the time step
-that a fixed body does not have is thus not wholly gone for a moving one.
+**A moving wall.** After every step the cells the wall has covered or uncovered are remapped, and the small cells of the new pose exchange their states once. That exchange averages neighbouring cells
+once per move, so shorter time steps still add some diffusion beside a moving wall.
 
 **Viscous terms of a small cell.** On a no-slip wall the shear acts on the momentum of a cell of fluid fraction $f$ with a rate that grows as $1/f^2$ (the volume
 and the distance to the wall both shrink with $f$), and the redistribution holds that stiffness only in part: with the viscous terms explicit, a small cell grows
@@ -188,7 +188,7 @@ rest on the mesh.
 **Strong jets in 2-D: a CFL number of 0.5 or less.** A redistributed small cell shares a volume of half a cell, not of a whole one. Gas that leaves the wall at speed $v$
 (relative to the wall, sound speed $c$) can empty that volume within one stage when $\Delta t\,(v + c)/h$ exceeds about $1/2$, with a fixed or a moving wall. The time step does
 not count this, and it matters only where the gas tears away from the body fast and cold, as in the jets above. There set `cfl` to 0.5 or less, also with `positivity_fallback`:
-at 0.5 a cylinder in such jets (speed about 80) ran to the end at every wall speed tried, 0 to 30.
+at 0.5, with WENO5-Z and `positivity_fallback`, a cylinder and a sphere in such jets (speed about 80) ran to the end at every wall speed tried, 0 to 30.
 
 ## Loads on the body
 
@@ -410,7 +410,7 @@ the only wall), any other value stops the run with a message.
 | supersonic vortex round a cylinder, exact, slip wall (`verification/ibm_vortex.py`), pressure error 2.5-5 cells from the wall at 40, 80, 160 cells per radius | RMS 3.1e-3, 2.3e-3, 1.3e-3; signed mean 1.1e-3, 5.0e-4, 2.3e-4 (order 1.1: the wall is first order beside a curved surface) |
 | Mach 0.2 inviscid cylinder, entropy error at the wall at 20, 40 cells per diameter | 2.0e-3, 8.9e-4 |
 | Mach 2 and Mach 10 cylinders of `verification/stress_shocks.py`, four schemes | every run finishes with $\rho, p > 0$ |
-| square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.4e-3, 9.4e-4, 6.2e-4; 1.4e-3, 9.1e-4, 6.2e-4; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 1.8, 1.8; at 0.2 the error is the same to four digits at CFL 0.5 and 0.25); turned 30 degrees 3.4e-3, 2.2e-4, 1.5e-3 (errors of both signs, not a steady fall) |
+| square duct with no-slip walls, flow along periodic z (`verification/cut_wall_order.py`), RMS error of the velocity at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 1.4e-3, 9.4e-4, 6.2e-4; 1.4e-3, 9.1e-4, 6.2e-4; 1.8e-3, 1.1e-3, 7.7e-4 (fitted orders 1.8, 1.8, 1.8; at 0.2 the error is the same to four digits at CFL 0.5 and 0.25); turned 30 degrees 3.4e-3, 2.2e-4, 1.5e-3 (not a steady fall) |
 | square cavity with no-slip walls in 2-D (`verification/cut_wall_order_2d.py`), RMS velocity error at 40, 52, 64 cells with the cut cells at fluid fraction 0.2, 0.45, 0.8 | 3.6e-3, 2.3e-3, 1.5e-3; 3.0e-3, 1.8e-3, 1.2e-3; 3.2e-3, 1.7e-3, 1.1e-3 (fitted orders 1.9, 2.0, 2.2); turned 30 degrees 6.0e-3, 1.3e-3, 2.7e-3 (not a steady fall) |
 | Re = 40 cylinder, Mach 0.27, 10 % blockage (the case of `features/ibm_wall.py --loads`), $C_d$ at 20, 40 cells per diameter | 1.891, 1.895 (0.2 % apart, so no order is read); the control-volume balance of the field 1.88 |
 | the same cylinder extruded along z (cubic cells, periodic z), $C_d$ at 20 cells per diameter | 1.935 (the 2-D wall 1.938) |
@@ -421,7 +421,7 @@ the only wall), any other value stops the run with a message.
 | adaptive mesh: Re = 40 cylinder, two levels, $C_d$ at 20, 40 finest cells per diameter | 1.898, 1.914 (means over the last time unit; +0.4 %, +1.0 % against the uniform mesh) |
 | adaptive mesh: Mach 2 and Mach 10 cylinders, four schemes | every run finishes with $\rho, p > 0$ |
 | octree: sphere in a closed box (base $16^3$, finest $32^3$ and $64^3$, remeshes), slip walls | mass and energy at the roundoff of the same box without a body |
-| octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.526, 3.554 (the uniform mesh at the same time 3.516, 3.554) |
+| octree: the Re = 20 sphere (base $30\times15\times15$), $C_d$ at 10, 20 finest cells per diameter | 3.462, 3.517; at 40 cells per diameter (base $60\times30\times30$, two levels) 3.519 (the uniform mesh 3.458, 3.510) |
 | octree: the Re = 40 cylinder extruded along periodic z, two levels, $C_d$ at 20 finest cells per diameter | 1.951 (the 2-D uniform mesh 1.937, the 2-D adaptive mesh 1.946) |
 | octree: Mach 2 sphere, MUSCL and WENO5-Z | every run finishes with $\rho, p > 0$ |
 | moving: a cylinder and the gas moving together (Mach 0.3, periodic), the largest error of the state after two diameters at 20, 40 cells per diameter | slip $5\times10^{-12}$, $9\times10^{-9}$; no-slip $6\times10^{-12}$, $1.4\times10^{-11}$ (roundoff) |
@@ -446,7 +446,7 @@ the only wall), any other value stops the run with a message.
 
 On the Re = 40 cylinder the drag converges at first order in $h$, as conservative cut-cell walls do on this flow. Its steady state does not depend on the time step: a shortened last step
 leaves $C_d$ where it was. On the adaptive mesh the drag moves by 0.5-0.8 % against the uniform mesh of the finest spacing: the coarser far field, not the
-wall. On the octree the sphere's drag is within 0.1 % of the uniform mesh's.
+wall. On the octree the sphere's drag is within 0.2 % of the uniform mesh's.
 
 **Open.** On the Mach 2 wedge the wall makes an entropy spike in the first eight or so cells from the sharp nose, where the attached shock forms (about 1 % in
 $\ln(p/\rho^\gamma)$ next to the wall, the same strength on every mesh). The flow along the inclined face crosses grid lines and spreads it over more cells as the mesh
@@ -455,7 +455,7 @@ converges at order 2.5. The shock blend of the wall pressure at the nose makes 2
 at the nose do not change it. The radiation damping fitted on the heavy cylinder settles about 15 % below the exact one (0.080 against 0.093 $\rho\pi R^2\omega$ at 40
 and 80 per diameter). With `positivity_fallback`, a moving body in jets like those above (speed about 80) can still end single
 steps with a few cells without pressure at wall speeds of 10 and more (the run goes on and ends normally), and can fail at a high CFL number: a
-cylinder at wall speeds of 10 and 30, either way along the $x$ axis, did at 0.9. None of the runs tried failed at CFL 0.8 or less. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
+cylinder at wall speeds of 10 and 30, either way along the $x$ axis, did at 0.9. None of the WENO5-Z runs tried with it failed at CFL 0.8 or less, on uniform and adaptive meshes. A moving sphere on the adaptive mesh rebuilds its triangulated geometry
 and the wall's fits after every finest substep on every rank: the threads of a rank share that work, but more ranks do not shorten it, and such a run takes a few times
 a fixed sphere's.
 
