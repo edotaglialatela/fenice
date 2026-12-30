@@ -390,6 +390,8 @@ double CellAdvance::advance_own(int l, double dt, double t, Extrap* fine, StepRe
     if (cut) {
         outer = scheme_.post_stage;
         scheme_.post_stage = [this, first, l, sst, &stage_dt](Field& Us) {
+            if (!engine_.cut_start_kept()) throw std::logic_error("CellAdvance: the wall does not hold the states the stage began with");
+            if (sst) engine_.cut_keep_turbulence(mesh_.T);
             if (sst) engine_.sst_euler(mesh_, l, stage_dt);   // k and omega with the density the redistribution starts from
             engine_.cut_post_stage(mesh_, Us, first, sst ? &mesh_.T : nullptr);
         };

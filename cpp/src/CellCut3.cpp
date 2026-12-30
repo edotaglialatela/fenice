@@ -604,6 +604,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
     const bool gathered = cut_inputs_;   // (compute_level_fluxes gathered the zone before the ordinary fluxes)
     cut_inputs_ = false;
     if (!gathered) cut3_gather_zone(*us_, 0, nleaf_);
+    cut_keep_start();
     cut_wall3_->set_road_speed(bc_.params().u_in);
     const auto held = [&](int c) { return cut_owns(c); };
     const auto face_of = [&](int wf) { return cut_wface_[static_cast<size_t>(wf)]; };   // (mapped for every cell held: cut_check_faces)
@@ -686,6 +687,8 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
 
 void CellFluxEngine::cut3_post_stage(Field& Ul, int b, Field* scalars) {
     CutWall3& wl = *cut_wall3_;
+    const bool change = cut_start_kept_ && (!scalars || cut_start_T_kept_);
+    cut_start_kept_ = cut_start_T_kept_ = false;
     const int e = b + static_cast<int>(Ul.size());
     cut3_gather_zone(Ul, b, e);
     if (scalars) cut3_gather_zone(*scalars, 0, nleaf_, &sst_zone_);
@@ -693,7 +696,7 @@ void CellFluxEngine::cut3_post_stage(Field& Ul, int b, Field* scalars) {
     wl.post_stage(cut_allgather ? CutWall3::Held([&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];
         return cut_owns(c) && l >= b && l < e;
-    }) : CutWall3::Held(), scalars ? &sst_zone_ : nullptr);
+    }) : CutWall3::Held(), scalars ? &sst_zone_ : nullptr, change ? &cut_start_ : nullptr, change && scalars ? &cut_start_T_ : nullptr);
     const Field& Uz = wl.states();
     const auto put = [&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];

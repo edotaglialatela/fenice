@@ -950,6 +950,7 @@ void CellFluxEngine::cut_pass(const CellMesh& m, const double* u_target, double&
     const bool gathered = cut_inputs_;   // (compute_level_fluxes gathered the zone before the ordinary fluxes)
     cut_inputs_ = false;
     if (!gathered) cut_gather_zone(*us_, 0, nleaf_);
+    cut_keep_start();
     const auto held = [&](int c) { return cut_owns(c); };
     const auto face_of = [&](int wf) { return cut_wface_[static_cast<size_t>(wf)]; };   // (mapped for every cell held: cut_check_faces)
     if (muscl_) {
@@ -1122,6 +1123,28 @@ void CellFluxEngine::cut_scale_residual(const CellMesh& m, Field& Rl, double dt,
     }
 }
 
+void CellFluxEngine::cut_keep_start() {
+    cut_start_T_kept_ = false;
+    cut_start_kept_ = true;
+    if (cut_wall3_) {
+        cut_start_ = cut_wall3_->states();
+        return;
+    }
+    const Field& Ug = cut_wall_->states();
+    const std::vector<int>& zone = cut_wall_->zone();
+    const int nz = static_cast<int>(zone.size());
+    cut_start_.resize(Ug.size());
+#pragma omp parallel for schedule(static) if (nz >= kOmpMinCellWork)
+    for (int t = 0; t < nz; ++t) cut_start_[static_cast<size_t>(zone[static_cast<size_t>(t)])] = Ug[static_cast<size_t>(zone[static_cast<size_t>(t)])];
+}
+
+void CellFluxEngine::cut_keep_turbulence(const Field& T) {
+    if (!cut_ready_) return;
+    if (cut_wall3_) cut3_gather_zone(T, 0, nleaf_, &cut_start_T_);
+    else cut_gather_zone(T, 0, nleaf_, &cut_start_T_);
+    cut_start_T_kept_ = true;
+}
+
 void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b, Field* scalars) {
     ProfileScope profile(Section::CutStage);
     (void)m;
@@ -1131,6 +1154,8 @@ void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b, Field* 
         return;
     }
     CutWall2& w = *cut_wall_;
+    const bool change = cut_start_kept_ && (!scalars || cut_start_T_kept_);
+    cut_start_kept_ = cut_start_T_kept_ = false;
     const int e = b + static_cast<int>(Ul.size());
     cut_gather_zone(Ul, b, e);
     if (scalars) cut_gather_zone(*scalars, 0, nleaf_, &sst_zone_);
@@ -1138,7 +1163,7 @@ void CellFluxEngine::cut_post_stage(const CellMesh& m, Field& Ul, int b, Field* 
     w.post_stage(cut_allgather ? CutWall2::Held([&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];
         return cut_owns(c) && l >= b && l < e;
-    }) : CutWall2::Held(), scalars ? &sst_zone_ : nullptr);
+    }) : CutWall2::Held(), scalars ? &sst_zone_ : nullptr, change ? &cut_start_ : nullptr, change && scalars ? &cut_start_T_ : nullptr);
     const Field& Ug = w.states();
     const auto put = [&](int c) {
         const int l = cut_leaf_[static_cast<size_t>(c)];

@@ -148,13 +148,16 @@ public:
     // and every sliver (the link groups' members after the first).
     // `keep` (a rank's share): only the cells it holds (window cells) are wanted; then only the neighbourhoods they need are computed (theirs,
     // and those whose averages their gradients read), each as without `keep`: the same bits for the kept cells, the others left as they were.
-    // `scalars`: quantities per unit volume carried with the mass (two slots, indexed by window cells): each neighbourhood gives its cells mass with
-    // its mean value per unit mass, so a uniform value stays uniform and the totals are kept.
-    void post_stage(const Held& keep = nullptr, Field* scalars = nullptr);
+    // `start` (window cells): the states the stage began with. Only the change since then is redistributed, start + the redistributed (states - start), so a
+    // steady flow is not mixed stage after stage and its answer does not depend on the time step. A neighbourhood in which that would leave a cell with half the
+    // average's density or pressure (kCutPositiveMargin) redistributes the whole states instead, as without `start`; each neighbourhood's exchange conserves by itself.
+    // `scalars`: quantities per unit volume carried with the mass (two slots, indexed by window cells): with the whole states each neighbourhood gives its cells
+    // mass with its mean value per unit mass; with `start` (and `start_scalars`) their change is redistributed as the state's, and a neighbourhood does both the same way.
+    void post_stage(const Held& keep = nullptr, Field* scalars = nullptr, const Field* start = nullptr, const Field* start_scalars = nullptr);
     // U indexed by window cells (the hosts copy the window's states in and out): a linked sliver's control volume one state (the volume
     // average), or with from_master the master's state.
     void link_states(Field& U, bool from_master = false) const;
-    // The redistribution of the small cells alone, on U indexed by window cells (post_stage's first half; a test hook); `keep` as post_stage's.
+    // The redistribution of the small cells' whole states alone, on U indexed by window cells (post_stage without `start`, its first half); `keep` as post_stage's.
     void redistribute(Field& U, const Held& keep = nullptr, Field* scalars = nullptr);
     // The master a cell is linked to as a sliver, or -1.
     int link_of(int c) const { return link_[static_cast<size_t>(c)]; }
@@ -202,6 +205,8 @@ public:
     size_t num_cut() const { return g_->cut.size(); }
     size_t num_band() const { return band_.size(); }
     size_t num_small() const { return srd_.size(); }
+    // The neighbourhoods of the last post_stage with `start` that redistributed the whole states (with `keep`: of those this rank computes).
+    int num_whole() const { return num_whole_; }
     size_t num_linked() const;
     int num_fallback() const { return fallback_; }
     int num_linear() const { return linear_; }
@@ -278,7 +283,23 @@ private:
     std::vector<int> srd_touched_, srd_slot_;   // the cells the redistribution changes, and cell -> its slot there (-1: none)
     std::vector<ImplicitCell> imp_;             // implicit_setup's cells
     bool imp_ready_ = false;
-    std::vector<State> srd_Q_, srd_gx_, srd_gy_, srd_acc_;
+    // What the neighbourhoods give their cells: averages, limited slopes, the scalars' means per unit mass. Of the whole states (the slopes keep density and
+    // pressure positive and see the wall's momentum), of a stage's change of them, or of the change of the scalars (two slots).
+    enum class SrdOf { States, Change, Scalars };
+    struct SrdLinear {
+        std::vector<State> Q, gx, gy;
+        std::vector<std::array<double, 2>> mean;
+    };
+    SrdLinear srd_states_, srd_change_, srd_scalars_;
+    std::vector<State> srd_acc_;
+    Field srd_D_, srd_DT_;   // the change of a stage (window cells, valid on the zone)
+    std::array<double, 2> srd_place(int c) const;   // the centroid of a cell's own fluid
+    void srd_linear(SrdOf of, const Field& U, const Field* scalars, const std::vector<char>& grad_on, const std::vector<char>& avg_on, SrdLinear& L) const;
+    // sums[t] = what touched cell t takes from the neighbourhoods round it (cells `cell_on`), and of the scalars per unit mass
+    void srd_sums(const SrdLinear& L, const Field& U, const Field* scalars, const std::vector<char>& cell_on, const std::vector<char>& grad_on, std::vector<State>& sums,
+                  std::vector<std::array<double, 2>>& carried) const;
+    void redistribute_change(const Field& start, const Held& keep, Field* scalars, const Field* start_scalars);
+    int num_whole_ = 0;
     // Slivers (fluid fraction below kCutLinkFraction) linked to their partner as one control volume: per cell its master (-1: none),
     // the groups (master first), the master's fluid fraction with its slivers'.
     std::vector<int> link_;
@@ -300,8 +321,11 @@ private:
     bool on(int k) const { return active_.empty() || active_[static_cast<size_t>(k)]; }
     long long share_epoch_ = cut_next_share_epoch();
     // post_stage's work for `keep` (null: all): the touched cells (index in touched()), the neighbourhoods whose gradients it takes and
-    // those whose averages it takes
+    // those whose averages it takes. srd_widen: the same for every cell of the neighbourhoods `grads` (the guard of a stage's change looks at them).
     void srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
+    void srd_widen(std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
+    void srd_sources(const std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
+    void srd_averages(const std::vector<char>& grad_on, std::vector<char>& avg_on) const;
     long long first_order_ = 0;
     State point_state(const State& W) const { return fluid_.prim_to_cons(W); }   // the conservative state at a point where the primitive value is W
     bool grad_ = false;
@@ -493,8 +517,9 @@ public:
     // volume average: a fresh start).
     // `keep` (a rank's share): only the cells it holds (window cells) are wanted; then only the neighbourhoods they need are computed (theirs,
     // and those whose averages their gradients read), each as without `keep`: the same bits for the kept cells, the others left as they were.
-    // `scalars`: quantities per unit volume carried with the mass (two slots, by zone slot), as CutWall2::post_stage.
-    void post_stage(const Held& keep = nullptr, Field* scalars = nullptr);
+    // `scalars`: quantities per unit volume carried with the mass (two slots, by zone slot), `start` and `start_scalars` (by zone slot): the change of
+    // the stage redistributed instead of the whole states, all as CutWall2::post_stage.
+    void post_stage(const Held& keep = nullptr, Field* scalars = nullptr, const Field* start = nullptr, const Field* start_scalars = nullptr);
     // A rank's share (set_share): per zone slot, whether its state is read by what this rank computes with the share: the fits of the
     // active band cells and their wetted faces, the cut cells `held` holds, post_stage(`held`), and link_states() of the link groups
     // with a held cell. Every other slot's state may be anything (a rank fetches only these). Empty without a share.
@@ -512,6 +537,8 @@ public:
     const std::vector<State>& wall_convected() const { return conv_; }
     size_t num_cut() const;
     size_t num_small() const;
+    // The neighbourhoods of the last post_stage with `start` that redistributed the whole states (with `keep`: of those this rank computes).
+    int num_whole() const { return num_whole_; }
     size_t num_band() const;
     int num_fallback() const;
     int num_linear() const;
@@ -555,9 +582,18 @@ private:
     bool mirrored(const Band3& b, int side) const;   // the face of the band cell on side `side` lies on a plane of symmetry (Options::mirror)
     int pair_above(int ka, int d) const;   // the band cell across band cell ka's open upper face of axis d (the periodic seam too), or -1
     long long share_epoch_ = cut_next_share_epoch();
-    // post_stage's work for `keep` (null: all): the touched cells (index in touched), the neighbourhoods whose gradients it takes and
-    // those whose averages it takes
+    // post_stage's work and its parts, as in CutWall2 (cells by index in touched)
+    enum class SrdOf { States, Change, Scalars };
+    struct SrdLinear;
     void srd_closure(const Held& keep, std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
+    void srd_widen(std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
+    void srd_sources(const std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const;
+    void srd_averages(const std::vector<char>& grad_on, std::vector<char>& avg_on) const;
+    void srd_linear(SrdOf of, const Field& U, const Field* scalars, const std::vector<char>& grad_on, const std::vector<char>& avg_on, SrdLinear& L) const;
+    void srd_sums(const SrdLinear& L, const Field& U, const Field* scalars, const std::vector<char>& cell_on, const std::vector<char>& grad_on, std::vector<State>& sums,
+                  std::vector<std::array<double, 2>>& carried) const;
+    void redistribute_change(const Field& start, const Held& keep, Field* scalars, const Field* start_scalars);
+    int num_whole_ = 0;
     State point_state(const State& W) const { return fluid_.prim_to_cons(W); }   // the conservative state at a point where the primitive value is W
     void setup();
     void rigid(const double* x, double* u) const;    // the body's rigid velocity at the point x

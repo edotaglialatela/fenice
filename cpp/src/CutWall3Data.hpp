@@ -78,6 +78,19 @@ struct Srd3 {
     double wp[3] = {0.0, 0.0, 0.0};   // the wall point of the small cell: its rigid velocity is the wall's momentum in the limiter's range
 };
 
+// What the neighbourhoods give their cells (CutWall2::SrdLinear): averages, limited slopes, the scalars' means per unit mass.
+struct CutWall3::SrdLinear {
+    std::vector<State> Q;
+    std::vector<std::array<State, 3>> g;
+    std::vector<std::array<double, 2>> mean;
+    // neighbourhood s's linear state at offset od from its centroid
+    double at(size_t s, const double* od, int q) const {
+        double v = Q[s][static_cast<size_t>(q)];
+        for (size_t a = 0; a < 3; ++a) v += g[s][a][static_cast<size_t>(q)] * od[a];
+        return v;
+    }
+};
+
 struct CutWall3::Cut3 {
     CutGeometry3 g;
     std::vector<int> zone;                        // global cells, ascending
@@ -104,8 +117,9 @@ struct CutWall3::Cut3 {
     std::vector<ViscousPoint> vp;
     std::vector<std::array<double, 18>> H;
     std::vector<State> Rpre, Rv;
-    std::vector<State> Q, acc;
-    std::vector<std::array<State, 3>> qg;
+    SrdLinear of_states, of_change, of_scalars;
+    Field D, DT;   // the change of a stage (zone slots)
+    std::vector<State> acc;
     bool grad = false;
     int fallback = 0, linear = 0;
     std::vector<State> remote;

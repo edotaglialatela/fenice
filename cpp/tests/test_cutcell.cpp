@@ -486,6 +486,117 @@ TEST(cutcell_state_redistribution_keeps_density_and_pressure) {
     }
 }
 
+namespace {
+// A stage of a wall (CutWall2 or CutWall3) whose redistribution takes only the stage's change (post_stage with `start`). `make` gives a wall, `at` the entry
+// of a cell in its states, `fraction` a cell's own fluid fraction, `cells` every cell of the zone, `rho_p` a state of the gas at a cell.
+template <class Make, class At, class Fraction, class StateAt>
+void check_change_of_a_stage(const char* name, const Make& make, const At& at, const Fraction& fraction, const std::vector<int>& cells, const std::vector<int>& touched,
+                             const std::vector<std::vector<int>>& groups, const StateAt& state_of) {
+    const auto wall_with = [&](const Field& U) {
+        auto w = make();
+        w->states() = U;
+        return w;
+    };
+    const Field any = make()->states();
+    Field start = any, change = any;   // two states of the gas; a linked sliver has its master's
+    for (const int c : cells) {
+        start[at(c)] = state_of(c, 0);
+        change[at(c)] = state_of(c, 1);
+    }
+    Field empty = change;   // ... and every third small neighbourhood's cell nearly empty
+    for (size_t t = 0; t < touched.size(); t += 3)
+        for (int q = 0; q < kNVar; ++q) empty[at(touched[t])][q] *= 0.02;
+    for (Field* U : {&start, &change, &empty})
+        for (const std::vector<int>& grp : groups)
+            for (const int c : grp) (*U)[at(c)] = (*U)[at(grp[0])];
+    std::vector<int> all = touched;
+    for (const std::vector<int>& grp : groups) all.insert(all.end(), grp.begin() + 1, grp.end());
+    const auto amount = [&](const Field& U, int q) {
+        double sum = 0.0;
+        for (const int c : all) sum += fraction(c) * U[at(c)][q];
+        return sum;
+    };
+    // nothing happened in the stage: not a bit moves (the whole states' redistribution moves them)
+    const auto still = wall_with(start), mixed = wall_with(start);
+    still->post_stage(nullptr, nullptr, &start);
+    mixed->post_stage();
+    bool same = true, moved = false;
+    for (const int c : all) {
+        same = same && std::memcmp(still->states()[at(c)].data(), start[at(c)].data(), sizeof(State)) == 0;
+        moved = moved || mixed->states()[at(c)] != start[at(c)];
+    }
+    CHECK(same);
+    CHECK(moved);
+    int whole[2];
+    for (int row = 0; row < 2; ++row) {
+        const Field& end = row == 0 ? change : empty;
+        const auto full = wall_with(end);
+        full->post_stage(nullptr, nullptr, &start);
+        whole[row] = full->num_whole();
+        double off = 0.0;
+        for (const int q : {0, 3}) off = std::max(off, std::abs(amount(full->states(), q) / amount(end, q) - 1.0));
+        std::printf("    %s, %s: %d of %zu neighbourhoods redistribute the whole states, mass and energy change by %.1e\n", name, row == 0 ? "ordinary change" : "cells emptied",
+                    whole[row], full->num_small(), off);
+        CHECK(off < 1e-14);
+        // a rank's share: the kept cells bit for bit
+        for (int pattern = 0; pattern < 3; ++pattern) {
+            const int one = touched[touched.size() / 2];
+            const auto keep = [&](int c) { return pattern == 0 ? c % 2 == 0 : pattern == 1 ? c % 3 == 0 : c == one; };
+            const auto part = wall_with(end);
+            part->post_stage(keep, nullptr, &start);
+            bool kept = true;
+            for (const int c : all)
+                if (keep(c)) kept = kept && std::memcmp(part->states()[at(c)].data(), full->states()[at(c)].data(), sizeof(State)) == 0;
+            CHECK(kept);
+        }
+    }
+    CHECK(whole[0] == 0);
+    CHECK(whole[1] > 0);
+}
+}  // namespace
+
+TEST(cutcell_a_stage_redistributes_its_change_and_an_emptied_neighbourhood_its_states) {
+    {   // 2-D: a cylinder's small cells
+        Simulation s;
+        s.setup(params_for("IBM Flow over Cylinder", {{"nx", "160"}, {"ny", "80"}, {"use_mpi", "false"}, {"reconstruction", "muscl"}, {"time_scheme", "SSP Runge-Kutta 2"}}), false);
+        const Mesh& m = s.mesh;
+        const auto g = std::make_shared<const CutGeometry>(build_cut_geometry(m, s.ibm->boundary_polygon(std::min(m.dx, m.dy))));
+        const auto make = [&] { return std::make_unique<CutWall2>(m, g, *s.ibm, s.fluid, s.riemann, s.cell_physics.cut_options); };
+        const auto w = make();
+        check_change_of_a_stage("2-D", make, [](int c) { return static_cast<size_t>(c); }, [&](int c) { return g->alpha[static_cast<size_t>(c)]; }, w->zone(), w->touched(), w->link_groups(),
+                                [&](int c, int k) {
+                                    State u = test_state(s.fluid, 3.0 * m.xc(c % m.nx), 3.0 * m.yc(c / m.nx));
+                                    for (int q = 0; q < 4; ++q) u[q] *= 1.0 + 0.01 * k * std::sin(1.7 * c + q);
+                                    return u;
+                                });
+    }
+    {   // 3-D: a sphere's
+        const EOS eos = EOS::ideal(1.4);
+        const RiemannSolver rs(eos, RiemannType::HLLC, 0.2);
+        const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 24, 24, 24);
+        const double r = 0.22;
+        const CutGeometry3 g = build_cut_geometry3(m, sphere_tri_mesh(0.5, 0.49, 0.51, r, 0.25 * m.dx));
+        const ImmersedBoundary body(m, "Sphere", r, 0.5, 0.49, 1.0, 1.0, 0.51);
+        CutWall3::Options o;
+        o.sphere = true;
+        o.radius = r;
+        o.cx = 0.5;
+        o.cy = 0.49;
+        o.domain[0] = m.nx;
+        o.domain[1] = m.ny;
+        o.domain[2] = m.nz;
+        const auto make = [&] { return std::make_unique<CutWall3>(m, g, body, eos, rs, o); };
+        const auto w = make();
+        check_change_of_a_stage("3-D", make, [&](int c) { return static_cast<size_t>(w->slot(c)); },
+                                [&](int c) { return g.cut_index(c) >= 0 ? g.alpha[static_cast<size_t>(g.cut_index(c))] : 1.0; }, w->zone(), w->touched_cells(), w->link_groups(),
+                                [&](int c, int k) {
+                                    State u = test_state(eos, 3.0 * m.xc(c % m.nx), 3.0 * m.yc((c / m.nx) % m.ny));
+                                    for (int q = 0; q < 4; ++q) u[q] *= 1.0 + 0.01 * k * std::sin(1.7 * c + q);
+                                    return u;
+                                });
+    }
+}
+
 TEST(cutcell_wall_on_a_window_equals_the_wall_on_the_whole_mesh) {
     // The wall on a window of the mesh round the body (the adaptive mesh's finest level uses one) against the wall on the whole mesh: the
     // same cut cells, fractions, walls, centroids and merge roots bit for bit (the window's positions are the mesh's), the same band, small
@@ -3559,7 +3670,7 @@ TEST(cutcell_implicit_small_cells_are_stable_at_the_full_viscous_step_and_the_ex
         std::printf("    f = %.2f: step %.3e, amplitude after 3000 steps %.2e (implicit), %.2e (explicit control)\n", f, dt_imp, a_imp, a_exp);
         CHECK(flat_wall2(s).implicit_cells().size() > 0);
         CHECK(a_imp < 1e-6);
-        CHECK(!(a_exp < 1e-4));
+        if (f < 0.15) CHECK(!(a_exp < 1e-4));   // (at 0.2 the redistribution of the stage's change alone holds it)
     }
 }
 

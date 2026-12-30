@@ -895,8 +895,9 @@ void CutWall2::zone_setup() {
     Ug_.assign(static_cast<size_t>(n), State{nan, nan, nan, nan, nan});
 }
 
-void CutWall2::post_stage(const Held& keep, Field* scalars) {
-    redistribute(Ug_, keep, scalars);
+void CutWall2::post_stage(const Held& keep, Field* scalars, const Field* start, const Field* start_scalars) {
+    if (start) redistribute_change(*start, keep, scalars, start_scalars);
+    else redistribute(Ug_, keep, scalars);
     link_states(Ug_, true);
     if (scalars) link_states(*scalars, true);
 }
@@ -954,28 +955,45 @@ void CutWall2::srd_closure(const Held& keep, std::vector<char>& cell_on, std::ve
         const int tm = srd_slot_[static_cast<size_t>(grp[0])];
         if (kept && tm >= 0) cell_on[static_cast<size_t>(tm)] = 1;
     }
-    for (size_t t = 0; t < nt; ++t) {
+    srd_sources(cell_on, grad_on, avg_on);
+}
+
+void CutWall2::srd_sources(const std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    for (size_t t = 0; t < srd_touched_.size(); ++t) {
         if (!cell_on[t]) continue;
         const int sc = srd_of_[static_cast<size_t>(srd_touched_[t])];
         if (sc >= 0) grad_on[static_cast<size_t>(sc)] = 1;
     }
-    for (int s = 0; s < ns; ++s) {
-        const Srd& e = srd_[static_cast<size_t>(s)];
-        for (int t = 0; t < e.nm && !grad_on[static_cast<size_t>(s)]; ++t) {
+    for (size_t s = 0; s < srd_.size(); ++s) {
+        const Srd& e = srd_[s];
+        for (int t = 0; t < e.nm && !grad_on[s]; ++t) {
             const int tm = srd_slot_[static_cast<size_t>(e.mem[t])];
-            if (tm >= 0 && cell_on[static_cast<size_t>(tm)]) grad_on[static_cast<size_t>(s)] = 1;
+            if (tm >= 0 && cell_on[static_cast<size_t>(tm)]) grad_on[s] = 1;
         }
     }
-    for (int s = 0; s < ns; ++s) {
-        if (!grad_on[static_cast<size_t>(s)]) continue;
-        avg_on[static_cast<size_t>(s)] = 1;
-        const Srd& e = srd_[static_cast<size_t>(s)];
+    srd_averages(grad_on, avg_on);
+}
+
+void CutWall2::srd_averages(const std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    for (size_t s = 0; s < srd_.size(); ++s) {
+        if (!grad_on[s]) continue;
+        avg_on[s] = 1;
+        const Srd& e = srd_[s];
         if (!e.grad) continue;
         for (int t = 0; t < e.nk; ++t) {
             const int sk = srd_of_[static_cast<size_t>(e.k[t])];
             if (sk >= 0) avg_on[static_cast<size_t>(sk)] = 1;
         }
     }
+}
+
+void CutWall2::srd_widen(std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    for (size_t s = 0; s < srd_.size(); ++s) {
+        if (!grad_on[s]) continue;
+        cell_on[static_cast<size_t>(srd_slot_[static_cast<size_t>(srd_[s].cell)])] = 1;
+        for (int t = 0; t < srd_[s].nm; ++t) cell_on[static_cast<size_t>(srd_slot_[static_cast<size_t>(srd_[s].mem[t])])] = 1;
+    }
+    srd_sources(cell_on, grad_on, avg_on);
 }
 
 std::vector<char> CutWall2::needed_slots(const Held& held) const {
@@ -1009,6 +1027,7 @@ std::vector<char> CutWall2::needed_slots(const Held& held) const {
     // the redistribution of the held cells (post_stage(held)): the averages it takes and the touched cells it writes
     std::vector<char> cell_on, grad_on, avg_on;
     srd_closure(held, cell_on, grad_on, avg_on);
+    srd_widen(cell_on, grad_on, avg_on);   // (the guard reads the cells of the neighbourhoods round the held ones)
     for (size_t t = 0; t < srd_touched_.size(); ++t)
         if (cell_on[t]) mark(srd_touched_[t]);
     for (size_t s = 0; s < srd_.size(); ++s) {
@@ -1193,24 +1212,25 @@ void CutWall2::srd_setup() {
     }
 }
 
-void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
-    if (srd_.empty()) return;
-    const CutGeometry& g = *g_;
-    const Mesh& m = m_;
-    const int nx = m.nx, ns = static_cast<int>(srd_.size());
-    const double area = m.cell_area();
+std::array<double, 2> CutWall2::srd_place(int c) const {
+    const int k = g_->cut_index(c);
+    if (k >= 0) return {g_->centroid[static_cast<size_t>(k)][0], g_->centroid[static_cast<size_t>(k)][1]};
+    return {m_.xc(c % m_.nx + g_->i0), m_.yc(c / m_.nx + g_->j0)};
+}
+
+void CutWall2::srd_linear(SrdOf of, const Field& U, const Field* scalars, const std::vector<char>& grad_on, const std::vector<char>& avg_on, SrdLinear& L) const {
+    const int ns = static_cast<int>(srd_.size());
+    const double area = m_.cell_area();
     const auto pos = [&](int c, double& x, double& y) {
-        const int k = g.cut_index(c);
-        x = k >= 0 ? g.centroid[k][0] : m.xc(c % nx + g.i0);
-        y = k >= 0 ? g.centroid[k][1] : m.yc(c / nx + g.j0);
+        const std::array<double, 2> at = srd_place(c);
+        x = at[0];
+        y = at[1];
     };
-    std::vector<char> cell_on, grad_on, avg_on;
-    srd_closure(keep, cell_on, grad_on, avg_on);
     // the neighbourhood averages, from the states before the redistribution
-    srd_Q_.resize(srd_.size());
-    srd_gx_.resize(srd_.size());
-    srd_gy_.resize(srd_.size());
-    std::vector<std::array<double, 2>> mean(scalars ? srd_.size() : 0);   // per unit mass
+    L.Q.resize(srd_.size());
+    L.gx.resize(srd_.size());
+    L.gy.resize(srd_.size());
+    L.mean.resize(scalars ? srd_.size() : 0);   // per unit mass
 #pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
     for (int s = 0; s < ns; ++s) {
         if (!avg_on[static_cast<size_t>(s)]) continue;
@@ -1225,27 +1245,27 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
         for (size_t q = 0; q < (scalars ? 2u : 0u); ++q) {
             double a = vc * (*scalars)[static_cast<size_t>(e.cell)][q];
             for (int t = 0; t < e.nm; ++t) a += e.beta * link_alpha_[e.mem[t]] * area / srd_count_[e.mem[t]] * (*scalars)[static_cast<size_t>(e.mem[t])][q];
-            mean[static_cast<size_t>(s)][q] = a / sum[0];
+            L.mean[static_cast<size_t>(s)][q] = a / sum[0];
         }
-        for (int q = 0; q < kNVar; ++q) srd_Q_[s][q] = sum[q] / e.vhat;
+        for (int q = 0; q < kNVar; ++q) L.Q[s][q] = sum[q] / e.vhat;
     }
     const auto nb_value = [&](int k) -> const State& {
         const int sk = srd_of_[k];
-        return sk >= 0 ? srd_Q_[sk] : U[k];
+        return sk >= 0 ? L.Q[sk] : U[k];
     };
     // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
 #pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
     for (int s = 0; s < ns; ++s) {
         if (!grad_on[static_cast<size_t>(s)]) continue;
         const Srd& e = srd_[s];
-        const State& Q = srd_Q_[s];
+        const State& Q = L.Q[s];
         State gx{}, gy{}, lo = Q, hi = Q;
         if (e.grad) {
             // a no-slip wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
             // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
             // (not on a slip wall: the gas slides along it, and the wall's velocity is not the gas's there; with a wall law the gas slides too, but
             // its layer slows down towards the wall's velocity)
-            if (no_slip() || opt_.slide) {
+            if (of != SrdOf::Scalars && (no_slip() || opt_.slide)) {
                 double uw[3] = {0.0, 0.0, 0.0};
                 if (opt_.moving) body_.rigid_velocity(e.wp[0], e.wp[1], 0.0, uw[0], uw[1], uw[2]);
                 for (int a = 0; a < 2; ++a) {
@@ -1280,21 +1300,33 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
                 gx[q] *= phi;
                 gy[q] *= phi;
             }
-            State change[9];
-            for (int t = 0; t <= e.nm; ++t)
-                for (int q = 0; q < kNVar; ++q) change[t][q] = gx[q] * (px[t] - e.x) + gy[q] * (py[t] - e.y);
-            const double scale = cut_positive_scale(fluid_, Q, change, e.nm + 1);
-            for (int q = 0; q < kNVar; ++q) {
-                gx[q] *= scale;
-                gy[q] *= scale;
+            if (of == SrdOf::States) {
+                State change[9];
+                for (int t = 0; t <= e.nm; ++t)
+                    for (int q = 0; q < kNVar; ++q) change[t][q] = gx[q] * (px[t] - e.x) + gy[q] * (py[t] - e.y);
+                const double scale = cut_positive_scale(fluid_, Q, change, e.nm + 1);
+                for (int q = 0; q < kNVar; ++q) {
+                    gx[q] *= scale;
+                    gy[q] *= scale;
+                }
             }
         }
-        srd_gx_[s] = gx;
-        srd_gy_[s] = gy;
+        L.gx[s] = gx;
+        L.gy[s] = gy;
     }
+}
+
+void CutWall2::srd_sums(const SrdLinear& L, const Field& U, const Field* scalars, const std::vector<char>& cell_on, const std::vector<char>& grad_on, std::vector<State>& sums,
+                        std::vector<std::array<double, 2>>& carried) const {
+    const int ns = static_cast<int>(srd_.size());
+    const auto pos = [&](int c, double& x, double& y) {
+        const std::array<double, 2> at = srd_place(c);
+        x = at[0];
+        y = at[1];
+    };
     // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
-    srd_acc_.resize(srd_touched_.size());
-    std::vector<std::array<double, 2>> carried(scalars ? srd_touched_.size() : 0);
+    sums.resize(srd_touched_.size());
+    carried.assign(scalars ? srd_touched_.size() : 0, {});
     const int nt = static_cast<int>(srd_touched_.size());
 #pragma omp parallel for schedule(static) if (nt >= kOmpMinHeavyWork)
     for (int it = 0; it < nt; ++it) {
@@ -1307,11 +1339,11 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
             double x, y;
             pos(c, x, y);
             for (int q = 0; q < kNVar; ++q)
-                own[q] = srd_Q_[sc][q] + srd_gx_[sc][q] * (x - srd_[sc].x) + srd_gy_[sc][q] * (y - srd_[sc].y);
+                own[q] = L.Q[sc][q] + L.gx[sc][q] * (x - srd_[sc].x) + L.gy[sc][q] * (y - srd_[sc].y);
         }
-        for (int q = 0; q < kNVar; ++q) srd_acc_[t][q] = srd_alpha_[c] * own[q];
+        for (int q = 0; q < kNVar; ++q) sums[t][q] = srd_alpha_[c] * own[q];
         for (size_t q = 0; q < (scalars ? 2u : 0u); ++q)
-            carried[t][q] = srd_alpha_[c] * (sc >= 0 ? own[0] * mean[static_cast<size_t>(sc)][q] : (*scalars)[static_cast<size_t>(c)][q]);
+            carried[t][q] = srd_alpha_[c] * (sc >= 0 ? own[0] * L.mean[static_cast<size_t>(sc)][q] : (*scalars)[static_cast<size_t>(c)][q]);
     }
     // (what each neighbourhood gives in parallel, then the sums in their order: the same bits on any thread count)
     std::vector<size_t> first(static_cast<size_t>(ns) + 1, 0);
@@ -1332,9 +1364,9 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
             pos(c, x, y);
             const double wgt = e.beta / srd_count_[c];
             Share& to = given[first[static_cast<size_t>(s)] + static_cast<size_t>(t)];
-            for (int q = 0; q < kNVar; ++q) to.u[q] = wgt * (srd_Q_[s][q] + srd_gx_[s][q] * (x - e.x) + srd_gy_[s][q] * (y - e.y));
+            for (int q = 0; q < kNVar; ++q) to.u[q] = wgt * (L.Q[s][q] + L.gx[s][q] * (x - e.x) + L.gy[s][q] * (y - e.y));
             for (size_t q = 0; q < (scalars ? 2u : 0u); ++q)
-                to.t[q] = wgt * (srd_Q_[s][0] + srd_gx_[s][0] * (x - e.x) + srd_gy_[s][0] * (y - e.y)) * mean[static_cast<size_t>(s)][q];
+                to.t[q] = wgt * (L.Q[s][0] + L.gx[s][0] * (x - e.x) + L.gy[s][0] * (y - e.y)) * L.mean[static_cast<size_t>(s)][q];
         }
     }
     for (int s = 0; s < ns; ++s) {
@@ -1343,15 +1375,114 @@ void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
             const size_t slot = static_cast<size_t>(srd_slot_[srd_[s].mem[t]]);
             if (!cell_on[slot]) continue;
             const Share& from = given[first[static_cast<size_t>(s)] + static_cast<size_t>(t)];
-            for (int q = 0; q < kNVar; ++q) srd_acc_[slot][q] += from.u[q];
+            for (int q = 0; q < kNVar; ++q) sums[slot][q] += from.u[q];
             for (size_t q = 0; q < (scalars ? 2u : 0u); ++q) carried[slot][q] += from.t[q];
         }
     }
+}
+
+void CutWall2::redistribute(Field& U, const Held& keep, Field* scalars) {
+    if (srd_.empty()) return;
+    std::vector<char> cell_on, grad_on, avg_on;
+    srd_closure(keep, cell_on, grad_on, avg_on);
+    srd_linear(SrdOf::States, U, scalars, grad_on, avg_on, srd_states_);
+    std::vector<std::array<double, 2>> carried;
+    srd_sums(srd_states_, U, scalars, cell_on, grad_on, srd_acc_, carried);
     for (size_t t = 0; t < srd_touched_.size(); ++t)
         if (cell_on[t]) U[srd_touched_[t]] = srd_acc_[t];
     if (scalars)
         for (size_t t = 0; t < srd_touched_.size(); ++t)
             if (cell_on[t]) std::copy(carried[t].begin(), carried[t].end(), (*scalars)[static_cast<size_t>(srd_touched_[t])].begin());
+}
+
+void CutWall2::redistribute_change(const Field& start, const Held& keep, Field* scalars, const Field* start_scalars) {
+    if (srd_.empty()) return;
+    if (start.size() != Ug_.size() || (scalars && (!start_scalars || start_scalars->size() != scalars->size())))
+        throw std::logic_error("cut-cell wall: the states the stage began with are not those of its zone");
+    const int ns = static_cast<int>(srd_.size()), nz = static_cast<int>(zone_.size());
+    const double area = m_.cell_area(), p_inf = fluid_.type == EOS::Type::StiffenedGas ? fluid_.p_inf : 0.0;
+    const auto pressure = [p_inf](const State& u) { return u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] - p_inf; };   // (p + p_inf over gamma - 1)
+    std::vector<char> cell_on, grad_on, avg_on;
+    srd_closure(keep, cell_on, grad_on, avg_on);
+    std::vector<char> cells = cell_on, grads = grad_on, avgs = avg_on;
+    srd_widen(cells, grads, avgs);
+    // the change of the stage, and the start with its redistributed change
+    srd_D_.resize(Ug_.size());
+#pragma omp parallel for schedule(static) if (nz >= kOmpMinCellWork)
+    for (int t = 0; t < nz; ++t) {
+        const size_t c = static_cast<size_t>(zone_[static_cast<size_t>(t)]);
+        for (int q = 0; q < kNVar; ++q) srd_D_[c][q] = Ug_[c][q] - start[c][q];
+    }
+    std::vector<std::array<double, 2>> none;
+    srd_linear(SrdOf::Change, srd_D_, nullptr, grads, avgs, srd_change_);
+    srd_sums(srd_change_, srd_D_, nullptr, cells, grads, srd_acc_, none);
+    for (size_t t = 0; t < srd_touched_.size(); ++t)
+        if (cells[t])
+            for (int q = 0; q < kNVar; ++q) srd_acc_[t][q] = start[static_cast<size_t>(srd_touched_[t])][q] + srd_acc_[t][q];
+    std::vector<State> turb;   // rho k and rho omega of the touched cells
+    if (scalars) {
+        srd_DT_.assign(scalars->size(), State{});
+        for (const int cell : zone_) {
+            const size_t c = static_cast<size_t>(cell);
+            for (size_t q = 0; q < 2; ++q) srd_DT_[c][q] = (*scalars)[c][q] - (*start_scalars)[c][q];
+        }
+        srd_linear(SrdOf::Scalars, srd_DT_, nullptr, grad_on, avg_on, srd_scalars_);
+        srd_sums(srd_scalars_, srd_DT_, nullptr, cell_on, grad_on, turb, none);
+        for (size_t t = 0; t < srd_touched_.size(); ++t)
+            if (cell_on[t])
+                for (size_t q = 0; q < 2; ++q) turb[t][q] = (*start_scalars)[static_cast<size_t>(srd_touched_[t])][q] + turb[t][q];
+    }
+    // the neighbourhoods it leaves with a nearly empty cell
+    std::vector<char> low(static_cast<size_t>(ns), 0);
+#pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
+    for (int s = 0; s < ns; ++s) {
+        if (!grad_on[static_cast<size_t>(s)]) continue;
+        const Srd& e = srd_[static_cast<size_t>(s)];
+        State Q;
+        const double vc = srd_alpha_[e.cell] * link_alpha_[e.cell] * area;
+        for (int q = 0; q < kNVar; ++q) Q[q] = vc * Ug_[static_cast<size_t>(e.cell)][q];
+        for (int t = 0; t < e.nm; ++t) {
+            const double v = e.beta * link_alpha_[e.mem[t]] * area / srd_count_[e.mem[t]];
+            for (int q = 0; q < kNVar; ++q) Q[q] += v * Ug_[static_cast<size_t>(e.mem[t])][q];
+        }
+        for (int q = 0; q < kNVar; ++q) Q[q] /= e.vhat;
+        const double least_rho = kCutPositiveMargin * Q[0], least_p = kCutPositiveMargin * pressure(Q);
+        for (int t = -1; t < e.nm; ++t) {
+            const State& u = srd_acc_[static_cast<size_t>(srd_slot_[static_cast<size_t>(t < 0 ? e.cell : e.mem[t])])];
+            if (!(u[0] > least_rho) || !(pressure(u) > least_p)) low[static_cast<size_t>(s)] = 1;
+        }
+    }
+    num_whole_ = static_cast<int>(std::count(low.begin(), low.end(), 1));
+    if (num_whole_ > 0) {   // their exchange of the change taken back, that of the whole states in its place
+        std::vector<char> low_avg(static_cast<size_t>(ns), 0);
+        srd_averages(low, low_avg);
+        srd_linear(SrdOf::States, Ug_, scalars, low, low_avg, srd_states_);
+        for (int s = 0; s < ns; ++s) {
+            if (!low[static_cast<size_t>(s)]) continue;
+            const Srd& e = srd_[static_cast<size_t>(s)];
+            for (int t = -1; t < e.nm; ++t) {
+                const int c = t < 0 ? e.cell : e.mem[t];
+                const size_t slot = static_cast<size_t>(srd_slot_[static_cast<size_t>(c)]);
+                if (!cell_on[slot]) continue;
+                const double w = t < 0 ? srd_alpha_[c] : e.beta / srd_count_[c];
+                const std::array<double, 2> x = srd_place(c);
+                const auto value = [&](const SrdLinear& L, int q) {
+                    return L.Q[static_cast<size_t>(s)][q] + L.gx[static_cast<size_t>(s)][q] * (x[0] - e.x) + L.gy[static_cast<size_t>(s)][q] * (x[1] - e.y);
+                };
+                for (int q = 0; q < kNVar; ++q)
+                    srd_acc_[slot][q] += w * (value(srd_states_, q) - Ug_[static_cast<size_t>(c)][q]) - w * (value(srd_change_, q) - srd_D_[static_cast<size_t>(c)][q]);
+                for (int q = 0; q < (scalars ? 2 : 0); ++q)
+                    turb[slot][q] += w * (value(srd_states_, 0) * srd_states_.mean[static_cast<size_t>(s)][static_cast<size_t>(q)] - (*scalars)[static_cast<size_t>(c)][q]) -
+                                     w * (value(srd_scalars_, q) - srd_DT_[static_cast<size_t>(c)][q]);
+            }
+        }
+    }
+    for (size_t t = 0; t < srd_touched_.size(); ++t) {
+        if (!cell_on[t]) continue;
+        const size_t c = static_cast<size_t>(srd_touched_[t]);
+        Ug_[c] = srd_acc_[t];
+        if (scalars) std::copy_n(turb[t].begin(), 2, (*scalars)[c].begin());
+    }
 }
 
 void CutWall2::keep_residuals(const Held& held, const CellRead& R_of) {

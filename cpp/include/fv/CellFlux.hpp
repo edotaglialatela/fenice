@@ -311,7 +311,11 @@ public:
     // After every stage of the finest level (TimeScheme::post_stage on the leaves it advances, Ul[k] = leaf b + k): the small cells'
     // states redistributed, a sliver's its master's.
     // `scalars`: rho k and rho omega (one entry per leaf) redistributed with the mass.
+    // Only the change since the stage began is redistributed (CutWall2::post_stage): the finest level's last pass kept the states it was made of; without a
+    // pass since the last call (a state put there from outside) the whole states are. cut_keep_turbulence keeps `T` (rho k, rho omega) before sst_euler changes it.
     void cut_post_stage(const CellMesh& mesh, Field& Ul, int b, Field* scalars = nullptr);
+    void cut_keep_turbulence(const Field& T);
+    bool cut_start_kept() const { return cut_start_kept_; }
     // The point-implicit treatment of the viscous cut wall's small cells (TimeScheme::scale_residual): the finest level's stage residual Rl
     // (leaves b ..) of the small cells this rank owns divided by 1 - dt d / rho; d from CutWall2 / CutWall3::implicit_setup, which runs once
     // per wall (cut_implicit: at its creation, and at each pose of a moving body).
@@ -817,6 +821,9 @@ private:
     // and its share of the wall are one piece of work between the collectives; cut_pass then takes them.
     void cut_gather_inputs();
     bool cut_inputs_ = false;   // cut_gather_inputs ran for the coming cut_pass
+    void cut_keep_start();      // the zone's states into cut_start_: those the stage begins with (a rank has the ones its share reads)
+    Field cut_start_, cut_start_T_;   // as the wall's states: 2-D by window cell, 3-D by zone slot
+    bool cut_start_kept_ = false, cut_start_T_kept_ = false;
     // the wall's zone exchange (cut_zone_plan, either wall): the share it was made for (the wall's share epoch), the zone positions this
     // rank reads (the wall's needed_slots, and every member of a link group with a leaf here: the fallback flags), the positions it sends
     // to each rank and the count it receives from each

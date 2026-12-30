@@ -575,8 +575,8 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
         int bad_mean = 0, bad_incline = 0, bad_write = 0;
         for (size_t i = 0; i < ns; ++i)
             for (size_t q = 0; q < 5; ++q) {
-                bad_mean += differ(Q[q * ns + i], C.Q[i][q]);
-                for (size_t a = 0; a < 3; ++a) bad_incline += differ(g[(5 * a + q) * ns + i], C.qg[i][a][q]);
+                bad_mean += differ(Q[q * ns + i], C.of_states.Q[i][q]);
+                for (size_t a = 0; a < 3; ++a) bad_incline += differ(g[(5 * a + q) * ns + i], C.of_states.g[i][a][q]);
             }
         for (size_t c = 0; c < nz; ++c)
             for (size_t q = 0; q < 5; ++q) bad_write += differ(u[q * nz + c], after[c][q]);

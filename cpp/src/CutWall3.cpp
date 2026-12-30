@@ -1336,29 +1336,50 @@ void CutWall3::srd_closure(const Held& keep, std::vector<char>& cell_on, std::ve
             const int tm = C.touched_slot[static_cast<size_t>(C.s(grp[0]))];
             if (kept && tm >= 0) cell_on[static_cast<size_t>(tm)] = 1;
         }
-        for (size_t t = 0; t < nt; ++t) {
-            if (!cell_on[t]) continue;
-            const int sc = C.srd_of[static_cast<size_t>(C.touched[t])];
-            if (sc >= 0) grad_on[static_cast<size_t>(sc)] = 1;
-        }
-        for (int si = 0; si < ns; ++si) {
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            for (int t = 0; t < e.nm && !grad_on[static_cast<size_t>(si)]; ++t) {
-                const int tm = C.touched_slot[static_cast<size_t>(e.mem[t])];
-                if (tm >= 0 && cell_on[static_cast<size_t>(tm)]) grad_on[static_cast<size_t>(si)] = 1;
-            }
-        }
-        for (int si = 0; si < ns; ++si) {
-            if (!grad_on[static_cast<size_t>(si)]) continue;
-            avg_on[static_cast<size_t>(si)] = 1;
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            if (!e.grad) continue;
-            for (int t = 0; t < e.nk; ++t) {
-                const int sk = C.srd_of[static_cast<size_t>(e.k[t])];
-                if (sk >= 0) avg_on[static_cast<size_t>(sk)] = 1;
-            }
+        srd_sources(cell_on, grad_on, avg_on);
+    }
+}
+
+void CutWall3::srd_sources(const std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    const Cut3& C = *c_;
+    for (size_t t = 0; t < C.touched.size(); ++t) {
+        if (!cell_on[t]) continue;
+        const int sc = C.srd_of[static_cast<size_t>(C.touched[t])];
+        if (sc >= 0) grad_on[static_cast<size_t>(sc)] = 1;
+    }
+    for (size_t si = 0; si < C.srd.size(); ++si) {
+        const Srd3& e = C.srd[si];
+        for (int t = 0; t < e.nm && !grad_on[si]; ++t) {
+            const int tm = C.touched_slot[static_cast<size_t>(e.mem[t])];
+            if (tm >= 0 && cell_on[static_cast<size_t>(tm)]) grad_on[si] = 1;
         }
     }
+    srd_averages(grad_on, avg_on);
+}
+
+void CutWall3::srd_averages(const std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    const Cut3& C = *c_;
+    for (size_t si = 0; si < C.srd.size(); ++si) {
+        if (!grad_on[si]) continue;
+        avg_on[si] = 1;
+        const Srd3& e = C.srd[si];
+        if (!e.grad) continue;
+        for (int t = 0; t < e.nk; ++t) {
+            const int sk = C.srd_of[static_cast<size_t>(e.k[t])];
+            if (sk >= 0) avg_on[static_cast<size_t>(sk)] = 1;
+        }
+    }
+}
+
+void CutWall3::srd_widen(std::vector<char>& cell_on, std::vector<char>& grad_on, std::vector<char>& avg_on) const {
+    const Cut3& C = *c_;
+    for (size_t si = 0; si < C.srd.size(); ++si) {
+        if (!grad_on[si]) continue;
+        const Srd3& e = C.srd[si];
+        cell_on[static_cast<size_t>(C.touched_slot[static_cast<size_t>(e.slot)])] = 1;
+        for (int t = 0; t < e.nm; ++t) cell_on[static_cast<size_t>(C.touched_slot[static_cast<size_t>(e.mem[t])])] = 1;
+    }
+    srd_sources(cell_on, grad_on, avg_on);
 }
 
 std::vector<char> CutWall3::needed_slots(const Held& held) const {
@@ -1384,6 +1405,7 @@ std::vector<char> CutWall3::needed_slots(const Held& held) const {
     // the redistribution of the held cells (post_stage(held)): the averages it takes and the touched cells it writes
     std::vector<char> cell_on, grad_on, avg_on;
     srd_closure(held, cell_on, grad_on, avg_on);
+    srd_widen(cell_on, grad_on, avg_on);   // (the guard reads the cells of the neighbourhoods round the held ones)
     for (size_t t = 0; t < C.touched.size(); ++t)
         if (cell_on[t]) mark(C.touched[t]);
     for (size_t si = 0; si < C.srd.size(); ++si) {
@@ -1407,93 +1429,91 @@ std::vector<char> CutWall3::needed_slots(const Held& held) const {
     return need;
 }
 
-void CutWall3::post_stage(const Held& keep, Field* scalars) {
-    Cut3& C = *c_;
+void CutWall3::srd_linear(SrdOf of, const Field& U, const Field* scalars, const std::vector<char>& grad_on, const std::vector<char>& avg_on, SrdLinear& L) const {
+    const Cut3& C = *c_;
     const double V = m_.cell_volume();
     const int ns = static_cast<int>(C.srd.size());
-    std::vector<char> cell_on, grad_on, avg_on;
-    srd_closure(keep, cell_on, grad_on, avg_on);
-    if (ns > 0) {
-        // the neighbourhood averages, from the states before the redistribution
-        C.Q.resize(C.srd.size());
-        C.qg.resize(C.srd.size());
-        const size_t ncarried = scalars ? 2 : 0;
-        std::vector<std::array<double, 2>> mean(scalars ? C.srd.size() : 0), carried(scalars ? C.touched.size() : 0);   // per unit mass; per unit volume
-        // (each neighbourhood its own average and gradient: in parallel, the same bits)
+    // the neighbourhood averages, from the states before the redistribution
+    L.Q.resize(C.srd.size());
+    L.g.resize(C.srd.size());
+    const size_t ncarried = scalars ? 2 : 0;
+    L.mean.resize(scalars ? C.srd.size() : 0);   // per unit mass
+    // (each neighbourhood its own average and gradient: in parallel, the same bits)
 #pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
-        for (int si = 0; si < ns; ++si) {
-            if (!avg_on[static_cast<size_t>(si)]) continue;
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            const double vc = C.srd_alpha[static_cast<size_t>(e.slot)] * C.lalpha[static_cast<size_t>(e.slot)] * V;
-            State sum;
-            for (int q = 0; q < kNVar; ++q) sum[q] = vc * C.Uz[static_cast<size_t>(e.slot)][q];
-            for (int t = 0; t < e.nm; ++t) {
-                const double v = e.beta * C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])];
-                State Um = C.Uz[static_cast<size_t>(e.mem[t])];
-                mirror_state(Um, e.mf[t]);
-                for (int q = 0; q < kNVar; ++q) sum[q] += v * Um[q];
-            }
-            for (size_t q = 0; q < ncarried; ++q) {
-                double a = vc * (*scalars)[static_cast<size_t>(e.slot)][q];
-                for (int t = 0; t < e.nm; ++t)
-                    a += e.beta * C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])] * (*scalars)[static_cast<size_t>(e.mem[t])][q];
-                mean[static_cast<size_t>(si)][q] = a / sum[0];
-            }
-            for (int q = 0; q < kNVar; ++q) C.Q[static_cast<size_t>(si)][q] = sum[q] / e.vhat;
+    for (int si = 0; si < ns; ++si) {
+        if (!avg_on[static_cast<size_t>(si)]) continue;
+        const Srd3& e = C.srd[static_cast<size_t>(si)];
+        const double vc = C.srd_alpha[static_cast<size_t>(e.slot)] * C.lalpha[static_cast<size_t>(e.slot)] * V;
+        State sum;
+        for (int q = 0; q < kNVar; ++q) sum[q] = vc * U[static_cast<size_t>(e.slot)][q];
+        for (int t = 0; t < e.nm; ++t) {
+            const double v = e.beta * C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])];
+            State Um = U[static_cast<size_t>(e.mem[t])];
+            mirror_state(Um, e.mf[t]);
+            for (int q = 0; q < kNVar; ++q) sum[q] += v * Um[q];
         }
-        const auto nb_value = [&](int sn) -> const State& {
-            const int sk = C.srd_of[static_cast<size_t>(sn)];
-            return sk >= 0 ? C.Q[static_cast<size_t>(sk)] : C.Uz[static_cast<size_t>(sn)];
-        };
-        // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
+        for (size_t q = 0; q < ncarried; ++q) {
+            double a = vc * (*scalars)[static_cast<size_t>(e.slot)][q];
+            for (int t = 0; t < e.nm; ++t)
+                a += e.beta * C.lalpha[static_cast<size_t>(e.mem[t])] * V / C.srd_count[static_cast<size_t>(e.mem[t])] * (*scalars)[static_cast<size_t>(e.mem[t])][q];
+            L.mean[static_cast<size_t>(si)][q] = a / sum[0];
+        }
+        for (int q = 0; q < kNVar; ++q) L.Q[static_cast<size_t>(si)][q] = sum[q] / e.vhat;
+    }
+    const auto nb_value = [&](int sn) -> const State& {
+        const int sk = C.srd_of[static_cast<size_t>(sn)];
+        return sk >= 0 ? L.Q[static_cast<size_t>(sk)] : U[static_cast<size_t>(sn)];
+    };
+    // their limited gradients: no value at the members' positions leaves the range of the neighbourhoods round
 #pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
-        for (int si = 0; si < ns; ++si) {
-            if (!grad_on[static_cast<size_t>(si)]) continue;
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            const State& Qs = C.Q[static_cast<size_t>(si)];
-            std::array<State, 3> gr{};
-            State lo = Qs, hi = Qs;
-            if (e.grad) {
-                // a no-slip wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
-                // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
-                // (not on a slip wall: the gas slides along it, and the wall's velocity is not the gas's there; with a wall law the gas slides too, but
-                // its layer slows down towards the wall's velocity)
-                if (opt_.viscous) {
-                    double uw[3] = {0.0, 0.0, 0.0};
-                    if (opt_.moving) rigid(e.wp, uw);
-                    for (int a = 0; a < 3; ++a) {
-                        const double mw = Qs[0] * uw[a];
-                        lo[kMom[a]] = std::min(lo[kMom[a]], mw);
-                        hi[kMom[a]] = std::max(hi[kMom[a]], mw);
-                    }
+    for (int si = 0; si < ns; ++si) {
+        if (!grad_on[static_cast<size_t>(si)]) continue;
+        const Srd3& e = C.srd[static_cast<size_t>(si)];
+        const State& Qs = L.Q[static_cast<size_t>(si)];
+        std::array<State, 3> gr{};
+        State lo = Qs, hi = Qs;
+        if (e.grad) {
+            // a no-slip wall's momentum (the density of the neighbourhood times the rigid velocity at the wall point; zero for a fixed body) is
+            // a value of the range: the cells' states alone gave the wall-side extremum a zero slope, a first-order cut
+            // (not on a slip wall: the gas slides along it, and the wall's velocity is not the gas's there; with a wall law the gas slides too, but
+            // its layer slows down towards the wall's velocity)
+            if (of != SrdOf::Scalars && opt_.viscous) {
+                double uw[3] = {0.0, 0.0, 0.0};
+                if (opt_.moving) rigid(e.wp, uw);
+                for (int a = 0; a < 3; ++a) {
+                    const double mw = Qs[0] * uw[a];
+                    lo[kMom[a]] = std::min(lo[kMom[a]], mw);
+                    hi[kMom[a]] = std::max(hi[kMom[a]], mw);
                 }
-                double gs[3 * kNVar] = {};
-                pair_sum(e.nk, e.kpr, 3 * kNVar, gs, [&](int t, double* o) {
-                    State Vk = nb_value(e.k[t]);
-                    mirror_state(Vk, e.kf[t]);
-                    for (int q = 0; q < kNVar; ++q) {
-                        const double dq = Vk[q] - Qs[q];
-                        for (int a = 0; a < 3; ++a) o[a * kNVar + q] = e.w[t] * e.d[t][a] * dq;
-                        lo[q] = std::min(lo[q], Vk[q]);
-                        hi[q] = std::max(hi[q], Vk[q]);
-                    }
-                });
-                for (int a = 0; a < 3; ++a)
-                    for (int q = 0; q < kNVar; ++q) gr[static_cast<size_t>(a)][q] = gs[a * kNVar + q];
+            }
+            double gs[3 * kNVar] = {};
+            pair_sum(e.nk, e.kpr, 3 * kNVar, gs, [&](int t, double* o) {
+                State Vk = nb_value(e.k[t]);
+                mirror_state(Vk, e.kf[t]);
                 for (int q = 0; q < kNVar; ++q) {
-                    const double r[3] = {gr[0][q], gr[1][q], gr[2][q]};
-                    double y[3];
-                    apply_sym3(e.inv, r, y);
-                    double phi = 1.0;
-                    for (int t = 0; t <= e.nm; ++t) {
-                        const double* od = t == 0 ? e.d0 : e.dm[t - 1];
-                        double dq = 0.0;
-                        for (int a = 0; a < 3; ++a) dq += y[a] * od[a];
-                        if (dq > 0.0) phi = std::min(phi, (hi[q] - Qs[q]) / dq);
-                        else if (dq < 0.0) phi = std::min(phi, (lo[q] - Qs[q]) / dq);
-                    }
-                    for (int a = 0; a < 3; ++a) gr[static_cast<size_t>(a)][q] = y[a] * phi;
+                    const double dq = Vk[q] - Qs[q];
+                    for (int a = 0; a < 3; ++a) o[a * kNVar + q] = e.w[t] * e.d[t][a] * dq;
+                    lo[q] = std::min(lo[q], Vk[q]);
+                    hi[q] = std::max(hi[q], Vk[q]);
                 }
+            });
+            for (int a = 0; a < 3; ++a)
+                for (int q = 0; q < kNVar; ++q) gr[static_cast<size_t>(a)][q] = gs[a * kNVar + q];
+            for (int q = 0; q < kNVar; ++q) {
+                const double r[3] = {gr[0][q], gr[1][q], gr[2][q]};
+                double y[3];
+                apply_sym3(e.inv, r, y);
+                double phi = 1.0;
+                for (int t = 0; t <= e.nm; ++t) {
+                    const double* od = t == 0 ? e.d0 : e.dm[t - 1];
+                    double dq = 0.0;
+                    for (int a = 0; a < 3; ++a) dq += y[a] * od[a];
+                    if (dq > 0.0) phi = std::min(phi, (hi[q] - Qs[q]) / dq);
+                    else if (dq < 0.0) phi = std::min(phi, (lo[q] - Qs[q]) / dq);
+                }
+                for (int a = 0; a < 3; ++a) gr[static_cast<size_t>(a)][q] = y[a] * phi;
+            }
+            if (of == SrdOf::States) {
                 State change[27];
                 for (int t = 0; t <= e.nm; ++t) {
                     const double* od = t == 0 ? e.d0 : e.dm[t - 1];
@@ -1507,36 +1527,52 @@ void CutWall3::post_stage(const Held& keep, Field* scalars) {
                 for (int a = 0; a < 3; ++a)
                     for (int q = 0; q < kNVar; ++q) gr[static_cast<size_t>(a)][q] *= scale;
             }
-            C.qg[static_cast<size_t>(si)] = gr;
         }
-        // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
-        const auto at = [&](int si, const double* od, int q) {   // neighbourhood si's linear state at offset od from its centroid
-            double v = C.Q[static_cast<size_t>(si)][q];
-            for (int a = 0; a < 3; ++a) v += C.qg[static_cast<size_t>(si)][static_cast<size_t>(a)][q] * od[a];
-            return v;
-        };
-        C.acc.resize(C.touched.size());
-        for (size_t t = 0; t < C.touched.size(); ++t) {
-            if (!cell_on[t]) continue;
-            const int sn = C.touched[t], sc = C.srd_of[static_cast<size_t>(sn)];
-            for (int q = 0; q < kNVar; ++q)
-                C.acc[t][q] = C.srd_alpha[static_cast<size_t>(sn)] * (sc >= 0 ? at(sc, C.srd[static_cast<size_t>(sc)].d0, q) : C.Uz[static_cast<size_t>(sn)][q]);
+        L.g[static_cast<size_t>(si)] = gr;
+    }
+}
+
+void CutWall3::srd_sums(const SrdLinear& L, const Field& U, const Field* scalars, const std::vector<char>& cell_on, const std::vector<char>& grad_on, std::vector<State>& sums,
+                        std::vector<std::array<double, 2>>& carried) const {
+    const Cut3& C = *c_;
+    const int ns = static_cast<int>(C.srd.size());
+    // every touched cell: alpha times its own neighbourhood's state at its position, plus beta / N times each other one's
+    const size_t ncarried = scalars ? 2 : 0;
+    sums.resize(C.touched.size());
+    carried.assign(scalars ? C.touched.size() : 0, {});
+    for (size_t t = 0; t < C.touched.size(); ++t) {
+        if (!cell_on[t]) continue;
+        const int sn = C.touched[t], sc = C.srd_of[static_cast<size_t>(sn)];
+        for (int q = 0; q < kNVar; ++q)
+            sums[t][q] = C.srd_alpha[static_cast<size_t>(sn)] * (sc >= 0 ? L.at(static_cast<size_t>(sc), C.srd[static_cast<size_t>(sc)].d0, q) : U[static_cast<size_t>(sn)][q]);
+        for (size_t q = 0; q < ncarried; ++q)
+            carried[t][q] = C.srd_alpha[static_cast<size_t>(sn)] * (sc >= 0 ? L.at(static_cast<size_t>(sc), C.srd[static_cast<size_t>(sc)].d0, 0) * L.mean[static_cast<size_t>(sc)][q] : (*scalars)[static_cast<size_t>(sn)][q]);
+    }
+    for (int si = 0; si < ns; ++si) {
+        if (!grad_on[static_cast<size_t>(si)]) continue;
+        const Srd3& e = C.srd[static_cast<size_t>(si)];
+        for (int t = 0; t < e.nm; ++t) {
+            const int sn = e.mem[t];
+            if (!cell_on[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])]) continue;
+            const double wgt = e.beta / C.srd_count[static_cast<size_t>(sn)];
+            State& a = sums[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])];
+            for (int q = 0; q < kNVar; ++q) a[q] += mirror_odd(q, e.mf[t]) ? -wgt * L.at(static_cast<size_t>(si), e.dm[t], q) : wgt * L.at(static_cast<size_t>(si), e.dm[t], q);
             for (size_t q = 0; q < ncarried; ++q)
-                carried[t][q] = C.srd_alpha[static_cast<size_t>(sn)] * (sc >= 0 ? at(sc, C.srd[static_cast<size_t>(sc)].d0, 0) * mean[static_cast<size_t>(sc)][q] : (*scalars)[static_cast<size_t>(sn)][q]);
+                carried[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])][q] += wgt * L.at(static_cast<size_t>(si), e.dm[t], 0) * L.mean[static_cast<size_t>(si)][q];
         }
-        for (int si = 0; si < ns; ++si) {
-            if (!grad_on[static_cast<size_t>(si)]) continue;
-            const Srd3& e = C.srd[static_cast<size_t>(si)];
-            for (int t = 0; t < e.nm; ++t) {
-                const int sn = e.mem[t];
-                if (!cell_on[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])]) continue;
-                const double wgt = e.beta / C.srd_count[static_cast<size_t>(sn)];
-                State& a = C.acc[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])];
-                for (int q = 0; q < kNVar; ++q) a[q] += mirror_odd(q, e.mf[t]) ? -wgt * at(si, e.dm[t], q) : wgt * at(si, e.dm[t], q);
-                for (size_t q = 0; q < ncarried; ++q)
-                    carried[static_cast<size_t>(C.touched_slot[static_cast<size_t>(sn)])][q] += wgt * at(si, e.dm[t], 0) * mean[static_cast<size_t>(si)][q];
-            }
-        }
+    }
+}
+
+void CutWall3::post_stage(const Held& keep, Field* scalars, const Field* start, const Field* start_scalars) {
+    Cut3& C = *c_;
+    if (start) {
+        redistribute_change(*start, keep, scalars, start_scalars);
+    } else if (!C.srd.empty()) {
+        std::vector<char> cell_on, grad_on, avg_on;
+        srd_closure(keep, cell_on, grad_on, avg_on);
+        srd_linear(SrdOf::States, C.Uz, scalars, grad_on, avg_on, C.of_states);
+        std::vector<std::array<double, 2>> carried;
+        srd_sums(C.of_states, C.Uz, scalars, cell_on, grad_on, C.acc, carried);
         for (size_t t = 0; t < C.touched.size(); ++t)
             if (cell_on[t]) {
                 C.Uz[static_cast<size_t>(C.touched[t])] = C.acc[t];
@@ -1549,6 +1585,88 @@ void CutWall3::post_stage(const Held& keep, Field* scalars) {
             C.Uz[static_cast<size_t>(C.s(grp[t]))] = C.Uz[static_cast<size_t>(C.s(grp[0]))];
             if (scalars) (*scalars)[static_cast<size_t>(C.s(grp[t]))] = (*scalars)[static_cast<size_t>(C.s(grp[0]))];
         }
+}
+
+void CutWall3::redistribute_change(const Field& start, const Held& keep, Field* scalars, const Field* start_scalars) {   // (CutWall2::redistribute_change)
+    Cut3& C = *c_;
+    if (C.srd.empty()) return;
+    if (start.size() != C.Uz.size() || (scalars && (!start_scalars || start_scalars->size() != scalars->size())))
+        throw std::logic_error("cut-cell wall: the states the stage began with are not those of its zone");
+    const int ns = static_cast<int>(C.srd.size()), nz = static_cast<int>(C.Uz.size());
+    const double V = m_.cell_volume(), p_inf = fluid_.type == EOS::Type::StiffenedGas ? fluid_.p_inf : 0.0;
+    const auto pressure = [p_inf](const State& u) { return u[3] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[4] * u[4]) / u[0] - p_inf; };   // (p + p_inf over gamma - 1)
+    const auto slot_of = [](const Srd3& e, int t) { return static_cast<size_t>(t < 0 ? e.slot : e.mem[t]); };
+    std::vector<char> cell_on, grad_on, avg_on;
+    srd_closure(keep, cell_on, grad_on, avg_on);
+    std::vector<char> cells = cell_on, grads = grad_on, avgs = avg_on;
+    srd_widen(cells, grads, avgs);
+    // the change of the stage, and the start with its redistributed change
+    C.D.resize(C.Uz.size());
+#pragma omp parallel for schedule(static) if (nz >= kOmpMinCellWork)
+    for (int t = 0; t < nz; ++t)
+        for (int q = 0; q < kNVar; ++q) C.D[static_cast<size_t>(t)][q] = C.Uz[static_cast<size_t>(t)][q] - start[static_cast<size_t>(t)][q];
+    std::vector<std::array<double, 2>> none;
+    srd_linear(SrdOf::Change, C.D, nullptr, grads, avgs, C.of_change);
+    srd_sums(C.of_change, C.D, nullptr, cells, grads, C.acc, none);
+    for (size_t t = 0; t < C.touched.size(); ++t)
+        if (cells[t])
+            for (int q = 0; q < kNVar; ++q) C.acc[t][q] = start[static_cast<size_t>(C.touched[t])][q] + C.acc[t][q];
+    std::vector<State> turb;   // rho k and rho omega of the touched cells
+    if (scalars) {
+        C.DT.assign(scalars->size(), State{});
+        for (size_t t = 0; t < C.DT.size(); ++t)
+            for (size_t q = 0; q < 2; ++q) C.DT[t][q] = (*scalars)[t][q] - (*start_scalars)[t][q];
+        srd_linear(SrdOf::Scalars, C.DT, nullptr, grad_on, avg_on, C.of_scalars);
+        srd_sums(C.of_scalars, C.DT, nullptr, cell_on, grad_on, turb, none);
+        for (size_t t = 0; t < C.touched.size(); ++t)
+            if (cell_on[t])
+                for (size_t q = 0; q < 2; ++q) turb[t][q] = (*start_scalars)[static_cast<size_t>(C.touched[t])][q] + turb[t][q];
+    }
+    // the neighbourhoods it leaves with a nearly empty cell
+    std::vector<char> low(static_cast<size_t>(ns), 0);
+#pragma omp parallel for schedule(static) if (ns >= kOmpMinHeavyWork)
+    for (int si = 0; si < ns; ++si) {
+        if (!grad_on[static_cast<size_t>(si)]) continue;
+        const Srd3& e = C.srd[static_cast<size_t>(si)];
+        State Q{};
+        for (int t = -1; t < e.nm; ++t) {
+            const size_t c = slot_of(e, t);
+            const double v = (t < 0 ? C.srd_alpha[c] : e.beta / C.srd_count[c]) * C.lalpha[c] * V;
+            State u = C.Uz[c];
+            if (t >= 0) mirror_state(u, e.mf[t]);
+            for (int q = 0; q < kNVar; ++q) Q[q] += v * u[q] / e.vhat;
+        }
+        const double least_rho = kCutPositiveMargin * Q[0], least_p = kCutPositiveMargin * pressure(Q);
+        for (int t = -1; t < e.nm; ++t) {
+            const State& u = C.acc[static_cast<size_t>(C.touched_slot[slot_of(e, t)])];
+            if (!(u[0] > least_rho) || !(pressure(u) > least_p)) low[static_cast<size_t>(si)] = 1;
+        }
+    }
+    num_whole_ = static_cast<int>(std::count(low.begin(), low.end(), 1));
+    if (num_whole_ > 0) {   // their exchange of the change taken back, that of the whole states in its place
+        std::vector<char> low_avg(static_cast<size_t>(ns), 0);
+        srd_averages(low, low_avg);
+        srd_linear(SrdOf::States, C.Uz, scalars, low, low_avg, C.of_states);
+        for (size_t si = 0; si < C.srd.size(); ++si) {
+            if (!low[si]) continue;
+            const Srd3& e = C.srd[si];
+            for (int t = -1; t < e.nm; ++t) {
+                const size_t c = slot_of(e, t), to = static_cast<size_t>(C.touched_slot[c]);
+                if (!cell_on[to]) continue;
+                const double w = t < 0 ? C.srd_alpha[c] : e.beta / C.srd_count[c];
+                const double* od = t < 0 ? e.d0 : e.dm[t];
+                const auto value = [&](const SrdLinear& L, int q) { return t >= 0 && mirror_odd(q, e.mf[t]) ? -L.at(si, od, q) : L.at(si, od, q); };
+                for (int q = 0; q < kNVar; ++q) C.acc[to][q] += w * (value(C.of_states, q) - C.Uz[c][q]) - w * (value(C.of_change, q) - C.D[c][q]);
+                for (int q = 0; q < (scalars ? 2 : 0); ++q)
+                    turb[to][q] += w * (value(C.of_states, 0) * C.of_states.mean[si][static_cast<size_t>(q)] - (*scalars)[c][q]) - w * (C.of_scalars.at(si, od, q) - C.DT[c][q]);
+            }
+        }
+    }
+    for (size_t t = 0; t < C.touched.size(); ++t) {
+        if (!cell_on[t]) continue;
+        C.Uz[static_cast<size_t>(C.touched[t])] = C.acc[t];
+        if (scalars) std::copy_n(turb[t].begin(), 2, (*scalars)[static_cast<size_t>(C.touched[t])].begin());
+    }
 }
 
 void CutWall3::keep_residuals(const Held& held, const CellRead& R_of) {
