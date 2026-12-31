@@ -157,7 +157,7 @@ std::vector<CaseFinding> check_case(const ParamLayers& layers) {
         bool at_rest = true;
         for (const char* key : {"ibm_vx", "ibm_vy", "ibm_vz", "ibm_omega", "ibm_omega_x", "ibm_omega_y", "ibm_mass", "ibm_inertia"}) at_rest = at_rest && is_zero(key);
         const bool viscous = run.flag("use_viscous");
-        const bool road = viscous && is_zero("v_in") && run.str("v_in_table").empty() && lower(run.str("turbulence_model")) != "sst";
+        const bool road = viscous && is_zero("v_in") && run.str("v_in_table").empty();
         auto cut = [&](double c, double L, char axis) {
             const bool low = c - r < 0.0, high = c + r > L;
             if (!low && !high) return false;

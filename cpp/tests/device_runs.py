@@ -319,7 +319,7 @@ def sst_runs(n, seed):
                 continue
             for a in "xyz":
                 for k in (f"bc_{a}min", f"bc_{a}max"):
-                    if v.get(k) == "moving_wall" and (a != "y" or v.get(f"ibm_c{a}") in (0.0, v.get(f"L{a}", 0.0))):   # (a road is a y side, and no body stands on it)
+                    if v.get(k) == "moving_wall" and a != "y":   # (a road is a y side)
                         v[k] = "wall"
             if "moving_wall" in (v.get("bc_ymin"), v.get("bc_ymax")):
                 v["v_in"] = 0
@@ -472,6 +472,10 @@ def main():
                     near = {**cut, **sst, **v, **side, "ibm_cy": 0.45, "boundary_order": 2}
                     whole[f"SST, {n} over {name}"] = ("IBM Flow over Cylinder", near)
                     whole[f"SST, {n} over {name}, refined"] = ("IBM Flow over Cylinder", {**near, **tree, "nx": 20, "ny": 10, "nz": 10})
+        for n, v in (("a brick", dict(brick, ibm_cy=0, ibm_cz=0.5)), ("half a brick", dict(brick, ibm_cy=0, ibm_cz=0))):   # standing on the road, which moves
+            road = {**cut, **sst, **v, "bc_ymin": "moving_wall", "v_in": 0, "boundary_order": 2}
+            whole[f"SST, {n} on a moving road"] = ("IBM Flow over Cylinder", road)
+            whole[f"SST, {n} on a moving road, refined"] = ("IBM Flow over Cylinder", {**road, **tree, "nx": 20, "ny": 10, "nz": 10})
         # a start at Mach 3: small cells in the lee that the change of a stage alone would empty exchange their whole states (cylinders: supersonic_ibm)
         fast = {**cut, "u_in": 3.0, "p_out": 1 / 1.4, "cfl": 0.6, "t_end": 0.06, "reconstruction": "muscl"}
         for n, v in (("a sphere", dict(ibm_shape="Sphere", ibm_radius=0.25, ibm_cy=0.5, ibm_cz=0.5)), ("half a sphere", dict(ibm_shape="Sphere", ibm_radius=0.3, ibm_cy=0.5, ibm_cz=0)),

@@ -377,8 +377,11 @@ file so that the tyres reach it. A flat contact patch on the road goes, like a c
 * No mass and no heat crosses the road, and the gas gains exactly the work of the road's force on it. The loads of the monitor are those of the body alone.
 * At the edge of a contact patch the tyre at rest meets the moving road, where the shear stress of a viscous gas has no finite value: every halving of the cells adds about the same friction there, in
   proportion to the viscosity, so the drag of a tyre at a low Reynolds number does not settle on finer meshes.
-* The friction on the road is resolved, not modelled: a run needs cells inside the shear layers for it to count, and `turbulence_model = sst` does not run with a `moving_wall` side. Without `use_viscous` a road
-  exerts no friction: use `wall`.
+* Without a turbulence model the friction on the road is resolved: a run needs cells inside the shear layers for it to count. Without `use_viscous` a road exerts no friction: use `wall`.
+* With `turbulence_model = sst` the friction is the [wall law's]({{root}}turbulence/sst.html#a-moving-road), on the part of the road the body leaves open. The gas slides along the road, so the fits
+  see it as a plane of symmetry, and where the sample of the body's wall law lies below the road, the law reads the gas there with its velocity reversed about that of the road.
+* With the SST model every cut cell reads its wall law in a fluid cell about $2.5$ cells out along its normal. A wheel needs a flat contact patch: in the wedge between the road and a round wheel that
+  touches it there is no such cell, and the run stops.
 
 A `no_slip` side is no road: with `use_viscous` the body stays three cells away from it.
 

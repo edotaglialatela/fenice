@@ -731,7 +731,7 @@ def warns(viscous, model, **push):
 ok(not warns(False, "none"), "a model in the middle of the tunnel is no trouble")
 ok(warns(False, "none", ibm_cy=0.0, bc_ymin="moving_wall", bc_ymax="wall"), "a model on a moving road needs viscosity")
 ok(not warns(True, "none"), "... with it the road is accepted")
-ok(warns(True, "sst"), "... but not with the mean-flow model")
+ok(not warns(True, "sst"), "... also with the mean-flow model")
 tunnel.combo_turbulence.setCurrentText("none")
 geo._push({"amr_force_box": "0.1 0.3 0.1 0.3 0.1 0.3"})
 ok(tunnel.peek_params()["amr_force_box"] == "0.1 0.3 0.1 0.3 0.1 0.3", "the box typed in the geometry reaches the solver")

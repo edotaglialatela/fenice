@@ -38,6 +38,7 @@ struct SstWallLawArgs {
     double mu, cp, prandtl;
     const double* ratios;    // CutWall3::wall_ratios
     double* law;
+    double u_road;           // the speed of a road under the body, which a sample beyond it sees (CutWall3::mirror_sample)
 };
 inline double cubic(const double* p, double t) {   // through the values at the nodes -1, 0, 1, 2
     return p[0] * (-t * (t - 1) * (t - 2) / 6) + p[1] * ((t + 1) * (t - 1) * (t - 2) / 2) + p[2] * (-(t + 1) * t * (t - 2) / 2) + p[3] * ((t + 1) * t * (t - 1) / 6);
@@ -80,6 +81,7 @@ inline void item(const SstWallLawArgs& a, int k) {
         FV_UNROLL
         for (int q = 0; q < 5; ++q) W.q[q] = u.q[q].x;
         one_double::mirror(W, t.sample_mark[k]);
+        if (t.sample_mark[k] & kRoad) W.q[1] = 2.0 * a.u_road - W.q[1];
         const one_double::Numbers<3> w = one_double::numbers<3>(t.wall_vector, n, k);
         const double area = sqrt(w.q[0] * w.q[0] + w.q[1] * w.q[1] + w.q[2] * w.q[2]), nf[3] = {w.q[0] / area, w.q[1] / area, w.q[2] / area};
         const double un = W.q[1] * nf[0] + W.q[2] * nf[1] + W.q[4] * nf[2], v[3] = {W.q[1] - un * nf[0], W.q[2] - un * nf[1], W.q[4] - un * nf[2]};
@@ -106,6 +108,7 @@ struct SstNearWallArgs {
     static constexpr bool kInSingle = kSingle;
     const int *leaf, *cut;   // cut: the band cell
     const double* distance;
+    const unsigned char* road; // the leaf is below the samples of a road too: the larger value
     const double *U, *shear; // shear: SstWallLawArgs::law
     double* T;
     long long stride, bands;
@@ -118,7 +121,8 @@ inline void item(const SstNearWallArgs& a, int i) {
         return;
     }
     const double rho = a.U[c];
-    a.T[a.stride + c] = rho * wall_omega(a.law, a.law.mu / rho, sqrt(a.shear[k] / a.shear[a.bands + k]), a.T[c] / rho, a.distance[i]);
+    const double omega = rho * wall_omega(a.law, a.law.mu / rho, sqrt(a.shear[k] / a.shear[a.bands + k]), a.T[c] / rho, a.distance[i]);
+    a.T[a.stride + c] = a.road[i] ? larger_of(a.T[a.stride + c], omega) : omega;
 }
 
 // The leaves at the sides with the wall law, no-slip sides and roads (CellFluxEngine::SstTables::sides), by leaf: entry e is leaf[e], `from` cells from side[e].
@@ -126,6 +130,7 @@ struct WallLawEntries {
     const int *leaf, *side, *from, *n, *at;   // at: the leaves the law reads, at [4 e + q]
     const double *height, *distance;
     int count;
+    const double *open, *share;   // CellFluxEngine::SstTables::Side
 };
 // The wall law of an entry from the states U (CellFluxEngine::sst_wall, sst_road_law): what CutWall3::channel_sample gives of it, and the velocity along the side.
 struct SideLaw {
@@ -239,7 +244,7 @@ inline Real side_speed(const SstSideFluxArgs& a, int e, const SideLaw& w) {
     double fast = larger_of(fabs(u.q[1].x), fabs(u.q[2].x));
     if (a.cells.dim == 3) fast = larger_of(fast, fabs(u.q[4].x));
     const double nu = larger_of(4.0 / 3.0 * (mu / rho), a.k_cond * a.gm1 / rho) + 1e-12;
-    return static_cast<Real>(fast + E.sound_speed(u.q[3], u.q[0]).x + a.reach * nu);
+    return static_cast<Real>((fast + E.sound_speed(u.q[3], u.q[0]).x + a.reach * nu) / a.t.share[e]);
 }
 inline void item(const SstSideFluxArgs& a, int i) {
     const int e = a.first + i, c = a.t.leaf[e], s = a.t.side[e], axis = s >> 1;
@@ -249,8 +254,9 @@ inline void item(const SstSideFluxArgs& a, int i) {
     const SideLaw w = side_law(a.t, a.wall, e);
     const double drag = side_drag(a, e, w), sign = low ? 1.0 : -1.0;
     double out[4] = {};      // momentum along x, y, z and energy
-    out[axis == 0 ? 1 : 0] = sign * drag * w.v[0] * a.area[axis];
-    if (a.cells.dim == 3) out[axis == 2 ? 1 : 2] = sign * drag * w.v[1] * a.area[axis];
+    const double area = a.area[axis] * a.t.open[e];   // (a body may cover part of a road face)
+    out[axis == 0 ? 1 : 0] = sign * drag * w.v[0] * area;
+    if (a.cells.dim == 3) out[axis == 2 ? 1 : 2] = sign * drag * w.v[1] * area;
     if (a.wall.types[s] == BCType::MovingWall) out[3] = a.wall.u_road * out[0];
     FV_UNROLL
     for (int k = 0; k < 4; ++k) {

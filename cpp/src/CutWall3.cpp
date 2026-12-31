@@ -150,7 +150,8 @@ void CutWall3::setup() {
         bool shifted = false;                 // the periodic image
         unsigned char mirror = 0, flip = 0;   // the axes it is mirrored along, and those whose velocity is reversed
         bool plane = true;                    // mirrored in planes of symmetry only: the wall models and the redistribution read it too
-        bool road = false;                    // beyond a side that moves (Options::road)
+        bool road = false;                    // beyond a side that moves (Options::road), with a no-slip fit
+        bool beyond = false;                  // the same with a wall law: the gas slides along a road, the fits see a plane, the wall law reads the road
         unsigned char seen() const { return road ? static_cast<unsigned char>(kRoad | kMirrorY | (flip & kMirrorZ ? 0 : kMirrorZ)) : flip; }   // by the fits: all of the velocity reversed there, w not twice
         bool self() const { return !shifted && !mirror; }
     };
@@ -163,7 +164,8 @@ void CutWall3::setup() {
             jj = jj < 0 ? -1 - jj : 2 * ny - 1 - jj;   // (the window ends at this side of the domain)
             if (jj < 0 || jj >= ny) return r;
             r.mirror = r.flip = kMirrorY;
-            r.road = opt_.road[r_side];
+            r.road = opt_.road[r_side] && !opt_.slide;
+            r.beyond = opt_.road[r_side] && opt_.slide;
         }
         if (kk >= 0 && kk < nz) {
             r.cell = m.cell(ii, jj, kk);
@@ -291,7 +293,7 @@ void CutWall3::setup() {
         if (opt_.viscous && (i + off[0] < 2 || i + off[0] > opt_.domain[0] - 3 || (j + off[1] < 2 && !opt_.mirror[2]) || (j + off[1] > opt_.domain[1] - 3 && !opt_.mirror[3]) ||
                              (closed && ((k + off[2] < 2 && !opt_.mirror[4]) || (k + off[2] > opt_.domain[2] - 3 && !opt_.mirror[5])))))
             throw std::invalid_argument(closed ? "the cut-cell wall with use_viscous: the body must stay three cells away from the domain sides "
-                                                 "(a body at rest may reach a y or z side of type wall with no body force across it, its plane of symmetry, or, without the SST model, a moving_wall y side with v_in = 0)"
+                                                 "(a body at rest may reach a y or z side of type wall with no body force across it, its plane of symmetry, or a moving_wall y side with v_in = 0)"
                                                : "the cut-cell wall with use_viscous: the body must stay three cells away from the x and y sides");
         // the neighbours of the 3 x 3 x 3 block (fluid only: the wall rows replace the ghost values) and their normal matrix
         double A[6];
@@ -811,7 +813,8 @@ void CutWall3::setup() {
                     if (!(hn > 0.0) || d2 >= best) continue;
                     best = d2;
                     samples_[kc] = {im.cell, hn};
-                    sample_flip_[kc] = im.mirror;
+                    // (beyond a road, which only a wall law reads here: all of the velocity reversed about the road's, as by the fits without one)
+                    sample_flip_[kc] = im.beyond ? static_cast<unsigned char>(kRoad | kMirrorY | (im.mirror & kMirrorZ ? 0 : kMirrorZ)) : im.mirror;
                 }
         if (samples_[kc].first < 0) throw std::invalid_argument("the wall model finds no fluid cell to read within three cells of the body's wall");
     }
@@ -2403,10 +2406,21 @@ std::vector<int> CutWall3::band_cells() const {
     return out;
 }
 
-void CutWall3::mirror_sample(int kc, State& W) const { mirror_state(W, sample_flip_[static_cast<size_t>(kc)]); }
+void CutWall3::mirror_sample(int kc, State& W, double road) const {
+    const unsigned char flip = sample_flip_[static_cast<size_t>(kc)];
+    mirror_state(W, flip);
+    if (flip & kRoad) W[1] = 2.0 * road - W[1];
+}
+
+double CutWall3::speed_fraction(int cell) const {
+    const Cut3& C = *c_;
+    const size_t slot = static_cast<size_t>(C.s(cell));
+    return C.srd_of[slot] < 0 && C.link[slot] < 0 && C.lalpha[slot] < 1.0 ? C.lalpha[slot] : 1.0;
+}
 
 bool CutWall3::mirrored(const Band3& b, int side) const {
-    return b.fn[side] < 0 && opt_.mirror[side];
+    // (a road under a wall law is not the wall's: the engine gives the law's shear there, CellFluxEngine::sst_wall_fluxes)
+    return b.fn[side] < 0 && opt_.mirror[side] && !(opt_.slide && opt_.road[side]);
 }
 
 int CutWall3::pair_above(int ka, int d) const {

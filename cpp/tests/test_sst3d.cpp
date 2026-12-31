@@ -499,7 +499,7 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
     if (sp.body)
         for (const auto& kv : std::vector<std::pair<std::string, std::string>>{{"use_ibm", "true"}, {"ibm_shape", sp.body == 1 ? "Sphere" : sp.body == 2 ? "Airfoil" : "Surface"},
                                                                                {"ibm_file", moving3_file(sp.body)}, {"ibm_radius", "0.11"}, {"ibm_chord", "0.24"}, {"ibm_aoa", sp.body == 2 ? "15" : "0"},
-                                                                               {"ibm_scale", "1"}, {"ibm_cx", sp.body == 2 ? "0.44" : "0.507"}, {"ibm_cy", "0.493"}, {"ibm_cz", "0.511"}})
+                                                                               {"ibm_scale", "1"}, {"ibm_cx", sp.body == 2 ? "0.44" : "0.507"}, {"ibm_cy", sp.road ? "0.02" : "0.493"}, {"ibm_cz", "0.511"}})
             more.push_back(kv);
     std::vector<std::unique_ptr<Rig3>> rigs;   // (set up one after the other: a Simulation has global state)
     for (int r = 0; r < R; ++r) rigs.push_back(std::make_unique<Rig3>(Laid{{8, 8, 8}, {1, 1, 1}, {"periodic", "periodic", sp.road ? "moving_wall" : low, sp.road ? "wall" : high, sp.road ? "wall" : low, sp.road ? "wall" : high}, more, 2}));
@@ -534,7 +534,7 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
                     join = 0;
                 }
                 if (sp.body) {   // the wall's band at the finest level
-                    const double bx = mm.xc(c) - 0.507, by = mm.yc(c) - 0.493, bz = sp.body == 2 ? 0.0 : mm.zc(c) - 0.511, e = std::sqrt(bx * bx + by * by + bz * bz) - 0.13;
+                    const double bx = mm.xc(c) - 0.507, by = mm.yc(c) - (sp.road ? 0.02 : 0.493), bz = sp.body == 2 ? 0.0 : mm.zc(c) - 0.511, e = std::sqrt(bx * bx + by * by + bz * bz) - 0.13;
                     if (l < 2 && e < 0.27) refine = 1;
                     if (e < 0.31) join = 0;
                 }
@@ -649,15 +649,16 @@ TEST(sst3d_uniform_k_and_the_totals_through_jumps_and_remeshes) {
 }
 
 TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
-    for (const int kind : {0, 1, 2, 3, 4, 5})   // 1: no-slip sides, 2 to 4: a sphere, an extruded plate, a box, 5: a road under the refined ball
+    for (const int kind : {0, 1, 2, 3, 4, 5, 6})   // 1: no-slip sides, 2 to 4: a sphere, an extruded plate, a box, 5: a road under the refined ball, 6: a box standing on it
         for (const char* rec : {"muscl", "weno5"}) {
             const bool walls = kind == 1;
             Moving3 sp;
             sp.uniform_k = false;
             sp.sources = true;
             sp.walls = walls;
-            sp.road = sp.corner = kind == 5;
-            sp.body = kind == 5 ? 0 : std::max(kind - 1, 0);
+            sp.road = kind >= 5;
+            sp.corner = kind == 5;
+            sp.body = kind == 5 ? 0 : kind == 6 ? 3 : std::max(kind - 1, 0);
             sp.steps = sp.body ? 4 : 8;
             sp.rec = rec;
             const Leaves3 serial = run_moving3(sp, 0);

@@ -241,6 +241,8 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
                sst = {{"use_viscous", "true"}, {"turbulence_model", "sst"}},
                road = {{"use_viscous", "true"}, {"turbulence_model", "sst"}, {"bc_ymin", "moving_wall"}, {"v_in", "0"}, {"ibm_cy", "0.76"}},   // (3 to 4 cells over it)
                still = {{"use_viscous", "true"}, {"turbulence_model", "sst"}, {"bc_ymin", "no_slip"}, {"ibm_cy", "0.76"}},
+               standing = {{"use_viscous", "true"}, {"turbulence_model", "sst"}, {"bc_ymin", "moving_wall"}, {"v_in", "0"}, {"ibm_cy", "0.25"}},   // (cut by it: a surface)
+               standing_laminar = {{"use_viscous", "true"}, {"bc_ymin", "moving_wall"}, {"v_in", "0"}, {"ibm_cy", "0.25"}},
                fine = {{"use_viscous", "true"}, {"reconstruction", "weno5"}, {"time_scheme", "SSP Runge-Kutta 3"}};
     struct Row {
         const char* name;
@@ -271,6 +273,7 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
                                    {"grooved body, no slip", groove, stick}, {"grooved body, SST", groove, sst},
                                    {"sphere over a road, SST, diverging", sphere, road, true, true}, {"waisted body over a road, SST, diverging", surface, road, true, true},
                                    {"sphere over a no-slip side, SST, diverging", sphere, still, true, true},
+                                   {"waisted body on a road, SST, diverging", surface, standing, true, true}, {"waisted body on a road, no SST", surface, standing_laminar, true, true},
                                    {"sphere, no slip, lower", sphere, stick, false}, {"waisted body, no slip, lower", surface, stick, false},
                                    {"sphere, no slip, diverging", sphere, stick, true, true}, {"waisted body, WALE, diverging", surface, wale, true, true},
                                    {"waisted body, SST, diverging", surface, sst, true, true}, {"waisted body, diverging, lower", surface, stick, false, true},
@@ -517,38 +520,144 @@ TEST(symmetry_shear_between_a_plate_and_a_moving_road_is_exact) {
 TEST(symmetry_a_moving_road_does_the_work_of_its_force_on_the_gas) {
     // periodic along x and z, a slip side above: no mass enters, along x only the road and the body act on the gas, and only the road does work, its speed times its force
     const std::string tyre = write_stl("symmetry_wheel.stl", wheel(0.5, 0.44, 0.23, 60));
+    for (const bool model : {false, true})
+        for (const Keys& body : {Keys{}, Keys{{"ibm_shape", "Surface"}, {"ibm_file", tyre}}}) {
+            const double V = 0.7;
+            Keys more = body;
+            more.insert(more.end(), {{"bc_ymin", "moving_wall"}, {"bc_ymax", "wall"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"u_in", std::to_string(V)}, {"v_in", "0"}});
+            if (model) more.push_back({"turbulence_model", "sst"});
+            Simulation s;
+            s.setup(box_params(false, 24, more, kY), false);
+            if (model) put_eddies(s, 0.0, 0.0);
+            const Field U = mirror_state(s, 0.0, true, kY);
+            Field R;
+            flat_residual(s, U, R);
+            const CutGeometry3& geo = flat_wall3(s).geometry();
+            const Mesh& wm = flat_wall3(s).mesh();
+            const double cell = s.mesh.dx * s.mesh.dy * s.mesh.dz;
+            const auto in_window = [&](int i, int j, int k) {
+                const int wi = i - geo.i0, wj = j - geo.j0, wk = k - geo.k0;
+                return wi >= 0 && wj >= 0 && wk >= 0 && wi < wm.nx && wj < wm.ny && wk < wm.nz ? wm.cell(wi, wj, wk) : -1;
+            };
+            double sum[3] = {0.0, 0.0, 0.0}, size = 0.0;   // mass, momentum along x, energy of all the gas
+            for (int k = 0; k < s.mesh.nz; ++k)
+                for (int j = 0; j < s.mesh.ny; ++j)
+                    for (int i = 0; i < s.mesh.nx; ++i) {
+                        const int w = in_window(i, j, k);
+                        const double volume = cell * (w >= 0 ? geo.alpha_of(w) : 1.0);
+                        const State& r = R[static_cast<size_t>(s.mesh.cell(i, j, k))];
+                        sum[0] += volume * r[0];
+                        sum[1] += volume * r[1];
+                        sum[2] += volume * r[3];
+                        size += volume * std::abs(r[3]);
+                    }
+            const double force = sum[1] + s.cell_engine->cut_loads()[0];   // of the road on the gas
+            std::printf("    %s%s: force of the road %.4e, its work %.6e, energy of the gas %.6e, off by %.1e of all the exchanges; mass %.1e\n", body.empty() ? "sphere" : "wheel", model ? ", SST" : "",
+                        force, V * force, sum[2], std::abs(sum[2] - V * force) / size, std::abs(sum[0]) / size);
+            CHECK(std::abs(force) > 1e-4);
+            CHECK(std::abs(sum[2] - V * force) < 1e-12 * size);
+            CHECK(std::abs(sum[0]) < 1e-12 * size);
+            if (!model) continue;
+            // that force is the wall law's on the part of the road the body leaves open, in the wall's band as elsewhere
+            flat_put(s, U);
+            const CellMesh& m = *s.cells;
+            std::map<int, double> tau;   // per leaf of the road the first entry: the road's (those of the body's wall follow)
+            for (const auto& [leaf, w] : s.cell_engine->sst_wall_samples(m, m.U))
+                if (m.cj[static_cast<size_t>(leaf)] == 0) tau.emplace(leaf, w.tx);
+            double law = 0.0;
+            int band = 0, part = 0;   // faces of the road in the wall's band, those a body covers in part
+            for (const auto& [leaf, tx] : tau) {
+                const int c = static_cast<int>(flat_cell(s, leaf)), w = in_window(c % s.mesh.nx, c / s.mesh.nx % s.mesh.ny, c / (s.mesh.nx * s.mesh.ny));
+                const double open = w >= 0 ? geo.face_beta(wm, w, 2) : 1.0;
+                law += tx * s.mesh.dx * s.mesh.dz * open;
+                if (w >= 0 && geo.alpha_of(w) > 0.0 && geo.alpha_of(w) < 1.0) ++band, part += open < 1.0;
+            }
+            std::printf("    the law's force on the open road %.6e, %d cut cells on it, %d under the body in part\n", law, band, part);
+            CHECK(band > 4 && part > 4);
+            CHECK(std::abs(law - force) < 1e-11 * std::abs(force));
+        }
+}
+
+TEST(symmetry_a_moving_road_has_no_friction_in_a_stream_at_its_speed) {
+    const std::string tyre = write_stl("symmetry_wheel.stl", wheel(0.5, 0.44, 0.23, 60));
     for (const Keys& body : {Keys{}, Keys{{"ibm_shape", "Surface"}, {"ibm_file", tyre}}}) {
-        const double V = 0.7;
         Keys more = body;
-        more.insert(more.end(), {{"bc_ymin", "moving_wall"}, {"bc_ymax", "wall"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"u_in", std::to_string(V)}, {"v_in", "0"}});
+        more.insert(more.end(), {{"bc_ymin", "moving_wall"}, {"bc_ymax", "wall"}, {"bc_xmin", "periodic"}, {"bc_xmax", "periodic"}, {"bc_zmin", "periodic"}, {"bc_zmax", "periodic"}, {"u_in", "0.7"}, {"v_in", "0"},
+                                 {"turbulence_model", "sst"}});
         Simulation s;
         s.setup(box_params(false, 24, more, kY), false);
-        const Field U = mirror_state(s, 0.0, true, kY);
+        put_eddies(s, 0.0, 0.0);
+        const Field U(static_cast<size_t>(s.mesh.num_cells()), s.fluid.prim_to_cons({1.0, 0.7, 0.0, 17.0, 0.0}));
         Field R;
         flat_residual(s, U, R);
-        const CutGeometry3& geo = flat_wall3(s).geometry();
-        const Mesh& wm = flat_wall3(s).mesh();
-        const double cell = s.mesh.dx * s.mesh.dy * s.mesh.dz;
-        double sum[3] = {0.0, 0.0, 0.0}, size = 0.0;   // mass, momentum along x, energy of all the gas
+        flat_put(s, U);
+        int on = 0;
+        double most = 0.0;
+        for (const auto& [leaf, w] : s.cell_engine->sst_wall_samples(*s.cells, s.cells->U))
+            if (s.cells->cj[static_cast<size_t>(leaf)] == 0 && on++ < s.mesh.nx * s.mesh.nz / 2) most = std::max(most, std::abs(w.tau));
+        CHECK(on > 8);
+        CHECK(most < 1e-24);
+        std::printf("    %s: %d entries on the road, largest shear %.1e\n", body.empty() ? "sphere" : "wheel", on, most);
+    }
+}
+
+TEST(symmetry_a_wall_law_reads_beyond_a_road_the_gas_reversed_about_the_road) {
+    // a body 1.5 cells over a road: beneath it the wall law of some cut cells reads beyond the road. The same in a box of twice the height with the body and its image,
+    // and below the middle the gas of the other half reversed about the road's velocity, gives every cut cell of the upper body the same shear
+    const int n = 24;
+    const double V = 0.7;
+    const TriMesh small = moved(along_y(turned_body(0.0, 0.0, 0.0, 0.35, 0.3, 0.3, 40, 48)), 0.35 + 1.5 * 2.0 / n);
+    TriMesh image = small;
+    for (V3& v : image.v) v[1] = -v[1];
+    for (auto& t : image.t) std::swap(t[1], t[2]);
+    const auto of_file = [](const std::string& f) { return Keys{{"ibm_shape", "Surface"}, {"ibm_file", f}}; };
+    const Keys flow = {{"use_viscous", "true"}, {"turbulence_model", "sst"}, {"u_in", "0.7"}, {"v_in", "0"}};
+    Keys two = of_file(write_stl("symmetry_pair.stl", both(small, image))), one = of_file(write_stl("symmetry_single.stl", small));
+    two.insert(two.end(), flow.begin(), flow.end());
+    one.insert(one.end(), flow.begin(), flow.end());
+    one.push_back({"bc_ymin", "moving_wall"});
+    Simulation w, h;
+    w.setup(box_params(true, n, two, kY), false);
+    h.setup(box_params(false, n, one, kY), false);
+    const auto gas = [&](const Simulation& s, double x, double y, double z) {
+        return State{1.0 + 0.1 * std::sin(1.3 * x) * std::cos(0.9 * y), 1.0 + 0.2 * std::sin(2.7 * y + z), 0.3 * y * std::cos(1.1 * x), 17.0 + 0.5 * std::cos(0.6 * x + 0.4 * y), 0.3 * std::sin(1.1 * y) * std::cos(0.8 * x + z)};
+    };
+    const auto filled = [&](const Simulation& s, double plane) {
+        Field U(static_cast<size_t>(s.mesh.num_cells()));
         for (int k = 0; k < s.mesh.nz; ++k)
             for (int j = 0; j < s.mesh.ny; ++j)
                 for (int i = 0; i < s.mesh.nx; ++i) {
-                    const int wi = i - geo.i0, wj = j - geo.j0, wk = k - geo.k0;
-                    const bool inside = wi >= 0 && wj >= 0 && wk >= 0 && wi < wm.nx && wj < wm.ny && wk < wm.nz;
-                    const double volume = cell * (inside ? geo.alpha_of(wm.cell(wi, wj, wk)) : 1.0);
-                    const State& r = R[static_cast<size_t>(s.mesh.cell(i, j, k))];
-                    sum[0] += volume * r[0];
-                    sum[1] += volume * r[1];
-                    sum[2] += volume * r[3];
-                    size += volume * std::abs(r[3]);
+                    const double y = s.mesh.yc(j) - plane;
+                    State W = gas(s, s.mesh.xc(i), std::abs(y), s.mesh.zc(k));
+                    if (y < 0.0) W = {W[0], 2.0 * V - W[1], -W[2], W[3], -W[4]};
+                    U[static_cast<size_t>(s.mesh.cell(i, j, k))] = s.fluid.prim_to_cons(W);
                 }
-        const double force = sum[1] + s.cell_engine->cut_loads()[0];   // of the road on the gas
-        std::printf("    %s: force of the road %.4e, its work %.6e, energy of the gas %.6e, off by %.1e of all the exchanges; mass %.1e\n", body.empty() ? "sphere" : "wheel", force, V * force, sum[2],
-                    std::abs(sum[2] - V * force) / size, std::abs(sum[0]) / size);
-        CHECK(std::abs(force) > 1e-4);
-        CHECK(std::abs(sum[2] - V * force) < 1e-12 * size);
-        CHECK(std::abs(sum[0]) < 1e-12 * size);
-    }
+        return U;
+    };
+    const auto shear = [&](Simulation& s, double plane, int below) {
+        put_eddies(s, 0.0, 0.0);
+        flat_put(s, filled(s, plane));
+        const std::vector<std::pair<int, CutWall3::WallSample>> all = s.cell_engine->sst_wall_samples(*s.cells, s.cells->U);
+        size_t cut = 0;
+        for (const auto& e : flat_wall3(s).samples()) cut += e.first >= 0;
+        std::map<int, double> out;   // (the cut cells' entries are the last ones)
+        for (size_t q = all.size() - cut; q < all.size(); ++q) {
+            const int c = static_cast<int>(flat_cell(s, all[q].first)), j = c / s.mesh.nx % s.mesh.ny - below;
+            if (j >= 0) out[s.mesh.nx * (j + (s.mesh.ny - below) * (c / (s.mesh.nx * s.mesh.ny))) + c % s.mesh.nx] = all[q].second.tx;
+        }
+        return out;
+    };
+    const std::map<int, double> whole = shear(w, 1.0, n / 2), part = shear(h, 0.0, 0);
+    int beyond = 0;
+    const CutWall3& wall = flat_wall3(h);
+    for (size_t kc = 0; kc < wall.geometry().cut.size(); ++kc) beyond += wall.sample_mirror(static_cast<int>(kc)) & 1;   // (kRoad)
+    double worst = 0.0, most = 0.0;
+    for (const auto& [c, tx] : whole) most = std::max(most, std::abs(tx));
+    CHECK(whole.size() == part.size());
+    for (const auto& [c, tx] : part) worst = std::max(worst, whole.count(c) ? std::abs(tx - whole.at(c)) / most : 1.0);
+    std::printf("    %zu cut cells, %d read beyond the road, shear off by %.1e of the largest\n", part.size(), beyond, worst);
+    CHECK(beyond > 10);
+    CHECK(worst < 1e-10);
 }
 
 TEST(symmetry_small_cells_beside_a_moving_road_do_not_depend_on_its_speed) {

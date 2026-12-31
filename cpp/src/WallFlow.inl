@@ -145,6 +145,7 @@ struct WallFaceArgs {
     Limiter limiter;
     FaceStates states;
     bool lowmach;
+    bool slides[6];   // as in FluxArgs, of every side
 };
 // The conservative states of the flow on the two sides of a face, made in double.
 template <int axis>
@@ -177,7 +178,16 @@ inline void plain_sides(const WallFaceArgs& a, int left, int right, one_double::
     const bool side = left >= g.ghosts || right >= g.ghosts;
     if (!side || g.layered[left >= g.ghosts ? lo : hi]) {
         const int i0 = outward<lo>(g, left), i3 = outward<hi>(g, right);
-        const d::Vec5 c0 = primitive(i0), c3 = primitive(i3);
+        d::Vec5 c0 = primitive(i0), c3 = primitive(i3);
+        // beside a side with the wall law the velocities along it go on linearly, as in the flow's flux (flux_item)
+        const auto slide = [&](d::Vec5& ghost, const d::Vec5& first, const d::Vec5& behind, double layers) {
+            FV_UNROLL
+            for (int u = 0; u < 3; ++u)
+                if (u != axis && u < a.t.dim) ghost.q[kSlot[u]] = d::sub(first.q[kSlot[u]], d::mul(d::set1(layers), d::sub(behind.q[kSlot[u]], first.q[kSlot[u]])));
+        };
+        const bool slides_lo = !side && a.slides[lo], slides_hi = !side && a.slides[hi];
+        if (slides_lo && i0 >= g.ghosts) slide(c0, c1, c2, 1.0);
+        if (slides_hi && i3 >= g.ghosts) slide(c3, c2, c1, 1.0);
         if (a.states == FaceStates::Muscl) {
             FV_UNROLL
             for (int q = 0; q < 5; ++q) {
@@ -192,7 +202,9 @@ inline void plain_sides(const WallFaceArgs& a, int left, int right, one_double::
             const int j0 = six ? outward<lo>(g, i0) : i0, j3 = six ? outward<hi>(g, i3) : i3;
             six = six && fluid(j0) && fluid(j3);
             if (six) {
-                const d::Vec5 d0 = primitive(j0), d3 = primitive(j3);
+                d::Vec5 d0 = primitive(j0), d3 = primitive(j3);
+                if (slides_lo && j0 >= g.ghosts) i0 >= g.ghosts ? slide(d0, c1, c2, 2.0) : slide(d0, c0, c1, 1.0);
+                if (slides_hi && j3 >= g.ghosts) i3 >= g.ghosts ? slide(d3, c2, c1, 2.0) : slide(d3, c3, c2, 1.0);
                 FV_UNROLL
                 for (int q = 0; q < 5; ++q) {
                     wl.q[q] = d::weno5z_v(d0.q[q], c0.q[q], c1.q[q], c2.q[q], c3.q[q], eps);

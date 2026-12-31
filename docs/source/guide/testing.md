@@ -82,7 +82,7 @@ contains one of the arguments (a filter that matches nothing exits with code 2).
 | Time schemes | Order of accuracy, stage counts, CFL clamping |
 | IBM | Body shapes, ghost cells and image points, the wall condition, deep-solid reset |
 | Half a body on its plane of symmetry (z, y or both), a wheel standing on the road | Cut cells, residual, loads and redistribution of the half equal those of the whole body, for every wall and turbulence model, uniform and octree; the surface completed from a whole, an open or a capped file; the graphics card's kernels give the same bits |
-| A road that moves under a body | The shear between the road and a plate is exact, the gas gains the work of the road's force and no mass |
+| A road that moves under a body | The shear between the road and a plate is exact, the gas gains the work of the road's force and no mass; with the SST model that force is the wall law's on the open part of the road, a stream at the road's speed has no friction on it, and a wall law that reads beyond the road finds the image of the body |
 | I/O | Solution mapping, `.npz` round trips, checkpoint and hot-start edge cases, VTK / VTM / PVD layout and sanitisation |
 
 </details>

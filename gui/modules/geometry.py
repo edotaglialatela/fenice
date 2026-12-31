@@ -671,7 +671,7 @@ def _make(project=None):
                 crossed = {side for flow in flows or [p] if flow for side in geometry.open_sides_crossed({**flow, **shared}, self.tri)}
                 if crossed:
                     msgs.append(f"The body's surface reaches the side {', '.join(sorted(crossed))}: the solver will refuse the run. A body at rest may be cut by one y and one z "
-                                "side of type slip wall, its planes of symmetry; along y also by a moving wall, a road (viscous, v_in = 0, without the SST model).")
+                                "side of type slip wall, its planes of symmetry; along y also by a moving wall, a road (viscous, v_in = 0).")
             self.warn.setText("  ".join(msgs))
 
         def event(self, e):

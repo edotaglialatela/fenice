@@ -501,8 +501,11 @@ public:
     const std::vector<std::pair<int, double>>& samples() const { return samples_; }
     // The speed along x of the sides of Options::road, for the passes that follow.
     void set_road_speed(double u) { road_speed_ = u; }
-    // Reverses the velocity components of W that change sign where that is the cell's mirror image in a plane of symmetry.
-    void mirror_sample(int kc, State& W) const;
+    // Reverses the velocity components of W that change sign where that is the cell's mirror image in a plane of symmetry; beyond a road
+    // (its speed `road`) all of them, about the road's.
+    void mirror_sample(int kc, State& W, double road) const;
+    // The share of a cut cell's volume by which the time step divides what a shear does on it (1 where its neighbourhood takes the change).
+    double speed_fraction(int cell) const;
     // The axes along which the sample of a cut cell's wall law is mirrored (bit a: axis a).
     unsigned char sample_mirror(int kc) const { return sample_flip_[static_cast<size_t>(kc)]; }
     // The table equilibrium_shear reads (WallTables.hpp), made at the first call.

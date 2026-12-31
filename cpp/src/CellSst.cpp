@@ -330,7 +330,9 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
     for (int c = first_fine; c < nleaf_; ++c) {
         const size_t slot = static_cast<size_t>(c - first_fine);
         if (near[slot] == -2) throw std::logic_error("the SST model: no cut cell near the wall point of a leaf beside the wall");
-        if (near[slot] >= 0) sst_body_.push_back({c, near[slot], body_distance[slot]});
+        if (near[slot] < 0) continue;
+        const auto road = std::lower_bound(sst_road_.begin(), sst_road_.end(), c, [](const SstRoad& a, int leaf) { return a.leaf < leaf; });
+        sst_body_.push_back({c, near[slot], body_distance[slot], road != sst_road_.end() && road->leaf == c});
     }
     sst_kept_.clear();
     sst_wall_of_ = phys_.sst->distance ? nullptr : cut_body_;   // (whose distances these are)
@@ -341,14 +343,14 @@ bool CellFluxEngine::same_wall_distances(const CellFluxEngine& o) const {
     return !sst_d_.empty() && sst_d_ == o.sst_d_ && sst_bface_ == o.sst_bface_ && sst_bgeom_ == o.sst_bgeom_ &&
            same(sst_near_, o.sst_near_, [](const SstNear& a, const SstNear& b) { return a.leaf == b.leaf && a.side == b.side && a.from == b.from; }) &&
            same(sst_road_, o.sst_road_, [](const SstRoad& a, const SstRoad& b) { return a.leaf == b.leaf && a.side == b.side && a.from == b.from && a.n == b.n && a.at == b.at && a.y == b.y; }) &&
-           same(sst_body_, o.sst_body_, [](const SstBody& a, const SstBody& b) { return a.leaf == b.leaf && a.kc == b.kc && a.d == b.d; });
+           same(sst_body_, o.sst_body_, [](const SstBody& a, const SstBody& b) { return a.leaf == b.leaf && a.kc == b.kc && a.d == b.d && a.road == b.road; });
 }
 
 CellFluxEngine::SstTables CellFluxEngine::sst_tables(const CellMesh& m) const {
     if (sst_d_.size() != static_cast<size_t>(nleaf_) || sst_version_ != m.version) throw std::logic_error("CellFluxEngine::sst_tables: sst_prepare has not run on this mesh");
     SstTables t;
     t.distance = &sst_d_;
-    for (const SstBody& b : sst_body_) t.beside.push_back({b.leaf, b.kc, b.d});
+    for (const SstBody& b : sst_body_) t.beside.push_back({b.leaf, b.kc, b.d, b.road});
     for (size_t k = 0; k < sst_bface_.size(); ++k) t.faces.push_back({sst_bface_[k][1], sst_bgeom_[k][0], sst_bgeom_[k][1]});
     for (const SstNear& w : sst_near_) {
         const double h = width(m, w.side / 2, m.max_level);
@@ -356,7 +358,8 @@ CellFluxEngine::SstTables CellFluxEngine::sst_tables(const CellMesh& m) const {
     }
     for (const SstRoad& r : sst_road_) {
         if (r.n == 0) throw std::logic_error("CellFluxEngine: the sampled cell of the road's wall law is not in the mesh");
-        t.sides.push_back({r.leaf, r.side, r.from, r.n, r.at, r.y, (r.from + 0.5) * width(m, r.side / 2, m.level[static_cast<size_t>(r.leaf)])});
+        t.sides.push_back({r.leaf, r.side, r.from, r.n, r.at, r.y, (r.from + 0.5) * width(m, r.side / 2, m.level[static_cast<size_t>(r.leaf)]),
+                           sst_open(r.leaf, r.side), sst_share(r.leaf)});
     }
     std::stable_sort(t.sides.begin(), t.sides.end(), [](const auto& a, const auto& b) { return a.leaf < b.leaf; });
     return t;
@@ -377,6 +380,16 @@ std::array<double, 3> CellFluxEngine::sst_wall_point(const std::array<double, 3>
     return on;
 }
 
+double CellFluxEngine::sst_open(int c, int side) const {
+    const int wc = cut_ready_ && cut_wall3_ ? leaf_cut_[static_cast<size_t>(c)] : -1;
+    return wc < 0 ? 1.0 : cut_wall3_->geometry().face_beta(cut_wall3_->mesh(), wc, side);
+}
+
+double CellFluxEngine::sst_share(int c) const {
+    const int wc = cut_ready_ && cut_wall3_ ? leaf_cut_[static_cast<size_t>(c)] : -1;
+    return wc < 0 ? 1.0 : cut_wall3_->speed_fraction(wc);
+}
+
 double CellFluxEngine::sst_fraction(int c) const {
     const int wc = cut_ready_ ? leaf_cut_[static_cast<size_t>(c)] : -1;
     return wc < 0 ? 1.0 : cut_wall3_ ? cut_wall3_->geometry().alpha_of(wc) : cut_geo_->alpha[static_cast<size_t>(wc)];
@@ -385,7 +398,7 @@ double CellFluxEngine::sst_fraction(int c) const {
 CellFluxEngine::SstCut CellFluxEngine::sst_cut_law(int kc, const State& sampled) const {
     State W = eos_.cons_to_prim(sampled);
     if (cut_wall3_) {   // (a body at rest)
-        cut_wall3_->mirror_sample(kc, W);
+        cut_wall3_->mirror_sample(kc, W, bc_.params().u_in);
         const std::array<double, 3>& a = cut_wall3_->geometry().wall_vec[static_cast<size_t>(kc)];
         const double area = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), n[3] = {a[0] / area, a[1] / area, a[2] / area};
         const double un = W[1] * n[0] + W[2] * n[1] + W[4] * n[2], t[3] = {W[1] - un * n[0], W[2] - un * n[1], W[4] - un * n[2]}, h = cut_samples()[static_cast<size_t>(kc)].second;
@@ -494,7 +507,9 @@ void CellFluxEngine::sst_limit(CellMesh& m, const Field& U, int l) {
         if (b.leaf < cb || b.leaf >= ce) continue;
         const SstCut& s = sst_cut_[static_cast<size_t>(b.kc)];
         const double rho = U[static_cast<size_t>(b.leaf)][0];
-        m.T[static_cast<size_t>(b.leaf)][1] = rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), m.T[static_cast<size_t>(b.leaf)][0] / rho, b.d);
+        const double omega = rho * SstModel::wall_omega(sst.mu / rho, std::sqrt(s.tau / s.rho), m.T[static_cast<size_t>(b.leaf)][0] / rho, b.d);
+        double& T = m.T[static_cast<size_t>(b.leaf)][1];
+        T = b.road ? std::max(T, omega) : omega;   // (near the road too: the larger value, as near two sides)
     }
 }
 
@@ -758,12 +773,13 @@ double CellFluxEngine::sst_wall_fluxes(const CellMesh& m, const std::vector<int>
         }
         const int q1 = kMom[transverse1(axis)], q2 = kMom[transverse2(axis)];
         const double u = W[q1], speed = dim_ == 3 ? std::sqrt(u * u + W[q2] * W[q2]) : std::abs(u), drag = speed != 0.0 ? s.tau / speed : mu / s.h;
+        const double area = road ? face.length * sst_open(c, static_cast<int>(face.side)) : face.length;   // (a body may cover part of a road face)
         State F{};
-        F[q1] = (low ? 1.0 : -1.0) * drag * u * face.length;
-        if (dim_ == 3) F[q2] = (low ? 1.0 : -1.0) * drag * W[q2] * face.length;
+        F[q1] = (low ? 1.0 : -1.0) * drag * u * area;
+        if (dim_ == 3) F[q2] = (low ? 1.0 : -1.0) * drag * W[q2] * area;
         if (road) F[3] = bc_.params().u_in * F[1];   // (it moves along x)
         Fv_[static_cast<size_t>(f)] = F;
-        s_max = std::max(s_max, sst_leaf_speed(m, c, std::max(mu, drag * s.h), k_cond));
+        s_max = std::max(s_max, sst_leaf_speed(m, c, std::max(mu, drag * s.h), k_cond) / (road ? sst_share(c) : 1.0));
     }
     return s_max;
 }

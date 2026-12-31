@@ -131,7 +131,10 @@ TEST(check_case_flags_keys_without_effect_and_restated_defaults) {
         std::map<std::string, std::string> wheel = {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"nz", "50"}, {"ibm_cz", "0.5"}, {"ibm_cy", "0"}, {"bc_ymin", "moving_wall"}, {"bc_ymax", "wall"},
                                                     {"use_viscous", "true"}, {"u_in", "1"}};
         CHECK(!mentions(findings(wheel), "ibm_radius", CaseFinding::Warning));
-        for (const auto& [key, value] : {std::pair<const char*, const char*>{"use_viscous", "false"}, {"v_in", "0.1"}, {"turbulence_model", "sst"}}) {
+        auto modelled = wheel;   // with the SST model too
+        modelled["turbulence_model"] = "sst";
+        CHECK(!mentions(findings(modelled), "ibm_radius", CaseFinding::Warning));
+        for (const auto& [key, value] : {std::pair<const char*, const char*>{"use_viscous", "false"}, {"v_in", "0.1"}}) {
             auto refused = wheel;
             refused[key] = value;
             CHECK(mentions(findings(refused), "ibm_radius", CaseFinding::Warning));

@@ -588,7 +588,7 @@ class SetupDialog(QDialog):
         self.combo_turbulence = NamedCombo()
         self.combo_turbulence.addItems(["none", "sst"])
         self.combo_turbulence.setToolTip("sst: the k-omega SST model, for the steady or unsteady mean flow, with a wall law at no-slip sides and at a body. "
-                                         "It excludes LES. A moving wall on a y side is a road. In 3-D a body must be fixed and may not stand on a moving road")
+                                         "It excludes LES. A moving wall on a y side is a road. In 3-D a body must be fixed")
         self.label_intensity = QLabel("Turbulence intensity of the stream:")
         self.input_intensity = QLineEdit("0.00052")
         self.input_intensity.setToolTip("Fluctuations over the speed of the incoming stream (0.001 is 0.1 %)")

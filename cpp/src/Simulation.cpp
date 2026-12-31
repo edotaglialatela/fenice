@@ -57,7 +57,7 @@ bool symmetry_plane(const SimParams& p, int side) {
 // True if this side of the domain is a road a body may stand on: a lower or upper side that moves along x at the inlet's speed (moving_wall with v_in = 0 at all times),
 // with viscosity (without it the side does nothing a slip wall does not).
 bool road_side(const SimParams& p, int side) {
-    if (side / 2 != 1 || parse_bc(side == 2 ? p.bc_ymin : p.bc_ymax) != BCType::MovingWall || !p.use_viscous || p.sst()) return false;
+    if (side / 2 != 1 || parse_bc(side == 2 ? p.bc_ymin : p.bc_ymax) != BCType::MovingWall || !p.use_viscous) return false;
     const std::string raw = p.source.str("v_in", "0");
     char* end = nullptr;
     const double v = std::strtod(raw.c_str(), &end);

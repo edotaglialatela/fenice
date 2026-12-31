@@ -50,7 +50,8 @@ A y side of type `moving_wall` with `v_in = 0` is a road that moves at `u_in`. I
 the road feels no friction; the shear does work on the gas, the force times the speed of the road. The leaves over it are not kept at the finest level.
 The law reads the third cell of the leaf's own size; where the mesh has finer leaves there it reads the mean of the ones nearest to the road, and where it has a coarser
 leaf, that one. With a logarithmic profile over leaves of four sizes the friction velocity of every leaf is the profile's within 1 %.
-A body may come close to the road but not stand on it with this model.
+A body may stand on the road (a car on tyres with flat contact patches; see [the wall]({{root}}ibm/wall.html#a-body-that-stands-on-the-road)). Beside it the road's faces carry
+the shear of the law on the part the body leaves open, and the cells below both samples, that of the road and that of the body, take the larger of the two values of $\omega$.
 
 ## Bodies
 

@@ -233,7 +233,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
                 all.push_back({static_cast<int>(k), other, d, b.fb[sd] * t.area[d]});
             }
             for (int sd = 0; sd < 6; ++sd)
-                if (b.fn[sd] < 0 && opt.mirror[sd] && b.fb[sd] > 0.0)
+                if (b.fn[sd] < 0 && opt.mirror[sd] && !(opt.slide && opt.road[sd]) && b.fb[sd] > 0.0)   // (CutWall3::mirrored)
                     all.push_back({sd % 2 ? static_cast<int>(k) : -1, sd % 2 ? -1 : static_cast<int>(k), sd / 2, b.fb[sd] * t.area[sd / 2]});
         }
         const size_t nf = all.size();

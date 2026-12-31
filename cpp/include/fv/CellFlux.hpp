@@ -255,6 +255,7 @@ public:
         struct Near {
             int leaf, cut;
             double distance;
+            bool road;   // below the samples of a road too: the larger omega of the two
         };
         struct BandFace {
             int index;
@@ -266,6 +267,7 @@ public:
             int leaf, side, from, n;
             std::array<int, 4> at;
             double height, distance;
+            double open = 1.0, share = 1.0;   // the part of the side's face a body leaves open, and what the leaf's time-step speed is divided by
         };
         const std::vector<double>* distance;
         std::vector<Near> beside;
@@ -900,6 +902,7 @@ private:
     struct SstBody {
         int leaf, kc;
         double d;
+        bool road;   // the leaf is below the samples of a road too
     };
     struct SstCut {
         double tau = 0.0, rho = 0.0, h = 0.0, u = 0.0, v = 0.0, w = 0.0;   // rho: at the wall; u, v, w: the tangential velocity of the sample
@@ -926,6 +929,9 @@ private:
     void sst_cut_samples(const Field& U);
     void sst_cut_fluxes(const CellMesh& m);
     bool sst_solid(int c) const { return !solid_.empty() && solid_[static_cast<size_t>(c)]; }
+    // The part of side `side` of leaf c that the body leaves open, and what a shear on it is divided by in the time step (CutWall3::speed_fraction).
+    double sst_open(int c, int side) const;
+    double sst_share(int c) const;
     double sst_fraction(int c) const;   // the fluid fraction of a leaf beside the wall, 1 elsewhere
     std::vector<std::array<double, 2>> sst_flux_, sst_reg_;   // sst_reg_: the registers of the coarse-fine faces (reg_slot_)
     std::vector<std::array<double, 4>> sst_virtual_;          // per virtual cell k, omega and (interpolated ones) their values at the fine face

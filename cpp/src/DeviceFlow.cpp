@@ -771,13 +771,14 @@ private:
         shared_.incline = room(sst_incline_, 6 * smalls);
         std::vector<int> leaf, cut, left, right, face;
         std::vector<double> away, wet, across;
-        std::vector<unsigned char> axis;
+        std::vector<unsigned char> axis, road;
         for (const auto& w : tables.beside) {
             const int k = arrays_->band_of_cut[static_cast<size_t>(w.cut)];
             if (k < 0) throw std::logic_error("DeviceFlow: a cut cell outside the wall's band");
             leaf.push_back(w.leaf);
             cut.push_back(k);
             away.push_back(w.distance);
+            road.push_back(w.road ? 1 : 0);
         }
         const std::vector<int>& leaf_of = run_.engine.wall_leaves();
         std::vector<int> band_at(leaf_of.size(), -1);   // of a cell of the wall's window
@@ -804,6 +805,7 @@ private:
         put(near_leaf_, leaf);
         put(near_cut_, cut);
         put(near_distance_, away);
+        put(near_road_, road);
         band_faces_ = static_cast<int>(left.size());
         put(band_left_, left);
         put(band_right_, right);
@@ -822,7 +824,7 @@ private:
         if (tables.sides.empty()) return;
         need_ratios();
         std::vector<int> leaf, side, from, n, at;
-        std::vector<double> height, distance;
+        std::vector<double> height, distance, open, share;
         for (const auto& w : tables.sides) {
             leaf.push_back(w.leaf);
             side.push_back(w.side);
@@ -831,6 +833,8 @@ private:
             at.insert(at.end(), w.at.begin(), w.at.end());
             height.push_back(w.height);
             distance.push_back(w.distance);
+            open.push_back(w.open);
+            share.push_back(w.share);
         }
         for (const DeviceTables::Level& L : t_.level) side_first_.push_back(static_cast<int>(std::lower_bound(leaf.begin(), leaf.end(), L.first) - leaf.begin()));
         side_first_.push_back(static_cast<int>(leaf.size()));
@@ -841,7 +845,9 @@ private:
         put(side_at_, at);
         put(side_height_, height);
         put(side_distance_, distance);
-        law_leaves_ = {side_leaf_.p, side_side_.p, side_from_.p, side_n_.p, side_at_.p, side_height_.p, side_distance_.p, static_cast<int>(leaf.size())};
+        put(side_open_, open);
+        put(side_share_, share);
+        law_leaves_ = {side_leaf_.p, side_side_.p, side_from_.p, side_n_.p, side_at_.p, side_height_.p, side_distance_.p, static_cast<int>(leaf.size()), side_open_.p, side_share_.p};
     }
     int sides_of(int l) const { return side_first_.empty() ? 0 : side_first_[static_cast<size_t>(l) + 1] - side_first_[static_cast<size_t>(l)]; }
     typename K::SideWall side_wall(const double* U) const {
@@ -914,6 +920,7 @@ private:
         w.leaf = near_leaf_.p;
         w.cut = near_cut_.p;
         w.distance = near_distance_.p;
+        w.road = near_road_.p;
         w.U = U_.p;
         w.shear = law_of_wall_.p;
         w.T = T_.p;
@@ -935,6 +942,7 @@ private:
         a.prandtl = run_.ns->prandtl();
         a.ratios = ratios_.p;
         a.law = law_of_wall_.p;
+        a.u_road = run_.sides.params().u_in;
         dev_->run(a, wall_.bands);
     }
 
@@ -1373,6 +1381,7 @@ private:
             f.states = run_.muscl->scheme() == Reconstruction::Weno5 ? FaceStates::Weno5 : FaceStates::Muscl;
             f.weno_eps = run_.muscl->weno_eps();
         }
+        for (int s = 0; s < 6; ++s) f.slides[s] = slides(s);
         dev_->run(f, wall_faces_.count);
         if (run_.ns) {
             one::WallViscousArgs a{};
@@ -1542,7 +1551,8 @@ private:
     std::vector<int> side_first_;
     typename K::SideEntries law_leaves_{};
     Array<int> side_leaf_, side_side_, side_from_, side_n_, side_at_;
-    Array<double> side_height_, side_distance_;
+    Array<double> side_height_, side_distance_, side_open_, side_share_;
+    Array<unsigned char> near_road_;
     Real* model_speed_ = nullptr;   // the bounds of the leaves of the level in hand (SstCellArgs::speed)
     std::vector<int> wall_of_host_;   // WallFaceTable::of
     std::vector<double> staging_;
