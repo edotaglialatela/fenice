@@ -844,6 +844,8 @@ TEST(symmetry_residual_on_a_refined_mesh_is_that_of_the_whole_body) {
         std::printf("    %s, normal to %s: %zu leaves above the plane, %zu clear of the level jumps differ by %.1e, the others by %.1e; loads %.1e\n", model.c_str(), on_y ? "y" : "z", w.R.size(), compared, clear, beside, off);
         CHECK(missing == 0 && w.R.size() == h.R.size() && compared > 2000);
         const double mark = (on_y && (sst || !viscous)) || (on_road && sst) ? 1e-4 : 1e-8;   // (a wheel's curvature: see the rows of the uniform mesh)
+        // (on a road with the model, beside a level jump: 3.1e-6 in the w momentum of one road-row leaf beside the plane, where dv/dy is one-sided on the side;
+        // a wheel held above the road, not touching it, gives the same kind of difference, 3.8e-6)
         CHECK(clear < mark && beside < (on_road ? 1e-5 : 1e-8));
         CHECK(off < 0.1 * mark);
     }
