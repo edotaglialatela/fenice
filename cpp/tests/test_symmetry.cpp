@@ -660,8 +660,8 @@ TEST(symmetry_a_body_on_a_moving_road_keeps_the_mass_and_gains_the_roads_work) {
     const std::unique_ptr<TimeScheme> ts = make_time_scheme(TimeSchemeType::ExplicitEuler, 0.4);
     CellAdvance adv(m, *s.cell_engine, *ts);
     double S = s.cell_engine->wave_speed(m, m.U), t = 0.0, work = 0.0;
-    // (a first step that is not counted: it gives the linked slivers of the hand-made states one state, which keeps the mass of this uniform density but not the energy)
-    S = adv.step(0.4 * (2.0 / 3.0) * s.mesh.dx / S, t);
+    // (as at the start of a run: the linked slivers of the hand-made states take their control volume's average)
+    s.cell_engine->cut_link_states(m, m.U);
     const std::array<double, 2> before = totals();
     for (int step = 0; step < 20; ++step) {
         const double dt = 0.4 * (2.0 / 3.0) * s.mesh.dx / S;
