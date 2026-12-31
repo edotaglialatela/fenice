@@ -276,6 +276,7 @@ TEST(symmetry_residual_and_loads_of_the_half_body_are_those_of_the_whole) {
                                    {"sphere over a road, SST, diverging", sphere, road, true, true}, {"waisted body over a road, SST, diverging", surface, road, true, true},
                                    {"sphere over a no-slip side, SST, diverging", sphere, still, true, true},
                                    {"waisted body on a road, SST, diverging", surface, standing, true, true}, {"waisted body on a road, no SST", surface, standing_laminar, true, true},
+                                   {"sphere on a road, SST, diverging", sphere, rolling, true, true}, {"sphere on a road, no SST", sphere, rolling_laminar, true, true},
                                    {"wheel on a road, SST, diverging", one_wheel, rolling, true, true}, {"wheel on a road, no SST", one_wheel, rolling_laminar, true, true},
                                    {"sphere, no slip, lower", sphere, stick, false}, {"waisted body, no slip, lower", surface, stick, false},
                                    {"sphere, no slip, diverging", sphere, stick, true, true}, {"waisted body, WALE, diverging", surface, wale, true, true},
