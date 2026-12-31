@@ -490,22 +490,24 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
         k = c / (wm.nx * wm.ny);
     };
     if (known == 0) return;
-    if (known < 0) {
-        const CellMesh& all = whole ? *whole : m;
-        for (const int c : wl.zone()) {
-            int i, j, k;
-            at(c, i, j, k);
-            if (all.find(M, g.i0 + i, g.j0 + j, g.k0 + k) < 0) return;
-        }
-    }
+    // Zone cells are unique. On a whole mesh the local lookup also establishes readiness.
+    const std::vector<int>& zone = wl.zone();
+    const int count = static_cast<int>(zone.size());
     cut_leaf_.assign(static_cast<size_t>(wm.num_cells()), -1);
-    for (const int c : wl.zone()) {
+    int missing = 0;
+#pragma omp parallel for schedule(static) reduction(+ : missing) if (count >= kOmpMinCellWork)
+    for (int t = 0; t < count; ++t) {
+        const int c = zone[static_cast<size_t>(t)];
         int i, j, k;
         at(c, i, j, k);
-        cut_leaf_[static_cast<size_t>(c)] = m.find(M, g.i0 + i, g.j0 + j, g.k0 + k);
+        const int leaf = m.find(M, g.i0 + i, g.j0 + j, g.k0 + k);
+        cut_leaf_[static_cast<size_t>(c)] = leaf;
+        if (known < 0 && (whole ? whole->find(M, g.i0 + i, g.j0 + j, g.k0 + k) : leaf) < 0) ++missing;
     }
+    if (missing) return;
     leaf_cut_.assign(static_cast<size_t>(nleaf_), -1);
     cut_wface_.assign(static_cast<size_t>(wm.num_faces()), -1);
+    cut_skip_.assign(m.faces.size(), 0);
     for (const int c : wl.band_cells()) {
         const int leaf = cut_leaf_[static_cast<size_t>(c)];
         if (leaf < 0) continue;
@@ -521,16 +523,18 @@ void CellFluxEngine::map_cut_cells3(const CellMesh& m, const CellMesh* whole, in
             if (face.kind == CellFaceKind::CoarseFine) throw std::logic_error("cut-cell wall: a face of its band is a coarse-fine face");
             cut_wface_[static_cast<size_t>(wf[s])] = f;
             // recomputed from the fits: the faces between two leaves, and those on a side whose states the wall gives
-            if (face.kind == CellFaceKind::Interior || (face.kind == CellFaceKind::Boundary && wl.gives_side(s))) cut_bface_all_.push_back(f);
+            if (face.kind == CellFaceKind::Interior || (face.kind == CellFaceKind::Boundary && wl.gives_side(s))) cut_skip_[static_cast<size_t>(f)] = 1;
         }
     }
-    std::sort(cut_bface_all_.begin(), cut_bface_all_.end());
-    cut_bface_all_.erase(std::unique(cut_bface_all_.begin(), cut_bface_all_.end()), cut_bface_all_.end());
-    // the faces the viscous sum of a band leaf leaves out (the wall computes them)
-    cut_skip_.clear();
+    // A band face can occur twice. Collect it once in face order, then reuse the marks for the viscous sum.
+    for (size_t f = 0; f < cut_skip_.size(); ++f)
+        if (cut_skip_[f]) {
+            cut_bface_all_.push_back(static_cast<int>(f));
+            cut_skip_[f] = 0;
+        }
     for (const int wf : wl.skipped_faces()) {
         const int f = cut_wface_[static_cast<size_t>(wf)];
-        if (f >= 0) cut_skip_.insert(f);
+        if (f >= 0) cut_skip_[static_cast<size_t>(f)] = 1;
     }
     clear_band(cut_R_, wm, wl.band_cells());
     clear_band(cut_sweep_, wm, wl.band_cells());
@@ -662,7 +666,7 @@ void CellFluxEngine::cut3_pass(const CellMesh& m, const double* u_target, double
             int f[6];
             faces_of(c, f);
             State H[6];
-            for (int q = 0; q < 6; ++q) H[q] = cut_skip_.count(f[q]) ? State{} : Fv_[static_cast<size_t>(f[q])];
+            for (int q = 0; q < 6; ++q) H[q] = cut_skip_[static_cast<size_t>(f[q])] ? State{} : Fv_[static_cast<size_t>(f[q])];
             const double inv_vol = 1.0 / m.volume(cut_leaf_[static_cast<size_t>(c)]);
             State& r = cut_sweep_[static_cast<size_t>(c)];
             for (int v = 0; v < kNVar; ++v) r[v] = (((0.0 + (H[1][v] - H[0][v])) + (H[3][v] - H[2][v])) + (H[5][v] - H[4][v])) * inv_vol;

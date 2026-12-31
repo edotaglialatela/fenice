@@ -276,6 +276,21 @@ TEST(surface_thin_parts_are_counted) {
     CHECK(cut_thin_cells3(box) == 0);
 }
 
+TEST(surface_sparse_ghosts_equal_the_dense_table_with_overlapping_neighbourhoods) {
+    const Mesh m = generate_cartesian_mesh_3d(1.0, 1.0, 1.0, 48, 19, 17);
+    const auto surface = std::make_shared<Surface>(box_mesh({0.07, 0.13, 0.17}, {0.92, 0.81, 0.78}));
+    ImmersedBoundary dense(m, surface, 1.0, 1.0), sparse = dense;
+    dense.enable_ghost_cells(m, false, false);
+    std::vector<int> candidates;
+    for (int c = 0; c < m.num_cells(); ++c)
+        if (dense.mask()[static_cast<size_t>(c)] || c % 5 == 0) candidates.push_back(c);
+    sparse.enable_ghost_cells_sparse(m, false, false, candidates);
+    CHECK(!dense.ghost_cell_list().empty());
+    CHECK(sparse.ghost_cell_list() == dense.ghost_cell_list());
+    CHECK(sparse.ghost_ratios() == dense.ghost_ratios());
+    CHECK(sparse.ghost_reads() == dense.ghost_reads());
+}
+
 TEST(surface_body_keeps_a_gas_at_rest_uniform_and_octree) {
     // a turned box read from a file, slip and no-slip: the residual of a gas at rest vanishes on the uniform mesh and across level jumps
     const std::string file = (tmp_dir() / "box.stl").string();

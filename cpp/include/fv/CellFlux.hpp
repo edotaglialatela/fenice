@@ -24,7 +24,6 @@
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "fv/Boundaries.hpp"
@@ -773,7 +772,7 @@ private:
     std::shared_ptr<CutWall2> cut_wall_;
     std::shared_ptr<CutWall3> cut_wall3_;        // the octree's wall (CellCut3.cpp)
     std::shared_ptr<const CutGeometry> cut3_layer_;   // a moving body extruded along z: the 2-D geometry of a layer of the wall's window
-    std::unordered_set<int> cut_skip_;            // 3-D: the faces the viscous sum of a band leaf leaves out
+    std::vector<char> cut_skip_;                  // 3-D: the faces the viscous sum of a band leaf leaves out
     Field cut_sweep_;                             // 3-D: per window cell, a band leaf's viscous sum over the faces kept   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
     const std::vector<int>& cut_plain_faces();   // those of cut_bface_ that take an ordinary state on a side: the fits give the others both
     std::vector<int> cut_plain_;
@@ -908,6 +907,7 @@ private:
         double tau = 0.0, rho = 0.0, h = 0.0, u = 0.0, v = 0.0, w = 0.0;   // rho: at the wall; u, v, w: the tangential velocity of the sample
     };
     std::vector<SstBody> sst_body_;
+    std::weak_ptr<const void> sst_geometry_;   // the wall whose cut-cell indices sst_body_ holds
     std::vector<SstCut> sst_cut_;
     // the same: its wetted fraction and, between two leaves, the distance of their centroids along its axis
     std::vector<std::array<double, 2>> sst_bgeom_;

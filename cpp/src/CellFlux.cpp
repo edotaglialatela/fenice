@@ -195,15 +195,19 @@ void CellFluxEngine::build(const CellMesh& m, const CellMesh* whole) {
             if (m.prev_leaf[c] >= 0) leaf_map[static_cast<size_t>(m.prev_leaf[c])] = c;
         const int nmean = static_cast<int>(vkey_.size());
         std::vector<int> virt_map(old_vkey.size() + old_ikey.size(), -1);   // old virtual cell -> new code (-1: gone)
-        for (size_t v = 0; v < old_vkey.size(); ++v) {
-            const auto it = std::lower_bound(vkey_.begin(), vkey_.end(), old_vkey[v]);
-            if (it != vkey_.end() && *it == old_vkey[v]) virt_map[v] = nleaf_ + static_cast<int>(it - vkey_.begin());
-        }
-        for (size_t v = 0; v < old_ikey.size(); ++v) {
-            const auto it = std::lower_bound(ikey_.begin(), ikey_.end(), old_ikey[v]);
-            if (it != ikey_.end() && *it == old_ikey[v])
-                virt_map[old_vkey.size() + v] = nleaf_ + nmean + static_cast<int>(it - ikey_.begin());
-        }
+        // Both generations are sorted. Walk the new keys once, leaving removed cells unmapped.
+        const auto match = [&](const auto& old, const auto& keys, size_t offset, int first) {
+            size_t j = 0;
+            for (size_t v = 0; v < old.size(); ++v) {
+                while (j < keys.size() && keys[j] < old[v]) ++j;
+                if (j == keys.size()) break;
+                if (keys[j] == old[v]) virt_map[offset + v] = first + static_cast<int>(j);
+            }
+        };
+        match(old_vkey, vkey_, 0, nleaf_);
+        match(old_ikey, ikey_, old_vkey.size(), nleaf_ + nmean);
+        if (!sst_kept_.empty())
+            for (SstBody& b : sst_body_) b.leaf = leaf_map[static_cast<size_t>(b.leaf)];
         bool lost = false;
         const auto remap = [&](int code) {
             if (code < 0) return code;
@@ -1462,8 +1466,17 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
         const double reach = 6.0 * std::max({hf[0], hf[1], hf[2]});
         const auto near = [&](int c) { return near_body_surface(geo, all, all.level[c], all.ci[c], all.cj[c], all.ck[c], reach); };
         const bool kept = was_clear && !whole;   // (the leaves of the last build were tested: the new ones are left)
-        for (int c = 0; c < all.level_begin[M]; ++c)
-            if (!(kept && m.prev_leaf[static_cast<size_t>(c)] >= 0) && near(c)) return;   // not (yet) refined: the wall is not ready
+        const int coarse = all.level_begin[M];
+        if (kept) {
+            int close = 0;
+#pragma omp parallel for schedule(static) reduction(+ : close) if (coarse >= kOmpMinWork)
+            for (int c = 0; c < coarse; ++c)
+                if (m.prev_leaf[static_cast<size_t>(c)] < 0 && near(c)) ++close;
+            if (close) return;
+        } else {
+            for (int c = 0; c < coarse; ++c)
+                if (near(c)) return;   // not (yet) refined: the wall is not ready
+        }
         ghost_clear_ = !whole;
     }
     // 2) the table from the solid finest leaves, in cell order of the finest level
@@ -1471,7 +1484,7 @@ void CellFluxEngine::map_ghost_cells_3d(const CellMesh& m, const CellMesh* whole
     std::vector<int> cand;
     for (int c = m.level_begin[M]; c < m.level_begin[M + 1]; ++c)
         if (solid_[c]) cand.push_back((m.ck[c] * NY + m.cj[c]) * NX + m.ci[c]);
-    std::sort(cand.begin(), cand.end());
+    parallel_sort(cand);
     GhostSource src{ibm_geo_, {NX, NY, NZ}, phys_.ibm_slip, std::move(cand)};
     if (!(same_body && ghost_ib_ && src.cells == ghost_source_.cells && src.slip == ghost_source_.slip && src.solid == ghost_source_.solid)) {
         const Mesh fine = generate_cartesian_mesh_3d(m.Lx, m.Ly, m.Lz, NX, NY, NZ, m.x0, m.y0, m.z0);

@@ -209,14 +209,17 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
         }
     }
     std::stable_sort(sst_road_.begin(), sst_road_.end(), [](const SstRoad& a, const SstRoad& b) { return a.leaf < b.leaf; });
+    int slides[6], nslides = 0;
+    for (int s = 0; s < ns_; ++s)
+        if (sst_slides(static_cast<Face>(s))) slides[nslides++] = s;
     for (int c = 0; c < nleaf_; ++c) {
         if (skip(c)) continue;
         const int l = m.level[static_cast<size_t>(c)];
         const int n[3] = {m.nx_at(l), m.ny_at(l), dim_ == 3 ? m.nz_at(l) : 1};
         const int at[3] = {m.ci[static_cast<size_t>(c)], m.cj[static_cast<size_t>(c)], dim_ == 3 ? m.ck[static_cast<size_t>(c)] : 0};
         double d = std::numeric_limits<double>::infinity();
-        for (int s = 0; s < ns_; ++s) {
-            if (!sst_slides(static_cast<Face>(s))) continue;
+        for (int q = 0; q < nslides; ++q) {
+            const int s = slides[q];
             const int axis = s / 2, from = s % 2 ? n[axis] - 1 - at[axis] : at[axis];
             d = std::min(d, (from + 0.5) * width(m, axis, l));
             if (bc_.type(static_cast<Face>(s)) == BCType::MovingWall) continue;   // (sst_road_)
@@ -226,7 +229,7 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
         sst_d_[static_cast<size_t>(c)] = phys_.sst->distance ? phys_.sst->distance(m.xc(c), m.yc(c), height(m, c)) : d;
     }
     if (finest) {
-        sst_body_.clear();
+        if (!cut_ready_) sst_body_.clear();
         sst_bface_.clear();
     }
     sst_wall_of_.reset();
@@ -244,12 +247,13 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
     };
     const auto length = [&](double x, double y, double z) { return three ? std::sqrt(x * x + y * y + z * z) : std::hypot(x, y); };
     const int first[3] = {three ? cut_wall3_->geometry().i0 : cut_geo_->i0, three ? cut_wall3_->geometry().j0 : cut_geo_->j0, three ? cut_wall3_->geometry().k0 : 0};
-    std::vector<char> mine(finest ? m.faces.size() : 0, 0);
+    // cut_bface_ is sorted and unique. For a face shared by two band leaves keep the smaller wall index.
+    std::vector<int> mine(finest ? m.faces.size() : 0, -1);
     if (finest)
-        for (const int f : cut_bface_) mine[static_cast<size_t>(f)] = 1;
+        for (const int f : cut_bface_) mine[static_cast<size_t>(f)] = std::numeric_limits<int>::max();
     const auto take = [&](int wall_face, int index) {
         const int f = cut_wface_[static_cast<size_t>(wall_face)];
-        if (f >= 0 && mine[static_cast<size_t>(f)]) sst_bface_.push_back({f, index});
+        if (f >= 0) mine[static_cast<size_t>(f)] = std::min(mine[static_cast<size_t>(f)], index);
     };
     for (const int c : !finest ? std::vector<int>{} : three ? cut_wall3_->band_cells() : cut_wall_->band_cells()) {
         const int i = c % wm.nx, j = (c / wm.nx) % wm.ny, k = c / (wm.nx * wm.ny);
@@ -260,9 +264,11 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
             for (const int q4 : {wm.xface(i, j), wm.xface(i + 1, j), wm.yface(i, j), wm.yface(i, j + 1)}) take(q4, q4);
         }
     }
-    std::sort(sst_bface_.begin(), sst_bface_.end());
-    sst_bface_.erase(std::unique(sst_bface_.begin(), sst_bface_.end(), [](const auto& a, const auto& b) { return a[0] == b[0]; }), sst_bface_.end());
     if (finest) {
+        for (const int f : cut_bface_) {
+            const int index = mine[static_cast<size_t>(f)];
+            if (index != std::numeric_limits<int>::max()) sst_bface_.push_back({f, index});
+        }
         const auto fluid = [&](int c) { return c >= 0 && c < nleaf_ && !sst_solid(c); };
         const auto position = [&](int leaf, int axis) {
             const int wc = leaf_cut_[static_cast<size_t>(leaf)];
@@ -272,7 +278,10 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
             return axis == 0 ? m.xc(leaf) : axis == 1 ? m.yc(leaf) : height(m, leaf);
         };
         sst_bgeom_.resize(sst_bface_.size());
-        for (size_t k = 0; k < sst_bface_.size(); ++k) {
+        const int nf = static_cast<int>(sst_bface_.size());
+#pragma omp parallel for schedule(static) if (nf >= kOmpMinCellWork)
+        for (int f = 0; f < nf; ++f) {
+            const size_t k = static_cast<size_t>(f);
             const CellFace& face = m.faces[static_cast<size_t>(sst_bface_[k][0])];
             const int q4 = sst_bface_[k][1];
             const double wet = three ? cut_wall3_->geometry().face_beta(wm, q4 / 6, q4 % 6) : cut_geo_->beta[static_cast<size_t>(q4)];
@@ -291,14 +300,31 @@ void CellFluxEngine::sst_setup(const CellMesh& m) {
     const size_t nfine = static_cast<size_t>(nleaf_ - first_fine);
     std::vector<int> near(nfine, -1);
     std::vector<double> body_distance(nfine);
+    bool same_samples = false;
+    if (finest) {
+        // Only this very wall gives the same numbering of cuts and the same eligible samples.
+        std::shared_ptr<const void> geometry = cut_wall3_;
+        if (!three) geometry = cut_wall_;
+        same_samples = !sst_kept_.empty() && sst_geometry_.lock() == geometry;
+        if (same_samples) {
+            for (const SstBody& b : sst_body_) {
+                if (b.leaf < first_fine) continue;   // removed by the remesh
+                const size_t slot = static_cast<size_t>(b.leaf - first_fine);
+                near[slot] = b.kc;
+                body_distance[slot] = b.d;
+            }
+        }
+        sst_geometry_ = geometry;
+        sst_body_.clear();
+    }
     const double clear = 1.01 * kSample * std::max({wm.dx, wm.dy, three ? wm.dz : 0.0});   // (farther than this is not beside the wall: the test below)
 #pragma omp parallel for schedule(static) if (nleaf_ >= kOmpMinHeavyWork)
     for (int c = 0; c < nleaf_; ++c) {
         if (skip(c) || sst_solid(c)) continue;
         const int wc = leaf_cut_[static_cast<size_t>(c)];
-        // a leaf that was there before, with a body at rest: the distance it had, unless it may be one of those beside the wall
+        // With identical geometry, a retained leaf without a sample still has none.
         const double was = sst_kept_.empty() ? -1.0 : sst_kept_[static_cast<size_t>(c)];
-        if (was >= 0.0 && wc < 0 && (m.level[static_cast<size_t>(c)] != m.max_level || was > clear)) {
+        if (was >= 0.0 && (same_samples || (wc < 0 && (m.level[static_cast<size_t>(c)] != m.max_level || was > clear)))) {
             sst_d_[static_cast<size_t>(c)] = was;
             continue;
         }

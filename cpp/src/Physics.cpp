@@ -1744,7 +1744,11 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     const int dkmax = d3 ? 2 : 0;
     // one cell (i, j, k): a ghost cell if it is solid with a fluid cell within two cells; the dense path visits every cell, the
     // sparse one the candidates (in cell order: the same table where they include every ghost cell). What a cell gives does not depend on the others.
-    const auto visit = [&](int i, int j, int k, std::vector<Ghost>& ghosts, int& fallback) {
+    constexpr int kRun = 32;   // candidates a thread takes at a time
+    // Consecutive candidates share most of their five by five by five neighbourhood. Keep solid
+    // cell numbers for one run only. A collision simply repeats the surface test.
+    using SolidCells = std::array<int, kRun * 5 * 5>;
+    const auto visit = [&](int i, int j, int k, std::vector<Ghost>& ghosts, int& fallback, SolidCells* known) {
                 const int c = m.cell(i, j, k);
                 if (!is_solid(m, i, j, k)) return;
                 bool near = false;   // a fluid cell within two cells (MUSCL stencils, viscous gradients) reads this one
@@ -1752,7 +1756,14 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
                     for (int dj = -2; dj <= 2 && !near; ++dj)
                         for (int di = -2; di <= 2 && !near; ++di) {
                             const int ii = i + di, jj = j + dj, kk = k + dk;
-                            if (ii >= 0 && ii < nx && jj >= 0 && jj < ny && kk >= 0 && kk < nz && !is_solid(m, ii, jj, kk)) near = true;
+                            if (ii < 0 || ii >= nx || jj < 0 || jj >= ny || kk < 0 || kk >= nz) continue;
+                            if (known) {
+                                int& cell = (*known)[static_cast<size_t>((kk % 5 * 5 + jj % 5) * kRun + ii % kRun)];
+                                const int key = m.cell(ii, jj, kk);
+                                if (cell == key) continue;
+                                if (is_solid(m, ii, jj, kk)) cell = key;
+                                else near = true;
+                            } else if (!is_solid(m, ii, jj, kk)) near = true;
                         }
                 if (!near) return;
                 Ghost g;
@@ -1806,16 +1817,19 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     };
     if (candidates && !sparse_) throw std::logic_error("ImmersedBoundary: a list of candidates belongs to the sparse table");
     if (candidates) {
-        constexpr int kRun = 32;   // candidates a thread takes at a time (a surface's closest point costs microseconds)
+        const bool cache = shape_ == Shape::Surface && !sbox_on_;
         const int n = static_cast<int>(candidates->size()), runs = (n + kRun - 1) / kRun;
         std::vector<std::vector<Ghost>> made(static_cast<size_t>(runs));
         std::vector<int> fallback(static_cast<size_t>(runs), 0);
 #pragma omp parallel for schedule(dynamic) if (n >= kOmpMinHeavyWork)
-        for (int r = 0; r < runs; ++r)
+        for (int r = 0; r < runs; ++r) {
+            SolidCells known;
+            if (cache) known.fill(-1);
             for (int q = r * kRun; q < std::min(n, (r + 1) * kRun); ++q) {
                 const int c = (*candidates)[static_cast<size_t>(q)];
-                visit(c % nx, (c / nx) % ny, c / (nx * ny), made[static_cast<size_t>(r)], fallback[static_cast<size_t>(r)]);
+                visit(c % nx, (c / nx) % ny, c / (nx * ny), made[static_cast<size_t>(r)], fallback[static_cast<size_t>(r)], cache ? &known : nullptr);
             }
+        }
         for (int r = 0; r < runs; ++r) {
             ghost_.insert(ghost_.end(), made[static_cast<size_t>(r)].begin(), made[static_cast<size_t>(r)].end());
             fallback_ += fallback[static_cast<size_t>(r)];
@@ -1823,7 +1837,7 @@ void ImmersedBoundary::build_ghosts(const Mesh& m, bool slip, bool curvature, co
     } else {
         for (int k = 0; k < nz; ++k)
             for (int j = 0; j < ny; ++j)
-                for (int i = 0; i < nx; ++i) visit(i, j, k, ghost_, fallback_);
+                for (int i = 0; i < nx; ++i) visit(i, j, k, ghost_, fallback_, nullptr);
     }
     ghost_on_ = true;
 }

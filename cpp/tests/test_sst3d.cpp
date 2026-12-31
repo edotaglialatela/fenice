@@ -706,6 +706,31 @@ TEST(sst3d_body_wall_law_keeps_its_geometric_distance_with_a_supplied_model_dist
     }
 }
 
+TEST(sst3d_wall_samples_follow_renumbered_leaves) {
+    Rig3 r({{16, 16, 16}, {1, 1, 1}, {"periodic", "periodic", "periodic", "periodic", "periodic", "periodic"},
+            {{"use_ibm", "true"}, {"ibm_shape", "Sphere"}, {"ibm_radius", "0.12"}, {"ibm_cx", "0.507"}, {"ibm_cy", "0.491"}, {"ibm_cz", "0.513"}}, 1});
+    r.refine([](int, const std::array<double, 3>& x) { return x[0] > 0.1; });
+    r.e.sst_prepare(r.m);
+    const auto before = r.e.sst_tables(r.m).beside;
+    CHECK(!before.empty());
+    // Refine a strip away from the body. Samples stay in place but their leaf numbers change.
+    r.refine([](int, const std::array<double, 3>&) { return true; });
+    r.e.sst_prepare(r.m);
+    const auto after = r.e.sst_tables(r.m).beside;
+    CHECK(before.size() == after.size());
+    bool changed = false;
+    for (size_t i = 0; i < before.size() && i < after.size(); ++i) {
+        changed = changed || before[i].leaf != after[i].leaf;
+        CHECK(before[i].cut == after[i].cut && before[i].distance == after[i].distance);
+    }
+    CHECK(changed);
+    CellFluxEngine fresh(r.sim.fluid, r.sim.riemann, r.sim.muscl.get(), r.sim.boundaries);
+    fresh.set_physics(r.ph);
+    fresh.build(r.m);
+    fresh.sst_prepare(r.m);
+    CHECK(r.e.same_wall_distances(fresh));
+}
+
 TEST(sst3d_wall_distances_kept_through_remeshes) {
     // (run_moving3 compares them with those of a new engine after every step)
     for (const int body : {1, 2, 3}) {

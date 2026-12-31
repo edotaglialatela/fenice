@@ -1250,7 +1250,7 @@ double CellFluxEngine::viscous_fluxes_3d(const CellMesh& m, const std::vector<in
         const double q_d = -k_cond * dT;
         const double area = face.length;
         Fv_[f] = {0.0, tau[0] * area, tau[1] * area, (vf[0] * tau[0] + vf[1] * tau[1] + vf[2] * tau[2] - q_d) * area, tau[2] * area};
-        if (!les || (cut_ready_ && lv == m.max_level && cut_skip_.count(f))) continue;   // (a face the cut wall computes: no bound from the ghost values it reads)
+        if (!les || (cut_ready_ && lv == m.max_level && cut_skip_[static_cast<size_t>(f)])) continue;   // (a face the cut wall computes: no bound from the ghost values it reads)
         if (face.kind == CellFaceKind::Boundary && d == 1 && ns.channel_wall_model()) {
             const int c = face.left >= 0 ? face.left : face.right;
             const double mu_wall = ns.channel_wall_flux(Fv_[f], eos_.cons_to_prim(U[channel_sample_leaf(c, face.side)]), m.dy(lv), face.left < 0 ? area : -area);
