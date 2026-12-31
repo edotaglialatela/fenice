@@ -481,6 +481,7 @@ struct Moving3 {
     int steps = 8;
     int body = 0;   // 1: a sphere, 2: a plate at 15 degrees extruded along z, 3: a box from a file
     bool corner = false;   // the refined ball goes along an edge of the box, clear of a body's own leaves
+    int* stands = nullptr;   // counts the road faces a body covers in part and the cells below both samples, over the ranks
 };
 using Leaves3 = std::map<std::array<int, 4>, std::array<State, 3>>;   // (the third: the part of the leaf that is fluid and what the output shows of the wall)
 
@@ -597,6 +598,11 @@ Leaves3 run_moving3(const Moving3& sp, int ranks, double* totals = nullptr, long
             std::map<int, State> wall;   // (every rank asks: the samples are exchanged)
             for (const auto& [leaf, w] : s.e.sst_wall_samples(m, m.U)) wall[leaf] = {0.0, w.tau, w.rho, w.h, w.tx};
             const std::lock_guard<std::mutex> hold(lock);
+            if (sp.stands && ranks == 0) {   // (the tables of a whole mesh)
+                const auto tables = s.e.sst_tables(m);
+                for (const auto& near : tables.beside) sp.stands[0] += near.road;
+                for (const auto& side : tables.sides) sp.stands[1] += side.open < 1.0;
+            }
             for (int l = 0; l <= m.max_level; ++l)
                 for (int c = s.e.owned_begin(l); c < s.e.owned_end(l); ++c) {
                     const double fluid = sp.body ? s.e.fluid_fraction(m, c) : 1.0;
@@ -659,6 +665,8 @@ TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
             sp.road = kind >= 5;
             sp.corner = kind == 5;
             sp.body = kind == 5 ? 0 : kind == 6 ? 3 : std::max(kind - 1, 0);
+            int stands[2] = {0, 0};
+            sp.stands = kind == 6 ? stands : nullptr;
             sp.steps = sp.body ? 4 : 8;
             sp.rec = rec;
             const Leaves3 serial = run_moving3(sp, 0);
@@ -671,6 +679,10 @@ TEST(sst3d_on_moving_levels_is_the_same_on_any_number_of_ranks) {
                 }
                 CHECK(same);
                 if (!same) std::printf("    %s, kind %d: %d ranks differ\n", rec, kind, ranks);
+            }
+            if (kind == 6) {
+                std::printf("    %s, a box on the road: %d cells below both samples, %d road faces covered in part or whole\n", rec, stands[0], stands[1]);
+                CHECK(stands[0] > 0 && stands[1] > 0);
             }
         }
 }

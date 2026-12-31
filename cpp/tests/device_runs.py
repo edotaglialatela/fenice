@@ -476,6 +476,8 @@ def main():
             road = {**cut, **sst, **v, "bc_ymin": "moving_wall", "v_in": 0, "boundary_order": 2}
             whole[f"SST, {n} on a moving road"] = ("IBM Flow over Cylinder", road)
             whole[f"SST, {n} on a moving road, refined"] = ("IBM Flow over Cylinder", {**road, **tree, "nx": 20, "ny": 10, "nz": 10})
+        whole["SST, a brick on a moving road, WENO5-Z"] = ("IBM Flow over Cylinder", {**cut, **sst, **brick, "ibm_cy": 0, "ibm_cz": 0.5, "bc_ymin": "moving_wall", "v_in": 0, "boundary_order": 2,
+                                                                                      "reconstruction": "weno5", "time_scheme": "SSP Runge-Kutta 3"})
         # a start at Mach 3: small cells in the lee that the change of a stage alone would empty exchange their whole states (cylinders: supersonic_ibm)
         fast = {**cut, "u_in": 3.0, "p_out": 1 / 1.4, "cfl": 0.6, "t_end": 0.06, "reconstruction": "muscl"}
         for n, v in (("a sphere", dict(ibm_shape="Sphere", ibm_radius=0.25, ibm_cy=0.5, ibm_cz=0.5)), ("half a sphere", dict(ibm_shape="Sphere", ibm_radius=0.3, ibm_cy=0.5, ibm_cz=0)),
