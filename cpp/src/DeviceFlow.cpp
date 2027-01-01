@@ -134,6 +134,12 @@ public:
         fresh_.assign(time_.size(), 0);
     }
 
+    Memory memory() const override {
+        Memory m = memory_;
+        m.capacity = dev_->capacity();
+        return m;
+    }
+
     void upload(const Field& U) override {
         copy_in(U.data(), U_.p, 0, t_.leaves);
         if (body_) return;   // (what the stencils see is made before each pass)
@@ -218,7 +224,14 @@ private:
     struct Array {
         T* p = nullptr;
         size_t size = 0;
+        bool of_wall = false;
     };
+    // (`bytes` more, or less, for the wall or the flow)
+    void count(bool wall, size_t more, size_t less) {
+        size_t& part = wall ? memory_.wall : memory_.flow;
+        part = part + more - less;
+        memory_.most = std::max(memory_.most, memory_.flow + memory_.wall);
+    }
     template <class T>
     void need(Array<T>& a, size_t n) {
         if (n <= a.size) return;
@@ -226,11 +239,14 @@ private:
         if (a.p) {
             dev_->wait();
             dev_->release(a.p);
+            count(a.of_wall, 0, a.size * sizeof(T));
         }
         a = {};
-        const size_t size = first ? n : n + n / 4;   // (a mesh that grows goes on growing)
+        const size_t size = first || wall_part_ ? n : n + n / 4;   // (a mesh that grows goes on growing; the wall of a body at rest keeps its size)
         a.p = dev_->array<T>(size);
         a.size = size;
+        a.of_wall = wall_part_;
+        count(wall_part_, size * sizeof(T), 0);
     }
     template <class T>
     T* put(Array<T>& a, const std::vector<T>& v) {
@@ -754,6 +770,7 @@ private:
         if (!t.wall_law) throw std::logic_error("DeviceFlow: the SST model needs a wall with the option slide");
         const size_t bands = static_cast<size_t>(t.bands);
         need_ratios();
+        const WallPart part(*this);
         need(law_of_wall_, 5 * bands);
         need(band_eddy_, bands);
         need(band_rate_, 3 * bands);
@@ -1174,6 +1191,7 @@ private:
         need(V_, 5 * static_cast<size_t>(t_.cells()));
         const std::vector<unsigned char> mark = engine.body_marks();
         put(marks_, mark);
+        const WallPart part(*this);
         // the ghost leaves and the other solid ones
         const std::vector<int>& slots = engine.ghost_leaves();
         const size_t ghosts = slots.size() / 9;
@@ -1201,7 +1219,9 @@ private:
         if (const std::shared_ptr<const void> wall = wall3 ? std::shared_ptr<const void>(wall3) : wall2; wall != wall_made_of_) {
             wall_made_of_ = wall;
             arrays_ = wall3 ? std::make_unique<WallArrays>(*wall3) : std::make_unique<WallArrays>(*wall2);
+            const size_t before = wall_bytes_;
             wall_ = arrays_->on(*dev_, wall_block_, wall_bytes_);
+            count(true, wall_bytes_, before);
             put(outer_, arrays_->outer);
             const size_t zone = arrays_->cells.size(), bands = static_cast<size_t>(wall_.bands), smalls = static_cast<size_t>(wall_.smalls);
             fields_.zone = room(field_[0], 5 * zone);
@@ -1218,7 +1238,7 @@ private:
             fields_.change_incline = room(field_[14], 15 * smalls);
             fields_.low = room(low_, smalls);
             if (run_.ns) {
-                fields_.H = room(field_[8], 18 * bands);
+                fields_.H = wall_.quadratic ? room(field_[8], 18 * bands) : nullptr;
                 fields_.point = room(field_[9], 7 * bands);
                 fields_.visc = room(field_[10], 5 * static_cast<size_t>(wall_.faces));
             }
@@ -1533,7 +1553,17 @@ private:
         dev_->run(g, wall_.smalls);
     }
 
+    struct WallPart {   // while it lives the arrays made belong to the wall
+        Flow& flow;
+        explicit WallPart(Flow& f) : flow(f) { flow.wall_part_ = true; }
+        ~WallPart() { flow.wall_part_ = false; }
+        WallPart(const WallPart&) = delete;
+        WallPart& operator=(const WallPart&) = delete;
+    };
+
     std::unique_ptr<Device> dev_;
+    Memory memory_;
+    bool wall_part_ = false;
     const Run run_;
     DeviceTables t_;
     CellTable g_{};          // without the numbers of a level

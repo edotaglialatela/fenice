@@ -4,11 +4,17 @@
 
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #include "DeviceKernels.hpp"
 
 namespace fv {
+
+// The memory of the device does not hold what was asked for.
+struct DeviceMemoryError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 class Device {
 public:
@@ -20,7 +26,8 @@ public:
     static std::unique_ptr<Device> card(std::string& why);
 
     virtual std::string name() const = 0;
-    // Memory of the device, uninitialised, freed with the Device or before it by release (null: nothing), after the kernels started before.
+    virtual size_t capacity() const { return 0; }   // bytes of its memory (0: not known)
+    // Memory of the device (a DeviceMemoryError if it has not that much), uninitialised, freed with the Device or before it by release (null: nothing), after the kernels started before.
     virtual void* allocate(size_t bytes) = 0;
     virtual void release(void* p) = 0;
     virtual void upload(void* to, const void* from, size_t bytes) = 0;

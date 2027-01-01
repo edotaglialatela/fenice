@@ -51,7 +51,7 @@ inline double energy_of_pressure(const double* u, double p_inf) { return u[3] - 
 // The fields of the wall's last pass (the arrays of CutWall3::Cut3), per band cell or neighbourhood.
 struct WallFields {
     double *zone;            // the primitive states of the zone
-    double *W, *slope, *limited, *H, *point;   // slope: variable q along axis a at 5 a + q; H: 6 per velocity; point: T, its gradient, u, v, w at the position
+    double *W, *slope, *limited, *H, *point;   // slope: variable q along axis a at 5 a + q; H: 6 per velocity (null without a quadratic fit, WallTable::quadratic); point: T, its gradient, u, v, w at the position
     double *visc;            // the fluxes of the viscous faces
     double *rate;            // the balances of the band cells
     double *moved;           // the states of the zone after the flux step, before the redistribution
@@ -293,8 +293,9 @@ inline void item(const WallFitArgs& a, int k) {
             a.f.limited[(5 * d + q) * n + k] = s[5 * d + q] * phi.q[q];
         }
     if (!t.viscous) return;
-    FV_UNROLL
-    for (int q = 0; q < 18; ++q) a.f.H[q * n + k] = H[q];
+    if (t.quadratic)
+        FV_UNROLL
+        for (int q = 0; q < 18; ++q) a.f.H[q * n + k] = H[q];
     // what the viscous faces read: the temperature with its gradient, the velocity the fit gives at the position
     const double T = W.q[3] / W.q[0];
     const Numbers<6> M = numbers<6>(t.moment, n, k);
@@ -342,6 +343,11 @@ inline void wall_stress(const double* G, int d, double mu, double* tau) {
         for (int e = 0; e < 3; ++e)
             if (e == d) tau[a] = a == e ? along : mu * (G[3 * a + e] + G[3 * e + a]);
     }
+}
+
+// The second derivatives of velocity component u in the fit of band cell k (none without a quadratic fit).
+inline Numbers<6> second_derivatives(const WallTable& t, const WallFields& f, long long k, int u) {
+    return t.quadratic ? numbers<6>(f.H + 6 * u * static_cast<long long>(t.bands), t.bands, k) : Numbers<6>{};
 }
 
 // The gradient g of a quadratic fit with its second derivatives H, at x from its position.
@@ -410,7 +416,7 @@ inline void item(const WallViscousArgs& a, int i) {
     double vf[3], G[9], dT[3];
     FV_UNROLL
     for (int u = 0; u < 3; ++u) {
-        const Numbers<6> Ha = numbers<6>(a.f.H + 6 * u * n, n, ka), Hb = numbers<6>(a.f.H + 6 * u * n, n, kb);
+        const Numbers<6> Ha = second_derivatives(t, a.f, ka, u), Hb = second_derivatives(t, a.f, kb, u);
         double ga[3], gb[3], gm[3], Hr[3], Hm[6];
         FV_UNROLL
         for (int c = 0; c < 3; ++c) {
@@ -476,7 +482,7 @@ inline void wall_mirror_item(const WallMirrorArgs& a, int face) {
     const bool road = d == 1 && t.road[below ? 1 : 0];
     FV_UNROLL
     for (int u = 0; u < 3; ++u) {
-        const Numbers<6> H = numbers<6>(a.f.H + 6 * u * n, n, k);
+        const Numbers<6> H = second_derivatives(t, a.f, k, u);
         const double h[9] = {H.q[0], H.q[1], H.q[2], H.q[1], H.q[3], H.q[4], H.q[2], H.q[4], H.q[5]};
         if (u == d) {
             G[4 * d] = -a.f.point[(4 + d) * n + k] / o.q[d] + (h[3 * d + e0] * o.q[e0] + h[3 * d + e1] * o.q[e1]);

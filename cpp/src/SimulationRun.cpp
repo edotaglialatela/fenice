@@ -894,7 +894,16 @@ void Simulation::solve_amr() {
                 if (card) {
                     const auto r2 = Clock::now();
                     if (p.sst()) eng.sst_prepare(cm);
-                    card->follow_mesh();
+                    try {
+                        card->follow_mesh();
+                    } catch (const DeviceMemoryError& e) {   // (the mesh has the state and its time history: nothing of the run is lost)
+                        card.reset();
+                        S = cell_speed_ = wave_speed();
+                        step = st;
+                        save_checkpoint(st);
+                        throw std::runtime_error(std::string(e.what()) + ". The mesh has grown to " + std::to_string(cm.num_leaves()) + " cells at step " + std::to_string(st) +
+                                                 "; the state is saved in the checkpoint: go on with resume = true and device = cpu");
+                    }
                     card->upload(cm.U);
                     if (p.sst()) card->upload_turbulence(cm.T);
                     history_to_card();
@@ -971,6 +980,12 @@ void Simulation::solve_amr() {
     step = loop.step;
     const double loop_wall = loop.wall;
     const bool interrupted = loop.interrupted;
+    if (card && root) {
+        const DeviceFlow::Memory m = card->memory();
+        std::printf("[GPU] memory: %.0f MB at the end (flow %.0f, wall of the body %.0f), at most %.0f", (m.flow + m.wall) * 1e-6, m.flow * 1e-6, m.wall * 1e-6, m.most * 1e-6);
+        if (m.capacity) std::printf(" of the %.0f of the card", m.capacity * 1e-6);
+        std::printf("\n");
+    }
     if (!uniform) {   // (what the last checkpoint and the final dump read)
         to_host();
         history_to_host();

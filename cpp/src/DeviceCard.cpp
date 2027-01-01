@@ -3,6 +3,7 @@
 #include "Device.hpp"
 
 #include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <vector>
 
@@ -38,6 +39,7 @@ const char* const kDeviceKernels[] = {"primitives", "riemann", "muscl", "beside"
 static_assert(sizeof(kDeviceKernels) / sizeof(kDeviceKernels[0]) == static_cast<size_t>(DeviceKernel::Count), "a name per kernel");
 
 constexpr int kBlock = 64;               // threads of a block: a small block keeps a level of a few hundred cells short
+constexpr int kErrorMemory = 2;          // not enough of it
 constexpr int kErrorPtxVersion = 222;    // the driver does not know this version of the code
 constexpr const char* kDriverNeeded = "576.57 (Windows) or 575.57 (Linux)";
 
@@ -55,6 +57,7 @@ struct Driver {
     int(FV_CALL* count)(int*);
     int(FV_CALL* get)(int*, int);
     int(FV_CALL* name)(char*, int, int);
+    int(FV_CALL* capacity)(size_t*, int);
     int(FV_CALL* error)(int, const char**);
     int(FV_CALL* context)(Handle*, unsigned, int);
     int(FV_CALL* destroy)(Handle);
@@ -89,6 +92,7 @@ struct Driver {
         set(count, "cuDeviceGetCount");
         set(get, "cuDeviceGet");
         set(name, "cuDeviceGetName");
+        set(capacity, "cuDeviceTotalMem_v2");
         set(error, "cuGetErrorString");
         set(context, "cuCtxCreate_v2");
         set(destroy, "cuCtxDestroy_v2");
@@ -111,6 +115,7 @@ public:
         char text[256] = "";
         check(d_.name(text, sizeof text, id), "name");
         name_ = text;
+        check(d_.capacity(&capacity_, id), "size of its memory");
         check(d_.context(&context_, 0, id), "context");
         Handle module = nullptr;
         const int e = d_.load(&module, kDeviceCode);
@@ -122,13 +127,24 @@ public:
     }
     ~CardDevice() override { d_.destroy(context_); }   // (frees the memory and the code)
     std::string name() const override { return name_; }
+    size_t capacity() const override { return capacity_; }
     void* allocate(size_t bytes) override {
         Address a = 0;
-        check(d_.allocate(&a, bytes ? bytes : 1), ("memory, " + std::to_string(bytes >> 20) + " MB").c_str());
+        // (Windows may lend the card memory of the computer beyond its own, with which a run goes on many times slower: refused here)
+        size_t held = bytes;
+        for (const auto& x : sizes_) held += x.second;
+        const int e = held > capacity_ ? kErrorMemory : d_.allocate(&a, bytes ? bytes : 1);
+        if (e == kErrorMemory)
+            throw DeviceMemoryError("the memory of the graphics card (" + name_ + ", " + std::to_string(capacity_ / 1000000) + " MB) does not hold the run: it asked for " +
+                                    std::to_string(held / 1000000) + " MB, and other programs use some of it");
+        check(e, "memory");
+        sizes_[a] = bytes;
         return reinterpret_cast<void*>(a);
     }
     void release(void* p) override {
-        if (p) check(d_.release(reinterpret_cast<Address>(p)), "memory to give back");
+        if (!p) return;
+        check(d_.release(reinterpret_cast<Address>(p)), "memory to give back");
+        sizes_.erase(reinterpret_cast<Address>(p));
     }
     void upload(void* to, const void* from, size_t bytes) override {
         if (bytes) check(d_.upload(reinterpret_cast<Address>(to), from, bytes), "copy to the card");
@@ -155,6 +171,8 @@ private:
 
     Driver d_;
     std::string name_;
+    size_t capacity_ = 0;
+    std::map<Address, size_t> sizes_;   // of what it holds
     Handle context_ = nullptr;
     Handle kernel_[static_cast<int>(DeviceKernel::Count)][2] = {};
 };

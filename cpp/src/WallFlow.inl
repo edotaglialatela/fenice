@@ -443,7 +443,7 @@ inline void wall_balance_item(const WallBalanceArgs& a, int k) {
             double G[9], traction[3] = {};
             FV_UNROLL
             for (int u = 0; u < 3; ++u) {
-                const d::Numbers<6> H = d::numbers<6>(a.f.H + 6 * u * n, n, k);
+                const d::Numbers<6> H = d::second_derivatives(t, a.f, k, u);
                 double g[3];
                 FV_UNROLL
                 for (int x = 0; x < 3; ++x) g[x] = a.f.slope[(5 * x + kSlot[u]) * n + k];

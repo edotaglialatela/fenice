@@ -539,7 +539,7 @@ void check_wall_kernels(Simulation& sim, const std::string& name) {
             const std::vector<double> H = get(*d, f.H, 18 * n), point = get(*d, f.point, 7 * n), F = get(*d, f.visc, 5 * static_cast<size_t>(t.faces));
             const WallTable& own = arrays.table;
             for (size_t k = 0; k < n; ++k) {
-                for (size_t q = 0; q < 18; ++q) bad_bend += differ(H[q * n + k], C.H[k][q]);
+                for (size_t q = 0; q < 18; ++q) bad_bend += differ(t.quadratic ? H[q * n + k] : 0.0, C.H[k][q]);
                 const CutWall3::Cut3::ViscousPoint& p = C.vp[k];
                 const double want[7] = {p.T, p.gT[0], p.gT[1], p.gT[2], p.u[0], p.u[1], p.u[2]};
                 for (size_t q = 0; q < 7; ++q) bad_point += differ(point[q * n + k], want[q]);
