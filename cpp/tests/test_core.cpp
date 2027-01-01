@@ -2405,7 +2405,7 @@ TEST(env_switches_are_a_closed_table) {
     for (const EnvSwitch& s : env_switches()) {
         CHECK(std::string(s.name).rfind("FENICE_", 0) == 0);
         CHECK(seen.insert(s.name).second);   // no name twice
-        CHECK(std::string(s.kind) == "flag" || std::string(s.kind) == "path");
+        CHECK(std::string(s.kind) == "flag" || std::string(s.kind) == "path" || std::string(s.kind) == "number");
         CHECK(std::string(s.reader) == "solver" || std::string(s.reader) == "python");
         CHECK(std::string(s.audience) == "user" || std::string(s.audience) == "developer");
         CHECK(std::strlen(s.effect) > 20);
@@ -2420,6 +2420,13 @@ TEST(env_switches_are_a_closed_table) {
     threw = false;
     try {
         switch_on("FENICE_CASES");   // a path, not a flag
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try {
+        switch_number("FENICE_CASES");   // a path, not a number
     } catch (const std::logic_error&) {
         threw = true;
     }
