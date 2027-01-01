@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 #include <type_traits>
 
@@ -23,6 +24,16 @@ auto WallArrays::make(P& p, size_t count) {
     T* const a = reinterpret_cast<T*>(memory.back().data());
     p = a;
     return a;
+}
+
+void WallArrays::release_uploaded() {
+    WallTable& t = table;
+    const void* const keep[] = {t.cell, t.is_cut, t.wet};
+    for (std::vector<double>& m : memory)
+        if (std::find(std::begin(keep), std::end(keep), static_cast<const void*>(m.data())) == std::end(keep)) std::vector<double>().swap(m);
+    t.each([&](auto& p, long long) {
+        if (std::find(std::begin(keep), std::end(keep), static_cast<const void*>(p)) == std::end(keep)) p = nullptr;
+    });
 }
 
 void WallArrays::links(const std::vector<std::vector<std::pair<int, double>>>& groups, const std::vector<std::pair<int, std::array<double, 3>>>& terms) {
@@ -164,7 +175,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
                 mark[at(e, n, k)] = static_cast<unsigned char>((b.pr[e] ? 1 : 0) + 2 * b.nf[e]);
                 for (size_t a = 0; a < 3; ++a) pull[at(3 * e + a, n, k)] = b.w[e] * b.d[e][a];
                 if (t.quadratic)
-                    for (size_t p = 0; p < 9; ++p) quad[at(9 * e + p, n, k)] = b.qn[e][p];
+                    for (size_t p = 0; p < 9; ++p) quad[at(9 * e + p, n, k)] = C.quad[k].qn[e][p];
             }
             for (size_t e = 0; e < static_cast<size_t>(b.nw); ++e) {
                 wall_mark[at(e, n, k)] = static_cast<unsigned char>((b.wpr[e] ? 1 : 0) + 2 * ((b.wr[e] ? kRoad : 0) + b.wm[e]));
@@ -182,8 +193,8 @@ WallArrays::WallArrays(const CutWall3& wall) {
                 for (size_t a = 0; a < 3; ++a) fd[at(3 * q + a, n, k)] = b.fd[q][a];
             }
             for (size_t q = 0; q < 81; ++q) invv[at(q, n, k)] = b.invv[q];
-            for (size_t q = 0; q < 9 && t.quadratic; ++q) self[at(q, n, k)] = b.qs[q];
-            for (size_t q = 0; q < 9 && t.quadratic && (t.road[0] || t.road[1]); ++q) beyond[at(q, n, k)] = b.qr[q];
+            for (size_t q = 0; q < 9 && t.quadratic; ++q) self[at(q, n, k)] = C.quad[k].qs[q];
+            for (size_t q = 0; q < 9 && t.quadratic && (t.road[0] || t.road[1]); ++q) beyond[at(q, n, k)] = C.quad[k].qr[q];
             fluid[k] = C.alpha[slot];
             if (b.cutk < 0) continue;
             const size_t kc = static_cast<size_t>(b.cutk);

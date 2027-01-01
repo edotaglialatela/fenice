@@ -610,8 +610,8 @@ bool CellFluxEngine::cut_owns(int c) const {
 }
 
 // A state per window cell, zero at the band cells (the ones read); the others keep what they held.
-void CellFluxEngine::clear_band(Field& a, const Mesh& window, const std::vector<int>& band) {
-    a.resize(static_cast<size_t>(window.num_cells()));
+void CellFluxEngine::clear_band(FaceField& a, const Mesh& window, const std::vector<int>& band) {
+    resize_work(a, static_cast<size_t>(window.num_cells()));
     for (const int c : band) a[static_cast<size_t>(c)] = State{};
 }
 

@@ -268,6 +268,7 @@ void CutWall3::setup() {
     C.band_of.assign(nzone, -1);
     for (size_t b = 0; b < cells.size(); ++b) C.band_of[static_cast<size_t>(C.s(cells[b]))] = static_cast<int>(b);
     C.band.resize(cells.size());
+    C.quad.assign(no_slip() ? C.band.size() : 0, {});
     // the curvature of the wall of every cut cell (read by the slip wall's pressure balance only)
     C.bend.assign(no_slip() ? 0 : g.cut.size(), {});
     const int nbend = static_cast<int>(C.bend.size());
@@ -491,12 +492,13 @@ void CutWall3::setup() {
                 for (int p0 = 0; p0 < 9; ++p0) K[p0 * nk + 9] = K[9 * nk + p0] = rcon[p0];
             b.quad = invert_nn(nk, K, Ki, kCutQuadWellPosed);
             if (b.quad) {
+                Quad3& q3 = C.quad[bi];
                 for (int e = 0; e < b.n; ++e) {
                     const double wq = b.w[e] * h2;
                     for (int p0 = 0; p0 < 9; ++p0) {
                         double sum = 0.0;
                         for (int p1 = 0; p1 < 9; ++p1) sum += Ki[p0 * nk + p1] * wq * rn[e][p1];
-                        b.qn[e][p0] = sum;
+                        q3.qn[e][p0] = sum;
                     }
                 }
                 double sq[9] = {};
@@ -507,10 +509,10 @@ void CutWall3::setup() {
                         o[p0] = sum;
                     }
                 });
-                for (int p0 = 0; p0 < 9; ++p0) b.qs[p0] = (constrained ? Ki[p0 * nk + 9] : 0.0) + sq[p0];
+                for (int p0 = 0; p0 < 9; ++p0) q3.qs[p0] = (constrained ? Ki[p0 * nk + 9] : 0.0) + sq[p0];
                 for (int e = 0; e < b.nw; ++e)
                     for (int p0 = 0; p0 < 9 && b.wr[e]; ++p0)
-                        for (int p1 = 0; p1 < 9; ++p1) b.qr[p0] += Ki[p0 * nk + p1] * ww[e] * rw[e][p1];
+                        for (int p1 = 0; p1 < 9; ++p1) q3.qr[p0] += Ki[p0 * nk + p1] * ww[e] * rw[e][p1];
             } else {
                 ++linear;
             }
@@ -865,6 +867,13 @@ void CutWall3::position(int kb, double* x) const {
     x[2] = m_.zc(k + C.g.k0) + r[2];
 }
 
+void CutWall3::release_work() {
+    Cut3& C = *c_;
+    const auto drop = [](auto&... a) { (std::remove_reference_t<decltype(a)>().swap(a), ...); };
+    drop(C.W, C.ug, C.lg, C.lo, C.hi, C.H, C.vp, C.Rpre, C.Rvx, C.D, C.DT);
+    for (SrdLinear* a : {&C.of_states, &C.of_change, &C.of_scalars}) *a = SrdLinear();
+}
+
 void CutWall3::fit() {
     Cut3& C = *c_;
     if (!active_.empty() && active_.size() != C.band.size()) throw std::logic_error("cut-cell wall: its share is not of this band");
@@ -1006,15 +1015,16 @@ void CutWall3::fit() {
                 out[static_cast<size_t>(p0 % 3)][static_cast<size_t>(kVel[p0 / 3])] = z;
             }
             if (b.quad) {   // the velocity's quadratic fit replaces the linear one: gradient at the position and H
+                const Quad3& q3 = C.quad[static_cast<size_t>(kb)];
                 double all[27] = {};   // per component its nine coefficients
                 pair_sum(b.n, b.pr, 27, all, [&](int e, double* o) {
                     for (int a = 0; a < 3; ++a)
-                        for (int p0 = 0; p0 < 9; ++p0) o[9 * a + p0] = b.qn[e][p0] * diff[e][kVel[a]];
+                        for (int p0 = 0; p0 < 9; ++p0) o[9 * a + p0] = q3.qn[e][p0] * diff[e][kVel[a]];
                 });
                 for (int a = 0; a < 3; ++a) {
                     double* const x = all + 9 * a;
-                    for (int p0 = 0; p0 < 9; ++p0) x[p0] -= (rel ? Wr[a] : W[kVel[a]]) * b.qs[p0];
-                    for (int p0 = 0; p0 < 9 && a == 0 && (opt_.road[2] || opt_.road[3]); ++p0) x[p0] += 2.0 * road_speed_ * b.qr[p0];
+                    for (int p0 = 0; p0 < 9; ++p0) x[p0] -= (rel ? Wr[a] : W[kVel[a]]) * q3.qs[p0];
+                    for (int p0 = 0; p0 < 9 && a == 0 && (opt_.road[2] || opt_.road[3]); ++p0) x[p0] += 2.0 * road_speed_ * q3.qr[p0];
                     for (int bb = 0; bb < 3; ++bb) out[static_cast<size_t>(bb)][static_cast<size_t>(kVel[a])] = x[bb] / h;
                     for (int q = 0; q < 6; ++q) C.H[static_cast<size_t>(kb)][static_cast<size_t>(6 * a + q)] = x[3 + q] / (h * h);
                 }

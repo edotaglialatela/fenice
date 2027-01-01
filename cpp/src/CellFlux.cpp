@@ -61,6 +61,14 @@ State CellFluxEngine::eval(const Field& U, int code) const {
 
 State CellFluxEngine::cell_state(int code) const { return code < nleaf_ ? (*us_)[code] : Vc_[code - nleaf_]; }
 
+void CellFluxEngine::release_work() {
+    for (FaceField* a : {&W_, &F_, &Fv_, &cut_R_, &cut_sweep_}) renew_work(*a);
+    for (CellArray* a : {&su_, &sv_, &sT_, &dudx_, &dudy_, &dvdx_, &dvdy_, &sw_, &dudz_, &dvdz_, &dwdx_, &dwdy_, &dwdz_}) renew_work(*a);
+    for (Field* a : {&forced_, &Vc_, &Wint_, &PL_, &PR_}) Field().swap(*a);   // (sized where a pass begins)
+    us_ = nullptr;
+    if (cut_wall3_) cut_wall3_->release_work();
+}
+
 void CellFluxEngine::size_work_arrays(const CellMesh& m) {
     // Work arrays, sized only: every entry is written before it is read in a step (fluxes and cell quantities by the pass of
     // their level, registers by clear_registers before the subcycles), as for F_; zero-filling them took ~2 % of the loop.

@@ -972,6 +972,8 @@ void Simulation::solve_amr() {
     };
     restore_time_history(adv);   // a resume: the history the checkpoint holds
     if (p.device == "gpu") {
+        Field().swap(R);
+        eng.release_work();
         card = device_flow();
         history_to_card();
     }

@@ -25,9 +25,14 @@ inline void mirror_moments(double* m, unsigned char axes) {
     if (y != z) m[4] = -m[4];
 }
 
+// The quadratic velocity fit of a band cell (Band3::quad): the weights of the neighbours, of the cell itself, of the walls with wr.
+struct Quad3 {
+    double qn[26][9] = {}, qs[9] = {}, qr[9] = {};
+};
+
 // A cell of the band (a cut cell or a fluid neighbour of one across a face): its position, its fluid neighbours in the 3 x 3 x 3 block and
 // the inverse of their least-squares matrix; the wall rows of the cut cells of the block; its six faces; with use_viscous its quadratic
-// velocity fit. Neighbours and cells are zone slots.
+// velocity fit (Quad3). Neighbours and cells are zone slots.
 struct Band3 {
     int cell = 0, slot = 0, cutk = -1;
     // every point is kept as its offset from where the cell's average sits, made of the offsets inside cells and whole numbers of cells
@@ -49,7 +54,6 @@ struct Band3 {
     double invv[81] = {};
     bool quad = false;
     double M[6] = {};
-    double qn[26][9] = {}, qs[9] = {}, qr[9] = {};   // the weights of the neighbours, of the cell itself, of the walls with wr
     // its faces (x-, x+, y-, y+, z-, z+): aperture, the point of the wetted part, the face (global index; -1 on a side of the domain), the
     // neighbour (global cell; -1 on a side) and its band index (-1: not a band cell)
     double fb[6] = {}, fd[6][3] = {};
@@ -104,6 +108,7 @@ struct CutWall3::Cut3 {
     std::vector<std::array<double, 3>> rel;       // per slot: where the average sits (fluid centroid, or the centre), from the cell's centre
     std::vector<std::vector<int>> groups;         // the link groups (global cells, master first)
     std::vector<Band3> band;
+    std::vector<Quad3> quad;                      // per band cell where the gas sticks to the wall; else empty
     std::vector<std::array<double, 6>> bend;      // where the gas slides, per cut cell: the curvature of its wall
     std::vector<Srd3> srd;
     std::vector<int> touched;                     // slots the redistribution writes

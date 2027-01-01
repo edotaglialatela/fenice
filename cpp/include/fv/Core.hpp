@@ -58,6 +58,13 @@ void resize_work(V& v, size_t n) {
     if (n > v.capacity()) V().swap(v);
     v.resize(n);
 }
+// The memory of a work array given back: as large as before, its pages untouched.
+template <class V>
+void renew_work(V& v) {
+    const size_t n = v.size();
+    V().swap(v);
+    v.resize(n);
+}
 
 // The ghost ring of a 2-D (ny+2) x (nx+2) padded state, without its interior (which is the cell field itself): padded rows 0
 // (bottom) and ny+1 (top), columns 0 .. nx+1 each, and padded columns 0 (left) and nx+1 (right) for the cell rows 0 .. ny-1.

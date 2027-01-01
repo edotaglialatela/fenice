@@ -481,6 +481,8 @@ public:
     void implicit_setup(const NavierStokes& ns, const Held& held = nullptr);
     bool implicit_ready() const { return imp_ready_; }
     const std::vector<ImplicitCell>& implicit_cells() const { return imp_; }
+    // Gives back what fit(), viscous() and the redistribution write for their own pass; the next one makes it again.
+    void release_work();
     // The window faces the host's viscous pass leaves out (the wall computes them): the faces between two band cells and the closed faces,
     // with periodic z the two faces of the seam where the cell across it is a band cell too (with repetitions), and the faces on a plane of symmetry.
     std::vector<int> skipped_faces() const;

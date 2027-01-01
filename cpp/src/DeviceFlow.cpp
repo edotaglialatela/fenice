@@ -1222,6 +1222,7 @@ private:
             const size_t before = wall_bytes_;
             wall_ = arrays_->on(*dev_, wall_block_, wall_bytes_);
             count(true, wall_bytes_, before);
+            arrays_->release_uploaded();
             put(outer_, arrays_->outer);
             const size_t zone = arrays_->cells.size(), bands = static_cast<size_t>(wall_.bands), smalls = static_cast<size_t>(wall_.smalls);
             fields_.zone = room(field_[0], 5 * zone);

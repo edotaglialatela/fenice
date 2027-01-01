@@ -180,6 +180,10 @@ public:
     // this is the rank's value; the caller takes the maximum over the ranks.
     double wave_speed(const CellMesh& mesh, const Field& U);
 
+    // Gives back what the residual and the wall's fits write and read within one pass (a run whose steps are taken on the graphics card needs
+    // it at the start only); the next pass makes it again.
+    void release_work();
+
     // --- per-level pieces for the subcycled advance (CellAdvance) ---
     // Fluxes of the faces of level l (all of them: interior, coarse-fine whose fine side is level l, boundary), read
     // from U, the state of every leaf (the other levels as they are); returns their largest wave speed.
@@ -773,13 +777,13 @@ private:
     std::shared_ptr<CutWall3> cut_wall3_;        // the octree's wall (CellCut3.cpp)
     std::shared_ptr<const CutGeometry> cut3_layer_;   // a moving body extruded along z: the 2-D geometry of a layer of the wall's window
     std::vector<char> cut_skip_;                  // 3-D: the faces the viscous sum of a band leaf leaves out
-    Field cut_sweep_;                             // 3-D: per window cell, a band leaf's viscous sum over the faces kept   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
+    FaceField cut_sweep_;                             // 3-D: per window cell, a band leaf's viscous sum over the faces kept   // (an engine copy shares it: the copies of a distributed remesh are made for its tables)
     const std::vector<int>& cut_plain_faces();   // those of cut_bface_ that take an ordinary state on a side: the fits give the others both
     std::vector<int> cut_plain_;
     long long cut_plain_epoch_ = -1;
     std::vector<int> cut_leaf_, leaf_cut_, cut_bface_all_, cut_bface_;   // (the band's faces between two leaves; those this rank computes)
     std::vector<int> cut_wface_;   // window face -> engine face, -1: not a face of a band cell this mesh holds
-    Field cut_R_;
+    FaceField cut_R_;   // per cell of the wall's window, of which only the band's are ever touched
     std::array<double, 3> cut_loads_{};
     std::array<double, 6> cut_loads6_{};
     bool cut_ready_ = false;
@@ -810,7 +814,7 @@ private:
     void map_cut_cells(const CellMesh& m, const CellMesh* whole, int known);
     const CellMesh* marked_mesh_ = nullptr;   // the mesh whose blocks the wall was marked for last (mark_wall), and the wall's travel since (finest cells)
     double marked_travel_ = 0.0;
-    static void clear_band(Field& a, const Mesh& window, const std::vector<int>& band);
+    static void clear_band(FaceField& a, const Mesh& window, const std::vector<int>& band);
     void cut_filter_faces(const CellMesh& m);                 // the band faces this rank computes (after every change of the lists)
     template <class Wall>
     void cut_check_faces(const Wall& w) const;                // every face of a band cell this rank owns is mapped, else an error
