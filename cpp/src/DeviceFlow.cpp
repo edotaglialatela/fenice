@@ -1,4 +1,5 @@
 #include "DeviceFlow.hpp"
+#include "fv/Switches.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -230,7 +231,9 @@ private:
     void count(bool wall, size_t more, size_t less) {
         size_t& part = wall ? memory_.wall : memory_.flow;
         part = part + more - less;
-        memory_.most = std::max(memory_.most, memory_.flow + memory_.wall);
+        const size_t all = memory_.flow + memory_.wall;
+        memory_.most = std::max(memory_.most, all);
+        if (limit_ > 0.0 && static_cast<double>(all) > limit_) throw DeviceMemoryError("the run needs more than FENICE_GPU_MEMORY gives it");
     }
     template <class T>
     void need(Array<T>& a, size_t n) {
@@ -1564,6 +1567,7 @@ private:
 
     std::unique_ptr<Device> dev_;
     Memory memory_;
+    const double limit_ = 1e6 * switch_number("FENICE_GPU_MEMORY");   // bytes (0: what the card has)
     bool wall_part_ = false;
     const Run run_;
     DeviceTables t_;

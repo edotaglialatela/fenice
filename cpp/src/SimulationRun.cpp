@@ -984,7 +984,7 @@ void Simulation::solve_amr() {
     const bool interrupted = loop.interrupted;
     if (card && root) {
         const DeviceFlow::Memory m = card->memory();
-        std::printf("[GPU] memory: %.0f MB at the end (flow %.0f, wall of the body %.0f), at most %.0f", (m.flow + m.wall) * 1e-6, m.flow * 1e-6, m.wall * 1e-6, m.most * 1e-6);
+        std::printf("[GPU] memory: %.1f MB at the end (flow %.1f, wall of the body %.1f), at most %.1f", (m.flow + m.wall) * 1e-6, m.flow * 1e-6, m.wall * 1e-6, m.most * 1e-6);
         if (m.capacity) std::printf(" of the %.0f of the card", m.capacity * 1e-6);
         std::printf("\n");
     }

@@ -41,6 +41,8 @@ const std::vector<EnvSwitch>& env_switches() {
         {"FENICE_GPU_ON_CPU", "flag", "solver", "developer",
          "A run with device = gpu takes its steps on the CPU, with the code of the graphics card: the check of that code on a machine without one. "
          "The copy of the state outside is spoiled after every step, so that a read without a copy back shows."},
+        {"FENICE_GPU_MEMORY", "number", "solver", "developer",
+         "The memory, in MB, that a run with device = gpu takes the card to have: the check of a run whose mesh outgrows it."},
         {"FENICE_CASES", "path", "solver", "user",
          "The folder that holds the test cases (one folder per case with a case.toml). Default: the cases folder of the repository."},
         {"FENICE_EXE", "path", "python", "user",
@@ -73,6 +75,12 @@ std::string switch_value(const char* name) {
     find(name, "path");
     const char* v = std::getenv(name);
     return v ? v : "";
+}
+
+double switch_number(const char* name) {
+    find(name, "number");
+    const char* v = std::getenv(name);
+    return v ? std::strtod(v, nullptr) : 0.0;
 }
 
 void print_env_switches(std::FILE* out, bool all) {

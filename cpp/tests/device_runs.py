@@ -48,7 +48,7 @@ CONSERVED = 5e-14
 SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
 
 
-def run(case, values, folder, on_cpu=False):
+def run(case, values, folder, on_cpu=False, memory=None):
     """(final state and leaves (None: a uniform mesh), or None and the last line the solver printed)"""
     if case.startswith("riemann2d:"):
         case = regression.riemann_case_file(int(case.split(":")[1]), folder)
@@ -57,7 +57,7 @@ def run(case, values, folder, on_cpu=False):
     cmd = [regression.EXE, "--case", case, "--no-logo", "--threads", "2"]
     for k, v in values.items():
         cmd += ["--set", f"{k}={str(v).replace('{REF}', regression.REF)}"]
-    env = dict(os.environ, FENICE_NO_PIN="1", **({"FENICE_GPU_ON_CPU": "1"} if on_cpu else {}))
+    env = dict(os.environ, FENICE_NO_PIN="1", **({"FENICE_GPU_ON_CPU": "1"} if on_cpu else {}), **({"FENICE_GPU_MEMORY": str(memory)} if memory else {}))
     res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
     if res.returncode != 0 or not os.path.exists(dump):
         return None, ((res.stdout + res.stderr).strip().splitlines() or ["no output"])[-1]
@@ -356,6 +356,28 @@ def resumed(case, values, card):
     return "resumed run the same", ""
 
 
+def outgrown(case, values, card):
+    """A mesh that outgrows the card: the run stops with a checkpoint, and resumed on the CPU it is the uninterrupted run."""
+    with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as tmp:
+        one, two = (os.path.join(tmp, n) for n in ("one", "two"))
+        for folder in (one, two):
+            os.makedirs(folder)
+        v = {**values, "device": "gpu", "gpu_precision": "double"}
+        whole, why = run(case, {**values, "device": "cpu"}, one)
+        if whole is None:
+            return "", why
+        for room in np.geomspace(0.05, 200, 60):   # the least memory in which the run starts: it is too little once the mesh has grown
+            stopped, why = run(case, v, two, not card, memory=room)
+            if stopped is not None:
+                return "", "the mesh never outgrew the memory"
+            if "saved in the checkpoint" in why:
+                break
+        rest, why = run(case, {**values, "device": "cpu", "resume": "true"}, two)
+        if rest is None or rest.tobytes() != whole.tobytes():
+            return "", f"resumed on the CPU the run differs {why}"
+    return f"stopped at {room:.2f} MB, resumed the same", ""
+
+
 def conserved(case, values, card):
     """Mass and energy of a run in mixed precision in a closed box (a sliding side does work: the mass alone)."""
     names = ("mass",) if "moving_wall" in values.values() else ("mass", "total_energy")
@@ -496,6 +518,7 @@ def main():
             ("sliding side", "Lid Driven Cavity", {**no_slip, "bc_ymax": "moving_wall"}), ("refined", "Isentropic Vortex", {"use_amr": "true", "amr_max_level": 1}),
             ("cylinder", "IBM Flow over Cylinder", {"nx": 48, "ny": 24}), ("3-D", "Taylor-Green Vortex 3D", {"nx": 12, "ny": 12, "nz": 12}),
             ("half a brick on the road", "IBM Flow over Cylinder", {**cut, **brick, "ibm_cy": 0, "ibm_cz": 0, "max_steps": 100, "t_end": 1000, "save_interval": 1000000}))]
+        jobs += [(n + ", outgrows the card", outgrown, *whole[n]) for n in ("shock, refined", "sphere, refined")]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]
         failures = same = 0
