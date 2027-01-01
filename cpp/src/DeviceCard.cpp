@@ -58,6 +58,7 @@ struct Driver {
     int(FV_CALL* get)(int*, int);
     int(FV_CALL* name)(char*, int, int);
     int(FV_CALL* capacity)(size_t*, int);
+    int(FV_CALL* room)(size_t*, size_t*);
     int(FV_CALL* error)(int, const char**);
     int(FV_CALL* context)(Handle*, unsigned, int);
     int(FV_CALL* destroy)(Handle);
@@ -93,6 +94,7 @@ struct Driver {
         set(get, "cuDeviceGet");
         set(name, "cuDeviceGetName");
         set(capacity, "cuDeviceTotalMem_v2");
+        set(room, "cuMemGetInfo_v2");
         set(error, "cuGetErrorString");
         set(context, "cuCtxCreate_v2");
         set(destroy, "cuCtxDestroy_v2");
@@ -117,6 +119,8 @@ public:
         name_ = text;
         check(d_.capacity(&capacity_, id), "size of its memory");
         check(d_.context(&context_, 0, id), "context");
+        size_t all = 0;
+        check(d_.room(&free_, &all), "its free memory");
         Handle module = nullptr;
         const int e = d_.load(&module, kDeviceCode);
         if (e == kErrorPtxVersion)
@@ -133,10 +137,10 @@ public:
         // (Windows may lend the card memory of the computer beyond its own, with which a run goes on many times slower: refused here)
         size_t held = bytes;
         for (const auto& x : sizes_) held += x.second;
-        const int e = held > capacity_ ? kErrorMemory : d_.allocate(&a, bytes ? bytes : 1);
+        const int e = held > free_ ? kErrorMemory : d_.allocate(&a, bytes ? bytes : 1);
         if (e == kErrorMemory)
             throw DeviceMemoryError("the memory of the graphics card (" + name_ + ", " + std::to_string(capacity_ / 1000000) + " MB) does not hold the run: it asked for " +
-                                    std::to_string(held / 1000000) + " MB, and other programs use some of it");
+                                    std::to_string(held / 1000000) + " MB, and " + std::to_string(free_ / 1000000) + " were free when it started");
         check(e, "memory");
         sizes_[a] = bytes;
         return reinterpret_cast<void*>(a);
@@ -171,7 +175,7 @@ private:
 
     Driver d_;
     std::string name_;
-    size_t capacity_ = 0;
+    size_t capacity_ = 0, free_ = 0;    // of its memory: all, and what no program used at the start
     std::map<Address, size_t> sizes_;   // of what it holds
     Handle context_ = nullptr;
     Handle kernel_[static_cast<int>(DeviceKernel::Count)][2] = {};

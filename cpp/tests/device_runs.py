@@ -357,7 +357,7 @@ def resumed(case, values, card):
 
 
 def outgrown(case, values, card):
-    """A mesh that outgrows the card: the run stops with a checkpoint, and resumed on the CPU it is the uninterrupted run."""
+    """A mesh that outgrows the card: the run stops with a checkpoint, and resumed on the CPU it is the uninterrupted run (with the SST model on the card to a rounding)."""
     with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as tmp:
         one, two = (os.path.join(tmp, n) for n in ("one", "two"))
         for folder in (one, two):
@@ -373,7 +373,7 @@ def outgrown(case, values, card):
             if "saved in the checkpoint" in why:
                 break
         rest, why = run(case, {**values, "device": "cpu", "resume": "true"}, two)
-        if rest is None or rest.tobytes() != whole.tobytes():
+        if rest is None or not (nearly(whole, rest, ROUNDING_SST) if card and is_sst(values) else rest.tobytes() == whole.tobytes()):
             return "", f"resumed on the CPU the run differs {why}"
     return f"stopped at {room:.2f} MB, resumed the same", ""
 
@@ -518,7 +518,7 @@ def main():
             ("sliding side", "Lid Driven Cavity", {**no_slip, "bc_ymax": "moving_wall"}), ("refined", "Isentropic Vortex", {"use_amr": "true", "amr_max_level": 1}),
             ("cylinder", "IBM Flow over Cylinder", {"nx": 48, "ny": 24}), ("3-D", "Taylor-Green Vortex 3D", {"nx": 12, "ny": 12, "nz": 12}),
             ("half a brick on the road", "IBM Flow over Cylinder", {**cut, **brick, "ibm_cy": 0, "ibm_cz": 0, "max_steps": 100, "t_end": 1000, "save_interval": 1000000}))]
-        jobs += [(n + ", outgrows the card", outgrown, *whole[n]) for n in ("shock, refined", "sphere, refined")]
+        jobs += [(n + ", outgrows the card", outgrown, *whole[n]) for n in ("shock, refined", "sphere, refined", "SST, half a brick on a moving road, refined")]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]
         failures = same = 0
