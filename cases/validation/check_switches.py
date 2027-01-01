@@ -3,7 +3,7 @@
     python cases/validation/check_switches.py
 
 Checks that (1) no FENICE_* variable is read with getenv outside cpp/src/Switches.cpp, (2) every switch the solver reads through
-switch_on / switch_value is in the table printed by `fenice --print-switches`, and every table entry for the solver is read
+switch_on / switch_value / switch_number is in the table printed by `fenice --print-switches`, and every table entry for the solver is read
 somewhere (no dead entries), (3) every Python-side entry is read by the Python package, (4) the documentation page of the
 switches takes its table from the solver. Exit code 0 when everything agrees.
 """
@@ -29,8 +29,8 @@ for p in sources:
     rel = p.relative_to(REPO).as_posix()
     if rel != "cpp/src/Switches.cpp":
         for m in re.finditer(r'getenv\(\s*"(FENICE_\w+)"', text):
-            problems.append(f"{rel}: getenv(\"{m.group(1)}\"): read it through switch_on / switch_value")
-        for m in re.finditer(r'switch_(?:on|value)\(\s*"(FENICE_\w+)"', text):
+            problems.append(f"{rel}: getenv(\"{m.group(1)}\"): read it through switch_on / switch_value / switch_number")
+        for m in re.finditer(r'switch_(?:on|value|number)\(\s*"(FENICE_\w+)"', text):
             used.add(m.group(1))
             if m.group(1) not in table:
                 problems.append(f"{rel}: {m.group(1)} is not in the table")
