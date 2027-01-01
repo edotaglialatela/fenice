@@ -290,29 +290,26 @@ inline void item(const SstValueArgs& a, int i) {
     a.values[a.stride + c] = static_cast<Real>(solid ? a.law.omega_in : a.T[a.stride + c] / a.U[c]);
 }
 
-// The means of finer leaves, after those of the flow (MeanArgs, CellFluxEngine::sst_virtuals).
+// Each item forms its own density before using it for the two turbulent variables.
 struct SstMeanArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::SstMean;
     static constexpr bool kInSingle = kSingle;
-    const int* child;
-    long long count;
-    int means, first;
-    const double* U;
+    MeanArgs flow;
     double* T;
     Real* values;
-    long long stride;
-    int dim;
 };
-inline void item(const SstMeanArgs& a, int i) {
+inline void item(const SstMeanArgs& s, int i) {
+    const MeanArgs& a = s.flow;
+    item(a, i);
     const long long v = a.first + i;
     const int c = a.means + static_cast<int>(v);
     FV_UNROLL
     for (int q = 0; q < 2; ++q) {
-        double* const T = a.T + q * a.stride;
+        double* const T = s.T + q * a.stride;
         const auto of = [&](int k) { return T[a.child[k * a.count + v]]; };
         const double low = (of(0) + of(1)) + (of(2) + of(3));
         T[c] = a.dim == 2 ? low * 0.25 : (low + ((of(4) + of(5)) + (of(6) + of(7)))) * 0.125;
-        a.values[q * a.stride + c] = static_cast<Real>(T[c] / a.U[c]);
+        s.values[q * a.stride + c] = static_cast<Real>(T[c] / a.U[c]);
     }
 }
 

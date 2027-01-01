@@ -413,18 +413,14 @@ private:
         a.gas = run_.eos.gas_law();
         a.shift = run_.pressure;
         a.dim = g_.dim;
-        dev_->run(a, L.means);
-        if (!run_.sst) return;
+        if (!run_.sst) {
+            dev_->run(a, L.means);
+            return;
+        }
         typename K::SstMean s{};
-        s.child = child_.p;
-        s.count = t_.means;
-        s.means = g_.means;
-        s.first = L.first_mean;
-        s.U = seen();
+        s.flow = a;
         s.T = T_.p;
         s.values = values_.p;
-        s.stride = stride_;
-        s.dim = g_.dim;
         dev_->run(s, L.means);
     }
 
@@ -1278,6 +1274,36 @@ private:
                     axis.push_back(static_cast<unsigned char>(s / 2));
                     parted.push_back(arrays_->parted[s * n + k] ? 1 : ghost ? 2 : 0);
                 }
+        // Keep faces taking the same branches together, retaining their original order within each group.
+        if (g_.dim == 3 && !left.empty()) {
+            const size_t total = left.size();
+            const auto group = [&](size_t i) {
+                return static_cast<size_t>(((axis[i] * 3 + parted[i]) * 2 + (fit_left[i] >= 0)) * 2 + (fit_right[i] >= 0));
+            };
+            size_t next[36]{};
+            for (size_t i = 0; i < total; ++i) ++next[group(i)];
+            size_t pos = 0;
+            for (size_t& b : next) {
+                const size_t count = b;
+                b = pos;
+                pos += count;
+            }
+            std::vector<int> dest(total);
+            for (size_t i = 0; i < total; ++i) dest[i] = static_cast<int>(next[group(i)]++);
+            const auto reorder = [&](auto& v) {
+                auto sorted = v;
+                for (size_t i = 0; i < total; ++i) sorted[static_cast<size_t>(dest[i])] = v[i];
+                v.swap(sorted);
+            };
+            reorder(left);
+            reorder(right);
+            reorder(fit_left);
+            reorder(fit_right);
+            reorder(axis);
+            reorder(parted);
+            for (int& id : of)
+                if (id >= 0) id = dest[static_cast<size_t>(id)];
+        }
         wall_of_host_ = of;
         wall_faces_.count = static_cast<int>(left.size());
         wall_faces_.left = put(wall_left_, left);
