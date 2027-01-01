@@ -268,17 +268,32 @@ void CutWall3::setup() {
     C.band_of.assign(nzone, -1);
     for (size_t b = 0; b < cells.size(); ++b) C.band_of[static_cast<size_t>(C.s(cells[b]))] = static_cast<int>(b);
     C.band.resize(cells.size());
-    // a surface: the curvature of the wall of every cut cell (read by the slip wall's pressure balance only)
-    std::vector<std::array<double, 6>> bend(opt_.surface && !no_slip() ? g.cut.size() : 0);
-    const int nbend = static_cast<int>(bend.size());
+    // the curvature of the wall of every cut cell (read by the slip wall's pressure balance only)
+    C.bend.assign(no_slip() ? 0 : g.cut.size(), {});
+    const int nbend = static_cast<int>(C.bend.size());
 #pragma omp parallel for schedule(dynamic, 16) if (nbend >= kOmpMinHeavyWork)
     for (int k = 0; k < nbend; ++k) {
         const auto& wm = g.wall_mid[static_cast<size_t>(k)];
+        std::array<double, 6>& to = C.bend[static_cast<size_t>(k)];
+        if (sphere) {   // the sphere's exact curvature: 1 / r in every tangential direction
+            to[0] = to[3] = to[5] = 1.0 / opt_.radius;
+            continue;
+        }
+        if (!opt_.surface) {   // of an extruded wall: in the layer, along its tangent (none along z)
+            double wx, wy, bnx, bny;
+            body_.closest_wall_point(wm[0], wm[1], wx, wy, bnx, bny);
+            const double kap = body_.wall_curvature(wx, wy, bnx, bny, 1.5 * h);
+            const double tx = -bny, ty = bnx;
+            to[0] = kap * tx * tx;
+            to[1] = kap * tx * ty;
+            to[3] = kap * ty * ty;
+            continue;
+        }
         std::array<double, 3> w, nw;
         double K[6];
         body_.closest_wall_point3(wm[0], wm[1], wm[2], w[0], w[1], w[2], nw[0], nw[1], nw[2]);
         body_.surface_curvature(w, nw, 1.5 * h, K);
-        std::copy(K, K + 6, bend[static_cast<size_t>(k)].begin());
+        std::copy(K, K + 6, to.begin());
     }
     // the fit of each band cell (one cell per task: it writes only its own entry, the same bits whatever the thread count)
     const auto fit = [&](size_t bi, int& fallback, int& linear) {
@@ -360,21 +375,8 @@ void CutWall3::setup() {
                         if (im.mirror >> a & 1) b.wn[b.nw][a] = -b.wn[b.nw][a];
                     const double dist = std::max(std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]), kCutWallMinDistance * h);
                     b.wv[b.nw] = 1.0 / (dist * dist);
-                    if (sphere) {   // the sphere's exact curvature: 1 / r in every tangential direction
-                        b.wk[b.nw][0] = b.wk[b.nw][3] = b.wk[b.nw][5] = 1.0 / opt_.radius;
-                    } else if (opt_.surface) {
-                        if (!no_slip()) std::copy(bend[static_cast<size_t>(kn)].begin(), bend[static_cast<size_t>(kn)].end(), b.wk[b.nw]);
-                        mirror_moments(b.wk[b.nw], im.mirror);
-                    } else {   // the curvature of an extruded wall: in the layer, along its tangent (none along z)
-                        double wx, wy, bnx, bny;
-                        const auto& wm = g.wall_mid[static_cast<size_t>(kn)];
-                        body_.closest_wall_point(wm[0], wm[1], wx, wy, bnx, bny);
-                        const double kap = body_.wall_curvature(wx, wy, bnx, bny, 1.5 * h);
-                        const double tx = -bny, ty = bnx;
-                        b.wk[b.nw][0] = kap * tx * tx;
-                        b.wk[b.nw][1] = kap * tx * ty;
-                        b.wk[b.nw][3] = kap * ty * ty;
-                    }
+                    b.wc[b.nw] = kn;
+                    b.wm[b.nw] = im.mirror;
                     const int snn = C.s(nn);
                     if (im.self() && (nn == c || C.link[static_cast<size_t>(snn)] == b.slot)) {
                         if (own < 0) own = b.nw;
@@ -977,7 +979,9 @@ void CutWall3::fit() {
                 const double ut = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
                 const double wgt = std::max(0.0, 1.0 - std::abs(un) / (kCutCurvAlpha * ut + 1e-300));
                 double Kt[3];
-                apply_sym3(b.wk[e], t, Kt);
+                std::array<double, 6> K = C.bend[static_cast<size_t>(b.wc[e])];
+                mirror_moments(K.data(), b.wm[e]);
+                apply_sym3(K.data(), t, Kt);
                 const double dpdn = wgt * W[0] * (t[0] * Kt[0] + t[1] * Kt[1] + t[2] * Kt[2]);
                 const double cs = fluid_.sound_speed(W[3], W[0]);
                 for (int a = 0; a < 3; ++a) {

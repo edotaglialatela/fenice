@@ -23,6 +23,7 @@ constexpr double kNoWallLaw = 1e300, kNoWallSpeed = 1e30;
 struct WallTable {
     int dim, zone, bands, faces, smalls, writes;   // faces: the viscous ones, first those between two band cells (`pairs`), then those on a plane of symmetry
     int pairs;
+    int cuts;                        // the walls of the fits: one per cut cell of the geometry (3-D), one per band cell and wall (2-D)
     bool viscous;                    // the run has viscous terms
     bool no_slip;                    // the fits hold the gas at the wall, else it slides
     bool wall_law;                   // the shear of a cut cell is that of the wall law
@@ -32,8 +33,8 @@ struct WallTable {
     double area[3];
 
     // The fit of a band cell (Band3); a sliver takes that of its master (fit_of)
-    const int *cell, *fit_of, *neighbours, *neighbour, *walls;
-    const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, + 2 x the axes of a mirror image (kMirrorY, kMirrorZ, kRoad; a wall: kRoad alone); kind: 1 with walls, 2 quadratic velocity
+    const int *cell, *fit_of, *neighbours, *neighbour, *walls, *wall;   // wall: the places in wall_normal and wall_bend
+    const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, + 2 x the axes of a mirror image (kMirrorY, kMirrorZ, kRoad; a wall: kRoad, and the axes its normal and curvature are mirrored along); kind: 1 with walls, 2 quadratic velocity
     const double *pull;              // weight x offset of a neighbour
     const double *inv, *inv_scalar, *inv_velocity, *wall_normal, *wall_offset, *wall_weight, *wall_bend;
     const double *quad, *quad_self, *quad_road, *moment;   // (quad*: with `quadratic`) quad_road: the weight of the walls beyond a road, which move at twice its speed
@@ -73,8 +74,8 @@ struct WallTable {
         const long long b = bands, v = faces, s = smalls, w = writes;
         f(cell, b); f(fit_of, b); f(neighbours, b); f(neighbour, wide * b); f(walls, b);
         f(mark, wide * b); f(wall_mark, wide_walls * b); f(kind, b); f(pull, 3 * wide * b);
-        f(inv, 6 * b); f(inv_scalar, 6 * b); f(inv_velocity, 81 * b); f(wall_normal, 3 * wide_walls * b); f(wall_offset, 3 * wide_walls * b);
-        f(wall_weight, wide_walls * b); f(wall_bend, 6 * wide_walls * b); f(quad, quadratic ? 9 * wide * b : 0); f(quad_self, quadratic ? 9 * b : 0); f(quad_road, quadratic && (road[0] || road[1]) ? 9 * b : 0); f(moment, 6 * b);
+        f(inv, 6 * b); f(inv_scalar, 6 * b); f(inv_velocity, 81 * b); f(wall, wide_walls * b); f(wall_normal, 3ll * cuts); f(wall_offset, 3 * wide_walls * b);
+        f(wall_weight, wide_walls * b); f(wall_bend, no_slip ? 0 : 6ll * cuts); f(quad, quadratic ? 9 * wide * b : 0); f(quad_self, quadratic ? 9 * b : 0); f(quad_road, quadratic && (road[0] || road[1]) ? 9 * b : 0); f(moment, 6 * b);
         f(across, 6 * b); f(wet, 6 * b); f(face_offset, 18 * b); f(wall_point, 3 * b); f(is_cut, b); f(wall_vector, 3 * b); f(fluid, b); f(fluid_cut, b);
         f(bound, b); f(bound_viscous, b); f(sample_height, wall_law ? b : 0); f(sample_mark, wall_law ? b : 0);
         f(lower, v); f(upper, v); f(face_axis, v); f(band_faces, 6 * b); f(face_area, v); f(wall_length, dim == 2 ? b : 0); f(between, dim == 2 ? 9 * v : 0);

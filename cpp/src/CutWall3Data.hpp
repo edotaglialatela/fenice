@@ -41,7 +41,9 @@ struct Band3 {
     double inv[6] = {};
     bool walled = false;
     int nw = 0;
-    double wn[27][3] = {}, wd[27][3] = {}, wv[27] = {}, wk[27][6] = {};
+    double wn[27][3] = {}, wd[27][3] = {}, wv[27] = {};
+    int wc[27] = {};              // the cut cell of the wall (of the geometry's list): its curvature is Cut3::bend's
+    unsigned char wm[27] = {};    // the axes the wall is mirrored along
     bool wpr[27] = {}, wr[27] = {};   // wr: the wall of an image beyond a road, which moves at twice the road's speed
     double invs[6] = {};
     double invv[81] = {};
@@ -102,6 +104,7 @@ struct CutWall3::Cut3 {
     std::vector<std::array<double, 3>> rel;       // per slot: where the average sits (fluid centroid, or the centre), from the cell's centre
     std::vector<std::vector<int>> groups;         // the link groups (global cells, master first)
     std::vector<Band3> band;
+    std::vector<std::array<double, 6>> bend;      // where the gas slides, per cut cell: the curvature of its wall
     std::vector<Srd3> srd;
     std::vector<int> touched;                     // slots the redistribution writes
     std::vector<int> touched_slot;                // per slot: its index in `touched` (-1)

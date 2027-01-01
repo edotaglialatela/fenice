@@ -151,7 +151,8 @@ inline void item(const WallFitArgs& a, int k) {
                         for (int d = 0; d < 2; ++d) rv[3 * u + d] -= weight * W.q[1 + u] * off[d];
                     continue;
                 }
-                const double nf[2] = {t.wall_normal[3 * e * n + b], t.wall_normal[(3 * e + 1) * n + b]};
+                const long long at = t.wall[e * n + b], cuts = t.cuts;
+                const double nf[2] = {t.wall_normal[at], t.wall_normal[cuts + at]};
                 const double un = W.q[1] * nf[0] + W.q[2] * nf[1], tx = W.q[1] - un * nf[0], ty = W.q[2] - un * nf[1];
                 const double rhs = -weight * un;
                 FV_UNROLL
@@ -160,7 +161,7 @@ inline void item(const WallFitArgs& a, int k) {
                     for (int d = 0; d < 2; ++d) rv[3 * u + d] += rhs * nf[u] * off[d];
                 const double ut = sqrt(tx * tx + ty * ty);
                 const double wgt = larger_of(0.0, 1.0 - fabs(un) / (a.bend_from * ut + 1e-300));
-                const double dpdn = wgt * W.q[0] * t.wall_bend[6 * e * n + b] * (tx * tx + ty * ty);
+                const double dpdn = wgt * W.q[0] * t.wall_bend[at] * (tx * tx + ty * ty);
                 const double cs = VEos(a.gas).sound_speed(number(W.q[3]), number(W.q[0])).x;
                 FV_UNROLL
                 for (int d = 0; d < 2; ++d) {
@@ -186,10 +187,18 @@ inline void item(const WallFitArgs& a, int k) {
                         for (int d = 0; d < 3; ++d) o[d] = -(weight * (W.q[1] - 2.0 * a.road) * off[d]);
                 } else {
                     double nf[3], K[6], Kt[3];
+                    const long long at = t.wall[e * n + b], cuts = t.cuts;
                     FV_UNROLL
-                    for (int d = 0; d < 3; ++d) nf[d] = t.wall_normal[(3 * e + d) * n + b];
+                    for (int d = 0; d < 3; ++d) nf[d] = t.wall_normal[d * cuts + at];
                     FV_UNROLL
-                    for (int q = 0; q < 6; ++q) K[q] = t.wall_bend[(6 * e + q) * n + b];
+                    for (int q = 0; q < 6; ++q) K[q] = t.wall_bend[q * cuts + at];
+                    const int axes = t.wall_mark[e * n + b] >> 1;
+                    const bool y = axes & kMirrorY, z_axis = axes & kMirrorZ;   // (mirror_moments)
+                    if (y) nf[1] = -nf[1];
+                    if (z_axis) nf[2] = -nf[2];
+                    if (y) K[1] = -K[1];
+                    if (z_axis) K[2] = -K[2];
+                    if (y != z_axis) K[4] = -K[4];
                     const double un = W.q[1] * nf[0] + W.q[2] * nf[1] + W.q[4] * nf[2];
                     const double v[3] = {W.q[1] - un * nf[0], W.q[2] - un * nf[1], W.q[4] - un * nf[2]};
                     const double rhs = -weight * un;
