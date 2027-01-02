@@ -234,9 +234,9 @@ private:
         part = part + more - less;
         memory_.most = std::max(memory_.most, memory_.flow + memory_.wall);
     }
-    // What `make()` takes from the device, `bytes` of it. Where it has not enough, the arrays that a step reads least (lendable) go to the computer's
-    // memory one after the other, and lose what they hold: only while the mesh is followed, after which the caller brings the states back. With none
-    // left: a DeviceMemoryError. Null if the array the memory is for, `wanted`, was the one to go.
+    // What `make()` takes from the device, `bytes` of it. Where it has not enough, the states at the start of a step, which it reads least, go to the
+    // computer's memory, and lose what they hold: only while the mesh is followed, after which the caller brings the states back. (Any other array there
+    // makes the steps as slow as the CPU's.) With none left: a DeviceMemoryError. Null if the array the memory is for, `wanted`, was the one to go.
     template <class Make>
     auto fitted(size_t bytes, const void* wanted, Make&& make) -> decltype(make()) {
         for (;;) {
@@ -245,7 +245,7 @@ private:
                 return make();
             } catch (const DeviceMemoryError&) {
                 Array<double>* to_lend = nullptr;
-                for (Array<double>* a : {&P_, &T0_, &V_})
+                for (Array<double>* a : {&P_, &T0_})
                     if (!to_lend && !a->lent && (a->p || a == wanted)) to_lend = a;
                 if (!to_lend) throw;
                 to_lend->lent = true;
