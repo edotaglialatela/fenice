@@ -236,7 +236,7 @@ private:
     }
     // What `make()` takes from the device, `bytes` of it. Where it has not enough, the states at the start of a step, which it reads least, go to the
     // computer's memory, and lose what they hold: only while the mesh is followed, after which the caller brings the states back. (Any other array there
-    // makes the steps as slow as the CPU's.) With none left: a DeviceMemoryError. Null if the array the memory is for, `wanted`, was the one to go.
+    // makes the steps as slow as the CPU's; a uniform mesh swaps the two states, and pays more.) With none left: a DeviceMemoryError. Null if the array the memory is for, `wanted`, was the one to go.
     template <class Make>
     auto fitted(size_t bytes, const void* wanted, Make&& make) -> decltype(make()) {
         for (;;) {
