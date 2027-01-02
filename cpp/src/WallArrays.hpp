@@ -27,6 +27,7 @@ struct WallArrays {
     explicit WallArrays(const CutWall3& wall);
     explicit WallArrays(const CutWall2& wall);
     // The table on a device, in one piece of its memory: `block`, of `bytes`, made larger where it is too small.
+    size_t bytes() const;   // of that piece
     WallTable on(Device& d, void*& block, size_t& bytes) const;
     // Gives back the tables but those a DeviceFlow reads here when the mesh changes (cell, is_cut, wet); the others are null after it.
     void release_uploaded();

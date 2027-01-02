@@ -40,7 +40,7 @@ struct WallTable {
     const int *cell, *fit_of, *neighbours, *neighbour, *walls, *wall;   // wall: the places in wall_normal and wall_bend
     const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, + 2 x the axes of a mirror image (kMirrorY, kMirrorZ, kRoad; a wall: kRoad, and the axes its normal and curvature are mirrored along); kind: 1 with walls, 2 quadratic velocity
     // The offset of a neighbour or of a wall from the cell's position: in 2-D as such (pull: times the weight; wall_offset). In 3-D made where it is
-    // read (fit_offset) from the steps to the cell it lies in (packed_steps) and its place from that cell's centre (position: of a zone cell; wall_place: of a wall).
+    // read (fit_offset) from the steps to the cell it lies in (packed_steps) and its place from that cell's centre (position: of a zone cell; wall_place: of a wall; x, y, z side by side, a cell reads those of many others).
     const double *pull;
     const unsigned char *step, *wall_step;
     const double *weight, *position, *wall_place;

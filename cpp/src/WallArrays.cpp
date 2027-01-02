@@ -169,14 +169,14 @@ WallArrays::WallArrays(const CutWall3& wall) {
             for (size_t q = 0; q < 6 && !t.no_slip; ++q) wk[at(q, cuts, kc)] = C.bend[kc][q];
             const int c = g.cut[kc];
             const double centre[3] = {m.xc(c % m.nx + g.i0), m.yc((c / m.nx) % m.ny + g.j0), m.zc(c / (m.nx * m.ny) + g.k0)};
-            for (size_t a = 0; a < 3; ++a) place[at(a, cuts, kc)] = g.wall_mid[kc][a] - centre[a];
+            for (size_t a = 0; a < 3; ++a) place[3 * kc + a] = g.wall_mid[kc][a] - centre[a];
         }
         for (size_t z = 0; z < nz; ++z)
-            for (size_t a = 0; a < 3; ++a) position[at(a, nz, z)] = C.rel[z][a];
+            for (size_t a = 0; a < 3; ++a) position[3 * z + a] = C.rel[z][a];
         // whether the kernels make the offset `d` of a fit from these tables, to the last bit (fit_offset of WallKernels.inl)
-        const auto check = [&](const double* from, size_t many, int which, int steps, int slot, const double* d) {
+        const auto check = [&](const double* from, int which, int steps, int slot, const double* d) {
             for (int a = 0; a < 3; ++a) {
-                const double r = from[at(static_cast<size_t>(a), many, static_cast<size_t>(which))], own = C.rel[static_cast<size_t>(slot)][static_cast<size_t>(a)];
+                const double r = from[3 * static_cast<size_t>(which) + static_cast<size_t>(a)], own = C.rel[static_cast<size_t>(slot)][static_cast<size_t>(a)];
                 if (((steps >> (5 + a) & 1 && a > 0 ? -r : r) - own) + ((steps >> 2 * a & 3) - 1) * t.side[a] != d[a]) throw std::logic_error("WallArrays: an offset of a fit is not the one of its cells");
             }
         };
@@ -194,7 +194,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
                 mark[at(e, n, k)] = static_cast<unsigned char>((b.pr[e] ? 1 : 0) + 2 * b.nf[e]);
                 step[at(e, n, k)] = b.ns[e];
                 weight[at(e, n, k)] = b.w[e];
-                check(position, nz, b.nb[e], b.ns[e], b.slot, b.d[e]);
+                check(position, b.nb[e], b.ns[e], b.slot, b.d[e]);
                 if (t.quadratic)
                     for (size_t p = 0; p < 9; ++p) quad[at(9 * e + p, n, k)] = C.quad[k].qn[e][p];
             }
@@ -203,7 +203,7 @@ WallArrays::WallArrays(const CutWall3& wall) {
                 wall_at[at(e, n, k)] = b.wc[e];
                 wv[at(e, n, k)] = b.wv[e];
                 wall_step[at(e, n, k)] = b.ws[e];
-                check(place, cuts, b.wc[e], b.ws[e], b.slot, b.wd[e]);
+                check(place, b.wc[e], b.ws[e], b.slot, b.wd[e]);
             }
             for (size_t q = 0; q < 6; ++q) {
                 inv[at(q, n, k)] = b.inv[q];
@@ -634,11 +634,22 @@ WallArrays::WallArrays(const CutWall2& wall) {
     written(link, own, keep, count, touched, small, std::move(read));
 }
 
+namespace {
+// (a table that starts where the card's reads do is read in fewer of them)
+template <class T>
+size_t rounded(const T*, long long count) { return (static_cast<size_t>(count) * sizeof(T) + 255) / 256 * 256; }
+}   // namespace
+
+size_t WallArrays::bytes() const {
+    WallTable t = table;
+    size_t n = 0;
+    t.each([&](auto& p, long long count) { n += rounded(p, count); });
+    return n;
+}
+
 WallTable WallArrays::on(Device& d, void*& block, size_t& bytes) const {
     WallTable t = table;
-    size_t need = 0;
-    const auto size = [](auto* p, long long count) { return (static_cast<size_t>(count) * sizeof(*p) + 7) / 8 * 8; };
-    t.each([&](auto& p, long long count) { need += size(p, count); });
+    const size_t need = this->bytes();
     if (need > bytes || !block) {   // (no room to grow: the wall of a body at rest keeps its size)
         d.release(block);
         block = nullptr;
@@ -651,7 +662,7 @@ WallTable WallArrays::on(Device& d, void*& block, size_t& bytes) const {
         using T = std::remove_cv_t<std::remove_pointer_t<std::remove_reference_t<decltype(p)>>>;
         T* const to = reinterpret_cast<T*>(static_cast<char*>(block) + at);
         if (count > 0) d.upload(to, p, static_cast<size_t>(count) * sizeof(T));
-        at += size(p, count);
+        at += rounded(p, count);
         p = to;
     });
     return t;

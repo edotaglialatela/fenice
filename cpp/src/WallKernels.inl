@@ -81,15 +81,17 @@ inline void item(const WallZoneArgs& a, int i) {
     store_primitives(a.gas, 0.0, u, a.zone, a.count, i);
 }
 
-// The offset from the position `own` of a band cell (from its centre) of the point at place `at` of `count` from the centre of the cell that
+// The offset from the position `own` of a band cell (from its centre) of the point whose place number `at` is from the centre of the cell that
 // `step` leads to (CutWall3::setup's own arithmetic).
-inline Numbers<3> fit_offset(const WallTable& t, const double* place, long long count, long long at, int step, const Numbers<3>& own) {
-    Numbers<3> r = numbers<3>(place, count, at);
+inline Numbers<3> fit_offset(const WallTable& t, const double* place, long long at, int step, const Numbers<3>& own) {
+    Numbers<3> r = {{place[3 * at], place[3 * at + 1], place[3 * at + 2]}};
     if (step & 64) r.q[1] = -r.q[1];
     if (step & 128) r.q[2] = -r.q[2];
-    const int d[3] = {(step & 3) - 1, (step >> 2 & 3) - 1, (step >> 4 & 3) - 1};
     FV_UNROLL
-    for (int a = 0; a < 3; ++a) r.q[a] = (r.q[a] - own.q[a]) + d[a] * t.side[a];
+    for (int a = 0; a < 3; ++a) {
+        const int d = step >> 2 * a & 3;   // (chosen, not multiplied: the card is slow in double)
+        r.q[a] = (r.q[a] - own.q[a]) + (d == 1 ? 0.0 : d == 2 ? t.side[a] : -t.side[a]);
+    }
     return r;
 }
 
@@ -113,7 +115,7 @@ inline void item(const WallFitArgs& a, int k) {
     PairSum<15> g;           // without a quadratic fit: variable q along axis a at 5 a + q; with one only density and pressure
     PairSum<27> velocity;    // the nine coefficients of each velocity
     const int count = t.neighbours[b];
-    const Numbers<3> own = t.dim == 3 ? numbers<3>(t.position, z, t.cell[b]) : Numbers<3>{};
+    const Numbers<3> own = t.dim == 3 ? numbers<3>(t.position + 3ll * t.cell[b], 1, 0) : Numbers<3>{};
     for (int e = 0; e < count; ++e) {
         const long long at = e * n + b;
         const int mark = t.mark[at];
@@ -129,7 +131,7 @@ inline void item(const WallFitArgs& a, int k) {
         double o[15];
         Numbers<3> pulls;
         if (t.dim == 3) {
-            pulls = fit_offset(t, t.position, z, t.neighbour[at], t.step[at], own);
+            pulls = fit_offset(t, t.position, t.neighbour[at], t.step[at], own);
             const double weight = t.weight[at];
             FV_UNROLL
             for (int d = 0; d < 3; ++d) pulls.q[d] = weight * pulls.q[d];
@@ -194,10 +196,11 @@ inline void item(const WallFitArgs& a, int k) {
         } else if (!quad || !t.no_slip) {
             PairSum<15> rows;   // (velocity rows 0-8, the balance of the curvature for p 9-11 and for rho 12-14)
             const int nw = t.walls[b];
+            const double cs = t.no_slip ? 0.0 : VEos(a.gas).sound_speed(number(W.q[3]), number(W.q[0])).x, cs2 = cs * cs;
             for (int e = 0; e < nw; ++e) {
                 const double weight = t.wall_weight[e * n + b];
                 const long long at = t.wall[e * n + b], cuts = t.cuts;
-                const Numbers<3> from = fit_offset(t, t.wall_place, cuts, at, t.wall_step[e * n + b], own);
+                const Numbers<3> from = fit_offset(t, t.wall_place, at, t.wall_step[e * n + b], own);
                 const double* const off = from.q;
                 double o[15] = {};
                 if (t.no_slip) {
@@ -232,12 +235,11 @@ inline void item(const WallFitArgs& a, int k) {
                     const double wgt = larger_of(0.0, 1.0 - fabs(un) / (a.bend_from * ut + 1e-300));
                     apply_sym(K, v, Kt);
                     const double dpdn = wgt * W.q[0] * (v[0] * Kt[0] + v[1] * Kt[1] + v[2] * Kt[2]);
-                    const double cs = VEos(a.gas).sound_speed(number(W.q[3]), number(W.q[0])).x;
                     FV_UNROLL
-                    for (int d = 0; d < 3; ++d) {
-                        o[9 + d] = nf[d] * dpdn;
-                        o[12 + d] = nf[d] * dpdn / (cs * cs);
-                    }
+                    for (int d = 0; d < 3; ++d) o[9 + d] = o[12 + d] = nf[d] * dpdn;
+                    if (dpdn != 0.0 || !(cs2 > 0.0))   // (a zero stays what it is: a flat wall, a stream into it)
+                        FV_UNROLL
+                        for (int d = 0; d < 3; ++d) o[12 + d] = o[12 + d] / cs2;
                 }
                 rows.add(o, t.wall_mark[e * n + b] & 1);
             }
@@ -310,8 +312,10 @@ inline void item(const WallFitArgs& a, int k) {
             double dq = 0.0;
             FV_UNROLL
             for (int d = 0; d < 3; ++d) dq += s[5 * d + q] * off.q[d];
-            if (dq > 0.0) phi.q[q] = smaller_of(phi.q[q], (hi.q[q] - W.q[q]) / dq);
-            else if (dq < 0.0) phi.q[q] = smaller_of(phi.q[q], (lo.q[q] - W.q[q]) / dq);
+            if (dq == 0.0) continue;
+            const double room = (dq > 0.0 ? hi.q[q] : lo.q[q]) - W.q[q], used = phi.q[q] * dq * (1.0 + 1e-9);
+            if (dq > 0.0 ? room > used : room < used) continue;   // (surely no smaller factor: a division saved, which the card is slow at)
+            if (dq > 0.0 || dq < 0.0) phi.q[q] = smaller_of(phi.q[q], room / dq);
         }
     }
     FV_UNROLL
