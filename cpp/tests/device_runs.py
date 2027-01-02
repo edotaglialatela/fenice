@@ -48,8 +48,8 @@ CONSERVED = 5e-14
 SIDES = ["wall", "no_slip", "moving_wall", "vel_inlet", "massflow_inlet", "outlet", "transmissive", "nonreflecting"]
 
 
-def run(case, values, folder, on_cpu=False, memory=None):
-    """(final state and leaves (None: a uniform mesh), or None and the last line the solver printed)"""
+def run(case, values, folder, on_cpu=False, memory=None, said=None):
+    """(final state and leaves (None: a uniform mesh), or None and the last line the solver printed); all it printed goes to the list `said`"""
     if case.startswith("riemann2d:"):
         case = regression.riemann_case_file(int(case.split(":")[1]), folder)
     dump = os.path.join(folder, "final.npz")
@@ -59,6 +59,8 @@ def run(case, values, folder, on_cpu=False, memory=None):
         cmd += ["--set", f"{k}={str(v).replace('{REF}', regression.REF)}"]
     env = dict(os.environ, FENICE_NO_PIN="1", **({"FENICE_GPU_ON_CPU": "1"} if on_cpu else {}), **({"FENICE_GPU_MEMORY": str(memory)} if memory else {}))
     res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
+    if said is not None:
+        said.append(res.stdout)
     if res.returncode != 0 or not os.path.exists(dump):
         return None, ((res.stdout + res.stderr).strip().splitlines() or ["no output"])[-1]
     with np.load(dump) as d:
@@ -366,16 +368,47 @@ def outgrown(case, values, card):
         whole, why = run(case, {**values, "device": "cpu"}, one)
         if whole is None:
             return "", why
-        for room in np.geomspace(0.05, 200, 60):   # the least memory in which the run starts: it is too little once the mesh has grown
+        low, high = 0.05, 200.0
+        while True:   # between too little memory to start (MB) and enough for the run to end: what is too little once the mesh has grown
+            room = (low * high) ** 0.5
             stopped, why = run(case, v, two, not card, memory=room)
-            if stopped is not None:
-                return "", "the mesh never outgrew the memory"
             if "saved in the checkpoint" in why:
                 break
+            if high < 1.0005 * low:
+                return "", f"the mesh never outgrew the memory {why}"
+            low, high = (room, high) if stopped is None else (low, room)
         rest, why = run(case, {**values, "device": "cpu", "resume": "true"}, two)
         if rest is None or not (nearly(whole, rest, ROUNDING_SST) if card and is_sst(values) else rest.tobytes() == whole.tobytes()):
             return "", f"resumed on the CPU the run differs {why}"
     return f"stopped at {room:.2f} MB, resumed the same", ""
+
+
+def lent(case, values, card):
+    """A card with just enough memory for the run to end: part of it lies in the computer's memory, and the final state is that of a card with room, in both precisions."""
+    notes = []
+    for precision in ("double", "mixed"):
+        with tempfile.TemporaryDirectory(prefix="fv_device_", ignore_cleanup_errors=True) as tmp:
+            v = {**values, "device": "gpu", "gpu_precision": precision}
+            whole, why = run(case, v, tmp, not card)
+            if whole is None:
+                return "", why
+            low, high, least, said = 0.05, 200.0, None, []
+            while high > 1.02 * low:   # (MB)
+                middle = (low * high) ** 0.5
+                text = []
+                tight, why = run(case, v, tmp, not card, memory=middle, said=text)
+                if tight is None and "FENICE_GPU_MEMORY" not in why:
+                    return "", why
+                if tight is None:
+                    low = middle
+                else:
+                    high, least, said = middle, tight, text
+            if least is None or "are kept in the computer's memory" not in said[0]:
+                return "", f"{precision}: nothing went to the computer's memory"
+            if least.tobytes() != whole.tobytes():
+                return "", f"{precision}: the final state is another one with {high:.2f} MB"
+            notes.append(f"{high:.2f} MB in {precision}")
+    return f"the same with {' and '.join(notes)}", ""
 
 
 def conserved(case, values, card):
@@ -519,6 +552,7 @@ def main():
             ("cylinder", "IBM Flow over Cylinder", {"nx": 48, "ny": 24}), ("3-D", "Taylor-Green Vortex 3D", {"nx": 12, "ny": 12, "nz": 12}),
             ("half a brick on the road", "IBM Flow over Cylinder", {**cut, **brick, "ibm_cy": 0, "ibm_cz": 0, "max_steps": 100, "t_end": 1000, "save_interval": 1000000}))]
         jobs += [(n + ", outgrows the card", outgrown, *whole[n]) for n in ("shock, refined", "sphere, refined", "SST, half a brick on a moving road, refined")]
+        jobs += [(n + ", on a small card", lent, *whole[n]) for n in ("3-D vortex", "shock, refined", "sphere, refined", "SST, half a brick on a moving road, refined")]
         jobs.append(("warning of a slow flow", slow_flow_warning, "Lid Driven Cavity", {}))
         jobs = [j for j in jobs if args.only in j[0]]
         failures = same = 0

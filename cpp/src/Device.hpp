@@ -29,6 +29,8 @@ public:
     virtual size_t capacity() const { return 0; }   // bytes of its memory (0: not known)
     // Memory of the device (a DeviceMemoryError if it has not that much), uninitialised, freed with the Device or before it by release (null: nothing), after the kernels started before.
     virtual void* allocate(size_t bytes) = 0;
+    // The same in the memory of the computer, which the kernels reach over the slow link between the two (on the CPU there is no difference).
+    virtual void* lend(size_t bytes) { return allocate(bytes); }
     virtual void release(void* p) = 0;
     virtual void upload(void* to, const void* from, size_t bytes) = 0;
     // Waits for the kernels started before it.

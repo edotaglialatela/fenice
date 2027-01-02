@@ -2,7 +2,10 @@
 // without one, and needs nothing of the toolkit. The code of the card is inside the program (apps/compile_kernels.cpp).
 #include "Device.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -59,6 +62,8 @@ struct Driver {
     int(FV_CALL* name)(char*, int, int);
     int(FV_CALL* capacity)(size_t*, int);
     int(FV_CALL* room)(size_t*, size_t*);
+    int(FV_CALL* lend)(void**, size_t);
+    int(FV_CALL* release_lent)(void*);
     int(FV_CALL* error)(int, const char**);
     int(FV_CALL* context)(Handle*, unsigned, int);
     int(FV_CALL* destroy)(Handle);
@@ -95,6 +100,8 @@ struct Driver {
         set(name, "cuDeviceGetName");
         set(capacity, "cuDeviceTotalMem_v2");
         set(room, "cuMemGetInfo_v2");
+        set(lend, "cuMemAllocHost_v2");
+        set(release_lent, "cuMemFreeHost");
         set(error, "cuGetErrorString");
         set(context, "cuCtxCreate_v2");
         set(destroy, "cuCtxDestroy_v2");
@@ -134,7 +141,7 @@ public:
     size_t capacity() const override { return capacity_; }
     void* allocate(size_t bytes) override {
         Address a = 0;
-        // (Windows may lend the card memory of the computer beyond its own, with which a run goes on many times slower: refused here)
+        // (Windows may lend the card memory of the computer beyond its own, for whichever arrays it likes: refused here, `lend` is for the caller to choose)
         size_t held = bytes;
         for (const auto& x : sizes_) held += x.second;
         const int e = held > free_ ? kErrorMemory : d_.allocate(&a, bytes ? bytes : 1);
@@ -145,15 +152,38 @@ public:
         sizes_[a] = bytes;
         return reinterpret_cast<void*>(a);
     }
+    void* lend(size_t bytes) override {
+        void* p = nullptr;
+        const int e = d_.lend(&p, bytes ? bytes : 1);
+        if (e == kErrorMemory) throw DeviceMemoryError("neither the graphics card nor the computer has the memory of the run");
+        check(e, "memory of the computer");
+        lent_[reinterpret_cast<Address>(p)] = bytes;
+        return p;   // (the card has it at the same address)
+    }
     void release(void* p) override {
         if (!p) return;
+        if (const auto x = lent_.find(reinterpret_cast<Address>(p)); x != lent_.end()) {
+            check(d_.release_lent(p), "memory of the computer to give back");
+            lent_.erase(x);
+            return;
+        }
         check(d_.release(reinterpret_cast<Address>(p)), "memory to give back");
         sizes_.erase(reinterpret_cast<Address>(p));
     }
     void upload(void* to, const void* from, size_t bytes) override {
+        if (is_lent(to)) {
+            wait();
+            std::memcpy(to, from, bytes);
+            return;
+        }
         if (bytes) check(d_.upload(reinterpret_cast<Address>(to), from, bytes), "copy to the card");
     }
     void download(void* to, const void* from, size_t bytes) override {
+        if (is_lent(from)) {
+            wait();
+            std::memcpy(to, from, bytes);
+            return;
+        }
         if (bytes) check(d_.download(to, reinterpret_cast<Address>(from), bytes), "copy from the card");
     }
     void wait() override { check(d_.wait(), "wait"); }
@@ -166,6 +196,11 @@ protected:
     }
 
 private:
+    bool is_lent(const void* p) const {   // (or a place inside)
+        const Address a = reinterpret_cast<Address>(p);
+        const auto x = lent_.upper_bound(a);
+        return x != lent_.begin() && a < std::prev(x)->first + std::max<size_t>(std::prev(x)->second, 1);
+    }
     void check(int e, const char* what) const {
         if (!e) return;
         const char* text = nullptr;
@@ -177,6 +212,7 @@ private:
     std::string name_;
     size_t capacity_ = 0, free_ = 0;    // of its memory: all, and what no program used at the start
     std::map<Address, size_t> sizes_;   // of what it holds
+    std::map<Address, size_t> lent_;    // and of the computer's memory it reads
     Handle context_ = nullptr;
     Handle kernel_[static_cast<int>(DeviceKernel::Count)][2] = {};
 };

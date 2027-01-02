@@ -499,6 +499,14 @@ void Simulation::solve_amr() {
             if (adv.time_history(l, t_prev, P)) card->set_history(l, t_prev, *P);
         }
     };
+    size_t lent = 0;   // bytes the card keeps in the computer's memory (said when it begins, and when it has doubled)
+    const auto say_lent = [&](int st) {
+        const size_t now = card->memory().lent;
+        if (now == 0 || now < 2 * lent) return;
+        lent = now;
+        std::printf("[WARNING] The run does not fit on the graphics card: %.0f MB of it are kept in the computer's memory from step %d on, and the steps take longer\n", now * 1e-6, st);
+        std::fflush(stdout);
+    };
     const auto leaves = [&]() -> LeafArrays {
         to_host();
         if (local_run) {
@@ -907,6 +915,7 @@ void Simulation::solve_amr() {
                     card->upload(cm.U);
                     if (p.sst()) card->upload_turbulence(cm.T);
                     history_to_card();
+                    say_lent(st);
                     t_partition += seconds_since(r2);
                 }
                 const auto r1 = Clock::now();
@@ -975,6 +984,7 @@ void Simulation::solve_amr() {
         Field().swap(R);
         eng.release_work();
         card = device_flow();
+        say_lent(step);
         history_to_card();
     }
     profile_reset();   // the profile counts the time loop only
@@ -986,6 +996,7 @@ void Simulation::solve_amr() {
         const DeviceFlow::Memory m = card->memory();
         std::printf("[GPU] memory: %.1f MB at the end (flow %.1f, wall of the body %.1f), at most %.1f", (m.flow + m.wall) * 1e-6, m.flow * 1e-6, m.wall * 1e-6, m.most * 1e-6);
         if (m.capacity) std::printf(" of the %.0f of the card", m.capacity * 1e-6);
+        if (m.lent) std::printf("; and %.1f in the computer's memory", m.lent * 1e-6);
         std::printf("\n");
     }
     if (!uniform) {   // (what the last checkpoint and the final dump read)

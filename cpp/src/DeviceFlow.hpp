@@ -54,9 +54,10 @@ public:
     // that time. False: the level has none.
     virtual bool history(int l, double& t, Field& P) = 0;
     virtual void set_history(int l, double t, const Field& P) = 0;
-    // The memory of the device in bytes: what the arrays of the flow and those of a body's wall take, the most both took together, and the size of it all (0: not known).
+    // The memory of the device in bytes: what the arrays of the flow and those of a body's wall take, the most both took together, and the size of it all (0: not known);
+    // and what the flow keeps in the computer's memory for want of room.
     struct Memory {
-        size_t flow = 0, wall = 0, most = 0, capacity = 0;
+        size_t flow = 0, wall = 0, most = 0, capacity = 0, lent = 0;
     };
     virtual Memory memory() const = 0;
     // Called before each stage of each level with its time: the values given at the sides may depend on it.

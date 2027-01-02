@@ -226,30 +226,62 @@ private:
         T* p = nullptr;
         size_t size = 0;
         bool of_wall = false;
+        bool lent = false;   // in the computer's memory (lend_one)
     };
     // (`bytes` more, or less, for the wall or the flow)
     void count(bool wall, size_t more, size_t less) {
         size_t& part = wall ? memory_.wall : memory_.flow;
         part = part + more - less;
-        const size_t all = memory_.flow + memory_.wall;
-        memory_.most = std::max(memory_.most, all);
-        if (limit_ > 0.0 && static_cast<double>(all) > limit_) throw DeviceMemoryError("the run needs more than FENICE_GPU_MEMORY gives it");
+        memory_.most = std::max(memory_.most, memory_.flow + memory_.wall);
+    }
+    // What `make()` takes from the device, `bytes` of it. Where it has not enough, the arrays that a step reads least (lendable) go to the computer's
+    // memory one after the other, and lose what they hold: only while the mesh is followed, after which the caller brings the states back. With none
+    // left: a DeviceMemoryError. Null if the array the memory is for, `wanted`, was the one to go.
+    template <class Make>
+    auto fitted(size_t bytes, const void* wanted, Make&& make) -> decltype(make()) {
+        for (;;) {
+            try {
+                if (limit_ > 0.0 && static_cast<double>(memory_.flow + memory_.wall + bytes) > limit_) throw DeviceMemoryError("the run needs more than FENICE_GPU_MEMORY gives it");
+                return make();
+            } catch (const DeviceMemoryError&) {
+                Array<double>* to_lend = nullptr;
+                for (Array<double>* a : {&P_, &T0_, &V_})
+                    if (!to_lend && !a->lent && (a->p || a == wanted)) to_lend = a;
+                if (!to_lend) throw;
+                to_lend->lent = true;
+                if (to_lend == wanted) return {};
+                const size_t size = to_lend->size;
+                drop(*to_lend, false);
+                hold(*to_lend, size);
+            }
+        }
+    }
+    // Gives the memory of an array back, on the device or (`lent`) the computer's.
+    template <class T>
+    void drop(Array<T>& a, bool lent) {
+        if (!a.p) return;
+        dev_->wait();
+        dev_->release(a.p);
+        if (lent) memory_.lent -= a.size * sizeof(T);
+        else count(a.of_wall, 0, a.size * sizeof(T));
+        a.p = nullptr;
+        a.size = 0;
+    }
+    template <class T>
+    void hold(Array<T>& a, size_t size) {
+        if (!a.lent) a.p = fitted(size * sizeof(T), &a, [&] { return dev_->array<T>(size); });
+        if (a.lent) a.p = static_cast<T*>(dev_->lend(size * sizeof(T)));
+        a.size = size;
+        if (a.lent) memory_.lent += size * sizeof(T);
+        else count(a.of_wall, size * sizeof(T), 0);
     }
     template <class T>
     void need(Array<T>& a, size_t n) {
         if (n <= a.size) return;
         const bool first = !a.p;
-        if (a.p) {
-            dev_->wait();
-            dev_->release(a.p);
-            count(a.of_wall, 0, a.size * sizeof(T));
-        }
-        a = {};
-        const size_t size = first || wall_part_ ? n : n + n / 4;   // (a mesh that grows goes on growing; the wall of a body at rest keeps its size)
-        a.p = dev_->array<T>(size);
-        a.size = size;
+        drop(a, a.lent);
         a.of_wall = wall_part_;
-        count(wall_part_, size * sizeof(T), 0);
+        hold(a, first || wall_part_ ? n : n + n / 16);   // (a mesh that grows goes on growing; the wall of a body at rest keeps its size)
     }
     template <class T>
     T* put(Array<T>& a, const std::vector<T>& v) {
@@ -1222,9 +1254,10 @@ private:
         if (const std::shared_ptr<const void> wall = wall3 ? std::shared_ptr<const void>(wall3) : wall2; wall != wall_made_of_) {
             wall_made_of_ = wall;
             arrays_ = wall3 ? std::make_unique<WallArrays>(*wall3) : std::make_unique<WallArrays>(*wall2);
-            const size_t before = wall_bytes_;
-            wall_ = arrays_->on(*dev_, wall_block_, wall_bytes_);
-            count(true, wall_bytes_, before);
+            count(true, 0, wall_bytes_);
+            const size_t bytes = arrays_->bytes();
+            wall_ = fitted(std::max(bytes, wall_bytes_), nullptr, [&] { return arrays_->on(*dev_, wall_block_, wall_bytes_); });
+            count(true, wall_bytes_, 0);
             arrays_->release_uploaded();
             put(outer_, arrays_->outer);
             const size_t zone = arrays_->cells.size(), bands = static_cast<size_t>(wall_.bands), smalls = static_cast<size_t>(wall_.smalls);

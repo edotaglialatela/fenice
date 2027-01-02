@@ -141,8 +141,9 @@ The rounding of `mixed` is best read against the error of the mesh (the differen
 For flows slower than Mach 0.03, and for `weno5` on a very fine mesh of a smooth flow, compare with `double` once before relying on `mixed`.
 A `mixed` run whose largest Mach number at the start (of the initial flow, a moving wall or an inlet) is below 0.03 prints a warning that recommends `gpu_precision = double`.
 
-**Memory.** The line `[GPU] memory` at the end of a run says what it took on the card. As a guide in `mixed`: 0.6 kB for each leaf (1.1 kB in `double`) and, with a 3-D body, 5 kB for each cut cell and each cell beside one.
-A run that needs more than the card has free stops at the start. If its mesh outgrows the card later, it stops with an error after saving a checkpoint, from which it goes on with `resume = true` and `device = cpu`.
+**Memory.** The line `[GPU] memory` at the end of a run says what it took on the card. As a guide in `mixed`: 0.55 kB for each leaf (1 kB in `double`) and, with a 3-D body, 4 kB for each cut cell and each cell beside one.
+A run that needs a little more than the card has free keeps the arrays that a step reads least, up to about 0.1 kB for each leaf, in the computer's memory. It says so in a warning: the result is the same, the steps take longer, because that memory is reached over the slow link between the two.
+If this is not enough, the run stops at the start. If its mesh outgrows the card later, it stops with an error after saving a checkpoint, from which it goes on with `resume = true` and `device = cpu`.
 
 **Speed.** On a GeForce RTX 4060 the viscous Taylor-Green vortex on $128^3$ (MUSCL, SSP-RK2) takes 9.4 ms per step in `mixed`, against 87 ms on 8 threads of the desktop processor
 beside it (Ryzen 7 7800X3D); in `double` this card is as fast as the 8 threads.
