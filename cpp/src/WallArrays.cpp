@@ -126,6 +126,9 @@ WallArrays::WallArrays(const CutWall3& wall) {
     t.h = std::min({m.dx, m.dy, m.dz});
     t.volume = m.cell_volume();
     t.blend = opt.shock_blend;
+    t.side[0] = m.dx;
+    t.side[1] = m.dy;
+    t.side[2] = m.dz;
     t.area[0] = m.dy * m.dz;
     t.area[1] = m.dx * m.dz;
     t.area[2] = m.dx * m.dy;
@@ -143,8 +146,12 @@ WallArrays::WallArrays(const CutWall3& wall) {
         int *const cell = make(t.cell, n), *const fit_of = make(t.fit_of, n), *const count = make(t.neighbours, n), *const nb = make(t.neighbour, wide * n),
                    *const nw = make(t.walls, n), *const across = make(t.across, 6 * n), *const is_cut = make(t.is_cut, n);
         unsigned char *const mark = make(t.mark, wide * n), *const wall_mark = make(t.wall_mark, walls * n), *const kind = make(t.kind, n);
-        double *const pull = make(t.pull, 3 * wide * n), *const inv = make(t.inv, 6 * n), *const invs = make(t.inv_scalar, 6 * n), *const invv = make(t.inv_velocity, 81 * n),
-                      *const wn = make(t.wall_normal, 3 * cuts), *const wd = make(t.wall_offset, 3 * walls * n), *const wv = make(t.wall_weight, walls * n),
+        unsigned char *const step = make(t.step, wide * n), *const wall_step = make(t.wall_step, walls * n);
+        double *const weight = make(t.weight, wide * n), *const position = make(t.position, 3 * nz), *const place = make(t.wall_place, 3 * cuts);
+        make(t.pull, 0);
+        make(t.wall_offset, 0);
+        double *const inv = make(t.inv, 6 * n), *const invs = make(t.inv_scalar, 6 * n), *const invv = make(t.inv_velocity, 81 * n),
+                      *const wn = make(t.wall_normal, 3 * cuts), *const wv = make(t.wall_weight, walls * n),
                       *const wk = make(t.wall_bend, t.no_slip ? 0 : 6 * cuts), *const quad = make(t.quad, t.quadratic ? 9 * wide * n : 0), *const self = make(t.quad_self, t.quadratic ? 9 * n : 0),
                       *const M = make(t.moment, 6 * n), *const wet = make(t.wet, 6 * n), *const fd = make(t.face_offset, 18 * n), *const wdo = make(t.wall_point, 3 * n),
                       *const wall_vector = make(t.wall_vector, 3 * n), *const fluid = make(t.fluid, n), *const fluid_cut = make(t.fluid_cut, n), *const bound = make(t.bound, n),
@@ -160,7 +167,19 @@ WallArrays::WallArrays(const CutWall3& wall) {
             const double L = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
             for (size_t a = 0; a < 3 && L > 0.0; ++a) wn[at(a, cuts, kc)] = -v[a] / L;   // (as CutWall3::setup has it; without area no fit reads it)
             for (size_t q = 0; q < 6 && !t.no_slip; ++q) wk[at(q, cuts, kc)] = C.bend[kc][q];
+            const int c = g.cut[kc];
+            const double centre[3] = {m.xc(c % m.nx + g.i0), m.yc((c / m.nx) % m.ny + g.j0), m.zc(c / (m.nx * m.ny) + g.k0)};
+            for (size_t a = 0; a < 3; ++a) place[at(a, cuts, kc)] = g.wall_mid[kc][a] - centre[a];
         }
+        for (size_t z = 0; z < nz; ++z)
+            for (size_t a = 0; a < 3; ++a) position[at(a, nz, z)] = C.rel[z][a];
+        // whether the kernels make the offset `d` of a fit from these tables, to the last bit (fit_offset of WallKernels.inl)
+        const auto check = [&](const double* from, size_t many, int which, int steps, int slot, const double* d) {
+            for (int a = 0; a < 3; ++a) {
+                const double r = from[at(static_cast<size_t>(a), many, static_cast<size_t>(which))], own = C.rel[static_cast<size_t>(slot)][static_cast<size_t>(a)];
+                if (((steps >> (5 + a) & 1 && a > 0 ? -r : r) - own) + ((steps >> 2 * a & 3) - 1) * t.side[a] != d[a]) throw std::logic_error("WallArrays: an offset of a fit is not the one of its cells");
+            }
+        };
         for (size_t k = 0; k < n; ++k) {
             const Band3& b = C.band[k];
             const size_t slot = static_cast<size_t>(b.slot);
@@ -173,7 +192,9 @@ WallArrays::WallArrays(const CutWall3& wall) {
             for (size_t e = 0; e < static_cast<size_t>(b.n); ++e) {
                 nb[at(e, n, k)] = b.nb[e];
                 mark[at(e, n, k)] = static_cast<unsigned char>((b.pr[e] ? 1 : 0) + 2 * b.nf[e]);
-                for (size_t a = 0; a < 3; ++a) pull[at(3 * e + a, n, k)] = b.w[e] * b.d[e][a];
+                step[at(e, n, k)] = b.ns[e];
+                weight[at(e, n, k)] = b.w[e];
+                check(position, nz, b.nb[e], b.ns[e], b.slot, b.d[e]);
                 if (t.quadratic)
                     for (size_t p = 0; p < 9; ++p) quad[at(9 * e + p, n, k)] = C.quad[k].qn[e][p];
             }
@@ -181,7 +202,8 @@ WallArrays::WallArrays(const CutWall3& wall) {
                 wall_mark[at(e, n, k)] = static_cast<unsigned char>((b.wpr[e] ? 1 : 0) + 2 * ((b.wr[e] ? kRoad : 0) + b.wm[e]));
                 wall_at[at(e, n, k)] = b.wc[e];
                 wv[at(e, n, k)] = b.wv[e];
-                for (size_t a = 0; a < 3; ++a) wd[at(3 * e + a, n, k)] = b.wd[e][a];
+                wall_step[at(e, n, k)] = b.ws[e];
+                check(place, cuts, b.wc[e], b.ws[e], b.slot, b.wd[e]);
             }
             for (size_t q = 0; q < 6; ++q) {
                 inv[at(q, n, k)] = b.inv[q];
@@ -408,6 +430,11 @@ WallArrays::WallArrays(const CutWall2& wall) {
         size_t walls_before = 0;
         make(t.mark, wide * n);
         make(t.quad_road, 0);
+        make(t.step, 0);
+        make(t.wall_step, 0);
+        make(t.weight, 0);
+        make(t.position, 0);
+        make(t.wall_place, 0);
         make(t.wall_mark, walls * n);
         unsigned char* const kind = make(t.kind, n);
         double *const pull = make(t.pull, 3 * wide * n), *const inv = make(t.inv, 6 * n), *const invs = make(t.inv_scalar, 6 * n), *const invv = make(t.inv_velocity, 81 * n),

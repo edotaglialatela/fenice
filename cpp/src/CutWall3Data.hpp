@@ -42,6 +42,7 @@ struct Band3 {
     double d[26][3] = {}, w[26] = {};
     unsigned char nf[26] = {};   // the neighbour is a mirror image beyond a wall: the axes whose velocity is reversed (kMirrorY, kMirrorZ), kRoad beyond a road
     unsigned char nm[26] = {};   // the axes the neighbour is mirrored along (its moments reversed as mirror_moments does)
+    unsigned char ns[26] = {};   // the steps from the cell to it and nm (packed_steps)
     bool pr[26] = {};   // neighbours e and e + 1 are the -dz / +dz pair of one offset (summed together first)
     double inv[6] = {};
     bool walled = false;
@@ -49,6 +50,7 @@ struct Band3 {
     double wn[27][3] = {}, wd[27][3] = {}, wv[27] = {};
     int wc[27] = {};              // the cut cell of the wall (of the geometry's list): its curvature is Cut3::bend's
     unsigned char wm[27] = {};    // the axes the wall is mirrored along
+    unsigned char ws[27] = {};    // the steps from the cell to that of the wall and wm (packed_steps)
     bool wpr[27] = {}, wr[27] = {};   // wr: the wall of an image beyond a road, which moves at twice the road's speed
     double invs[6] = {};
     double invv[81] = {};

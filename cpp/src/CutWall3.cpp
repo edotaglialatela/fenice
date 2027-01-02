@@ -333,6 +333,7 @@ void CutWall3::setup() {
                         offset(C.rel[static_cast<size_t>(sn)].data(), im, i + di, j + dj, k + dk, i, j, k, rc, dd);
                         b.nf[b.n] = im.seen();
                         b.nm[b.n] = im.mirror;
+                        b.ns[b.n] = packed_steps(di, dj, dk, im.mirror);
                         const double ww = 1.0 / (dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
                         b.nb[b.n] = sn;
                         for (int a = 0; a < 3; ++a) b.d[b.n][a] = dd[a];
@@ -378,6 +379,7 @@ void CutWall3::setup() {
                     b.wv[b.nw] = 1.0 / (dist * dist);
                     b.wc[b.nw] = kn;
                     b.wm[b.nw] = im.mirror;
+                    b.ws[b.nw] = packed_steps(di, dj, dk, im.mirror);
                     const int snn = C.s(nn);
                     if (im.self() && (nn == c || C.link[static_cast<size_t>(snn)] == b.slot)) {
                         if (own < 0) own = b.nw;

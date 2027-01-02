@@ -9,6 +9,10 @@ constexpr unsigned char kMirrorY = 2, kMirrorZ = 4;
 // Beyond a y side that moves along x (a road) the fits see the velocity reversed about the side's, as its ghost cells hold it: with this bit u is 2 x the speed of
 // the side less u, and the axes above are those reversed in all.
 constexpr unsigned char kRoad = 1;
+// The steps di, dj, dk (-1, 0, 1) from a cell to one of the cells round it and the axes that one is mirrored along, in one number.
+constexpr unsigned char packed_steps(int di, int dj, int dk, int mirrored) {
+    return static_cast<unsigned char>((di + 1) | (dj + 1) << 2 | (dk + 1) << 4 | (mirrored & kMirrorY ? 64 : 0) | (mirrored & kMirrorZ ? 128 : 0));
+}
 
 // The table of the equilibrium wall law (CutWall3::wall_ratios): ln(u_tau / U) at kWallReNodes values of ln re between the two limits (the fastest) by kWallBetaNodes values of beta
 // from 0 to kWallBetaMax, re = rho_w U h / mu and beta = 1 - T / T_w at the sample. Below kWallReMin the shear is the laminar mu U / h.
@@ -30,12 +34,16 @@ struct WallTable {
     bool quadratic;                  // some band cell has a quadratic fit: without one the tables quad* and the field WallFields::H do not exist
     bool road[2];                    // the lower, the upper y side moves along x
     double h, volume, blend;         // the smallest side of a cell; its volume; the shock sensor of the wall pressure
-    double area[3];
+    double area[3], side[3];         // of its faces across x, y, z; its sides
 
     // The fit of a band cell (Band3); a sliver takes that of its master (fit_of)
     const int *cell, *fit_of, *neighbours, *neighbour, *walls, *wall;   // wall: the places in wall_normal and wall_bend
     const unsigned char *mark, *wall_mark, *kind;   // 1: summed with the next one first, + 2 x the axes of a mirror image (kMirrorY, kMirrorZ, kRoad; a wall: kRoad, and the axes its normal and curvature are mirrored along); kind: 1 with walls, 2 quadratic velocity
-    const double *pull;              // weight x offset of a neighbour
+    // The offset of a neighbour or of a wall from the cell's position: in 2-D as such (pull: times the weight; wall_offset). In 3-D made where it is
+    // read (fit_offset) from the steps to the cell it lies in (packed_steps) and its place from that cell's centre (position: of a zone cell; wall_place: of a wall).
+    const double *pull;
+    const unsigned char *step, *wall_step;
+    const double *weight, *position, *wall_place;
     const double *inv, *inv_scalar, *inv_velocity, *wall_normal, *wall_offset, *wall_weight, *wall_bend;
     const double *quad, *quad_self, *quad_road, *moment;   // (quad*: with `quadratic`) quad_road: the weight of the walls beyond a road, which move at twice its speed
     // its six faces and, of a cut cell, its wall
@@ -73,8 +81,9 @@ struct WallTable {
     void each(F&& f) {
         const long long b = bands, v = faces, s = smalls, w = writes;
         f(cell, b); f(fit_of, b); f(neighbours, b); f(neighbour, wide * b); f(walls, b);
-        f(mark, wide * b); f(wall_mark, wide_walls * b); f(kind, b); f(pull, 3 * wide * b);
-        f(inv, 6 * b); f(inv_scalar, 6 * b); f(inv_velocity, 81 * b); f(wall, wide_walls * b); f(wall_normal, 3ll * cuts); f(wall_offset, 3 * wide_walls * b);
+        f(mark, wide * b); f(wall_mark, wide_walls * b); f(kind, b); f(pull, dim == 2 ? 3 * wide * b : 0);
+        f(step, dim == 3 ? wide * b : 0); f(wall_step, dim == 3 ? wide_walls * b : 0); f(weight, dim == 3 ? wide * b : 0); f(position, dim == 3 ? 3ll * zone : 0); f(wall_place, dim == 3 ? 3ll * cuts : 0);
+        f(inv, 6 * b); f(inv_scalar, 6 * b); f(inv_velocity, 81 * b); f(wall, wide_walls * b); f(wall_normal, 3ll * cuts); f(wall_offset, dim == 2 ? 3 * wide_walls * b : 0);
         f(wall_weight, wide_walls * b); f(wall_bend, no_slip ? 0 : 6ll * cuts); f(quad, quadratic ? 9 * wide * b : 0); f(quad_self, quadratic ? 9 * b : 0); f(quad_road, quadratic && (road[0] || road[1]) ? 9 * b : 0); f(moment, 6 * b);
         f(across, 6 * b); f(wet, 6 * b); f(face_offset, 18 * b); f(wall_point, 3 * b); f(is_cut, b); f(wall_vector, 3 * b); f(fluid, b); f(fluid_cut, b);
         f(bound, b); f(bound_viscous, b); f(sample_height, wall_law ? b : 0); f(sample_mark, wall_law ? b : 0);

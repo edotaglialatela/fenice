@@ -81,6 +81,18 @@ inline void item(const WallZoneArgs& a, int i) {
     store_primitives(a.gas, 0.0, u, a.zone, a.count, i);
 }
 
+// The offset from the position `own` of a band cell (from its centre) of the point at place `at` of `count` from the centre of the cell that
+// `step` leads to (CutWall3::setup's own arithmetic).
+inline Numbers<3> fit_offset(const WallTable& t, const double* place, long long count, long long at, int step, const Numbers<3>& own) {
+    Numbers<3> r = numbers<3>(place, count, at);
+    if (step & 64) r.q[1] = -r.q[1];
+    if (step & 128) r.q[2] = -r.q[2];
+    const int d[3] = {(step & 3) - 1, (step >> 2 & 3) - 1, (step >> 4 & 3) - 1};
+    FV_UNROLL
+    for (int a = 0; a < 3; ++a) r.q[a] = (r.q[a] - own.q[a]) + d[a] * t.side[a];
+    return r;
+}
+
 // CutWall3::fit and the limiter of CutWall3::reconstruct.
 struct WallFitArgs {
     static constexpr DeviceKernel kKernel = DeviceKernel::WallFit;
@@ -101,6 +113,7 @@ inline void item(const WallFitArgs& a, int k) {
     PairSum<15> g;           // without a quadratic fit: variable q along axis a at 5 a + q; with one only density and pressure
     PairSum<27> velocity;    // the nine coefficients of each velocity
     const int count = t.neighbours[b];
+    const Numbers<3> own = t.dim == 3 ? numbers<3>(t.position, z, t.cell[b]) : Numbers<3>{};
     for (int e = 0; e < count; ++e) {
         const long long at = e * n + b;
         const int mark = t.mark[at];
@@ -114,9 +127,18 @@ inline void item(const WallFitArgs& a, int k) {
             x.q[q] = x.q[q] - W.q[q];
         }
         double o[15];
+        Numbers<3> pulls;
+        if (t.dim == 3) {
+            pulls = fit_offset(t, t.position, z, t.neighbour[at], t.step[at], own);
+            const double weight = t.weight[at];
+            FV_UNROLL
+            for (int d = 0; d < 3; ++d) pulls.q[d] = weight * pulls.q[d];
+        } else {
+            pulls = numbers<3>(t.pull + 3 * e * n, n, b);
+        }
         FV_UNROLL
         for (int d = 0; d < 3; ++d) {
-            const double pull = t.pull[(3 * e + d) * n + b];
+            const double pull = pulls.q[d];
             FV_UNROLL
             for (int q = 0; q < 5; ++q) o[5 * d + q] = pull * x.q[q];
         }
@@ -174,9 +196,10 @@ inline void item(const WallFitArgs& a, int k) {
             const int nw = t.walls[b];
             for (int e = 0; e < nw; ++e) {
                 const double weight = t.wall_weight[e * n + b];
-                double o[15] = {}, off[3];
-                FV_UNROLL
-                for (int d = 0; d < 3; ++d) off[d] = t.wall_offset[(3 * e + d) * n + b];
+                const long long at = t.wall[e * n + b], cuts = t.cuts;
+                const Numbers<3> from = fit_offset(t, t.wall_place, cuts, at, t.wall_step[e * n + b], own);
+                const double* const off = from.q;
+                double o[15] = {};
                 if (t.no_slip) {
                     FV_UNROLL
                     for (int u = 0; u < 3; ++u)
@@ -187,7 +210,6 @@ inline void item(const WallFitArgs& a, int k) {
                         for (int d = 0; d < 3; ++d) o[d] = -(weight * (W.q[1] - 2.0 * a.road) * off[d]);
                 } else {
                     double nf[3], K[6], Kt[3];
-                    const long long at = t.wall[e * n + b], cuts = t.cuts;
                     FV_UNROLL
                     for (int d = 0; d < 3; ++d) nf[d] = t.wall_normal[d * cuts + at];
                     FV_UNROLL
